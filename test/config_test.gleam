@@ -58,6 +58,9 @@ fn set_all(pairs: List(#(String, String))) -> Nil {
   envoy.unset("NEXUS_DEFAULT_CONTEXT_WINDOW")
   envoy.unset("NEXUS_COMPACTION_KEEP_TAIL_PCT")
   envoy.unset("NEXUS_COMPACTION_MAX_TOKENS")
+  envoy.unset("NEXUS_COMPACTION_ENABLED")
+  envoy.unset("NEXUS_COMPACTION_THRESHOLD_PCT")
+  envoy.unset("NEXUS_COMPACTION_DELAY_MS")
   list.each(pairs, fn(pair) { envoy.set(pair.0, pair.1) })
 }
 
@@ -1033,4 +1036,54 @@ pub fn compaction_knobs_defaults_overrides_and_bounds_test() {
   ])
   let assert Error(max_bad) = config.load()
   should.be_true(string.contains(max_bad.message, "is not an integer"))
+}
+
+// ---------------------------------------------------------------------------
+// Context compaction Phase 3: auto-compaction knobs
+// ---------------------------------------------------------------------------
+
+pub fn compaction_auto_knobs_defaults_overrides_and_bounds_test() {
+  set_all([#("NEXUS_ENCRYPTION_KEY", key_b64)])
+  let assert Ok(defaults) = config.load()
+  defaults.compaction_enabled |> should.be_true
+  defaults.compaction_threshold_pct |> should.equal(80)
+  defaults.compaction_delay_ms |> should.equal(1500)
+
+  // Valid overrides (threshold floor 50, ceiling 95; delay 0 is legal —
+  // compaction fires immediately post-turn).
+  set_all([
+    #("NEXUS_ENCRYPTION_KEY", key_b64),
+    #("NEXUS_COMPACTION_ENABLED", "false"),
+    #("NEXUS_COMPACTION_THRESHOLD_PCT", "95"),
+    #("NEXUS_COMPACTION_DELAY_MS", "0"),
+  ])
+  let assert Ok(off) = config.load()
+  off.compaction_enabled |> should.be_false
+  off.compaction_threshold_pct |> should.equal(95)
+  off.compaction_delay_ms |> should.equal(0)
+
+  // Out-of-range threshold fails boot loudly (auto-compaction would
+  // otherwise never fire or fire on every turn).
+  set_all([
+    #("NEXUS_ENCRYPTION_KEY", key_b64),
+    #("NEXUS_COMPACTION_THRESHOLD_PCT", "49"),
+  ])
+  let assert Error(pct_low) = config.load()
+  should.be_true(string.contains(
+    pct_low.message,
+    "NEXUS_COMPACTION_THRESHOLD_PCT",
+  ))
+
+  set_all([
+    #("NEXUS_ENCRYPTION_KEY", key_b64),
+    #("NEXUS_COMPACTION_THRESHOLD_PCT", "96"),
+  ])
+  should.be_error(config.load())
+
+  // Negative delay refuses.
+  set_all([
+    #("NEXUS_ENCRYPTION_KEY", key_b64),
+    #("NEXUS_COMPACTION_DELAY_MS", "-1"),
+  ])
+  should.be_error(config.load())
 }

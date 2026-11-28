@@ -67,6 +67,107 @@ const min_bytes_per_token = 2.0
 const max_bytes_per_token = 6.0
 
 // ---------------------------------------------------------------------------
+// Phase 3: auto-compaction trigger math (§5.2)
+// ---------------------------------------------------------------------------
+
+/// Token headroom reserved for the compaction instruction itself, the
+/// checkpoint framing pair, and a capped `/compact` focus note — subtracted
+/// (beside `summary_max_tokens`) from `context_window` so the piggybacked
+/// summarization call always fits inside the budget.
+pub const instruction_headroom_tokens = 512
+
+/// The token count at which post-turn auto-compaction fires, or `None` when
+/// no auto-compaction can ever fit (`context_window` unset, or the reserve
+/// consumes the whole budget — impossible under the `4096`-token floor,
+/// defensive guard).
+///
+/// `trigger_at = min(limit * threshold_pct / 100, limit - reserve)` where
+/// `reserve = summary_max_tokens + 512`, and auto-compaction stays disabled
+/// (not negative-triggered) when that would be `<= 0`.
+pub fn trigger_at(
+  threshold_pct: Int,
+  cfg_max_tokens: Int,
+  context_window: Option(Int),
+) -> Option(Int) {
+  case context_window {
+    None -> None
+    Some(limit) if limit > 0 -> {
+      let reserve =
+        summary_max_tokens(cfg_max_tokens, Some(limit))
+        + instruction_headroom_tokens
+      case reserve < limit {
+        False -> None
+        True -> {
+          let at = int.min({ limit * threshold_pct } / 100, limit - reserve)
+          case at > 0 {
+            True -> Some(at)
+            False -> None
+          }
+        }
+      }
+    }
+    _ -> None
+  }
+}
+
+/// Whether a committed turn's active token count should arm the post-turn
+/// auto-compaction debounce (Phase 3). Threads without a context budget
+/// never auto-arm — they rely on manual `/compact` and overflow recovery.
+pub fn should_auto_compact(
+  threshold_pct: Int,
+  cfg_max_tokens: Int,
+  tokens: Int,
+  context_window: Option(Int),
+) -> Bool {
+  case trigger_at(threshold_pct, cfg_max_tokens, context_window) {
+    Some(at) -> tokens >= at
+    None -> False
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3: reactive overflow detection (§6.4)
+// ---------------------------------------------------------------------------
+
+/// Substrings (lowercased match) of HTTP 400 bodies that mean the request
+/// exceeded the model's context length. Deliberately conservative: recovery
+/// is destructive (it compacts), so a wrong match costs a user's context.
+const overflow_markers = [
+  "context_length_exceeded",
+  "maximum context length",
+  "exceeds the available context size",
+  "too many tokens",
+  "exceeds the context window",
+  "prompt is too long",
+  "input length exceeds context",
+]
+
+/// True when a turn's `StreamErrored` reason is an HTTP 400 whose body says
+/// the request exceeded the model's context length (the Phase 3 reactive
+/// recovery trigger). Matches ONLY the 400-with-keyword shape — never a
+/// decode, timeout, or transport failure, and never a 4xx with other
+/// wording (those are surfaced unchanged and logged unmatched at 400 for
+/// operator coverage). The reason string is `loop.error_string`'s truncated
+/// form ("non-200 response: 400: <first 200 body chars>").
+pub fn is_overflow_error(reason: String) -> Bool {
+  case string.starts_with(reason, "non-200 response: 400:") {
+    False -> False
+    True -> {
+      let lowered = string.lowercase(reason)
+      list.any(overflow_markers, fn(marker) { string.contains(lowered, marker) })
+    }
+  }
+}
+
+/// True when the reason is an HTTP 400 that did NOT match any overflow
+/// marker — the operator-coverage signal for `log.warn` (§6.4 matching
+/// discipline).
+pub fn is_unmatched_400(reason: String) -> Bool {
+  string.starts_with(reason, "non-200 response: 400:")
+  && !is_overflow_error(reason)
+}
+
+// ---------------------------------------------------------------------------
 // Slash command parser (§7.1)
 // ---------------------------------------------------------------------------
 

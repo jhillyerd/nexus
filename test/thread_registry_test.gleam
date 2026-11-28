@@ -85,6 +85,9 @@ fn test_config() -> config.Config {
     default_context_window: None,
     compaction_keep_tail_pct: 20,
     compaction_max_tokens: 4096,
+    compaction_enabled: True,
+    compaction_threshold_pct: 80,
+    compaction_delay_ms: 1500,
   )
 }
 

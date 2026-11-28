@@ -1,6 +1,6 @@
 ---
 title: Nexus — Context Usage Monitoring & KV-Cache-Aware Compaction
-status: draft
+status: phase-3-shipped
 tags: [nexus, context, compaction, kv-cache, usage, slash-commands, postgres]
 updated: 2026-11-28
 ---
@@ -367,6 +367,48 @@ When `Compact(focus)` is parsed in `ui.gleam`:
 ---
 
 ## 8. Implementation phases
+
+> **As-built status (2026-11-28):** Phases 1–3 shipped (#192 usage monitoring
+> & budgets, #193 manual `/compact` checkpoints, Phase 3 auto-compaction &
+> overflow recovery — this changeset). Phase 3 as-built deltas vs the text
+> below:
+>
+> - **Auto-compaction trigger** rides a `CompactionDebounce` actor message
+>   (the `UtilityStart` pattern) armed by `arm_compaction` at the
+>   turn-commit point and from every side-call completion
+>   (`finish_utility` / `finish_compaction` / `WorkerDown`), with an
+>   owed-trigger flag (`compaction_pending`) mirroring `utility_pending`.
+>   `spawn_compaction_worker` is the ONE spawn path shared by manual,
+>   auto, and overflow compactions.
+> - **Send-race discipline:** `start_send_turn` calls `cancel_utility` AND
+>   `cancel_auto_compaction` (auto/overflow only — manual still refuses
+>   `Busy` first); a human `Send` also resets the overflow bookkeeping
+>   (`overflow_recoveries`, `overflow_reason`).
+> - **Overflow retry does NOT re-append the user message.** The failed
+>   turn's user message is already committed, and `pick_cutoff`'s
+>   right-side rule lands the cut at or before it (the transcript's last
+>   row is a user message, so `total_len` is never a candidate), so the
+>   retry re-spawns the turn worker on the compacted window directly — no
+>   duplicate row, no broken alternation. The suppressed `TurnFailed`
+>   surfaces when recovery fails, is cancelled, crashes, or cannot find a
+>   cut-point (a first-turn overflow with no committed exchange).
+> - **Trimming oversized tool results (§6.4 "~60% of the active window")**
+>   was NOT built: the emergency path reuses `pick_cutoff`'s normal
+>   boundary walk. A single giant exchange that no valid boundary can
+>   split refuses recovery and surfaces the original error — the honest
+>   answer rather than a bespoke truncation that would mutate request
+>   bytes outside the frozen encode path. Revisit only if real backends
+>   demand it.
+> - **Unmatched HTTP 400s are logged** (`component=thread`,
+>   `msg="unmatched http 400 on model request"`) so operators can extend
+>   `compaction.is_overflow_error` from evidence.
+> - **Bot channels** auto-arm like any thread (the utility arm is the one
+>   that no-ops on channels) — long-lived DM channels compact without
+>   touching `bot_message` delivery (their turns are ordinary turns).
+> - **Playwright e2e for `/compact` + reload persistence remains open**
+>   (carried from Phase 2; the offline actor suite pins install, replay,
+>   and cancel behavior, and the live browser suite needs a scripted
+>   over-threshold thread first).
 
 ### Phase 1 — Usage monitoring & context budget (no compaction yet)
 1. **Transport & encoding:** Add `include_usage` to `transcript.Options`, emit `stream_options: {"include_usage": true}` via `transcript.request_body`, route `openai.stream_with_cancel` through it, re-run `m3_prefix_test`, and verify live against Bifrost/llama.cpp.
