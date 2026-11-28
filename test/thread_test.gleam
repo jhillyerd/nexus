@@ -3991,3 +3991,97 @@ pub fn send_racing_overflow_recovery_surfaces_suppressed_error_test() {
   ) = expect_event(sub)
   transcript.compactions(thread.snapshot(sess)) |> should.equal([])
 }
+
+pub fn overflow_recovery_never_double_spawns_over_cancelled_worker_test() {
+  // The cubic P2: a Send cancels an in-flight overflow recovery, the new
+  // turn ALSO overflows — recovery must surface the failure, never spawn a
+  // second compaction worker over the slot the cancelled one still owns.
+  let gate_req = process.new_subject()
+  let compact_runner = fn(_ep, _tr, _cutoff, _focus, _ctx, _bpt, _cancel) {
+    let gate = process.new_subject()
+    process.send(gate_req, gate)
+    let assert Ok(_) = process.receive(gate, 5000)
+    Ok("## Goal & Constraints\nRecovery summary.")
+  }
+  let seen = process.new_subject()
+  let turn_runner = fn(_ep, tr, _cancel, _del, _env, _on_ev) {
+    let gate = process.new_subject()
+    process.send(seen, gate)
+    let assert Ok(n) = process.receive(gate, 5000)
+    case n {
+      1 ->
+        thread.StreamDone(
+          openai.StreamStats(..stats(), usage: None),
+          transcript.append_assistant(tr, "reply one")
+            |> transcript.stamp(timing.wall_now_s()),
+        )
+      _ -> thread.StreamErrored(overflow_reason())
+    }
+  }
+  let sess =
+    start_compaction_thread(
+      test_config(),
+      turn_runner,
+      no_utility_runner,
+      compact_runner,
+      [],
+      [],
+      None,
+      False,
+      Some(8192),
+      fn(_, _) { Nil },
+    )
+  let sub = join(sess)
+  let _ = expect_event(sub)
+
+  // Turn 1: the compactable prefix.
+  should.equal(thread.send_message(sess, string.repeat("a", 6000)), thread.Sent)
+  let assert Ok(gate1) = process.receive(seen, 2000)
+  process.send(gate1, 1)
+  drain_until_turn_done(sub)
+
+  // Turn 2 overflows; the recovery compaction starts and is gated.
+  should.equal(thread.send_message(sess, "second question"), thread.Sent)
+  let assert thread.ThreadEvent(_, 1, thread.UserEcho("second question", _, _)) =
+    expect_event(sub)
+  let assert Ok(gate2) = process.receive(seen, 2000)
+  process.send(gate2, 2)
+  let assert thread.ThreadEvent(_, 1, thread.UsageUpdated(_)) =
+    expect_event(sub)
+  let assert thread.ThreadEvent(
+    _,
+    1,
+    thread.CompactionStarted(transcript.OverflowCompact),
+  ) = expect_event(sub)
+  let assert Ok(compact_gate) = process.receive(gate_req, 2000)
+
+  // The racing Send cancels the recovery; the suppressed failure surfaces.
+  should.equal(thread.send_message(sess, "another try"), thread.Sent)
+  let assert thread.ThreadEvent(_, 1, thread.TurnFailed(_, _)) =
+    expect_event(sub)
+  let assert thread.ThreadEvent(_, 1, thread.UserEcho("another try", _, _)) =
+    expect_event(sub)
+
+  // The new turn overflows too — with the cancelled worker still owning
+  // the slot, the failure surfaces immediately: NO second
+  // CompactionStarted, no second runner call.
+  let assert Ok(gate3) = process.receive(seen, 2000)
+  process.send(gate3, 2)
+  let assert thread.ThreadEvent(_, 1, thread.UsageUpdated(_)) =
+    expect_event(sub)
+  let assert thread.ThreadEvent(_, 1, thread.TurnFailed(reason, _)) =
+    expect_event(sub)
+  reason |> should.equal(overflow_reason())
+  // Only ONE compaction worker was ever spawned (gate_req holds the only
+  // request; nothing else arrives).
+  should.be_error(process.receive(gate_req, 300))
+
+  // Release the cancelled worker: clean discard, no checkpoint.
+  process.send(compact_gate, Nil)
+  let assert thread.ThreadEvent(
+    _,
+    1,
+    thread.CompactionFinished(transcript.OverflowCompact, Some("cancelled")),
+  ) = expect_event(sub)
+  transcript.compactions(thread.snapshot(sess)) |> should.equal([])
+}

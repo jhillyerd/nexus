@@ -1,6 +1,6 @@
 ---
 title: Nexus — Context Usage Monitoring & KV-Cache-Aware Compaction
-status: phase-3-shipped
+status: phase-3-shipped (playwright e2e open)
 tags: [nexus, context, compaction, kv-cache, usage, slash-commands, postgres]
 updated: 2026-11-28
 ---

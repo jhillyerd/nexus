@@ -1080,6 +1080,17 @@ pub fn compaction_auto_knobs_defaults_overrides_and_bounds_test() {
   ])
   should.be_error(config.load())
 
+  // Floor 50 is inclusive; a blank ENABLED disables (does not default to
+  // true) — both documented behaviors, pinned.
+  set_all([
+    #("NEXUS_ENCRYPTION_KEY", key_b64),
+    #("NEXUS_COMPACTION_THRESHOLD_PCT", "50"),
+    #("NEXUS_COMPACTION_ENABLED", ""),
+  ])
+  let assert Ok(floor_blank) = config.load()
+  floor_blank.compaction_threshold_pct |> should.equal(50)
+  floor_blank.compaction_enabled |> should.be_false
+
   // Negative delay refuses.
   set_all([
     #("NEXUS_ENCRYPTION_KEY", key_b64),

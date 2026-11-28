@@ -3271,14 +3271,14 @@ fn arm_compaction(state: State, committed: Bool) -> State {
           )
           State(..state, compaction_pending: False)
         }
-        // Backed off at this length, or a compaction is already in flight
-        // (its own completion re-arms): nothing owed.
-        True, True, _, _, _
-        | _, _, _, _, CompactStarting(..)
-        | _, _, _, _, CompactRunning(..)
-        -> State(..state, compaction_pending: False)
-        // A turn or the utility side call owns the request slot, and a
-        // trigger is owed: defer to the owner's completion point.
+        // Backed off at this length: nothing owed.
+        True, True, _, _, _ -> State(..state, compaction_pending: False)
+        // The request slot is owned — a turn, the utility side call, or a
+        // compaction still in flight (e.g. one a Send cancelled, whose
+        // completion must re-deliver): owe the trigger to the owner's
+        // completion point. (Losing it here would strand an over-threshold
+        // committed turn until the NEXT commit — the cancelled worker's
+        // `finish_compaction` re-arm has nothing to deliver otherwise.)
         True, False, _, _, _ -> State(..state, compaction_pending: True)
         // No trigger owed (failed turn, no pending): drop.
         _, _, _, _, _ -> State(..state, compaction_pending: False)
@@ -3301,31 +3301,53 @@ fn arm_overflow_compaction(state: State) -> State {
   // the manual path, without the re-arm bookkeeping (a failed turn owes
   // the utility arm nothing).
   let state = cancel_utility(state)
-  let keep_tail =
-    compaction.keep_tail_tokens(
-      state.cfg.compaction_keep_tail_pct,
-      state.usage.context_window,
-    )
-  case
-    compaction.pick_cutoff(
-      state.transcript,
-      keep_tail,
-      state.usage.context_window,
-      state.usage.bytes_per_token,
-    )
-  {
-    Ok(cutoff_index) ->
-      spawn_compaction_worker(
-        state,
-        transcript.OverflowCompact,
-        cutoff_index,
-        None,
-      )
-    // No valid cut-point (e.g. a single-message thread): the suppressed
-    // failure surfaces unchanged — `overflow_reason` carries it.
-    Error(compaction.NothingToCompact) ->
-      overflow_failed(state, transcript.OverflowCompact)
+  // Never spawn a second worker over a slot a compaction still owns: a
+  // compaction running at WorkerDone is necessarily a Send-cancelled
+  // leftover (turns cancel auto/overflow compaction at Send; manual blocks
+  // Send with Busy). Surface the failure instead — killing the cancelled
+  // worker here would race its own imminent completion, and the new turn
+  // already got its fresh recovery allowance from the Send's reset.
+  let slot_free = case state.compaction {
+    CompactIdle -> True
+    CompactStarting(..) | CompactRunning(..) -> False
   }
+  case slot_free {
+    False -> overflow_terminal(state)
+    True -> {
+      let keep_tail =
+        compaction.keep_tail_tokens(
+          state.cfg.compaction_keep_tail_pct,
+          state.usage.context_window,
+        )
+      case
+        compaction.pick_cutoff(
+          state.transcript,
+          keep_tail,
+          state.usage.context_window,
+          state.usage.bytes_per_token,
+        )
+      {
+        Ok(cutoff_index) ->
+          spawn_compaction_worker(
+            state,
+            transcript.OverflowCompact,
+            cutoff_index,
+            None,
+          )
+        // No valid cut-point (e.g. a single-message thread): fall through
+        // to the terminal below.
+        Error(compaction.NothingToCompact) -> overflow_terminal(state)
+      }
+    }
+  }
+}
+
+/// The no-worker terminal of overflow recovery: surface the suppressed
+/// failure and re-arm any owed utility trigger — no compaction worker will
+/// ever complete to deliver it (WorkerDone routed here instead of the
+/// normal `arm_utility` path).
+fn overflow_terminal(state: State) -> State {
+  arm_utility(overflow_failed(state, transcript.OverflowCompact), False)
 }
 
 /// Surface the suppressed `TurnFailed` of an overflow recovery that could
