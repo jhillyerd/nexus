@@ -212,8 +212,10 @@ pub type Config {
     compaction_threshold_pct: Int,
     /// Post-turn debounce before spawning the auto-compaction worker
     /// (`NEXUS_COMPACTION_DELAY_MS`, `>= 0`, default `1500`) — compaction
-    /// runs while the KV cache is still hot and the user reads, and is
-    /// cancelled immediately on a new `Send`.
+    /// runs while the KV cache is still hot and the user reads; an armed
+    /// debounce that fires while a new `Send` owns the request slot is
+    /// invalidated by fire-time re-checks (dropped, or owed and re-armed
+    /// after the turn), and a running worker is cancelled outright.
     compaction_delay_ms: Int,
   )
 }

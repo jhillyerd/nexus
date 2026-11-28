@@ -1087,3 +1087,21 @@ pub fn compaction_auto_knobs_defaults_overrides_and_bounds_test() {
   ])
   should.be_error(config.load())
 }
+
+pub fn compaction_auto_knobs_reject_garbage_literals_test() {
+  // A non-boolean literal must fail boot loudly — never silently fall back
+  // to the default (enabled/disabled contrary to operator intent).
+  set_all([
+    #("NEXUS_ENCRYPTION_KEY", key_b64),
+    #("NEXUS_COMPACTION_ENABLED", "flase"),
+  ])
+  let assert Error(bool_bad) = config.load()
+  should.be_true(string.contains(bool_bad.message, "NEXUS_COMPACTION_ENABLED"))
+
+  // A non-integer delay refuses, matching the other knob tests.
+  set_all([
+    #("NEXUS_ENCRYPTION_KEY", key_b64),
+    #("NEXUS_COMPACTION_DELAY_MS", "1s"),
+  ])
+  should.be_error(config.load())
+}

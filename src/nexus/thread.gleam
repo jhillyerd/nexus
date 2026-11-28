@@ -1510,11 +1510,23 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           actor.continue(state)
         }
         False -> {
-          // A fresh human Send resets the overflow-recovery bookkeeping
-          // (§6.4): the new message supersedes any suppressed retry, and
-          // the new turn gets its own single-recovery allowance.
-          let state =
-            State(..state, overflow_recoveries: 0, overflow_reason: None)
+          // A fresh human Send supersedes any in-flight overflow recovery
+          // (§6.4). The suppressed original failure must surface HERE: the
+          // racing Send cancels the recovery worker below, whose cancelled
+          // completion would otherwise find the marker already cleared and
+          // never emit it — leaving the overflowing message with no reply
+          // and no terminal event at all. Emission is safe at this point:
+          // the old turn is over (its WorkerDone set the marker) and the
+          // new one has not started. The new turn then gets its own
+          // single-recovery allowance.
+          let state = case state.overflow_reason {
+            Some(reason) -> {
+              emit(state, TurnFailed(reason, None))
+              State(..state, overflow_reason: None)
+            }
+            None -> state
+          }
+          let state = State(..state, overflow_recoveries: 0)
           start_send_turn(state, text, author, depth, reply)
         }
       }
@@ -2262,25 +2274,11 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
             False -> "compaction worker exited unexpectedly"
           }
           emit(state, CompactionFinished(trigger, Some(reason)))
-          // A crashed worker failed on its own (unless already cancelled):
-          // arm the backoff, surface any suppressed overflow error, and
-          // re-arm both side-call triggers.
-          let state = case cancelled {
-            True -> state
-            False ->
-              State(
-                ..state,
-                compaction_failed_at_len: Some(transcript.length(
-                  state.transcript,
-                )),
-              )
-          }
-          let state = overflow_failed(state, trigger)
-          let state =
-            State(..state, compaction: CompactIdle)
-            |> drain_pending_roster
-            |> arm_utility(False)
-          actor.continue(arm_compaction(state, False))
+          // The crash teardown is exactly `finish_compaction_failure`
+          // (backoff when not cancelled, suppressed-overflow surfacing,
+          // slot reset + drain + both side-call re-arms) — delegate so the
+          // two paths cannot drift.
+          actor.continue(finish_compaction_failure(state, trigger, cancelled))
         }
         _, _ ->
           case is_current {

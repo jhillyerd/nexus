@@ -538,3 +538,19 @@ pub fn is_unmatched_400_test() {
   compaction.is_unmatched_400("transport error: timeout")
   |> should.be_false
 }
+
+pub fn overflow_marker_matching_is_case_insensitive_test() {
+  // The lowercase path: backend casing must not silently disable recovery.
+  compaction.is_overflow_error(
+    "non-200 response: 400: Context_Length_Exceeded: prompt 9000 > 8192",
+  )
+  |> should.be_true
+}
+
+pub fn trigger_at_defensive_disable_branches_test() {
+  // Unreachable under the 50..95 config clamp, but pinned: at <= 0 disables.
+  compaction.trigger_at(0, 4096, Some(8192)) |> should.equal(None)
+  // reserve >= window: disabled via trigger_at == None, not under-threshold.
+  compaction.should_auto_compact(80, 4096, 10_000, Some(1024))
+  |> should.be_false
+}

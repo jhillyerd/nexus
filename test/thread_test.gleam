@@ -87,7 +87,7 @@ fn test_config() -> config.Config {
     default_context_window: None,
     compaction_keep_tail_pct: 20,
     compaction_max_tokens: 4096,
-    compaction_enabled: True,
+    compaction_enabled: False,
     compaction_threshold_pct: 80,
     compaction_delay_ms: 1500,
   )
@@ -3485,6 +3485,7 @@ pub fn send_cancels_auto_compaction_never_busy_test() {
   let cfg =
     config.Config(
       ..test_config(),
+      compaction_enabled: True,
       compaction_threshold_pct: 50,
       compaction_delay_ms: 0,
     )
@@ -3541,6 +3542,7 @@ pub fn auto_compaction_failure_backoff_test() {
   let cfg =
     config.Config(
       ..test_config(),
+      compaction_enabled: True,
       compaction_threshold_pct: 50,
       compaction_delay_ms: 0,
     )
@@ -3895,4 +3897,97 @@ pub fn overflow_error_matching_is_strict_test() {
     expect_event(sub)
   reason |> should.equal("non-200 response: 400: invalid request body")
   should.be_error(process.receive(sub, 300))
+}
+
+pub fn send_racing_overflow_recovery_surfaces_suppressed_error_test() {
+  // The §6.4 race the review caught: a Send arriving while the overflow
+  // recovery compaction is in flight must surface the suppressed original
+  // failure — the superseded message cannot vanish without a terminal
+  // event. The recovery compaction is gated so the Send lands mid-flight.
+  let gate_req = process.new_subject()
+  let compact_runner = fn(_ep, _tr, _cutoff, _focus, _ctx, _bpt, _cancel) {
+    let gate = process.new_subject()
+    process.send(gate_req, gate)
+    let assert Ok(_) = process.receive(gate, 5000)
+    Ok("## Goal & Constraints\nRecovery summary.")
+  }
+  let seen = process.new_subject()
+  let turn_runner = fn(_ep, tr, _cancel, _del, _env, _on_ev) {
+    let gate = process.new_subject()
+    process.send(seen, gate)
+    let assert Ok(n) = process.receive(gate, 5000)
+    case n {
+      1 ->
+        thread.StreamDone(
+          openai.StreamStats(..stats(), usage: None),
+          transcript.append_assistant(tr, "reply one")
+            |> transcript.stamp(timing.wall_now_s()),
+        )
+      _ -> thread.StreamErrored(overflow_reason())
+    }
+  }
+  let sess =
+    start_compaction_thread(
+      test_config(),
+      turn_runner,
+      no_utility_runner,
+      compact_runner,
+      [],
+      [],
+      None,
+      False,
+      Some(8192),
+      fn(_, _) { Nil },
+    )
+  let sub = join(sess)
+  let _ = expect_event(sub)
+
+  // Turn 1: the compactable prefix.
+  should.equal(thread.send_message(sess, string.repeat("a", 6000)), thread.Sent)
+  let assert Ok(gate1) = process.receive(seen, 2000)
+  process.send(gate1, 1)
+  drain_until_turn_done(sub)
+
+  // Turn 2 overflows; the recovery compaction starts and is gated.
+  should.equal(thread.send_message(sess, "second question"), thread.Sent)
+  let assert thread.ThreadEvent(_, 1, thread.UserEcho("second question", _, _)) =
+    expect_event(sub)
+  let assert Ok(gate2) = process.receive(seen, 2000)
+  process.send(gate2, 2)
+  let assert thread.ThreadEvent(_, 1, thread.UsageUpdated(_)) =
+    expect_event(sub)
+  let assert thread.ThreadEvent(
+    _,
+    1,
+    thread.CompactionStarted(transcript.OverflowCompact),
+  ) = expect_event(sub)
+  let assert Ok(compact_gate) = process.receive(gate_req, 2000)
+
+  // The racing Send: NOT Busy, and the suppressed overflow failure of the
+  // superseded message surfaces NOW (before the new turn starts).
+  should.equal(
+    thread.send_message(sess, "never mind, new question"),
+    thread.Sent,
+  )
+  let assert thread.ThreadEvent(_, 1, thread.TurnFailed(reason, _)) =
+    expect_event(sub)
+  reason |> should.equal(overflow_reason())
+  let assert thread.ThreadEvent(
+    _,
+    1,
+    thread.UserEcho("never mind, new question", _, _),
+  ) = expect_event(sub)
+  // The new turn runs normally.
+  let assert Ok(gate3) = process.receive(seen, 2000)
+  process.send(gate3, 1)
+  drain_until_turn_done(sub)
+
+  // The cancelled recovery completes into a clean discard: no checkpoint.
+  process.send(compact_gate, Nil)
+  let assert thread.ThreadEvent(
+    _,
+    1,
+    thread.CompactionFinished(transcript.OverflowCompact, Some("cancelled")),
+  ) = expect_event(sub)
+  transcript.compactions(thread.snapshot(sess)) |> should.equal([])
 }
