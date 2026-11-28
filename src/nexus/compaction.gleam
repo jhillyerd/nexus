@@ -210,14 +210,19 @@ pub fn pick_cutoff(
           estimate_tokens(message_bytes(msg), bytes_per_token)
         })
       let suffix_tokens = compute_suffix_sums(token_list)
-      let active_tokens = list_at(suffix_tokens, start_index, 0)
+      let active_suffix = list.drop(suffix_tokens, start_index)
+      let #(active_tokens, boundary_suffix) = case active_suffix {
+        [head, ..tail] -> #(head, tail)
+        [] -> #(0, [])
+      }
 
       // Collect all valid boundaries strictly inside (start_index, total_len]
-      // in a single O(n) left-to-right pass.
+      // paired with their kept-tail token counts in a single O(n) pass.
       let candidates =
         collect_valid_boundaries(
           tr,
           list.drop(msgs, start_index),
+          boundary_suffix,
           start_index,
           False,
           [],
@@ -225,9 +230,11 @@ pub fn pick_cutoff(
       case candidates {
         [] -> Error(NothingToCompact)
         _ -> {
-          let before_end = list.filter(candidates, fn(i) { i < total_len })
+          let before_end =
+            list.filter(candidates, fn(pair) { pair.0 < total_len })
+          let has_end = list.any(candidates, fn(pair) { pair.0 == total_len })
           let end_allowed =
-            list.contains(candidates, total_len)
+            has_end
             && {
               before_end != []
               || keep_tail_tokens <= 0
@@ -242,18 +249,16 @@ pub fn pick_cutoff(
             [] -> Error(NothingToCompact)
             _ ->
               case
-                list.find(eligible, fn(i) {
-                  list_at(suffix_tokens, i, 0) <= keep_tail_tokens
-                })
+                list.find(eligible, fn(pair) { pair.1 <= keep_tail_tokens })
               {
-                Ok(cutoff) -> Ok(cutoff)
+                Ok(#(cutoff, _tail)) -> Ok(cutoff)
                 Error(Nil) ->
                   // Every eligible boundary has a tail exceeding keep_tail_tokens;
                   // if the single newest turn alone exceeds 50% of limit and
                   // total_len is valid, pick total_len, else pick the highest
                   // eligible boundary.
                   case list.last(eligible) {
-                    Ok(highest) -> Ok(highest)
+                    Ok(#(highest, _tail)) -> Ok(highest)
                     Error(Nil) -> Error(NothingToCompact)
                   }
               }
@@ -271,21 +276,26 @@ fn exceeds_half_window(tokens: Int, context_window: Option(Int)) -> Bool {
   }
 }
 
-/// Single O(n) pass over `msgs[start_index..]`: at each message `msg` at
-/// chronological `index`, updates the monotone `seen_user` flag and tests
-/// whether the boundary `index + 1` (right after `msg`) is valid on both
-/// sides (`msg` is plain assistant/tool AND either `rest == []` or `rest`'s
-/// head is a non-system `UserMessage`).
+/// Single O(n) pass over `msgs[start_index..]` and `suffix_tokens[start_index + 1..]`:
+/// at each message `msg` at chronological `index`, updates the monotone
+/// `seen_user` flag and tests whether the boundary `index + 1` (right after
+/// `msg`) is valid on both sides, pairing each valid boundary with its
+/// kept-tail token total.
 fn collect_valid_boundaries(
   tr: Transcript,
   remaining: List(chat.ChatMessage),
+  remaining_suffix: List(Int),
   index: Int,
   seen_user: Bool,
-  acc: List(Int),
-) -> List(Int) {
+  acc: List(#(Int, Int)),
+) -> List(#(Int, Int)) {
   case remaining {
     [] -> list.reverse(acc)
     [msg, ..rest] -> {
+      let #(tail_tokens, next_suffix) = case remaining_suffix {
+        [t, ..ts] -> #(t, ts)
+        [] -> #(0, [])
+      }
       let next_seen_user =
         seen_user
         || case msg {
@@ -300,10 +310,17 @@ fn collect_valid_boundaries(
       }
       let valid = next_seen_user && is_valid_left_msg(msg) && right_ok
       let next_acc = case valid {
-        True -> [next_index, ..acc]
+        True -> [#(next_index, tail_tokens), ..acc]
         False -> acc
       }
-      collect_valid_boundaries(tr, rest, next_index, next_seen_user, next_acc)
+      collect_valid_boundaries(
+        tr,
+        rest,
+        next_suffix,
+        next_index,
+        next_seen_user,
+        next_acc,
+      )
     }
   }
 }
@@ -339,23 +356,6 @@ fn compute_suffix_sums(tokens: List(Int)) -> List(Int) {
       #(next, [next, ..out])
     })
   sums
-}
-
-fn list_nth(items: List(a), index: Int) -> Result(a, Nil) {
-  case index < 0 {
-    True -> Error(Nil)
-    False ->
-      items
-      |> list.drop(index)
-      |> list.first
-  }
-}
-
-fn list_at(items: List(Int), index: Int, default: Int) -> Int {
-  case list_nth(items, index) {
-    Ok(v) -> v
-    Error(Nil) -> default
-  }
 }
 
 fn message_bytes(msg: chat.ChatMessage) -> Int {

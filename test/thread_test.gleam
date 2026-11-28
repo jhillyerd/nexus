@@ -3228,8 +3228,11 @@ pub fn manual_compact_cancels_utility_and_queues_pending_roster_test() {
   // Drain replayed initial roster echo.
   let _ = expect_event(sub)
 
-  // First turn triggers utility side-call (delay=0).
-  should.equal(thread.send_message(sess, "hello"), thread.Sent)
+  // First turn (long enough that compaction shrinks context) triggers utility (delay=0).
+  should.equal(
+    thread.send_message(sess, string.repeat("hello world ", 40)),
+    thread.Sent,
+  )
   drain_until_turn_done(sub)
   let assert Ok(Nil) = process.receive(util_started, 5000)
 
@@ -3256,20 +3259,26 @@ pub fn manual_compact_cancels_utility_and_queues_pending_roster_test() {
     expect_event(sub)
   // Frozen roster_snapshot carries pre-queue roster ["workspace"], NOT laptop.
   cp.roster_snapshot |> should.equal(Some("attached targets: workspace."))
-  let assert thread.ThreadEvent(_, 1, thread.UsageUpdated(_)) =
+  let assert thread.ThreadEvent(_, 1, thread.UsageUpdated(cp_usage)) =
     expect_event(sub)
   let assert thread.ThreadEvent(
     _,
     1,
     thread.CompactionFinished(transcript.ManualCompact, None),
   ) = expect_event(sub)
-  // Queued roster change drains immediately after install!
+  // Queued roster change drains immediately after install and refreshes usage!
   let assert thread.ThreadEvent(
     _,
     1,
     thread.UserEcho(roster_line, _, Some("system")),
   ) = expect_event(sub)
   should.be_true(string.contains(roster_line, "laptop"))
+  let assert thread.ThreadEvent(_, 1, thread.UsageUpdated(post_drain_usage)) =
+    expect_event(sub)
+  should.be_true(post_drain_usage.tokens > cp_usage.tokens)
+  thread.inspect(sess).usage |> should.equal(post_drain_usage)
+  // The preempted utility attempt re-arms cleanly without another turn!
+  let assert Ok(Nil) = process.receive(util_started, 5000)
 
   // Verify the drained roster line landed at index >= cp.cutoff_index (the tail).
   let final_tr = thread.snapshot(sess)
@@ -3283,6 +3292,48 @@ pub fn manual_compact_cancels_utility_and_queues_pending_roster_test() {
   should.be_true(string.contains(tail_roster_text, "laptop"))
   transcript.origin_at(final_tr, last_index)
   |> should.equal(Some(transcript.Origin("system", 0)))
+}
+
+pub fn manual_compact_rejects_non_shrinking_summary_test() {
+  let bloated_compact = fn(_ep, _tr, _cut, _focus, _ctx, _bpt, _cancel) {
+    Ok(string.repeat("verbose summary ", 80))
+  }
+  let cfg = config.Config(..test_config(), compaction_keep_tail_pct: 0)
+  let sess =
+    start_compaction_thread(
+      cfg,
+      happy_runner,
+      no_utility_runner,
+      bloated_compact,
+      [],
+      [],
+      None,
+      False,
+      Some(32_768),
+      fn(_, _) { Nil },
+    )
+  let sub = join(sess)
+  let _ = expect_event(sub)
+
+  should.equal(thread.send_message(sess, "hi"), thread.Sent)
+  drain_until_turn_done(sub)
+
+  thread.compact(sess, None) |> should.equal(thread.Compacting)
+  let assert thread.ThreadEvent(
+    _,
+    1,
+    thread.CompactionStarted(transcript.ManualCompact),
+  ) = expect_event(sub)
+  let assert thread.ThreadEvent(
+    _,
+    1,
+    thread.CompactionFinished(
+      transcript.ManualCompact,
+      Some("compaction summary was not smaller than active context"),
+    ),
+  ) = expect_event(sub)
+  transcript.compactions(thread.snapshot(sess)) |> should.equal([])
+  thread.inspect(sess).compacting |> should.be_false
 }
 
 pub fn manual_compact_stale_completion_guard_test() {

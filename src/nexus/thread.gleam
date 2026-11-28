@@ -2610,9 +2610,10 @@ fn arm_utility(state: State, committed: Bool) -> State {
         state.utility_attempted,
         state.cfg.utility_enabled,
         state.utility,
+        state.compaction,
         transcript.length(state.transcript) >= 3
       {
-        True, False, True, UtilityIdle, True -> {
+        True, False, True, UtilityIdle, CompactIdle, True -> {
           process.send_after(
             state.self,
             state.cfg.utility_delay_ms,
@@ -2620,15 +2621,19 @@ fn arm_utility(state: State, committed: Bool) -> State {
           )
           State(..state, utility_pending: False)
         }
+        // Compaction is active while a utility attempt is owed: defer until
+        // `finish_compaction` restores `CompactIdle` and calls `arm_utility`.
+        True, False, True, UtilityIdle, _, True ->
+          State(..state, utility_pending: True)
         // A FAILED turn with an attempt still in flight (necessarily one the
         // turn's own Send cancelled): neither this turn nor the attempt has a
         // delivery point, so record the trigger as owed — the attempt's
         // cancelled completion must re-arm instead of stranding the thread's
         // only try. (With a COMMITTED turn this is branch one's delivery; the
         // attempt's completion needs this only when the turn failed.)
-        False, False, True, UtilityStarting(..), True ->
+        False, False, True, UtilityStarting(..), _, True ->
           State(..state, utility_pending: True)
-        False, False, True, UtilityRunning(..), True ->
+        False, False, True, UtilityRunning(..), _, True ->
           State(..state, utility_pending: True)
         // The side call is still busy (e.g. a cancelled-but-unreported
         // worker): record the trigger as OWED — finish_utility delivers it
@@ -2636,8 +2641,8 @@ fn arm_utility(state: State, committed: Bool) -> State {
         // the re-arm a cancelled attempt is entitled to (the once-flag is
         // still unset, so the next commit point would arm again — but there
         // may never be one).
-        True, False, True, _, _ -> State(..state, utility_pending: True)
-        _, _, _, _, _ -> State(..state, utility_pending: False)
+        True, False, True, _, _, _ -> State(..state, utility_pending: True)
+        _, _, _, _, _, _ -> State(..state, utility_pending: False)
       }
   }
 }
@@ -2962,9 +2967,20 @@ fn handle_manual_compact(
                 }
                 Ok(cutoff_index) -> {
                   // Cancel any in-flight utility side-call first so we never
-                  // contend on single-slot (`-np 1`) backends; utility's
-                  // cancelled-does-not-consume rule re-arms it later.
-                  let state = cancel_utility(state)
+                  // contend on single-slot (`-np 1`) backends; if compaction
+                  // preempts an eligible attempt, mark `utility_pending` so it
+                  // re-arms once both workers settle (regardless of order).
+                  let utility_preempted =
+                    state.utility != UtilityIdle
+                    && !state.utility_attempted
+                    && state.cfg.utility_enabled
+                    && option.is_none(state.parent_thread_id)
+                  let state =
+                    State(
+                      ..cancel_utility(state),
+                      utility_pending: state.utility_pending
+                        || utility_preempted,
+                    )
                   let before_tokens = case state.usage.tokens > 0 {
                     True -> state.usage.tokens
                     False ->
@@ -3072,40 +3088,90 @@ fn finish_compaction(
           after_tokens: None,
           created_at: now_s,
         )
-      let after_tokens =
-        estimate_tokens_from_bytes(
-          string.byte_size(transcript.request_body(
-            transcript.apply_compaction(state.transcript, preliminary),
-            state.base_opts,
-          )),
-          state.usage.bytes_per_token,
-        )
-      let checkpoint =
-        transcript.Compaction(..preliminary, after_tokens: Some(after_tokens))
-      let tr = transcript.apply_compaction(state.transcript, checkpoint)
-      let _ = state.compaction_hook(tr, checkpoint)
-      let next_usage =
-        ContextUsage(
-          ..state.usage,
-          tokens: after_tokens,
-          source: Estimated,
-          last_prompt_tokens: None,
-          last_cached_tokens: None,
-        )
-      let kept_users = count_user_messages_from(tr, cutoff_index)
-      emit(state, Compacted(checkpoint, kept_users))
-      emit(state, UsageUpdated(next_usage))
-      emit(state, CompactionFinished(trigger, None))
-      let next_state =
-        State(
-          ..state,
-          transcript: tr,
-          compaction: CompactIdle,
-          usage: next_usage,
-        )
-        |> drain_pending_roster
-        |> arm_utility(False)
-      actor.continue(next_state)
+      let before_bytes =
+        string.byte_size(transcript.request_body(
+          state.transcript,
+          state.base_opts,
+        ))
+      let proposed_tr =
+        transcript.apply_compaction(state.transcript, preliminary)
+      let after_bytes =
+        string.byte_size(transcript.request_body(proposed_tr, state.base_opts))
+      case after_bytes >= before_bytes {
+        True -> {
+          emit(
+            state,
+            CompactionFinished(
+              trigger,
+              Some("compaction summary was not smaller than active context"),
+            ),
+          )
+          let next_state =
+            State(..state, compaction: CompactIdle)
+            |> drain_pending_roster
+            |> arm_utility(False)
+          actor.continue(next_state)
+        }
+        False -> {
+          let after_tokens =
+            estimate_tokens_from_bytes(after_bytes, state.usage.bytes_per_token)
+          let checkpoint =
+            transcript.Compaction(
+              ..preliminary,
+              after_tokens: Some(after_tokens),
+            )
+          let tr = transcript.apply_compaction(state.transcript, checkpoint)
+          let _ = state.compaction_hook(tr, checkpoint)
+          let next_usage =
+            ContextUsage(
+              ..state.usage,
+              tokens: after_tokens,
+              source: Estimated,
+              last_prompt_tokens: None,
+              last_cached_tokens: None,
+            )
+          let kept_users = count_user_messages_from(tr, cutoff_index)
+          emit(state, Compacted(checkpoint, kept_users))
+          emit(state, UsageUpdated(next_usage))
+          emit(state, CompactionFinished(trigger, None))
+          let drained =
+            State(
+              ..state,
+              transcript: tr,
+              compaction: CompactIdle,
+              usage: next_usage,
+            )
+            |> drain_pending_roster
+          // If queued roster rows landed after install, refresh live and
+          // persisted usage from the post-drain transcript while keeping
+          // `checkpoint.after_tokens` equal to the checkpoint's own size.
+          let synced = case
+            transcript.length(drained.transcript) > transcript.length(tr)
+          {
+            True -> {
+              let drained_tokens =
+                estimate_tokens_from_bytes(
+                  string.byte_size(transcript.request_body(
+                    drained.transcript,
+                    drained.base_opts,
+                  )),
+                  drained.usage.bytes_per_token,
+                )
+              let drained_usage =
+                ContextUsage(
+                  ..drained.usage,
+                  tokens: drained_tokens,
+                  source: Estimated,
+                )
+              emit(drained, UsageUpdated(drained_usage))
+              let _ = drained.usage_hook(drained_tokens)
+              State(..drained, usage: drained_usage)
+            }
+            False -> drained
+          }
+          actor.continue(arm_utility(synced, False))
+        }
+      }
     }
     False, _ -> {
       let err = case cancelled {

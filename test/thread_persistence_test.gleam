@@ -1583,7 +1583,10 @@ pub fn compaction_persists_atomically_and_rehydrates_byte_identically_test() {
   process.send(sess, thread.Join(sub, 1))
   let _ = process.receive(sub, 2000)
 
-  should.equal(thread.send_message(sess, "hello world"), thread.Sent)
+  should.equal(
+    thread.send_message(sess, string.repeat("hello world ", 40)),
+    thread.Sent,
+  )
   store_mock.await_commits(mock, 2)
 
   // Compact via thread_registry.compact.
@@ -1702,4 +1705,34 @@ pub fn hydration_skips_out_of_bounds_compaction_checkpoint_test() {
   // Invalid checkpoint is defensively skipped; thread hydrates cleanly.
   transcript.compactions(thread.snapshot(sess)) |> should.equal([])
   transcript.length(thread.snapshot(sess)) |> should.equal(3)
+}
+
+pub fn down_rehydrate_failure_keeps_thread_unavailable_test() {
+  let mock = store_mock.start()
+  let base_seam = store_mock.seam(mock)
+  store_mock.ensure_fixture_provider(base_seam)
+  store_mock.ensure_fixture_bot(base_seam)
+  // Fresh thread creation does not call `load_compactions`; crashing the live
+  // actor triggers `Down` -> `rebuild_transcript`, which calls `load_compactions`.
+  let failing_seam =
+    store.Store(..base_seam, load_compactions: fn(_) { Error("db timeout") })
+  let booted = boot(failing_seam)
+  let created = create(booted.registry, "alias-1", happy_runner)
+  should.equal(thread.send_message(created.subject, "hello"), thread.Sent)
+  store_mock.await_commits(mock, 2)
+
+  // Crash the live thread actor and wait for it to die.
+  let assert Ok(pid) = process.subject_owner(created.subject)
+  let mon = process.monitor(pid)
+  process.kill(pid)
+  let _ =
+    process.new_selector()
+    |> process.select_monitors(fn(d) { d })
+    |> process.selector_receive(2000)
+  process.demonitor_process(mon)
+
+  // `Down` must NOT fall back to starting an empty replacement from `record.spec`:
+  // the record stays unavailable (`start_error`) and `get` retries hydration
+  // (which fails while `load_compactions` returns Error).
+  thread_registry.get(booted.registry, created.id) |> should.equal(Error(Nil))
 }

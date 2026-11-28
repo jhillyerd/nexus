@@ -2227,63 +2227,81 @@ fn handle_rest(state: State, msg: Msg) -> actor.Next(State, Msg) {
           let _ = process.demonitor_process(monitor)
           // Phase 2: a persisted thread's replacement rehydrates from the
           // store (its commits were persisted write-behind, in order,
-          // before this DOWN was processed). Unpersisted threads keep
-          // the Phase 1 empty-restart semantics.
-          let spec = case record.persisted {
+          // before this DOWN was processed). If ANY hydration read fails,
+          // keep the record unavailable (`start_error`) rather than
+          // restarting from the empty initial `record.spec` — subsequent
+          // accesses retry hydration via `retry_rehydrate`. Unpersisted
+          // threads keep the Phase 1 empty-restart semantics.
+          let maybe_spec = case record.persisted {
             True ->
               case rebuild_transcript(state, record.id) {
                 Ok(#(transcript, roster, last_context_tokens)) ->
-                  thread.ThreadSpec(
-                    ..record.spec,
-                    transcript: transcript,
-                    // The replacement is a hydrated restart: its first
-                    // exchange predates the new actor, so it never
-                    // attempts the utility-titles upgrade — and its
-                    // roster re-derives from the persisted rows. The
-                    // archived flag re-derives from the record's synced
-                    // meta (bot-channels plan, #123): a thread archived
-                    // while this actor was dying restarts born-archived.
-                    roster: roster,
-                    hydrated: True,
-                    archived: record.meta.archived,
-                    last_context_tokens: last_context_tokens,
+                  Ok(
+                    thread.ThreadSpec(
+                      ..record.spec,
+                      transcript: transcript,
+                      // The replacement is a hydrated restart: its first
+                      // exchange predates the new actor, so it never
+                      // attempts the utility-titles upgrade — and its
+                      // roster re-derives from the persisted rows. The
+                      // archived flag re-derives from the record's synced
+                      // meta (bot-channels plan, #123): a thread archived
+                      // while this actor was dying restarts born-archived.
+                      roster: roster,
+                      hydrated: True,
+                      archived: record.meta.archived,
+                      last_context_tokens: last_context_tokens,
+                    ),
                   )
                 Error(error) -> {
                   log_store_error("rehydrate " <> record.id, error)
-                  record.spec
+                  Error(error)
                 }
               }
-            False -> record.spec
+            False -> Ok(record.spec)
           }
-          let argument = ChildArgument(spec: spec, name: record.name)
-          case restart(state.factory, argument) {
-            Ok(started) -> {
-              let restarted =
-                Record(
-                  ..record,
-                  subject: started.data,
-                  pid: started.pid,
-                  monitor: process.monitor(started.pid),
-                  start_error: None,
-                )
-              actor.continue(
-                State(
-                  ..state,
-                  threads: dict.insert(state.threads, record.id, restarted),
-                ),
-              )
-            }
-            Error(reason) -> {
-              // Keep the record so the failure is visible (HTTP 503) rather
-              // than silently dropping the thread.
-              let failed =
-                Record(..record, start_error: Some(string.inspect(reason)))
+          case maybe_spec {
+            Error(error) -> {
+              let failed = Record(..record, start_error: Some(error))
               actor.continue(
                 State(
                   ..state,
                   threads: dict.insert(state.threads, record.id, failed),
                 ),
               )
+            }
+            Ok(spec) -> {
+              let argument = ChildArgument(spec: spec, name: record.name)
+              case restart(state.factory, argument) {
+                Ok(started) -> {
+                  let restarted =
+                    Record(
+                      ..record,
+                      subject: started.data,
+                      pid: started.pid,
+                      monitor: process.monitor(started.pid),
+                      start_error: None,
+                    )
+                  actor.continue(
+                    State(
+                      ..state,
+                      threads: dict.insert(state.threads, record.id, restarted),
+                    ),
+                  )
+                }
+                Error(reason) -> {
+                  // Keep the record so the failure is visible (HTTP 503) rather
+                  // than silently dropping the thread.
+                  let failed =
+                    Record(..record, start_error: Some(string.inspect(reason)))
+                  actor.continue(
+                    State(
+                      ..state,
+                      threads: dict.insert(state.threads, record.id, failed),
+                    ),
+                  )
+                }
+              }
             }
           }
         }
