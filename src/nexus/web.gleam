@@ -1887,16 +1887,17 @@ pub fn thread_summary_json(summary: thread.ThreadSummary) -> Json {
 
 /// Read-only side channel: one JSON document holding the server's
 /// complete point-in-time view of a thread — registry summary, actor
-/// status, the committed transcript, and the display-only live-turn
-/// mirror while a turn is in flight. For humans, curl, and tests; the
-/// browser UI never consumes it (its data path is the /ws event stream).
+/// status, context budget/usage, compaction state/checkpoints, the committed
+/// transcript, and the display-only live-turn mirror while a turn is in
+/// flight. For humans, curl, and tests; the browser UI never consumes it (its
+/// data path is the /ws event stream).
 ///
 /// Consistency note: `summary` is the registry's snapshot taken just
 /// before the actor ask, so under concurrent turn activity its
 /// `message_count`/`streaming` can lag `status` by an instant. The
-/// actor-sourced fields (`status`, `messages`, `live_turn`) are the
-/// consistent truth; a debug dump doesn't buy cross-actor
-/// serialization.
+/// actor-sourced fields (`status`, `context_window`, `usage`, `compacting`,
+/// `compactions`, `messages`, `live_turn`) are the consistent truth; a debug
+/// dump doesn't buy cross-actor serialization.
 fn thread_state_response(
   summary: thread.ThreadSummary,
   subject: process.Subject(thread.Msg),
@@ -1914,11 +1915,33 @@ pub fn thread_state_json(
     #("status", thread_status_json(inspect.status)),
     #("context_window", optional_int_json(inspect.usage.context_window)),
     #("usage", context_usage_json(inspect.usage)),
+    #("compacting", json.bool(inspect.compacting)),
+    #(
+      "compactions",
+      compactions_json(transcript.compactions(inspect.transcript)),
+    ),
     #("messages", transcript_messages_json(inspect.transcript)),
     #("live_turn", case inspect.live_turn {
       Some(live) -> live_turn_json(live)
       None -> json.null()
     }),
+  ])
+}
+
+fn compactions_json(checkpoints: List(transcript.Compaction)) -> Json {
+  json.array(checkpoints, compaction_json)
+}
+
+fn compaction_json(cp: transcript.Compaction) -> Json {
+  json.object([
+    #("cutoff_index", json.int(cp.cutoff_index)),
+    #("summary", json.string(cp.summary)),
+    #("roster_snapshot", optional_string_json(cp.roster_snapshot)),
+    #("focus", optional_string_json(cp.focus)),
+    #("trigger_kind", json.string(transcript.trigger_to_string(cp.trigger))),
+    #("before_tokens", optional_int_json(cp.before_tokens)),
+    #("after_tokens", optional_int_json(cp.after_tokens)),
+    #("created_at", json.int(cp.created_at)),
   ])
 }
 
