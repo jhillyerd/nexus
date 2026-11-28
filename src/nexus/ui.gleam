@@ -1229,7 +1229,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                       effect.none(),
                     )
                     Ok(clean_focus) -> #(
-                      model,
+                      Model(..model, compacting: True),
                       compact_effect(model, thread_id, clean_focus),
                     )
                   }
@@ -1289,8 +1289,11 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       #(Model(..model, log: [NoteLine(True, note), ..model.log]), effect.none())
     }
 
+    // Only rotate the composer here; `compacting` is armed on dispatch and
+    // cleared by `CompactionFinished` / `CompactRejected` so a fast compaction
+    // finishing before `CompactAccepted` arrives cannot re-lock the composer.
     CompactAccepted -> #(
-      Model(..model, composer: model.composer + 1, compacting: True),
+      Model(..model, composer: model.composer + 1),
       effect.none(),
     )
 

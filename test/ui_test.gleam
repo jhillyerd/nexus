@@ -6803,11 +6803,12 @@ pub fn compact_slash_command_routes_and_handles_edge_cases_test() {
   over_focus.composer |> should.equal(selected.composer)
   over_focus |> view_string |> should_contain("at most 1000 characters")
 
-  // Valid `/compact` re-keys composer on CompactAccepted, enters compacting state
-  // on CompactionStarted, disables Send, enables Stop, and shows "Compacting context…".
+  // Valid `/compact` arms `compacting`, re-keys composer on `CompactAccepted`,
+  // disables Send, enables Stop, and shows "Compacting context…".
   let submitted =
     selected
     |> step(ui.SendRequested("/compact preserve paths"))
+  submitted.compacting |> should.be_true
   let accepted = step(submitted, ui.CompactAccepted)
   accepted.composer |> should.equal(selected.composer + 1)
   let running =
@@ -6819,27 +6820,39 @@ pub fn compact_slash_command_routes_and_handles_edge_cases_test() {
   should_contain(running_html, "id=\"stop\"")
   should_not_contain(running_html, "id=\"stop\" disabled")
 
-  // Rejections clear compacting and show user-facing notes.
-  let busy_note =
-    step(
-      running,
-      ui.CompactRejected(
-        "Wait for the current turn to finish before compacting.",
-      ),
-    )
+  // Ordering safety: if a fast compaction finishes before `CompactAccepted`
+  // arrives, `CompactAccepted` rotates the composer without re-locking `compacting`.
+  let fast_done =
+    submitted
+    |> step(ui.CompactionFinished(transcript.ManualCompact, None))
+    |> step(ui.CompactAccepted)
+  fast_done.compacting |> should.be_false
+  fast_done.composer |> should.equal(selected.composer + 1)
+
+  // Real dispatch rejection codes map to their user-facing notes and clear `compacting`.
+  let busy_note = step(running, ui.CompactRejected("busy"))
   busy_note.compacting |> should.be_false
-  busy_note |> view_string |> should_contain("Wait for the current turn")
+  busy_note
+  |> view_string
+  |> should_contain("a reply or compaction is already in progress")
 
-  let nothing_note =
-    step(selected, ui.CompactRejected("Nothing to compact yet."))
-  nothing_note |> view_string |> should_contain("Nothing to compact yet")
+  let nothing_note = step(selected, ui.CompactRejected("nothing_to_compact"))
+  nothing_note
+  |> view_string
+  |> should_contain("Not enough conversation history to compact yet")
 
-  let focus_note =
-    step(
-      selected,
-      ui.CompactRejected("Compaction focus must be at most 1000 characters."),
-    )
-  focus_note |> view_string |> should_contain("1000 characters")
+  let focus_note = step(selected, ui.CompactRejected("focus_too_long"))
+  focus_note
+  |> view_string
+  |> should_contain("Compact instructions must be at most 1000 characters")
+
+  let gone_note = step(selected, ui.CompactRejected("gone"))
+  gone_note |> view_string |> should_contain("thread ended")
+
+  let refused_note = step(selected, ui.CompactRejected("channel archived"))
+  refused_note
+  |> view_string
+  |> should_contain("compact failed: channel archived")
 }
 
 pub fn compaction_divider_renders_hostile_text_safely_and_matches_replay_test() {

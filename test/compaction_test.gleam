@@ -112,6 +112,12 @@ fn assert_strict_alternation(msgs: List(chat.ChatMessage)) -> Nil {
         Some(chat.AssistantMessage(tool_calls: Some([_, ..]), ..)),
           chat.UserMessage(..)
         -> panic as "UserMessage immediately after unfulfilled tool_calls"
+        Some(chat.AssistantMessage(tool_calls: Some([_, ..]), ..)),
+          chat.ToolMessage(..)
+        -> Some(cur)
+        Some(chat.ToolMessage(..)), chat.ToolMessage(..) -> Some(cur)
+        _, chat.ToolMessage(..) ->
+          panic as "orphaned ToolMessage without preceding tool call"
         _, _ -> Some(cur)
       }
     })
@@ -305,9 +311,14 @@ pub fn strip_outer_fences_preserves_internal_code_blocks_test() {
   )
 
   // Two separate fenced blocks must NOT have their first opening and last
-  // closing ticks stripped.
+  // closing ticks stripped (both multi-line and single-line spans).
   let two_blocks = "```gleam\na\n```\nmiddle\n```gleam\nb\n```"
   compaction.strip_outer_fences(two_blocks) |> should.equal(two_blocks)
+
+  let two_inline = "```a``` and ```b```"
+  compaction.strip_outer_fences(two_inline) |> should.equal(two_inline)
+  compaction.strip_outer_fences("```single wrapped summary```")
+  |> should.equal("single wrapped summary")
 }
 
 pub fn shape_summary_rejects_short_and_caps_oversized_test() {
@@ -422,7 +433,7 @@ pub fn run_fails_on_reasoning_only_blank_reply_test() {
       4.0,
       cancel,
     )
-  should.be_error(res)
+  res |> should.equal(Error("compaction summary was empty or too short"))
 }
 
 pub fn run_respects_cancel_signal_test() {

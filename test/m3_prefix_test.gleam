@@ -546,7 +546,8 @@ pub fn golden_key_change_never_alters_request_bytes_test() {
 /// Context compaction Phase 2 (§5.3): cache-piggybacked summarization shares
 /// the EXACT serialized JSON prefix bytes with the preceding turn's request
 /// (identical model, system, messages[0..cutoff), and frozen tools/tool_choice)
-/// so KV-cache backends hit on the full prefix up to `cutoff_index`.
+/// so cache-capable backends can reuse the prefix up to `cutoff_index`
+/// (best-effort; hits are validated live via `cached_tokens`).
 pub fn golden_compaction_summarization_shares_kv_prefix_test() {
   let fixture = load_fixture()
   let opts = loop_options()
@@ -565,11 +566,37 @@ pub fn golden_compaction_summarization_shares_kv_prefix_test() {
 
   // Both bodies start with identical `{"model":...,"messages":[...messages...`
   // up to the unambiguous closing `]` of `messages` in `base_body`.
-  let assert [messages_prefix, _rest] =
+  let assert [messages_prefix, base_tail] =
     string.split(base_body, on: "],\"stream\"")
   string.slice(compact_body, 0, string.length(messages_prefix) + 1)
   |> should.equal(messages_prefix <> ",")
-  // Frozen tools / tool_choice envelope is preserved verbatim on the tail.
-  should.be_true(string.contains(compact_body, "\"tools\":["))
-  should.be_true(string.contains(compact_body, "\"max_completion_tokens\":4096"))
+
+  // Frozen envelope tail (stream, tools, tool_choice) is byte-for-byte
+  // identical to `base_body` apart from the single `max_completion_tokens` delta.
+  let assert [_compact_msgs, compact_tail] =
+    string.split(compact_body, on: "],\"stream\"")
+  should.be_true(string.contains(compact_tail, "\"max_completion_tokens\":4096"))
+  let tail_without_max =
+    compact_tail
+    |> string.replace(",\"max_completion_tokens\":4096", "")
+    |> string.replace("\"max_completion_tokens\":4096,", "")
+  tail_without_max |> should.equal(base_tail)
+
+  // Mid-transcript cutoff (`cutoff < total`) slices messages[0..cutoff) cleanly
+  // and shares the exact prefix of the conversation as it existed at that turn.
+  let assert [first_turn, ..] = fixture.turns
+  let first_tr =
+    transcript.new(fixture.alias, fixture.system)
+    |> apply_turn(first_turn.messages)
+  let mid_cutoff = transcript.length(first_tr)
+  should.be_true(mid_cutoff < total)
+  let first_body = transcript.request_body(first_tr, opts)
+  let assert [first_prefix, _] = string.split(first_body, on: "],\"stream\"")
+  let mid_compact_body =
+    transcript.request_body(
+      compaction.prepare(tr, mid_cutoff, None),
+      compact_opts,
+    )
+  string.slice(mid_compact_body, 0, string.length(first_prefix) + 1)
+  |> should.equal(first_prefix <> ",")
 }

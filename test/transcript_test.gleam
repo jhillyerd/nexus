@@ -524,7 +524,7 @@ pub fn slice_active_keeps_prefix_and_prior_checkpoints_test() {
     chat.assistant_message("a2"),
   ])
 
-  // Slicing before cp1 drops cp1 cleanly.
+  // Slicing at cp1's cutoff keeps cp1; slicing strictly before it drops cp1 cleanly.
   let earlier = transcript.slice_active(with_cp1, 3)
   transcript.latest_compaction(earlier) |> should.equal(Some(cp1))
   let pre_cp1 = transcript.slice_active(with_cp1, 2)

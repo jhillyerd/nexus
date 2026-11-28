@@ -1870,9 +1870,16 @@ fn case_compaction_atomic_persistence_and_cascade(
   use _ <- result.try(expect_eq("two checkpoints loaded", loaded, [cp1, cp2]))
 
   // Invalid cutoff_index (<= 0) fails the DB CHECK constraint and mock parity
-  // guard and rolls back cleanly without affecting stored rows or actor health.
+  // guard and rolls back the entire transaction, including uncommitted
+  // messages in `tr3`.
+  let tr3 =
+    tr2
+    |> transcript.append_user("uncommitted question")
+    |> transcript.stamp(test_epoch + 70)
+    |> transcript.append_assistant("uncommitted answer")
+    |> transcript.stamp(test_epoch + 71)
   let bad_cp = transcript.Compaction(..cp2, cutoff_index: 0)
-  s.record_compaction("tc1", tr2, bad_cp)
+  s.record_compaction("tc1", tr3, bad_cp)
   use loaded_after_err <- result.try(expect_ok(
     "load_compactions after error",
     s.load_compactions("tc1"),
@@ -1883,6 +1890,24 @@ fn case_compaction_atomic_persistence_and_cascade(
       cp2,
     ]),
   )
+  use rows_after_err <- result.try(expect_ok(
+    "load_messages after failed compaction",
+    s.load_messages("tc1"),
+  ))
+  use _ <- result.try(expect_eq(
+    "uncommitted message flush rolled back",
+    list.length(rows_after_err),
+    4,
+  ))
+  use stored_after_err <- result.try(expect_ok(
+    "get_thread after failed compaction",
+    s.get_thread("tc1"),
+  ))
+  use _ <- result.try(expect_eq(
+    "message_count unchanged after failed compaction",
+    stored_after_err.summary.message_count,
+    transcript.length(tr2),
+  ))
 
   // Deleting the thread cascades to thread_compaction.
   use _ <- result.try(expect_ok("delete_thread tc1", s.delete_thread("tc1")))

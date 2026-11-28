@@ -79,9 +79,9 @@ system_prompt, tools)` tuple at creation.
 - `POST /threads/<id>/stop` — cancel the active turn and commit partial
   text.
 - `GET /threads/<id>/state` — read-only debug dump returning JSON
-  `{summary, status, messages, live_turn}` (`live_turn` is `null` when
-  idle). Lazy-starts dormant threads; intended for curl/tests, never as
-  a UI data source.
+  `{summary, status, context_window, usage, compacting, compactions, messages, live_turn}`
+  (`live_turn` is `null` when idle). Lazy-starts dormant threads; intended for
+  curl/tests, never as a UI data source.
 
 ## Remote nodes & pairing
 

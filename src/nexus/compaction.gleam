@@ -511,11 +511,16 @@ pub fn strip_outer_fences(text: String) -> String {
             string.ends_with(normalized, "```")
             && string.length(normalized) >= 6
           {
-            True ->
-              normalized
-              |> string.drop_start(3)
-              |> string.drop_end(3)
-              |> string.trim
+            True -> {
+              let inner =
+                normalized
+                |> string.drop_start(3)
+                |> string.drop_end(3)
+              case string.contains(inner, "```") {
+                True -> normalized
+                False -> string.trim(inner)
+              }
+            }
             False -> normalized
           }
         Ok(#(opening, rest)) -> {

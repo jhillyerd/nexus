@@ -7,6 +7,7 @@ import gleam/option.{None, Some}
 import gleam/otp/actor
 import gleam/string
 import gleeunit/should
+import glopenai/chat
 import glopenai/shared
 import nexus/config
 import nexus/log
@@ -3270,9 +3271,18 @@ pub fn manual_compact_cancels_utility_and_queues_pending_roster_test() {
   ) = expect_event(sub)
   should.be_true(string.contains(roster_line, "laptop"))
 
-  // Verify the drained roster line landed strictly AFTER cutoff_index!
+  // Verify the drained roster line landed at index >= cp.cutoff_index (the tail).
   let final_tr = thread.snapshot(sess)
-  should.be_true(transcript.length(final_tr) > cp.cutoff_index)
+  let final_msgs = transcript.messages(final_tr)
+  let last_index = list.length(final_msgs) - 1
+  should.be_true(last_index >= cp.cutoff_index)
+  let assert Ok(chat.UserMessage(
+    content: chat.UserTextContent(tail_roster_text),
+    ..,
+  )) = list.last(final_msgs)
+  should.be_true(string.contains(tail_roster_text, "laptop"))
+  transcript.origin_at(final_tr, last_index)
+  |> should.equal(Some(transcript.Origin("system", 0)))
 }
 
 pub fn manual_compact_stale_completion_guard_test() {
