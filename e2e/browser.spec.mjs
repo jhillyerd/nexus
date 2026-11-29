@@ -3217,6 +3217,22 @@ async function main() {
               r.body.includes("Compact the conversation above into "),
           );
         assert(compactReq, "recorded compaction summarization request");
+        const compactMsgs = JSON.parse(compactReq.body).messages;
+        const turn2Msgs = JSON.parse(turn2Req.body).messages;
+        eq(
+          compactMsgs.map((m) => m.role).join(","),
+          "system,user,assistant,user",
+          "compaction request carries [system, turn1_user, turn1_assistant, instruction]",
+        );
+        eq(
+          JSON.stringify(compactMsgs.slice(0, 3)),
+          JSON.stringify(turn2Msgs.slice(0, 3)),
+          "compaction request includes all three cutoff messages from turn 2",
+        );
+        assert(
+          String(compactMsgs[3].content).startsWith("Compact the conversation above into "),
+          "final compaction message is the summarization instruction",
+        );
         const compactInstrMarker = ',{"role":"user","content":"Compact the conversation above into ';
         const cutIdx = compactReq.body.lastIndexOf(compactInstrMarker);
         assert(cutIdx > 0, "compaction instruction marker present in request body");
