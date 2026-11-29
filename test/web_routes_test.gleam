@@ -460,6 +460,18 @@ pub fn patch_delete_and_archive_routes_test() {
     send_authorized(req(port, Get, "/threads?archived=1", ""))
   should.equal(thread_ids(archived), [record.id])
 
+  // Sending to an archived thread is refused with 409 (quiescent until
+  // restored — matching the pin rule and archived channels).
+  should.equal(
+    send_authorized(req(
+      port,
+      Post,
+      "/threads/" <> record.id <> "/send",
+      "{\"text\":\"should not send\"}",
+    )),
+    #(409, "{\"error\":\"thread is archived\"}"),
+  )
+
   // ---- pinned/archived invariant ----------------------------------------
   // Pinning an archived thread via PATCH is rejected wholesale…
   should.equal(

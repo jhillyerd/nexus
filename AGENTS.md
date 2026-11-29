@@ -157,10 +157,10 @@ the rules that bite silently:
   sender: the guard FIRST in the delivery chain ("sender thread is
   archived") — archive does not cancel turns, so an in-flight turn can
   still call `bot_message`, and without the check `create_dm` would open
-  a brand-new ACTIVE channel under an archived parent. Archived CHANNELS
-  additionally refuse their own human Sends at the actor
-  (`SendResult.Refused`); ordinary archived threads refuse nothing there
-  (their human Send behavior is unchanged).
+  a brand-new ACTIVE channel under an archived parent. Archived threads
+  (both ordinary threads and channels) additionally refuse human Sends
+  (`SendResult.Refused`) and manual compaction (`CompactRefused`) at the
+  actor.
 - **Delete cleanup is transitive.** Hop chains make channels of
   channels, and the FK deletes the whole subtree — so the registry's
   cleanup walks `parent_thread_id` to a fixpoint (live + dormant),

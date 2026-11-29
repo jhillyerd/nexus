@@ -6912,3 +6912,118 @@ pub fn compaction_divider_renders_hostile_text_safely_and_matches_replay_test() 
   should_not_contain(html, "<script>")
   should_contain(html, "&lt;script&gt;")
 }
+
+pub fn archived_ordinary_thread_disables_composer_and_shows_restore_bar_test() {
+  let archived = meta_summary("s-arch", "Old", False, [], True, 1_700_000_000)
+  let model =
+    new_model()
+    |> step(ui.Select("s-arch"))
+    |> step(ui.ThreadsLoaded([archived]))
+
+  let html = view_string(model)
+  should_contain(html, "ch-archived-chip")
+  should_contain(html, "id=\"archived-bar\"")
+  should_contain(html, "This thread is archived.")
+  should_contain(html, "id=\"restore-thread\"")
+  should_contain(html, ">Restore</button>")
+  should_contain(html, "Archived — restore to send messages")
+  // Both textarea and Send button are disabled while archived.
+  should_contain(html, "disabled id=\"input\"")
+  should_contain(html, "disabled id=\"send\"")
+
+  // SendRequested and /compact are ignored while archived (no compacting lock,
+  // no composer rotation, no note appended).
+  let after_send = step(model, ui.SendRequested("hello"))
+  after_send.composer |> should.equal(model.composer)
+  after_send.streaming |> should.be_false
+  after_send.log |> should.equal(model.log)
+
+  let after_compact = step(model, ui.SendRequested("/compact"))
+  after_compact.compacting |> should.be_false
+  after_compact.composer |> should.equal(model.composer)
+
+  // Once restored, the archived chip and bar disappear and the composer wakes.
+  let restored = meta_summary("s-arch", "Old", False, [], False, 1_700_000_000)
+  let active_html =
+    model
+    |> step(ui.ThreadsLoaded([restored]))
+    |> view_string
+  should_not_contain(active_html, "ch-archived-chip")
+  should_not_contain(active_html, "id=\"archived-bar\"")
+  should_not_contain(active_html, "id=\"restore-thread\"")
+  should_not_contain(active_html, "disabled id=\"input\"")
+  should_not_contain(active_html, "disabled id=\"send\"")
+  should_contain(
+    active_html,
+    "Send a message… (Enter · Shift+Enter for a new line)",
+  )
+}
+
+pub fn archived_channel_shows_appropriate_restore_bar_test() {
+  let archived_parent =
+    meta_summary("s-parent", "Parent", False, [], True, 1_700_000_000)
+  let active_parent =
+    meta_summary("s-parent", "Parent", False, [], False, 1_700_000_000)
+  let archived_ctx =
+    thread_registry.ChannelContext(
+      parent_id: "s-parent",
+      bot_id: None,
+      title: "RelayBeta",
+      archived: True,
+    )
+
+  // Channel archived with its parent -> offers "Restore parent".
+  let with_archived_parent =
+    new_model()
+    |> step(ui.Select("s-ch"))
+    |> step(ui.ChannelResolved("s-ch", Ok(archived_ctx)))
+    |> step(ui.ThreadsLoaded([archived_parent]))
+    |> view_string
+  should_contain(with_archived_parent, "id=\"archived-bar\"")
+  should_contain(
+    with_archived_parent,
+    "This channel is archived with its parent thread.",
+  )
+  should_contain(with_archived_parent, ">Restore parent</button>")
+  should_contain(with_archived_parent, "Archived — restore to send messages")
+  should_contain(with_archived_parent, "disabled id=\"input\"")
+  should_contain(with_archived_parent, "disabled id=\"send\"")
+
+  // Channel archived individually while parent is active -> offers "Restore".
+  let with_active_parent =
+    new_model()
+    |> step(ui.Select("s-ch"))
+    |> step(ui.ChannelResolved("s-ch", Ok(archived_ctx)))
+    |> step(ui.ThreadsLoaded([active_parent]))
+    |> view_string
+  should_contain(with_active_parent, "This channel is archived.")
+  should_contain(with_active_parent, ">Restore</button>")
+
+  // Nested grandchild channel (parent not in top-level threads) -> offers "Go to parent".
+  let nested_ctx =
+    thread_registry.ChannelContext(
+      parent_id: "s-ch-parent",
+      bot_id: None,
+      title: "RelayGamma",
+      archived: True,
+    )
+  let nested_html =
+    new_model()
+    |> step(ui.Select("s-grandchild"))
+    |> step(ui.ChannelResolved("s-grandchild", Ok(nested_ctx)))
+    |> step(ui.ThreadsLoaded([archived_parent]))
+    |> view_string
+  should_contain(nested_html, "id=\"archived-bar\"")
+  should_contain(nested_html, ">Go to parent</button>")
+}
+
+pub fn compose_new_with_only_archived_threads_stays_enabled_test() {
+  let archived = meta_summary("s-arch", "Old", False, [], True, 1_700_000_000)
+  let html =
+    new_model()
+    |> step(ui.ThreadsLoaded([archived]))
+    |> view_string
+  // Compose-new (`selected: None`) is never treated as archived.
+  should_not_contain(html, "ch-archived-chip")
+  should_not_contain(html, "id=\"archived-bar\"")
+}

@@ -1533,11 +1533,19 @@ details.turn.reasoning.live > summary { color: color-mix(in srgb, currentColor 8
 #app .crumb { border: none; background: none; color: #3b82f6; padding: .28rem 0;
   font-size: .8rem; cursor: pointer; overflow-wrap: anywhere; text-align: left; }
 #app .crumb:hover { text-decoration: underline; }
-/* The archived chip beside the header title while an archived channel
-   is viewed — the same chip language as the pane's badge. */
+/* The archived chip beside the header title while any archived thread or
+   channel is viewed — the same chip language as the pane's badge. */
 #app .ch-archived-chip { font-size: .66rem; border: 1px solid
   color-mix(in srgb, currentColor 25%, transparent); border-radius: 999px;
   padding: .1rem .5rem; opacity: .75; }
+/* Inline restore bar shown above the disabled composer when viewing an
+   archived thread or channel. */
+#archived-bar { display: flex; align-items: center; justify-content: space-between;
+  gap: .75rem; padding: .5rem .85rem; font-size: .82rem;
+  border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  background: color-mix(in srgb, currentColor 4%, transparent); }
+#archived-bar span { opacity: .8; }
+#app #restore-thread { padding: .28rem .7rem; font-size: .78rem; flex-shrink: 0; }
 /* Details key-value rows (the mock's .kv): tiny-caps label, value text. */
 #app .kv-list { display: flex; flex-direction: column; gap: .2rem; }
 #app .info-pop .kv { display: flex; gap: .6rem; font-size: .82rem; }

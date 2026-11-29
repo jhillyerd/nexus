@@ -524,11 +524,11 @@ pub fn compaction_runner(
 pub type SendResult {
   Sent
   Busy
-  /// Refused without taking the line (bot-channels plan, #123): an
-  /// ARCHIVED CHANNEL refuses human Sends — archived is quiescent (the
-  /// delivery path's existing "target thread is archived" rule, applied
-  /// to the channel's own Send surface). The reason is display text for
-  /// the UI/web; it never enters any transcript.
+  /// Refused without taking the line: an ARCHIVED THREAD (ordinary or
+  /// channel) refuses human Sends — archived is quiescent (the same
+  /// rule the delivery path applies to archived targets, applied on the
+  /// thread's own Send surface). The reason is display text for the
+  /// UI/web; it never enters any transcript.
   Refused(String)
 }
 
@@ -542,7 +542,7 @@ pub type CompactResult {
   NothingToCompact
   /// `/compact <focus>` exceeded `compaction.max_focus_chars`.
   FocusTooLong(max_chars: Int)
-  /// Refused (e.g. archived channel).
+  /// Refused (e.g. archived thread).
   CompactRefused(reason: String)
 }
 
@@ -625,8 +625,8 @@ pub type ThreadSpec {
     parent_thread_id: Option(String),
     /// The STARTING archived flag, from the same fact the registry's
     /// meta holds at start time (`False` on fresh creates; a hydrated
-    /// channel rehydrates born-archived from its stored row — the
-    /// archive cascade's no-stale-Send rule). Live changes ride the
+    /// archived thread rehydrates born-archived from its stored row —
+    /// the archive cascade's no-stale-Send rule). Live changes ride the
     /// `SetArchived` message from the registry's cascade; this is only
     /// the value at actor birth, never a request byte.
     archived: Bool,
@@ -843,12 +843,12 @@ pub type Msg {
   /// removing workspace directories and dropping tombstone rows.
   CancelTurn(reply: Subject(Option(Pid)))
   /// The registry's archive cascade flagged this thread (bot-channels
-  /// plan, #123): update the live `archived` flag so an archived channel
-  /// refuses human Sends from now on. A bounded ask — the actor answers
-  /// promptly even MID-TURN (the loop never blocks on its worker, §8
-  /// fairness rule), so the cascade never has to stop a live actor: the
-  /// in-flight turn is preserved untouched. Display state only — no
-  /// transcript or request-byte change.
+  /// plan, #123): update the live `archived` flag so an archived thread
+  /// refuses human Sends and manual compaction from now on. A bounded
+  /// ask — the actor answers promptly even MID-TURN (the loop never
+  /// blocks on its worker, §8 fairness rule), so the cascade never has
+  /// to stop a live actor: the in-flight turn is preserved untouched.
+  /// Display state only — no transcript or request-byte change.
   SetArchived(archived: Bool, reply: Subject(Nil))
   /// Attach a target to the live roster (environments plan Phase 2a).
   /// The name is validated (charset, `workspace` reserved, no duplicate
@@ -1113,13 +1113,11 @@ type State {
     /// channels. Keys the utility-arm guard (a channel never runs it) —
     /// display/routing metadata, never a request byte.
     parent_thread_id: Option(String),
-    /// The LIVE archived flag (bot-channels plan, #123): born from the
-    /// spec (a hydrated channel starts archived; a fresh thread does
-    /// not), updated by the registry's archive-cascade notify so an
-    /// archived channel refuses human Sends without a restart. Never a
-    /// request byte. Ordinary threads carry the flag too (the cascade
-    /// keeps it true uniformly) but refuse nothing — their human Send
-    /// behavior is unchanged.
+    /// The LIVE archived flag: born from the spec (a hydrated archived
+    /// thread starts archived; a fresh thread does not), updated by the
+    /// registry's archive-cascade notify so any archived thread (ordinary
+    /// or channel) refuses human Sends and manual compaction without a
+    /// restart. Never a request byte.
     archived: Bool,
     /// Frozen request options derived once from `toolset.specs` at actor
     /// start (`loop.frozen_options`). Used to serialize the transcript
@@ -1495,16 +1493,13 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
     }
 
     Send(text, author, depth, reply) -> {
-      // An ARCHIVED CHANNEL refuses human Sends (bot-channels plan,
-      // #123): archived is quiescent — the same rule the delivery path
-      // applies to archived targets ("target thread is archived"), now
-      // on the channel's own Send surface. Ordinary threads carry the
-      // flag too but refuse nothing: their human Send behavior is
-      // unchanged (the registry owns their archive UX). The refusal
-      // takes no line, appends nothing, starts no turn — and wins over
-      // Busy (an archived channel answers the same whether mid-turn or
-      // idle).
-      case state.archived && option.is_some(state.parent_thread_id) {
+      // An ARCHIVED THREAD (ordinary or channel) refuses human Sends:
+      // archived is quiescent — the same rule the delivery path applies
+      // to archived targets ("target thread is archived"), applied on
+      // every thread's own Send surface. The refusal takes no line,
+      // appends nothing, starts no turn — and wins over Busy (an
+      // archived thread answers the same whether mid-turn or idle).
+      case state.archived {
         True -> {
           process.send(reply, Refused("thread is archived"))
           actor.continue(state)
@@ -3192,7 +3187,7 @@ fn handle_manual_compact(
   focus: Option(String),
   reply: Subject(CompactResult),
 ) -> actor.Next(State, Msg) {
-  case state.archived && option.is_some(state.parent_thread_id) {
+  case state.archived {
     True -> {
       process.send(reply, CompactRefused("thread is archived"))
       actor.continue(state)

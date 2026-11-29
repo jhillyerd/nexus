@@ -809,9 +809,8 @@ fn send_response(
             }
             thread.Busy ->
               json_response(409, err_json("a reply is already streaming"))
-            // An archived channel refuses human Sends (bot-channels
-            // plan, #123): same status as Busy — a 409 conflict with the
-            // honest reason, no transcript change.
+            // An archived thread refuses human Sends: same status as Busy —
+            // a 409 conflict with the honest reason, no transcript change.
             thread.Refused(reason) -> json_response(409, err_json(reason))
           }
         }

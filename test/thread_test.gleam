@@ -3131,7 +3131,42 @@ pub fn manual_compact_validation_and_archived_channel_test() {
       Some(32_768),
       fn(_, _) { Nil },
     )
-  let assert thread.CompactRefused(_) = thread.compact(archived_channel, None)
+  let assert thread.CompactRefused("thread is archived") =
+    thread.compact(archived_channel, None)
+  Nil
+}
+
+pub fn archived_ordinary_thread_refuses_send_and_compact_until_restored_test() {
+  let no_compact = fn(_ep, _tr, _cut, _focus, _ctx, _bpt, _cancel) {
+    Error("should not run")
+  }
+  let archived_ordinary =
+    start_compaction_thread(
+      test_config(),
+      happy_runner,
+      no_utility_runner,
+      no_compact,
+      [],
+      [],
+      None,
+      True,
+      Some(32_768),
+      fn(_, _) { Nil },
+    )
+  thread.send_message(archived_ordinary, "hello?")
+  |> should.equal(thread.Refused("thread is archived"))
+  thread.compact(archived_ordinary, None)
+  |> should.equal(thread.CompactRefused("thread is archived"))
+
+  // Restore via SetArchived(False): ordinary thread accepts Send and
+  // proceeds past the archive guard on Compact again.
+  actor.call(archived_ordinary, 5000, fn(reply) {
+    thread.SetArchived(False, reply)
+  })
+  thread.compact(archived_ordinary, None)
+  |> should.equal(thread.NothingToCompact)
+  thread.send_message(archived_ordinary, "back online")
+  |> should.equal(thread.Sent)
   Nil
 }
 
