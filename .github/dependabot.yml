@@ -37,9 +37,10 @@ updates:
         update-types:
           - version-update:semver-major
 
-  # Container images: the `postgres:17` service in .github/workflows/test.yml
-  # and docker-compose.yml.
-  - package-ecosystem: docker
+  # The dev database image in docker-compose.yml. Compose files are a
+  # SEPARATE ecosystem from `docker` — the `docker` one parses Dockerfiles
+  # (and Kubernetes manifests), and this repo has neither.
+  - package-ecosystem: docker-compose
     directory: /
     schedule:
       interval: weekly
@@ -50,6 +51,15 @@ updates:
     commit-message:
       prefix: ci
       include: scope
+
+  # NOT covered, by Dependabot itself rather than by choice: the `image:`
+  # fields in .github/workflows/test.yml (the gleam job container and both
+  # postgres services). No ecosystem parses workflow files — that is open
+  # feature request dependabot-core#5819, so these stay a manual bump. The
+  # compose entry above keeps the dev db in step, which is what actually
+  # drifts; the workflow's postgres:17 is pinned to the same major and is
+  # checked by the contract-parity job, so a stale tag shows up as a CI
+  # failure rather than silent rot.
 
   # Validation-only e2e suite (Playwright). Its pin keys the shared Playwright
   # browser cache, so merge these one at a time.
