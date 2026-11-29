@@ -7,30 +7,42 @@
 let
   inherit (nixpkgs) lib;
 
-  evalServiceConfig =
+  evalNexus =
     extra:
-    (lib.nixosSystem {
-      inherit (pkgs.stdenv.hostPlatform) system;
-      modules = [
-        self.nixosModules.default
-        {
-          system.stateVersion = "25.05";
-          services.nexus-agent = {
-            enable = true;
+    let
+      eval = lib.nixosSystem {
+        inherit (pkgs.stdenv.hostPlatform) system;
+        modules = [
+          self.nixosModules.default
+          {
+            system.stateVersion = "25.05";
+            fileSystems."/" = {
+              device = "nodev";
+              fsType = "tmpfs";
+            };
+            boot.loader.grub.enable = false;
+            services.nexus-agent = {
+              enable = true;
+            }
+            // extra;
           }
-          // extra;
-        }
-      ];
-    }).config.systemd.services.nexus-agent.serviceConfig;
+        ];
+      };
+    in
+    {
+      assertions = eval.config.assertions;
+      service = eval.config.systemd.services.nexus-agent;
+    };
 
   cases = {
     bwrap = {
-      cfg = evalServiceConfig {
+      eval = evalNexus {
         workspace = {
           enable = true;
           sandbox = "bwrap";
         };
       };
+      sandboxBinSuffix = "/bin/bwrap";
       expected = {
         ProtectKernelTunables = false;
         ProtectKernelLogs = false;
@@ -50,14 +62,14 @@ let
     };
 
     nono = {
-      cfg = evalServiceConfig {
+      eval = evalNexus {
         workspace = {
           enable = true;
           sandbox = "nono";
           stateDir = "/var/lib/nexus/sandbox-state";
-          sandboxPackage = pkgs.coreutils;
         };
       };
+      sandboxBinSuffix = "/bin/nono";
       expected = {
         ProtectKernelTunables = true;
         ProtectKernelLogs = true;
@@ -77,12 +89,13 @@ let
     };
 
     none = {
-      cfg = evalServiceConfig {
+      eval = evalNexus {
         workspace = {
           enable = true;
           sandbox = "none";
         };
       };
+      sandboxBinSuffix = null;
       expected = {
         ProtectKernelTunables = true;
         ProtectKernelLogs = true;
@@ -93,9 +106,10 @@ let
     };
 
     disabled = {
-      cfg = evalServiceConfig {
+      eval = evalNexus {
         workspace.enable = false;
       };
+      sandboxBinSuffix = null;
       expected = {
         ProtectKernelTunables = true;
         ProtectKernelLogs = true;
@@ -109,16 +123,34 @@ let
   failures = lib.concatLists (
     lib.mapAttrsToList (
       name: spec:
-      lib.concatLists (
-        lib.mapAttrsToList (
-          attr: want:
-          let
-            got = spec.cfg.${attr};
-          in
-          lib.optional (got != want)
-            "${name}: serviceConfig.${attr} expected ${builtins.toJSON want}, got ${builtins.toJSON got}"
-        ) spec.expected
-      )
+      let
+        sc = spec.eval.service.serviceConfig;
+        env = spec.eval.service.environment;
+        failedAssertions = map (a: "${name}: assertion failed: ${a.message}") (
+          builtins.filter (a: !a.assertion) spec.eval.assertions
+        );
+        sandboxBinFailures =
+          if spec.sandboxBinSuffix != null then
+            let
+              bin = env.NEXUS_WORKSPACE_SANDBOX_BIN or "";
+            in
+            lib.optional (!lib.hasSuffix spec.sandboxBinSuffix bin)
+              "${name}: NEXUS_WORKSPACE_SANDBOX_BIN expected suffix ${spec.sandboxBinSuffix}, got ${builtins.toJSON bin}"
+          else
+            lib.optional (env ? NEXUS_WORKSPACE_SANDBOX_BIN)
+              "${name}: unexpected NEXUS_WORKSPACE_SANDBOX_BIN=${builtins.toJSON env.NEXUS_WORKSPACE_SANDBOX_BIN}";
+        serviceConfigFailures = lib.concatLists (
+          lib.mapAttrsToList (
+            attr: want:
+            let
+              got = sc.${attr};
+            in
+            lib.optional (got != want)
+              "${name}: serviceConfig.${attr} expected ${builtins.toJSON want}, got ${builtins.toJSON got}"
+          ) spec.expected
+        );
+      in
+      failedAssertions ++ sandboxBinFailures ++ serviceConfigFailures
     ) cases
   );
 in
