@@ -1,8 +1,8 @@
 ---
 title: Nexus — Context Usage Monitoring & KV-Cache-Aware Compaction
-status: phase-3-shipped (playwright e2e open)
+status: completed
 tags: [nexus, context, compaction, kv-cache, usage, slash-commands, postgres]
-updated: 2026-11-28
+updated: 2026-11-29
 ---
 
 # Context Usage Monitoring & KV-Cache-Aware Compaction
@@ -368,10 +368,12 @@ When `Compact(focus)` is parsed in `ui.gleam`:
 
 ## 8. Implementation phases
 
-> **As-built status (2026-11-28):** Phases 1–3 shipped (#192 usage monitoring
-> & budgets, #193 manual `/compact` checkpoints, Phase 3 auto-compaction &
-> overflow recovery — this changeset). Phase 3 as-built deltas vs the text
-> below:
+> **As-built status (2026-11-29):** Phases 1–3 and the Playwright e2e
+> coverage shipped (#192 usage monitoring & budgets, #193 manual `/compact`
+> checkpoints, #195 auto-compaction & overflow recovery, plus browser e2e in
+> `e2e/browser.spec.mjs`). Optional Phase 4 (mid-turn compaction inside
+> `nexus/loop`) remains deferred until real marathon tool loops demand it.
+> Phase 3 as-built deltas vs the text below:
 >
 > - **Auto-compaction trigger** rides a `CompactionDebounce` actor message
 >   (the `UtilityStart` pattern) armed by `arm_compaction` at the
@@ -405,10 +407,15 @@ When `Compact(focus)` is parsed in `ui.gleam`:
 > - **Bot channels** auto-arm like any thread (the utility arm is the one
 >   that no-ops on channels) — long-lived DM channels compact without
 >   touching `bot_message` delivery (their turns are ordinary turns).
-> - **Playwright e2e for `/compact` + reload persistence remains open**
->   (carried from Phase 2; the offline actor suite pins install, replay,
->   and cancel behavior, and the live browser suite needs a scripted
->   over-threshold thread first).
+> - **Playwright e2e landed (`e2e/browser.spec.mjs` + `e2e/services.mjs`):**
+>   covers the live `#context-usage` pill + cache tooltip, manual
+>   `/compact <focus>` with inline `<details>` divider rendering (hostile
+>   `<script>` text and `reasoning_content` isolation), byte-identical
+>   request-prefix preservation on the summarization request (enabling
+>   best-effort KV-cache reuse on real backends), compacted active window +
+>   strict role alternation on the next turn, `GET /threads/<id>/state`
+>   parity, page-reload fidelity, post-turn auto-compaction (`.usage-pill.warn`
+>   → automatic checkpoint), and reactive HTTP 400 overflow recovery.
 
 ### Phase 1 — Usage monitoring & context budget (no compaction yet)
 1. **Transport & encoding:** Add `include_usage` to `transcript.Options`, emit `stream_options: {"include_usage": true}` via `transcript.request_body`, route `openai.stream_with_cancel` through it, re-run `m3_prefix_test`, and verify live against Bifrost/llama.cpp.

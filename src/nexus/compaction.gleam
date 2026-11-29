@@ -1,5 +1,5 @@
 //// Pure context compaction logic and `/compact` slash-command parsing
-//// (`docs/plans/context-compaction.md` §5.2, §5.3, §7.1).
+//// (`docs/plans/completed/context-compaction.md` §5.2, §5.3, §7.1).
 ////
 //// Mirrors `nexus/utility`: zero actor imports, fully offline-testable, and
 //// rides the single `nexus/transcript` encode path with the thread's frozen

@@ -11,7 +11,9 @@ The suite starts everything it needs on loopback:
 
 - **fake Bifrost** — an OpenAI-compatible SSE server with scripted scenarios
   (`case:text`, `case:slow`, `case:fetch`, `case:search`, `case:loop`,
-  `case:disconnect`, `case:ratelimit`) so tool behaviour and fault recovery
+  `case:disconnect`, `case:ratelimit`, `case:verbose`, `case:highusage`,
+  `case:overflow`, plus utility and cache-piggybacked compaction
+  summarization) so tool behaviour, fault recovery, and context compaction
   are deterministic; it also records every chat request body verbatim,
 - **controlled doc server** — the `web_fetch` target (including a
   `<script>` string proving previews are inert text nodes),
@@ -45,7 +47,14 @@ reloading, a thread pinned to it streaming a turn, and the delete-guard /
 disable-picker rails — plus (bots plan P1) the bots surface: a bot created
 in the Bots section, a thread started FROM it through the create panel's
 bot picker (row subtitle carrying the provenance name), and the bot's
-deletion leaving the thread's frozen provider and model intact.
+deletion leaving the thread's frozen provider and model intact — plus
+(context-compaction plan) live `#context-usage` pill + cache tooltip,
+manual `/compact <focus>` with inline `<details>` divider rendering
+(hostile-text + CoT isolation, cache-compatible request-prefix preservation
+on the summarization call, compacted active window on the next turn,
+`GET /threads/<id>/state` parity, and page-reload fidelity), post-turn
+auto-compaction (`.usage-pill.warn` → automatic checkpoint), and reactive
+HTTP 400 overflow recovery.
 
 ## Preconditions
 
