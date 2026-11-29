@@ -50,7 +50,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright";
 import { pgEnvFromUrl, resetDatabase as resetDb } from "./lib.mjs";
-import { startServices, UTILITY_REPLY_DELAY_MS } from "./services.mjs";
+import { startServices, REASONING_LONG_STEPS, UTILITY_REPLY_DELAY_MS } from "./services.mjs";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const TOKEN = "e2e-token";
@@ -1134,6 +1134,130 @@ async function main() {
       assert(replayed.body.includes("carefully"), `replayed body: ${replayed.body}`);
     });
 
+    await test("reasoning: a long trace follows inside its own body, pauses on scroll-up, resumes", async () => {
+      // `.reasoning-body` is a scroll container of its own (40vh cap), so
+      // once the trace outgrows it the newest text streams in below the
+      // BODY's fold while #log stops growing — following #log alone left
+      // the block parked at the top of its trace. Shrink the pane so the
+      // cap is small enough that the scripted trace overflows it early
+      // (the overflow is asserted as a precondition: a body that never
+      // overflowed would make every follow check vacuous). Restored in
+      // finally: test() swallows failures and keeps the suite running.
+      const pane = page.viewportSize();
+      await page.setViewportSize({ width: pane.width, height: 500 });
+      const live = page.locator("details.turn.reasoning.live").last();
+      const body = page.locator("details.turn.reasoning.live > .reasoning-body").last();
+      const bodyState = () =>
+        body.evaluate((el) => ({
+          sh: el.scrollHeight,
+          ch: el.clientHeight,
+          top: el.scrollTop,
+          fromBottom: el.scrollHeight - el.scrollTop - el.clientHeight,
+        }));
+      const logState = () =>
+        page.evaluate(() => {
+          const sr = document.querySelector("lustre-server-component")?.shadowRoot;
+          const log = sr?.getElementById("log");
+          const jump = sr?.getElementById("jump-latest");
+          return {
+            fromBottom: log ? log.scrollHeight - log.scrollTop - log.clientHeight : -1,
+            jumpShown: jump ? !jump.hidden : null,
+          };
+        });
+      try {
+        await page.fill("#input", "case:reasoning_long think at length");
+        await page.press("#input", "Enter");
+        // Following: the body overflows its cap AND sits at its bottom.
+        let first;
+        await poll(
+          async () => {
+            first = await bodyState();
+            return first.sh > first.ch + 1 && first.fromBottom < 4;
+          },
+          { timeout: 30_000, interval: 100, message: "live body overflows and follows" },
+        );
+        assert(first, `live body state: ${JSON.stringify(first)}`);
+        // The user reads back — right away, while the body has only a line
+        // or two of room, so the wheel-up clamps it AT its top: the hard
+        // case for the log's gesture guard, whose passive listener runs
+        // after the compositor scrolled and so reads the body at 0. The
+        // trace scrolls (it has room upward), which pauses the body's
+        // follow — and is not a gesture against #log, whose pin must
+        // survive it.
+        const box = await body.boundingBox();
+        assert(box, "live body has a bounding box");
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.wheel(0, -60);
+        const paused = await poll(
+          async () => {
+            const s = await bodyState();
+            return (s.top === 0 || s.top < first.top - 20) && s.fromBottom > 4
+              ? s
+              : false;
+          },
+          { timeout: 10_000, interval: 100, message: "scroll-up inside the trace pauses its follow" },
+        );
+        assert(paused, `body did not pause: ${JSON.stringify(paused)}`);
+        // Paused means paused: the trace keeps growing below, the view
+        // stays where the user left it.
+        const drifted = await poll(
+          async () => {
+            const s = await bodyState();
+            return s.sh > paused.sh + 8 && s.top <= paused.top + 1 ? s : false;
+          },
+          { timeout: 10_000, interval: 100, message: "paused body stays put while the trace grows" },
+        );
+        assert(drifted, `paused body moved: ${JSON.stringify(drifted)}`);
+        const log = await logState();
+        // Strict on purpose: the probe answers null when the shadow root or
+        // #jump-latest is missing, and `!null` would pass vacuously.
+        assert(
+          log.jumpShown === false,
+          `a wheel-up inside the trace unpinned #log: ${JSON.stringify(log)}`,
+        );
+        // Back to the end: the follow resumes near the bottom.
+        await page.mouse.wheel(0, 10_000);
+        const resumed = await poll(
+          async () => {
+            const s = await bodyState();
+            return s.sh > drifted.sh + 8 && s.fromBottom < 4 ? s : false;
+          },
+          { timeout: 10_000, interval: 100, message: "follow resumes near the trace's end" },
+        );
+        assert(resumed, `follow did not resume: ${JSON.stringify(resumed)}`);
+        // Collapse and reopen the live block: the close dropped the
+        // scroll position, so reopening shows the trace from its end,
+        // following again.
+        await live.locator("summary").click();
+        await poll(() => live.evaluate((el) => !el.open), {
+          timeout: 5_000,
+          message: "live block collapsed",
+        });
+        await live.locator("summary").click();
+        const reopened = await poll(
+          async () => {
+            const s = await bodyState();
+            return s.sh > resumed.sh + 8 && s.fromBottom < 4 ? s : false;
+          },
+          { timeout: 10_000, interval: 100, message: "reopened live block follows from its end" },
+        );
+        assert(reopened, `reopened block did not follow: ${JSON.stringify(reopened)}`);
+      } finally {
+        await page.setViewportSize(pane);
+      }
+      await poll(() => page.locator("#send").evaluate((el) => !el.disabled), {
+        timeout: 120_000,
+        message: "send re-enabled after the long reasoning turn",
+      });
+      // The committed chip still carries the whole trace, collapsed.
+      const committed = await page
+        .locator("details.turn.reasoning:not(.live) > .reasoning-body")
+        .last()
+        .evaluate((el) => ({ text: el.textContent ?? "", open: el.parentElement?.open ?? null }));
+      assert(!committed.open, `long committed reasoning collapsed: ${JSON.stringify(committed)}`);
+      assert(committed.text.includes(`step ${REASONING_LONG_STEPS - 1}:`), `committed trace tail: ${committed.text.slice(-80)}`);
+    });
+
     // -- 5. stop during streaming ---------------------------------------------
     await test("stop: mid-stream stop commits partial text", async () => {
       await page.fill("#input", "case:slow stream slowly");
@@ -1270,7 +1394,12 @@ async function main() {
           { timeout: 5_000, interval: 100, message: "auto-follow settled" },
         ).catch(() => {});
         assert(follow.fromBottom < 80, `auto-follow died mid-turn: ${JSON.stringify(follow)}`);
-        assert(!follow.jumpShown, `jump button surfaced mid-turn: ${JSON.stringify(follow)}`);
+        // Strict (=== false): the probe answers null when the shadow root or
+        // #jump-latest is missing, and `!null` would pass vacuously.
+        assert(
+          follow.jumpShown === false,
+          `jump button surfaced mid-turn: ${JSON.stringify(follow)}`,
+        );
       } finally {
         await page.setViewportSize(pane);
       }

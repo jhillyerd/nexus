@@ -23,8 +23,10 @@ The suite starts everything it needs on loopback:
   (`NEXUS_MAX_TOOL_ITERATIONS=2`).
 
 Checks: bearer auth (401/200), alias + thread lists, thread create/switch,
-text-only turn, stop mid-stream with partial commit, `web_fetch` and
-`web_search` tool cards (name, stable call id, argument preview, status,
+text-only turn, stop mid-stream with partial commit, a long live thinking
+trace that follows inside its own 40vh scroll container (pausing when the
+user scrolls it up, resuming at its end, never unpinning the log), `web_fetch`
+and `web_search` tool cards (name, stable call id, argument preview, status,
 compact result preview, no script injection), iteration chip, reload →
 replay of the complete tool history as completed cards, iteration-guard
 terminal rendering, mid-stream disconnect rollback and HTTP 429 error

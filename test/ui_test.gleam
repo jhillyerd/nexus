@@ -2750,6 +2750,15 @@ pub fn reasoning_streams_into_thinking_block_test() {
   should_contain(html, "turn reasoning live\" open>")
   should_contain(html, "thinking…")
   should_contain(html, "step one")
+  // The body's class under the live details is the page shell's follow
+  // hook (`autoscroll_js` in nexus/page tracks
+  // `details.turn.reasoning.live > .reasoning-body`, its own 40vh scroll
+  // container): a rename here silently stops the live trace following
+  // itself, so the whole element is pinned.
+  should_contain(
+    html,
+    "<details class=\"turn reasoning live\" open><summary class=\"reasoning-label\">thinking…</summary><div class=\"reasoning-body\">step one</div></details>",
+  )
 }
 
 pub fn first_token_commits_reasoning_above_text_test() {

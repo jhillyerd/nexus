@@ -674,6 +674,44 @@ pub fn m3_page_autoscroll_script_test() {
   // the rest of the turn.
   should.be_true(string.contains(html, "lastSetHeight"))
   should.be_true(string.contains(html, "log.scrollHeight >= lastSetHeight - 4"))
+  // The live thinking block's body is a scroll container of its own (the
+  // 40vh cap in css() — the two must agree, or the follow targets
+  // nothing): past the cap the trace streams in below the body's fold
+  // while #log stops growing, so the script follows the body too, on its
+  // own pin — the call sits OUTSIDE the log's `if (pinned)` guard, so
+  // reading back through the conversation never freezes the trace.
+  should.be_true(string.contains(
+    html,
+    "details.turn.reasoning.live > .reasoning-body",
+  ))
+  should.be_true(string.contains(html, "max-height: 40vh; overflow-y: auto;"))
+  should.be_true(string.contains(
+    html,
+    "if (pinned) toBottom();\n      followBody(false);",
+  ))
+  // The body's pin is tracked from its own scroll events (scroll does
+  // not bubble: a capture listener on the shadow root), a forced jump
+  // re-pins it with the log, and reopening the live block follows again.
+  should.be_true(string.contains(html, "onBodyScroll(t)"))
+  string.split(html, "followBody(true)")
+  |> list.length
+  |> should.equal(3)
+  // A wheel-up a nested scroll container takes (the trace, an opened
+  // reasoning or compaction block) scrolls THAT container — chaining
+  // hands #log the gesture only at its top — so it must not unpin the
+  // log; an unguarded `if (e.deltaY < 0) unpin()` read it as one. The
+  // wheel flavor passes `applied`: a passive listener runs after the
+  // compositor scrolled, so the container's own position is ambiguous
+  // at 0 and the log's position decides.
+  should.be_true(string.contains(
+    html,
+    "e.deltaY < 0 && !nestedScroll(e.target, false, true)",
+  ))
+  should.be_true(string.contains(
+    html,
+    "return !(log.scrollTop < lastSetTop - 4);",
+  ))
+  should.be_false(string.contains(html, "if (e.deltaY < 0) unpin();"))
 }
 
 /// Under auth, a plain `<script src>` cannot send an Authorization header,

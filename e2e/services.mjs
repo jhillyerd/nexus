@@ -29,6 +29,14 @@ import { createServer } from "node:http";
 // completed (the freeze test fails loudly on exactly that).
 export const UTILITY_REPLY_DELAY_MS = 15000;
 
+/// How many reasoning fragments the `case:reasoning_long` scenario streams
+/// (one line each, 80ms apart — ~12s): long enough that the live thinking
+/// block's body outgrows its 40vh cap while browser.spec.mjs is watching,
+/// with margin for its follow/pause/resume/reopen steps. Exported so the
+/// suite's committed-tail check (`step ${REASONING_LONG_STEPS - 1}:`) moves
+/// with the loop bound instead of failing as an opaque poll timeout.
+export const REASONING_LONG_STEPS = 150;
+
 /// Must mirror `src/nexus/utility.gleam` `utility_token_cap` (and
 /// `e2e/browser.spec.mjs` `UTILITY_DELTA`): utility title/tags side calls are
 /// identified — and excluded from the 429 fault gate — by this exact cap.
@@ -334,6 +342,27 @@ async function playScenario(res, request, state) {
       for (const part of ["weighing ", "the ", "evidence ", "carefully "]) {
         sse(res, chunk({ reasoning_content: part }));
         await sleep(350);
+      }
+      await streamText("Reasoned answer from the scripted model.");
+      sse(res, chunk({}, "stop"));
+      finish();
+      return;
+    }
+    case "reasoning_long": {
+      // Same reasoning_content shape, but long enough and slow enough that
+      // the live block's body outgrows its 40vh cap while the suite is
+      // watching: browser.spec.mjs asserts the body follows its own
+      // scroll container, pauses when the user scrolls it up, and resumes
+      // near its end. ~12s of stream at REASONING_LONG_STEPS x 80ms.
+      sse(res, chunk({ role: "assistant", reasoning_content: "" }));
+      for (let i = 0; i < REASONING_LONG_STEPS; i++) {
+        sse(
+          res,
+          chunk({
+            reasoning_content: `step ${i}: weighing the evidence carefully, line by line\n`,
+          }),
+        );
+        await sleep(80);
       }
       await streamText("Reasoned answer from the scripted model.");
       sse(res, chunk({}, "stop"));
