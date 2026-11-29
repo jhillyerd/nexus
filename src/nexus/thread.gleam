@@ -1977,7 +1977,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
                   // now — the reason (decode error, tool-call reply,
                   // unusable title) never left the worker. A cancel is a
                   // normal Send race, not a failure: debug, not warn.
-                  case reason == "utility stream cancelled" {
+                  case reason == utility.cancelled_reason {
                     True ->
                       log.debug("thread", "utility attempt cancelled", [
                         log.str("thread_id", state.id),

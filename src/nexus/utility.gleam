@@ -97,6 +97,13 @@ const max_new_tags = 2
 /// itself stays bounded by `shape_title`'s 60-character cap.
 const utility_token_cap = 512
 
+/// The exact `Error` reason `run` reports when the side call was cancelled
+/// (a racing Send). The thread actor's log split keys off this — debug for
+/// a normal cancel, warn for a genuine failure — so the string lives here,
+/// next to its only producer, instead of as a fragile literal in the
+/// actor's worker closure.
+pub const cancelled_reason = "utility stream cancelled"
+
 /// The appended user instruction (Y in the plan). Tool use is forbidden
 /// in the prompt because the frozen `tools` array renders into the prompt
 /// and cannot be stripped without diverging the cached prefix.
@@ -474,7 +481,7 @@ pub fn run(
     )
   let fragments = drain(acc, [])
   case outcome {
-    openai.Cancelled -> Error("utility stream cancelled")
+    openai.Cancelled -> Error(cancelled_reason)
     openai.Failed(error) -> Error("utility stream failed: " <> describe(error))
     openai.Completed(_) ->
       case list.contains(fragments, ToolCallSeen) {
