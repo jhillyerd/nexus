@@ -3480,7 +3480,10 @@ fn has_archived_ancestor_loop(
             Error(_) ->
               case dict.get(state.dormant, pid) {
                 Ok(summary) -> summary.meta.archived
-                Error(_) -> False
+                // Fail closed when an ancestor is missing from registry state
+                // (e.g. skipped during hydration) so unarchiving never bypasses
+                // an unverified parent's archive state.
+                Error(_) -> True
               }
           }
           case parent_archived {

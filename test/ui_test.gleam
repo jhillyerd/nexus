@@ -6942,10 +6942,13 @@ pub fn archived_ordinary_thread_disables_composer_and_shows_restore_bar_test() {
   after_compact.compacting |> should.be_false
   after_compact.composer |> should.equal(model.composer)
 
-  // Once restored, the archived chip and bar disappear and the composer wakes.
+  // Clicking Restore keeps the thread selected, and once the refreshed summary
+  // lands, the archived chip and bar disappear and the composer wakes.
+  let restored_pending = step(model, ui.Archived("s-arch", False))
+  restored_pending.selected |> should.equal(Some("s-arch"))
   let restored = meta_summary("s-arch", "Old", False, [], False, 1_700_000_000)
   let active_html =
-    model
+    restored_pending
     |> step(ui.ThreadsLoaded([restored]))
     |> view_string
   should_not_contain(active_html, "ch-archived-chip")
@@ -7021,9 +7024,13 @@ pub fn compose_new_with_only_archived_threads_stays_enabled_test() {
   let archived = meta_summary("s-arch", "Old", False, [], True, 1_700_000_000)
   let html =
     new_model()
+    |> step(ui.BotsLoaded([bot_row("b1", "Writer", "", None)]))
     |> step(ui.ThreadsLoaded([archived]))
     |> view_string
-  // Compose-new (`selected: None`) is never treated as archived.
+  // Compose-new (`selected: None`) is never treated as archived: with a bot
+  // available, both the input and Send button stay enabled.
   should_not_contain(html, "ch-archived-chip")
   should_not_contain(html, "id=\"archived-bar\"")
+  should_not_contain(html, "disabled id=\"input\"")
+  should_not_contain(html, "disabled id=\"send\"")
 }
