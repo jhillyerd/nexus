@@ -1164,6 +1164,7 @@ async function main() {
             jumpShown: jump ? !jump.hidden : null,
           };
         });
+      let failed = true;
       try {
         await page.fill("#input", "case:reasoning_long think at length");
         await page.press("#input", "Enter");
@@ -1242,13 +1243,22 @@ async function main() {
           { timeout: 10_000, interval: 100, message: "reopened live block follows from its end" },
         );
         assert(reopened, `reopened block did not follow: ${JSON.stringify(reopened)}`);
+        failed = false;
       } finally {
         await page.setViewportSize(pane);
+        // Let the long turn settle before the suite moves on — on failure
+        // too: test() swallows the rejection and keeps running, and a
+        // streaming turn left behind would overlap the next test (its
+        // send is refused while #send is disabled). Best effort on the
+        // failure path, so a timeout here never masks the original error;
+        // loud on the success path.
+        const settled = poll(() => page.locator("#send").evaluate((el) => !el.disabled), {
+          timeout: 120_000,
+          message: "send re-enabled after the long reasoning turn",
+        });
+        if (failed) await settled.catch(() => {});
+        else await settled;
       }
-      await poll(() => page.locator("#send").evaluate((el) => !el.disabled), {
-        timeout: 120_000,
-        message: "send re-enabled after the long reasoning turn",
-      });
       // The committed chip still carries the whole trace, collapsed.
       const committed = await page
         .locator("details.turn.reasoning:not(.live) > .reasoning-body")
