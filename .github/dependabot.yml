@@ -1,0 +1,66 @@
+# Dependabot updates for nexus.
+#
+# Scope is deliberately narrow: CI wiring and the dev database, not the
+# application. Gleam deps (manifest.toml) are NOT covered — Dependabot has no
+# Gleam ecosystem, and `gleam deps upgrade` is the manual path there.
+#
+# The github-actions block is the reason this file exists: a stale action pin
+# is the only dependency that can silently break CI without a code change.
+
+version: 2
+
+updates:
+  # Actions used by .github/workflows/*.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Los_Angeles
+    open-pull-requests-limit: 5
+    # One PR per week for the whole set, so a bad bump is one revert.
+    groups:
+      ci-actions:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: ci
+      include: scope
+    # setup-beam is pinned to a full SHA (supply-chain posture); Dependabot
+    # updates the SHA and keeps the `# vX.Y.Z` comment in sync.
+    ignore:
+      # Major action bumps can change the behavior of a required step; review
+      # those by hand rather than merging blind. Revisit by deleting this rule
+      # when the actions are audited.
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
+
+  # Container images: the `postgres:17` service in .github/workflows/test.yml
+  # and docker-compose.yml.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Los_Angeles
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: ci
+      include: scope
+
+  # Validation-only e2e suite (Playwright). Its pin keys the shared Playwright
+  # browser cache, so merge these one at a time.
+  - package-ecosystem: npm
+    directory: /e2e
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Los_Angeles
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: test
+      include: scope
