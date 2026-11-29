@@ -2,11 +2,13 @@
 //// part of the Nexus runtime):
 ////
 ////   1. fake Bifrost  — an OpenAI-compatible SSE server playing scripted
-////      scenarios (text / slow / fetch / search / loop / disconnect / ratelimit)
-////      so the UI's tool rendering, loop chip, stop, guard, and fault rollback
-////      behaviour are deterministic. It also records every chat request body
-////      verbatim, which lets the suite assert byte-identical prefix growth
-////      turn-over-turn.
+////      scenarios (text / slow / fetch / search / loop / disconnect /
+////      ratelimit / verbose / highusage / overflow, plus utility and
+////      cache-piggybacked compaction summarization)
+////      so the UI's tool rendering, loop chip, stop, guard, fault rollback,
+////      and context-compaction behaviour are deterministic. It also records
+////      every chat request body verbatim, which lets the suite assert
+////      byte-identical prefix growth turn-over-turn.
 ////   2. doc server    — the web_fetch target under our control.
 ////   3. searxng stub  — a SearxNG-compatible `/search?format=json` endpoint.
 ////
@@ -34,7 +36,12 @@ const UTILITY_MAX_COMPLETION_TOKENS = 512;
 
 export function startServices() {
   return new Promise((resolve, reject) => {
-    const state = { requests: [], utilityTimeline: [], failRateLimit: true };
+    const state = {
+      requests: [],
+      utilityTimeline: [],
+      failRateLimit: true,
+      utilityDelayMs: UTILITY_REPLY_DELAY_MS,
+    };
 
     const doc = createServer((req, res) => {
       const url = new URL(req.url, "http://127.0.0.1");
@@ -85,7 +92,9 @@ export function startServices() {
       if (req.method === "GET" && url.pathname === "/v1/models") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(
-          JSON.stringify({ data: [{ id: "smart" }, { id: "fast" }] }),
+          JSON.stringify({
+            data: [{ id: "smart", max_model_len: 131072 }, { id: "fast" }],
+          }),
         );
         return;
       }
@@ -120,6 +129,9 @@ export function startServices() {
             setRateLimitFail: (flag) => {
               state.failRateLimit = Boolean(flag);
             },
+            setUtilityDelayMs: (ms) => {
+              state.utilityDelayMs = ms;
+            },
             close: () =>
               Promise.all(
                 servers.map(
@@ -151,7 +163,11 @@ function chunk(delta, finish = null) {
   };
 }
 
-function usageChunk() {
+function usageChunk({
+  prompt_tokens = 1000,
+  completion_tokens = 12,
+  cached_tokens = 800,
+} = {}) {
   // Usage rides without include_usage on real Bifrost; mirror that.
   return {
     id: "chatcmpl-e2e",
@@ -160,10 +176,10 @@ function usageChunk() {
     model: "smart",
     choices: [],
     usage: {
-      prompt_tokens: 1000,
-      completion_tokens: 12,
-      total_tokens: 1012,
-      prompt_tokens_details: { cached_tokens: 800 },
+      prompt_tokens,
+      completion_tokens,
+      total_tokens: prompt_tokens + completion_tokens,
+      prompt_tokens_details: { cached_tokens },
     },
   };
 }
@@ -174,6 +190,16 @@ async function playScenario(res, request, state) {
   const lastUserIndex = request.messages.findLastIndex((m) => m.role === "user");
   const lastUser = request.messages[lastUserIndex];
   const userText = String(lastUser?.content ?? "");
+  const isUtility = request.max_completion_tokens === UTILITY_MAX_COMPLETION_TOKENS;
+  const isCompaction =
+    !isUtility &&
+    request.max_completion_tokens !== undefined &&
+    userText.startsWith("Compact the conversation above into ");
+  const hasCompacted = request.messages.some(
+    (m) =>
+      m.role === "user" &&
+      String(m.content ?? "").startsWith("[Earlier conversation compacted]"),
+  );
   const scenario = /case:(\w+)/.exec(userText)?.[1] ?? "text";
 
   // Non-200 / rate-limit chaos scenario (verification plan Phase 2):
@@ -181,13 +207,25 @@ async function playScenario(res, request, state) {
   // (covering both the initial streaming request and openai.gleam's buffered
   // status-probe re-run). Clearing the flag lets a retry of the exact same
   // prompt succeed with a byte-identical prefix.
-  if (
-    request.max_completion_tokens !== UTILITY_MAX_COMPLETION_TOKENS &&
-    scenario === "ratelimit" &&
-    state.failRateLimit
-  ) {
+  if (!isUtility && !isCompaction && scenario === "ratelimit" && state.failRateLimit) {
     res.writeHead(429, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: { message: "rate limit exceeded" } }));
+    return;
+  }
+
+  // Context-length overflow scenario (context-compaction plan Phase 3):
+  // returns HTTP 400 `context_length_exceeded` until a compaction checkpoint
+  // appears in the request window, after which the automatic retry succeeds.
+  if (!isUtility && !isCompaction && scenario === "overflow" && !hasCompacted) {
+    res.writeHead(400, { "content-type": "application/json" });
+    res.end(
+      JSON.stringify({
+        error: {
+          message:
+            "This model's maximum context length is 4096 tokens. However, your messages resulted in 5200 tokens (context_length_exceeded).",
+        },
+      }),
+    );
     return;
   }
 
@@ -222,8 +260,8 @@ async function playScenario(res, request, state) {
     sse(res, chunk({}, "tool_calls"));
   };
 
-  const finish = () => {
-    sse(res, usageChunk());
+  const finish = (usageOverrides) => {
+    sse(res, usageChunk(usageOverrides));
     res.write("data: [DONE]\n\n");
     res.end();
   };
@@ -240,14 +278,14 @@ async function playScenario(res, request, state) {
   // to land). Held for UTILITY_REPLY_DELAY_MS so the suite can save a
   // manual tag set before the apply lands (the store guard must then
   // refuse it).
-  if (request.max_completion_tokens === UTILITY_MAX_COMPLETION_TOKENS) {
+  if (isUtility) {
     // Timeline entry: when the branch request arrived and when its held
     // reply finished streaming. The freeze test uses the pair to prove
     // the manual tag save really preceded the apply (the premise of the
     // race it stages) instead of assuming the ordering.
     const timing = { requestedAt: Date.now(), completedAt: null };
     state.utilityTimeline.push(timing);
-    await sleep(UTILITY_REPLY_DELAY_MS);
+    await sleep(state.utilityDelayMs);
     sse(res, chunk({ role: "assistant", content: "" }));
     await streamText("Fix login redirect loop");
     sse(res, chunk({ content: "\n" }));
@@ -255,6 +293,28 @@ async function playScenario(res, request, state) {
     sse(res, chunk({}, "stop"));
     finish();
     timing.completedAt = Date.now();
+    return;
+  }
+
+  // Cache-piggybacked compaction summarization call (context-compaction plan
+  // §5.3): streams a decoy `reasoning_content` chunk (which `compaction.run`
+  // must drop so CoT never leaks into stored summaries) followed by a compact
+  // structured summary carrying any `/compact <focus>` note plus a `<script>`
+  // payload to verify inert Lustre text rendering inside `<details>`.
+  if (isCompaction) {
+    const focusMatch = /Preserve detail especially regarding:\s*([\s\S]+)$/.exec(userText);
+    const focus = focusMatch ? focusMatch[1].trim() : null;
+    const summary = [
+      "## Goal & Constraints",
+      focus ? `Focus preserved: ${focus}` : "Keep earlier work compact.",
+      "## Decisions & Completed Work",
+      "Compacted prior exchange (<script>alert('compaction xss')</script>).",
+    ].join("\n");
+    sse(res, chunk({ role: "assistant", reasoning_content: "compaction-secret-cot " }));
+    await sleep(10);
+    await streamText(summary, { delay: 5 });
+    sse(res, chunk({}, "stop"));
+    finish({ prompt_tokens: 900, completion_tokens: 40, cached_tokens: 850 });
     return;
   }
 
@@ -356,6 +416,38 @@ async function playScenario(res, request, state) {
       await streamText("Recovered after rate limit.");
       sse(res, chunk({}, "stop"));
       finish();
+      return;
+    }
+    case "verbose": {
+      // Substantial reply (~1,200 bytes) so compacting an earlier turn shrinks
+      // the active request window below `before_bytes` even with checkpoint
+      // framing overhead.
+      sse(res, chunk({ role: "assistant", content: "" }));
+      const paragraph =
+        "Detailed architecture notes covering schema invariants, request framing, " +
+        "prefix-cache boundaries, and replay fidelity across restarts. ";
+      await streamText(paragraph.repeat(9).trim(), { delay: 2 });
+      sse(res, chunk({}, "stop"));
+      finish();
+      return;
+    }
+    case "highusage": {
+      // Reports 3,500 active tokens (85% of a 4,096-token bot budget): lights
+      // up `.usage-pill.warn` (>= 80%) and crosses the post-turn
+      // auto-compaction trigger (`trigger_at = 2,560`).
+      sse(res, chunk({ role: "assistant", content: "" }));
+      await streamText("High-usage turn complete.", { delay: 5 });
+      sse(res, chunk({}, "stop"));
+      finish({ prompt_tokens: 3400, completion_tokens: 100, cached_tokens: 2800 });
+      return;
+    }
+    case "overflow": {
+      // Reached only on the automatic post-compaction retry once
+      // `[Earlier conversation compacted]` sits in `request.messages`.
+      sse(res, chunk({ role: "assistant", content: "" }));
+      await streamText("Recovered after context overflow.", { delay: 5 });
+      sse(res, chunk({}, "stop"));
+      finish({ prompt_tokens: 600, completion_tokens: 20, cached_tokens: 0 });
       return;
     }
     case "relay": {

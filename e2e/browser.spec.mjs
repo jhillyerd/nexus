@@ -34,6 +34,13 @@
 //      the thread; the row subtitle leads with the bot name), and
 //      delete the bot — the thread keeps its frozen pin and the
 //      provenance name falls away
+//  15. context monitoring & compaction (context-compaction plan):
+//      live `#context-usage` pill + cache tooltip, manual `/compact <focus>`
+//      with inline `<details>` divider, hostile-text + CoT isolation,
+//      KV-cache prefix reuse on the summarization call, page-reload
+//      fidelity matching `GET /threads/<id>/state`, post-turn
+//      auto-compaction (`.usage-pill.warn` → automatic checkpoint), and
+//      reactive HTTP 400 overflow recovery
 //
 // Usage: node e2e/browser.spec.mjs   (see e2e/README.md)
 
@@ -300,13 +307,14 @@ const resetDatabase = () => resetDb(DATABASE_URL);
 // `origin` defaults to the main instance; pass another instance's base
 // (e.g. guardBase) when the bot must exist in THAT instance's in-memory
 // bot registry — registries are boot-loaded per server and never sync.
-async function createBot(model, nameHint = "e2e-bot", origin = base) {
+async function createBot(model, nameHint = "e2e-bot", origin = base, extra = {}) {
   const headers = { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
   const res = await page.request.post(`${origin}/bots`, {
     data: {
       name: `${nameHint}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`,
       provider: "fake",
       model,
+      ...extra,
     },
     headers,
   });
@@ -321,9 +329,9 @@ async function createBot(model, nameHint = "e2e-bot", origin = base) {
 /// A thread born the only way threads are born now — from a bot. Makes
 /// the bot (see createBot), then POSTs the thread. Returns
 /// `{ botId, thread }` for cleanup and identity assertions.
-async function createBotThread(model, nameHint = "e2e-bot") {
+async function createBotThread(model, nameHint = "e2e-bot", extra = {}) {
   const headers = { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
-  const botId = await createBot(model, nameHint);
+  const botId = await createBot(model, nameHint, base, extra);
   const res = await page.request.post(`${base}/threads`, {
     data: { bot: botId },
     headers,
@@ -507,6 +515,21 @@ async function sendAndWaitIdle(page, text) {
     timeout: 120_000,
     message: "send re-enabled after turn",
   });
+}
+
+/// Snapshot the chronological order of rendered turns in `#log .conversation`
+/// for inline compaction divider placement assertions.
+async function turnOrder(p) {
+  return await p.locator("#log .conversation > .turn").evaluateAll((els) =>
+    els.map((el) => {
+      const cls = el.classList;
+      let kind = "other";
+      if (cls.contains("compaction")) kind = "compaction";
+      else if (cls.contains("user")) kind = "user";
+      else if (cls.contains("assistant")) kind = "assistant";
+      return { kind, text: (el.textContent ?? "").trim().slice(0, 60) };
+    }),
+  );
 }
 
 // Split a serialized request body at the messages/stream boundary: the
@@ -3053,6 +3076,411 @@ async function main() {
             `fault-test cleanup incomplete: thread=${gone?.status() ?? "err"} bot=${botGone?.status() ?? "err"}`,
           );
         }
+      }
+    });
+
+    // -- 18d. context monitoring & compaction (context-compaction plan) -----
+    // Covers the plan's full browser contract: live usage pill + tooltip,
+    // `/compact <focus>` slash command, inline `<details>` divider (hostile
+    // text + CoT isolation), KV-cache prefix reuse on the summarization call,
+    // compacted active window on the next turn, `GET /threads/<id>/state`
+    // parity, and page-reload fidelity.
+    await test("context: usage pill, /compact <focus>, divider rendering, prefix reuse, and reload", async () => {
+      const headers = { authorization: `Bearer ${TOKEN}` };
+      const made = await createBotThread("smart", "compact-bot", {
+        context_window: 4096,
+      });
+      const compactThread = made.thread;
+      try {
+        await page.goto(`${base}/threads/${compactThread.id}?token=${TOKEN}`);
+        await connected(page);
+        await poll(async () => (await selectedId(page)) === compactThread.id, {
+          timeout: 15_000,
+          message: "compaction thread selected",
+        });
+
+        // Empty budgeted thread already shows its frozen 4.1k context window.
+        await poll(
+          async () => (await page.locator("#context-usage").count()) === 1,
+          { timeout: 10_000, message: "usage pill visible on budgeted thread" },
+        );
+        const initialPill = (await page.locator("#context-usage").textContent())?.trim() ?? "";
+        assert(
+          initialPill.includes("/ 4.1k"),
+          `initial pill shows 4.1k budget: ${initialPill}`,
+        );
+
+        // Turn 1: substantial reply so compacting it shrinks request_body bytes.
+        const turn1Prompt = "case:verbose first turn with substantial architecture notes";
+        await sendAndWaitIdle(page, turn1Prompt);
+        await poll(
+          async () =>
+            ((await page.locator("#context-usage").textContent())?.trim() ?? "") ===
+            "1k / 4.1k (24%)",
+          { timeout: 15_000, message: "usage pill updates to measured 1k / 4.1k (24%)" },
+        );
+        eq(
+          await page.locator("#context-usage.usage-pill.warn").count(),
+          0,
+          "usage pill not in warn state at 24%",
+        );
+        const pillTitle = (await page.locator("#context-usage").getAttribute("title")) ?? "";
+        assert(
+          pillTitle.includes("1,012 / 4,096 tokens") &&
+            pillTitle.includes("Prompt: 1,000") &&
+            pillTitle.includes("Cached: 800 (80%)"),
+          `usage pill tooltip carries exact numbers + cache hit rate: ${pillTitle}`,
+        );
+
+        // Turn 2: kept verbatim in the post-compaction tail (cutoff_index = 3).
+        const turn2Prompt = "case:text keep this recent turn verbatim";
+        await sendAndWaitIdle(page, turn2Prompt);
+        const turn2Req = services.requests.findLast(
+          (r) =>
+            r.url === "/v1/chat/completions" &&
+            !r.body.includes(UTILITY_DELTA) &&
+            r.body.includes(turn2Prompt),
+        );
+        assert(turn2Req, "recorded turn 2 chat request");
+
+        // Manual `/compact <focus>` carrying a hostile `<script>` payload.
+        const focusNote = "preserve <script>alert('focus xss')</script> migration notes";
+        const reqsBeforeCompact = services.requests.length;
+        await page.fill("#input", `/compact ${focusNote}`);
+        await page.press("#input", "Enter");
+        await poll(
+          async () => {
+            const dividers = await page.locator("details.turn.compaction").count();
+            const idle = await page.locator("#send").evaluate((el) => !el.disabled);
+            return dividers === 1 && idle;
+          },
+          { timeout: 30_000, message: "manual /compact installed divider and re-enabled send" },
+        );
+
+        // Divider metadata, inert rendering, and CoT isolation.
+        const divider = page.locator("details.turn.compaction").first();
+        eq(await divider.getAttribute("data-trigger"), "manual", "divider trigger");
+        eq(await divider.getAttribute("data-cutoff-index"), "3", "divider cutoff_index");
+        eq(
+          await divider.locator("script").count(),
+          0,
+          "no <script> nodes injected inside compaction divider",
+        );
+        const label = (await divider.locator("summary.compaction-label").textContent())?.trim() ?? "";
+        assert(
+          /^Context compacted \(manual\) · .+ → .+ tokens/.test(label),
+          `compaction summary label format: ${label}`,
+        );
+        await divider.locator("summary.compaction-label").click();
+        await poll(async () => await divider.evaluate((el) => el.open), {
+          timeout: 5000,
+          message: "compaction details opens on summary click",
+        });
+        const focusText = (await divider.locator(".compaction-focus").textContent())?.trim() ?? "";
+        eq(focusText, `Focus: ${focusNote}`, "focus rendered verbatim as inert text");
+        const summaryText = (await divider.locator(".compaction-summary").textContent()) ?? "";
+        assert(
+          summaryText.includes("## Goal & Constraints") &&
+            summaryText.includes(`Focus preserved: ${focusNote}`) &&
+            summaryText.includes("<script>alert('compaction xss')</script>"),
+          `compaction summary contains structured body + inert payload: ${summaryText}`,
+        );
+        assert(
+          !summaryText.includes("compaction-secret-cot"),
+          `reasoning_content did not leak into summary: ${summaryText}`,
+        );
+
+        // Inline chronological order: turn 1 sits BEFORE divider; turn 2 sits AFTER.
+        const liveOrder = await turnOrder(page);
+        eq(
+          liveOrder.map((x) => x.kind).join(","),
+          "user,assistant,compaction,user,assistant",
+          `live divider placed between turn 1 and turn 2: ${JSON.stringify(liveOrder)}`,
+        );
+
+        // Usage pill updates to post-compaction estimated tokens (`~...`).
+        const postCompactPill = (await page.locator("#context-usage").textContent())?.trim() ?? "";
+        assert(
+          postCompactPill.startsWith("~") && postCompactPill.includes("/ 4.1k"),
+          `post-compaction usage pill is estimated: ${postCompactPill}`,
+        );
+
+        // KV-cache prefix reuse on the cache-piggybacked summarization request:
+        // [system, turn1_user, turn1_assistant] bytes match turn 2's prefix verbatim,
+        // and the envelope delta is ONLY `max_completion_tokens: 1024`.
+        const compactReq = services.requests
+          .slice(reqsBeforeCompact)
+          .find(
+            (r) =>
+              r.url === "/v1/chat/completions" &&
+              r.body.includes("Compact the conversation above into "),
+          );
+        assert(compactReq, "recorded compaction summarization request");
+        const compactInstrMarker = ',{"role":"user","content":"Compact the conversation above into ';
+        const cutIdx = compactReq.body.lastIndexOf(compactInstrMarker);
+        assert(cutIdx > 0, "compaction instruction marker present in request body");
+        assert(
+          turn2Req.body.startsWith(compactReq.body.slice(0, cutIdx) + ","),
+          "compaction summarization request shares exact KV-cache prefix bytes with turn 2",
+        );
+        const expectedCompactEnv = bodyParts(turn2Req.body).envelope.replace(
+          ',"stream":true,"stream_options":{"include_usage":true}',
+          ',"stream":true,"stream_options":{"include_usage":true},"max_completion_tokens":1024',
+        );
+        eq(
+          bodyParts(compactReq.body).envelope,
+          expectedCompactEnv,
+          "compaction envelope differs only by max_completion_tokens=1024",
+        );
+
+        // Turn 3 after compaction: active window projects [system, checkpoint user,
+        // checkpoint ack assistant, turn 2 user, turn 2 assistant, turn 3 user].
+        const turn3Prompt = "case:text after manual compaction";
+        const reqsBeforeTurn3 = services.requests.length;
+        await sendAndWaitIdle(page, turn3Prompt);
+        const turn3Req = services.requests
+          .slice(reqsBeforeTurn3)
+          .find(
+            (r) =>
+              r.url === "/v1/chat/completions" &&
+              !r.body.includes(UTILITY_DELTA) &&
+              r.body.includes(turn3Prompt),
+          );
+        assert(turn3Req, "recorded turn 3 chat request");
+        const turn3Msgs = JSON.parse(turn3Req.body).messages;
+        eq(
+          turn3Msgs.map((m) => m.role).join(","),
+          "system,user,assistant,user,assistant,user",
+          "post-compaction active window maintains strict role alternation",
+        );
+        assert(
+          String(turn3Msgs[1].content).startsWith("[Earlier conversation compacted]"),
+          "compaction summary projected as synthetic user message",
+        );
+        assert(
+          !turn3Req.body.includes(turn1Prompt),
+          "compacted turn 1 excluded from active request window",
+        );
+        assert(
+          String(turn3Msgs[3].content).includes(turn2Prompt),
+          "kept tail turn 2 preserved verbatim in active request window",
+        );
+
+        // GET /threads/<id>/state parity (append-only scrollback + checkpoint).
+        const stateRes = await page.request.get(`${base}/threads/${compactThread.id}/state`, {
+          headers,
+        });
+        eq(stateRes.status(), 200, "thread state endpoint 200");
+        const state = await stateRes.json();
+        eq(state.context_window, 4096, "state context_window");
+        eq(state.compacting, false, "state compacting false after completion");
+        eq(state.usage.tokens, 1012, "state usage tokens after turn 3");
+        eq(state.usage.source, "measured", "state usage source after turn 3");
+        eq(state.compactions.length, 1, "one persisted compaction checkpoint");
+        eq(state.compactions[0].trigger_kind, "manual", "persisted trigger_kind");
+        eq(state.compactions[0].cutoff_index, 3, "persisted cutoff_index");
+        eq(state.compactions[0].focus, focusNote, "persisted focus");
+        eq(state.compactions[0].before_tokens, 1012, "persisted before_tokens");
+        assert(
+          state.compactions[0].after_tokens > 0 &&
+            state.compactions[0].after_tokens < state.compactions[0].before_tokens,
+          `persisted after_tokens shrank: ${JSON.stringify(state.compactions[0])}`,
+        );
+        eq(state.messages.length, 7, "append-only thread_message scrollback preserved");
+
+        // Page-reload fidelity: divider, summary, focus, scrollback, and usage pill
+        // replay identically from persisted state.
+        await page.reload();
+        await connected(page);
+        await poll(async () => (await selectedId(page)) === compactThread.id, {
+          timeout: 15_000,
+          message: "compaction thread re-selected after reload",
+        });
+        await poll(
+          async () =>
+            (await page.locator(".turn.user").count()) === 3 &&
+            (await page.locator(".turn.assistant").count()) === 3 &&
+            (await page.locator("details.turn.compaction").count()) === 1,
+          { timeout: 15_000, message: "full scrollback + compaction divider replayed on reload" },
+        );
+        const reloadOrder = await turnOrder(page);
+        eq(
+          reloadOrder.map((x) => x.kind).join(","),
+          "user,assistant,compaction,user,assistant,user,assistant",
+          `reloaded divider position matches cutoff_index: ${JSON.stringify(reloadOrder)}`,
+        );
+        const replayedDivider = page.locator("details.turn.compaction").first();
+        eq(await replayedDivider.getAttribute("data-trigger"), "manual", "replayed trigger");
+        eq(await replayedDivider.getAttribute("data-cutoff-index"), "3", "replayed cutoff_index");
+        eq(await replayedDivider.locator("script").count(), 0, "replayed divider stays inert");
+        await replayedDivider.locator("summary.compaction-label").click();
+        eq(
+          (await replayedDivider.locator(".compaction-focus").textContent())?.trim(),
+          `Focus: ${focusNote}`,
+          "replayed focus matches",
+        );
+        assert(
+          ((await replayedDivider.locator(".compaction-summary").textContent()) ?? "").includes(
+            "<script>alert('compaction xss')</script>",
+          ),
+          "replayed summary matches",
+        );
+        eq(
+          (await page.locator("#context-usage").textContent())?.trim(),
+          "1k / 4.1k (24%)",
+          "reloaded usage pill matches GET /threads/<id>/state",
+        );
+      } finally {
+        const gone = await page.request
+          .delete(`${base}/threads/${compactThread.id}`, { headers })
+          .catch(() => null);
+        const botGone = await page.request
+          .delete(`${base}/bots/${made.botId}`, { headers })
+          .catch(() => null);
+        if (gone?.status() !== 204 || botGone?.status() !== 204) {
+          console.warn(
+            `context-compact cleanup incomplete: thread=${gone?.status() ?? "err"} bot=${botGone?.status() ?? "err"}`,
+          );
+        }
+      }
+    });
+
+    // -- 18e. post-turn auto-compaction & reactive overflow recovery --------
+    await test("context: post-turn auto-compaction and reactive overflow recovery", async () => {
+      const headers = {
+        authorization: `Bearer ${TOKEN}`,
+        "content-type": "application/json",
+      };
+      services.setUtilityDelayMs(50);
+      const botId = await createBot("smart", "autocompact-bot", base, {
+        context_window: 4096,
+      });
+      const createdThreads = [];
+      const mkThread = async () => {
+        const res = await page.request.post(`${base}/threads`, {
+          data: { bot: botId },
+          headers,
+        });
+        eq(res.status(), 201, "auto-compaction test thread created");
+        const t = await res.json();
+        createdThreads.push(t.id);
+        return t;
+      };
+      try {
+        // Part A: post-turn auto-compaction + `.usage-pill.warn`.
+        const autoThread = await mkThread();
+        await page.goto(`${base}/threads/${autoThread.id}?token=${TOKEN}`);
+        await connected(page);
+        await poll(async () => (await selectedId(page)) === autoThread.id, {
+          timeout: 15_000,
+          message: "auto-compaction thread selected",
+        });
+
+        await sendAndWaitIdle(page, "case:verbose baseline before high usage");
+
+        // Turn 2 reports 3,500 / 4,096 tokens (85%): `.usage-pill.warn` lights
+        // up immediately on commit, then the 1.5s debounce triggers background
+        // auto-compaction automatically.
+        await page.fill("#input", "case:highusage push context over threshold");
+        await page.press("#input", "Enter");
+        await poll(
+          async () => {
+            const pill = page.locator("#context-usage.usage-pill.warn");
+            if ((await pill.count()) !== 1) return false;
+            return ((await pill.textContent())?.trim() ?? "") === "3.5k / 4.1k (85%)";
+          },
+          { timeout: 15_000, interval: 50, message: "usage pill warns with 3.5k / 4.1k (85%)" },
+        );
+
+        await poll(
+          async () =>
+            (await page.locator('details.turn.compaction[data-trigger="auto"]').count()) === 1,
+          { timeout: 30_000, message: "post-turn auto-compaction divider installed" },
+        );
+        await poll(
+          async () => (await page.locator("#context-usage.usage-pill.warn").count()) === 0,
+          { timeout: 10_000, message: "usage pill warning clears after auto-compaction" },
+        );
+        const autoState = await (
+          await page.request.get(`${base}/threads/${autoThread.id}/state`, { headers })
+        ).json();
+        eq(autoState.compactions.length, 1, "one persisted auto checkpoint");
+        eq(autoState.compactions[0].trigger_kind, "auto", "auto checkpoint trigger_kind");
+        eq(autoState.compactions[0].cutoff_index, 3, "auto checkpoint cutoff_index");
+        eq(autoState.compactions[0].before_tokens, 3500, "auto checkpoint before_tokens");
+        assert(
+          autoState.usage.tokens < 3500,
+          `auto-compaction reduced active tokens: ${autoState.usage.tokens}`,
+        );
+
+        await page.reload();
+        await connected(page);
+        await poll(
+          async () =>
+            (await page.locator('details.turn.compaction[data-trigger="auto"]').count()) === 1,
+          { timeout: 15_000, message: "auto-compaction divider replayed on reload" },
+        );
+
+        // Part B: reactive HTTP 400 overflow recovery.
+        const overflowThread = await mkThread();
+        await page.goto(`${base}/threads/${overflowThread.id}?token=${TOKEN}`);
+        await connected(page);
+        await poll(async () => (await selectedId(page)) === overflowThread.id, {
+          timeout: 15_000,
+          message: "overflow thread selected",
+        });
+
+        await sendAndWaitIdle(page, "case:verbose earlier context before overflow");
+        await sendAndWaitIdle(page, "case:overflow trigger automatic overflow recovery");
+
+        eq(
+          await page.locator(".note.err").count(),
+          0,
+          "recovered overflow surfaces no error note",
+        );
+        const overflowReplies = await page.locator(".turn.assistant").allTextContents();
+        eq(overflowReplies.length, 2, "two assistant bubbles after overflow recovery");
+        assert(
+          overflowReplies.some((t) => t.includes("Recovered after context overflow")),
+          `overflow retry reply rendered: ${overflowReplies}`,
+        );
+        eq(
+          await page.locator('details.turn.compaction[data-trigger="overflow"]').count(),
+          1,
+          "overflow compaction divider rendered",
+        );
+        const overflowOrder = await turnOrder(page);
+        eq(
+          overflowOrder.map((x) => x.kind).join(","),
+          "user,assistant,compaction,user,assistant",
+          `overflow divider placed between turn 1 and recovered turn 2: ${JSON.stringify(overflowOrder)}`,
+        );
+        const overflowState = await (
+          await page.request.get(`${base}/threads/${overflowThread.id}/state`, { headers })
+        ).json();
+        eq(overflowState.compactions.length, 1, "one persisted overflow checkpoint");
+        eq(overflowState.compactions[0].trigger_kind, "overflow", "overflow trigger_kind");
+        eq(overflowState.compactions[0].cutoff_index, 3, "overflow cutoff keeps triggering user msg");
+        eq(
+          overflowState.messages.length,
+          5,
+          "overflow retry did not duplicate the user message",
+        );
+
+        await page.reload();
+        await connected(page);
+        await poll(
+          async () =>
+            (await page.locator('details.turn.compaction[data-trigger="overflow"]').count()) ===
+              1 && (await page.locator(".turn.assistant").count()) === 2,
+          { timeout: 15_000, message: "overflow divider + recovered turn replayed on reload" },
+        );
+      } finally {
+        services.setUtilityDelayMs(UTILITY_REPLY_DELAY_MS);
+        for (const id of createdThreads) {
+          await page.request.delete(`${base}/threads/${id}`, { headers }).catch(() => null);
+        }
+        await page.request.delete(`${base}/bots/${botId}`, { headers }).catch(() => null);
       }
     });
 
