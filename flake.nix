@@ -48,6 +48,7 @@
 
       checks = forLinuxSystems (pkgs: {
         nixos-service = import ./nix/test.nix { inherit pkgs self; };
+        nixos-module-hardening = import ./nix/module-test.nix { inherit nixpkgs pkgs self; };
       });
 
       devShells = forAllSystems (pkgs: {
