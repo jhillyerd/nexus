@@ -37,8 +37,8 @@
 //  15. context monitoring & compaction (context-compaction plan):
 //      live `#context-usage` pill + cache tooltip, manual `/compact <focus>`
 //      with inline `<details>` divider, hostile-text + CoT isolation,
-//      KV-cache prefix reuse on the summarization call, page-reload
-//      fidelity matching `GET /threads/<id>/state`, post-turn
+//      cache-compatible request-prefix preservation on the summarization call,
+//      page-reload fidelity matching `GET /threads/<id>/state`, post-turn
 //      auto-compaction (`.usage-pill.warn` → automatic checkpoint), and
 //      reactive HTTP 400 overflow recovery
 //
@@ -3082,10 +3082,10 @@ async function main() {
     // -- 18d. context monitoring & compaction (context-compaction plan) -----
     // Covers the plan's full browser contract: live usage pill + tooltip,
     // `/compact <focus>` slash command, inline `<details>` divider (hostile
-    // text + CoT isolation), KV-cache prefix reuse on the summarization call,
-    // compacted active window on the next turn, `GET /threads/<id>/state`
-    // parity, and page-reload fidelity.
-    await test("context: usage pill, /compact <focus>, divider rendering, prefix reuse, and reload", async () => {
+    // text + CoT isolation), cache-compatible request-prefix preservation on
+    // the summarization call, compacted active window on the next turn,
+    // `GET /threads/<id>/state` parity, and page-reload fidelity.
+    await test("context: usage pill, /compact <focus>, divider rendering, prefix preservation, and reload", async () => {
       const headers = { authorization: `Bearer ${TOKEN}` };
       const made = await createBotThread("smart", "compact-bot", {
         context_window: 4096,
@@ -3205,9 +3205,10 @@ async function main() {
           `post-compaction usage pill is estimated: ${postCompactPill}`,
         );
 
-        // KV-cache prefix reuse on the cache-piggybacked summarization request:
-        // [system, turn1_user, turn1_assistant] bytes match turn 2's prefix verbatim,
-        // and the envelope delta is ONLY `max_completion_tokens: 1024`.
+        // Cache-compatible request-prefix preservation on the summarization
+        // call: [system, turn1_user, turn1_assistant] bytes match turn 2's
+        // prefix verbatim, and the envelope delta is ONLY
+        // `max_completion_tokens: 1024`.
         const compactReq = services.requests
           .slice(reqsBeforeCompact)
           .find(
@@ -3221,7 +3222,7 @@ async function main() {
         assert(cutIdx > 0, "compaction instruction marker present in request body");
         assert(
           turn2Req.body.startsWith(compactReq.body.slice(0, cutIdx) + ","),
-          "compaction summarization request shares exact KV-cache prefix bytes with turn 2",
+          "compaction summarization request preserves exact byte-prefix of turn 2",
         );
         const expectedCompactEnv = bodyParts(turn2Req.body).envelope.replace(
           ',"stream":true,"stream_options":{"include_usage":true}',
@@ -3272,6 +3273,7 @@ async function main() {
         });
         eq(stateRes.status(), 200, "thread state endpoint 200");
         const state = await stateRes.json();
+        eq(state.live_turn, null, "settled state live_turn");
         eq(state.context_window, 4096, "state context_window");
         eq(state.compacting, false, "state compacting false after completion");
         eq(state.usage.tokens, 1012, "state usage tokens after turn 3");

@@ -50,11 +50,11 @@ bot picker (row subtitle carrying the provenance name), and the bot's
 deletion leaving the thread's frozen provider and model intact — plus
 (context-compaction plan) live `#context-usage` pill + cache tooltip,
 manual `/compact <focus>` with inline `<details>` divider rendering
-(hostile-text + CoT isolation, KV-cache prefix reuse on the summarization
-call, compacted active window on the next turn, `GET /threads/<id>/state`
-parity, and page-reload fidelity), post-turn auto-compaction
-(`.usage-pill.warn` → automatic checkpoint), and reactive HTTP 400
-overflow recovery.
+(hostile-text + CoT isolation, cache-compatible request-prefix preservation
+on the summarization call, compacted active window on the next turn,
+`GET /threads/<id>/state` parity, and page-reload fidelity), post-turn
+auto-compaction (`.usage-pill.warn` → automatic checkpoint), and reactive
+HTTP 400 overflow recovery.
 
 ## Preconditions
 

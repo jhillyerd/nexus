@@ -411,8 +411,9 @@ When `Compact(focus)` is parsed in `ui.gleam`:
 >   covers the live `#context-usage` pill + cache tooltip, manual
 >   `/compact <focus>` with inline `<details>` divider rendering (hostile
 >   `<script>` text and `reasoning_content` isolation), byte-identical
->   KV-cache prefix reuse on the summarization request, compacted active
->   window + strict role alternation on the next turn, `GET /threads/<id>/state`
+>   request-prefix preservation on the summarization request (enabling
+>   best-effort KV-cache reuse on real backends), compacted active window +
+>   strict role alternation on the next turn, `GET /threads/<id>/state`
 >   parity, page-reload fidelity, post-turn auto-compaction (`.usage-pill.warn`
 >   → automatic checkpoint), and reactive HTTP 400 overflow recovery.
 
