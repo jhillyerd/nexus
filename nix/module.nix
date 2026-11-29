@@ -34,6 +34,7 @@ let
     np == "/var/lib/nexus" || lib.hasPrefix "/var/lib/nexus/" np;
 
   sandboxActive = cfg.workspace.enable && cfg.workspace.sandbox != "none";
+  bwrapActive = sandboxActive && cfg.workspace.sandbox == "bwrap";
 
   defaultSandboxPkg =
     if cfg.workspace.sandbox == "bwrap" then
@@ -621,21 +622,25 @@ in
         # - MemoryDenyWriteExecute must stay false (BEAM JIT requires RWX/W^X mmaps)
         # - ProtectControlGroups must stay false when cgroup delegation is active
         # - RestrictNamespaces must stay false when bwrap creates user/mnt/pid/net namespaces
+        # - ProtectKernelTunables, ProtectKernelLogs, and ProtectHostname must stay
+        #   false under bwrap: each leaves locked read-only child mounts under /proc,
+        #   causing the kernel's mount_too_revealing() check to refuse bwrap's
+        #   unprivileged `--proc /proc` mount with EPERM.
         ProtectSystem = "strict";
         ProtectHome = true;
         PrivateTmp = true;
         NoNewPrivileges = true;
-        ProtectKernelTunables = true;
+        ProtectKernelTunables = !bwrapActive;
         ProtectKernelModules = true;
-        ProtectKernelLogs = true;
+        ProtectKernelLogs = !bwrapActive;
         ProtectClock = true;
-        ProtectHostname = true;
+        ProtectHostname = !bwrapActive;
         LockPersonality = true;
         RestrictRealtime = true;
         RestrictSUIDSGID = true;
         MemoryDenyWriteExecute = false;
         ProtectControlGroups = !sandboxActive;
-        RestrictNamespaces = !(sandboxActive && cfg.workspace.sandbox == "bwrap");
+        RestrictNamespaces = !bwrapActive;
         ReadWritePaths = lib.mkIf (extraWritePaths != [ ]) extraWritePaths;
       };
     };
