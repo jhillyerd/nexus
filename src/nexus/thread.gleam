@@ -1845,6 +1845,31 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
               process.demonitor_process(monitor)
             Idle -> Nil
           }
+          // Terminal-outcome logging. The failure reasons here are already
+          // user-visible (the TurnFailed event carries them into the chat
+          // log), but a turn watched by nobody left no server-side trace;
+          // same for the decode-error counts, which were folded across
+          // rounds and then dropped. `format_value` in nexus/log quotes and
+          // escapes model-derived reason text, so the line stays logfmt.
+          case outcome {
+            StreamDone(stats, _) if stats.decode_errors > 0 ->
+              log.warn("thread", "stream completed with decode errors", [
+                log.str("thread_id", state.id),
+                log.int("decode_errors", stats.decode_errors),
+                log.int("events_parsed", stats.events_parsed),
+              ])
+            StreamGuard(max_iterations, _, _) ->
+              log.warn("thread", "iteration guard tripped", [
+                log.str("thread_id", state.id),
+                log.int("rounds", max_iterations),
+              ])
+            StreamErrored(reason) ->
+              log.warn("thread", "turn failed", [
+                log.str("thread_id", state.id),
+                log.str("reason", reason),
+              ])
+            StreamDone(_, _) | StreamStopped(_, _) -> Nil
+          }
           let #(tr, event, sample, turn_usage, exact_for_usage) =
             finish_outcome(state.turn, state.transcript, outcome)
           // Done/stopped/guard outcomes install the worker's extended
@@ -2021,14 +2046,44 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
                 Ok(utility.Pass) ->
                   case allow_pass {
                     True -> UtilityPassed
-                    False -> UtilityFailed
+                    False -> {
+                      // Defensive double-guard (see above): the model
+                      // replied PASS despite the forced instruction.
+                      log.warn("thread", "utility attempt failed", [
+                        log.str("thread_id", state.id),
+                        log.str("reason", "PASS under the forced instruction"),
+                      ])
+                      UtilityFailed
+                    }
                   }
                 Ok(utility.Title(title, tags)) ->
                   case utility_apply(title, tags) {
                     Ok(meta) -> UtilityApplied(meta.title, meta.tags)
-                    Error(Nil) -> UtilityFailed
+                    Error(Nil) -> {
+                      log.warn("thread", "utility apply failed", [
+                        log.str("thread_id", state.id),
+                      ])
+                      UtilityFailed
+                    }
                   }
-                Error(_) -> UtilityFailed
+                Error(reason) -> {
+                  // The once-flag silently spent a failed attempt until
+                  // now — the reason (decode error, tool-call reply,
+                  // unusable title) never left the worker. A cancel is a
+                  // normal Send race, not a failure: debug, not warn.
+                  case reason == utility.cancelled_reason {
+                    True ->
+                      log.debug("thread", "utility attempt cancelled", [
+                        log.str("thread_id", state.id),
+                      ])
+                    False ->
+                      log.warn("thread", "utility attempt failed", [
+                        log.str("thread_id", state.id),
+                        log.str("reason", reason),
+                      ])
+                  }
+                  UtilityFailed
+                }
               }
               process.send(self, UtilityDone(pid, result))
             })
@@ -2272,6 +2327,13 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
             True -> "cancelled"
             False -> "compaction worker exited unexpectedly"
           }
+          case cancelled {
+            False ->
+              log.error("thread", "compaction worker exited unexpectedly", [
+                log.str("thread_id", state.id),
+              ])
+            True -> Nil
+          }
           emit(state, CompactionFinished(trigger, Some(reason)))
           // The crash teardown is exactly `finish_compaction_failure`
           // (backoff when not cancelled, suppressed-overflow surfacing,
@@ -2296,6 +2358,11 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
                 )
               let _ = state.usage_hook(next_usage.tokens)
               emit(state, UsageUpdated(next_usage))
+              // A worker crash is a bug (the loop is expected to return a
+              // failure), not an ordinary model error: error level, not warn.
+              log.error("thread", "turn worker exited unexpectedly", [
+                log.str("thread_id", state.id),
+              ])
               emit(state, TurnFailed("turn worker exited unexpectedly", None))
               let state =
                 State(
@@ -3528,6 +3595,10 @@ fn finish_compaction(
         string.byte_size(transcript.request_body(proposed_tr, state.base_opts))
       case after_bytes >= before_bytes {
         True -> {
+          log.warn("thread", "compaction failed", [
+            log.str("thread_id", state.id),
+            log.str("reason", "summary was not smaller than active context"),
+          ])
           emit(
             state,
             CompactionFinished(
@@ -3621,6 +3692,10 @@ fn finish_compaction(
       actor.continue(finish_compaction_discard(state, trigger))
     }
     True, Error(reason) -> {
+      log.warn("thread", "compaction failed", [
+        log.str("thread_id", state.id),
+        log.str("reason", reason),
+      ])
       emit(state, CompactionFinished(trigger, Some(reason)))
       actor.continue(finish_compaction_failure(state, trigger, cancelled))
     }
