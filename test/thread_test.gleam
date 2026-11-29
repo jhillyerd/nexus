@@ -3472,6 +3472,16 @@ pub fn auto_compaction_fires_post_turn_test() {
   should.equal(thread.send_message(sess, "after auto"), thread.Sent)
   drain_until_turn_done(sub)
   thread.inspect(sess).compacting |> should.be_false
+
+  // The turn's measured usage re-crossed the trigger, so a SECOND auto
+  // compaction armed behind the turn: release its worker too (and consume
+  // its completion) so no gated runner outlives the test.
+  let assert Ok(#(_cutoff2, gate2)) = process.receive(gate_req, 2000)
+  process.send(gate2, Nil)
+  case process.receive(sub, 500) {
+    Ok(_) -> Nil
+    Error(_) -> Nil
+  }
 }
 
 pub fn send_cancels_auto_compaction_never_busy_test() {
@@ -3533,6 +3543,18 @@ pub fn send_cancels_auto_compaction_never_busy_test() {
     thread.CompactionFinished(transcript.AutoCompact, Some("cancelled")),
   ) = expect_event(sub)
   transcript.compactions(thread.snapshot(sess)) |> should.equal([])
+
+  // The cancelled discard re-armed behind the committed turn (still over
+  // threshold): release the re-armed worker too so no gated runner
+  // outlives the test.
+  case process.receive(gate_req, 2000) {
+    Ok(re_gate) -> process.send(re_gate, Nil)
+    Error(_) -> Nil
+  }
+  case process.receive(sub, 500) {
+    Ok(_) -> Nil
+    Error(_) -> Nil
+  }
 }
 
 pub fn auto_compaction_failure_backoff_test() {
@@ -4083,5 +4105,74 @@ pub fn overflow_recovery_never_double_spawns_over_cancelled_worker_test() {
     1,
     thread.CompactionFinished(transcript.OverflowCompact, Some("cancelled")),
   ) = expect_event(sub)
+  transcript.compactions(thread.snapshot(sess)) |> should.equal([])
+}
+
+pub fn overflow_recovery_refused_after_tool_activity_test() {
+  // CodeRabbit PR review: a turn that already EXECUTED tool rounds must not
+  // be retried — the loop commits nothing on error, so a retry re-sends
+  // from the user message and the model can re-issue side-effecting calls
+  // (a delivered `bot_message`, twice). The failure surfaces normally.
+  let compact_runner = fn(_ep, _tr, _cutoff, _focus, _ctx, _bpt, _cancel) {
+    Ok("## Goal & Constraints\nRecovery summary.")
+  }
+  let seen = process.new_subject()
+  let turn_runner = fn(_ep, tr, _cancel, _del, _env, on_ev) {
+    let gate = process.new_subject()
+    process.send(seen, gate)
+    let assert Ok(n) = process.receive(gate, 5000)
+    case n {
+      1 ->
+        thread.StreamDone(
+          openai.StreamStats(..stats(), usage: None),
+          transcript.append_assistant(tr, "reply one")
+            |> transcript.stamp(timing.wall_now_s()),
+        )
+      // Round one assembles and executes a tool; round two overflows.
+      _ -> {
+        on_ev(loop.ToolCallAssembled("c1", "bash", "{}", Some(1)))
+        thread.StreamErrored(overflow_reason())
+      }
+    }
+  }
+  let sess =
+    start_compaction_thread(
+      test_config(),
+      turn_runner,
+      no_utility_runner,
+      compact_runner,
+      [],
+      [],
+      None,
+      False,
+      Some(8192),
+      fn(_, _) { Nil },
+    )
+  let sub = join(sess)
+  let _ = expect_event(sub)
+
+  // Turn 1: the compactable prefix.
+  should.equal(thread.send_message(sess, string.repeat("a", 6000)), thread.Sent)
+  let assert Ok(gate1) = process.receive(seen, 2000)
+  process.send(gate1, 1)
+  drain_until_turn_done(sub)
+
+  // Turn 2 executes a tool round, then overflows: NO recovery — the
+  // failure surfaces at once (the model must not re-run the tool).
+  should.equal(thread.send_message(sess, "second question"), thread.Sent)
+  let assert thread.ThreadEvent(_, 1, thread.UserEcho("second question", _, _)) =
+    expect_event(sub)
+  let assert Ok(gate2) = process.receive(seen, 2000)
+  process.send(gate2, 2)
+  // The executed round's chip broadcasts before the terminal failure.
+  let assert thread.ThreadEvent(_, 1, thread.ToolCallAssembled(_, _, _, _)) =
+    expect_event(sub)
+  let assert thread.ThreadEvent(_, 1, thread.UsageUpdated(_)) =
+    expect_event(sub)
+  let assert thread.ThreadEvent(_, 1, thread.TurnFailed(reason, _)) =
+    expect_event(sub)
+  reason |> should.equal(overflow_reason())
+  // No compaction ever started.
+  should.be_error(process.receive(sub, 300))
   transcript.compactions(thread.snapshot(sess)) |> should.equal([])
 }

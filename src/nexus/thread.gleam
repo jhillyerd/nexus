@@ -1509,26 +1509,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           process.send(reply, Refused("thread is archived"))
           actor.continue(state)
         }
-        False -> {
-          // A fresh human Send supersedes any in-flight overflow recovery
-          // (§6.4). The suppressed original failure must surface HERE: the
-          // racing Send cancels the recovery worker below, whose cancelled
-          // completion would otherwise find the marker already cleared and
-          // never emit it — leaving the overflowing message with no reply
-          // and no terminal event at all. Emission is safe at this point:
-          // the old turn is over (its WorkerDone set the marker) and the
-          // new one has not started. The new turn then gets its own
-          // single-recovery allowance.
-          let state = case state.overflow_reason {
-            Some(reason) -> {
-              emit(state, TurnFailed(reason, None))
-              State(..state, overflow_reason: None)
-            }
-            None -> state
-          }
-          let state = State(..state, overflow_recoveries: 0)
-          start_send_turn(state, text, author, depth, reply)
-        }
+        False -> start_send_turn(state, text, author, depth, reply)
       }
     }
 
@@ -1902,9 +1883,25 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           // recovery fails, is cancelled (a racing `Send` supersedes it),
           // or its worker dies. Unmatched 400s are logged so operators can
           // extend `compaction.is_overflow_error` from evidence.
+          // A turn that already EXECUTED tool rounds must not be retried
+          // (CodeRabbit PR review): the loop's error path commits nothing,
+          // so a retry re-sends from the user message and the model can
+          // re-issue side-effecting calls (a `bot_message` delivered
+          // twice). The turn mirror is the honest signal: it is the
+          // send-time transcript plus every round the worker appended,
+          // while an errored turn's `tr` is still the send-time transcript
+          // — longer mirror means rounds ran.
+          let turn_had_activity = case state.turn_view {
+            Some(live) -> transcript.length(live.view) > transcript.length(tr)
+            None -> False
+          }
           let overflow_reason = case event, state.overflow_recoveries {
             TurnFailed(reason, _), recoveries ->
-              case recoveries < 1 && compaction.is_overflow_error(reason) {
+              case
+                recoveries < 1
+                && !turn_had_activity
+                && compaction.is_overflow_error(reason)
+              {
                 True -> Some(reason)
                 False -> {
                   case compaction.is_unmatched_400(reason) {
@@ -2101,9 +2098,11 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           case state.turn, state.utility, state.compaction, armed {
             Idle, UtilityIdle, CompactIdle, True -> {
               let keep_tail =
-                compaction.keep_tail_tokens(
+                compaction.active_keep_tail_tokens(
                   state.cfg.compaction_keep_tail_pct,
+                  state.cfg.compaction_max_tokens,
                   state.usage.context_window,
+                  state.usage.tokens,
                 )
               case
                 compaction.pick_cutoff(
@@ -2376,6 +2375,26 @@ fn start_send_turn(
       let state = cancel_auto_compaction(state)
       case state.turn {
         Idle -> {
+          // A fresh human Send supersedes any in-flight overflow recovery
+          // (§6.4) — but ONLY an ACCEPTED Send: a `Busy` reply below must
+          // leave the in-flight turn's recovery allowance intact, or a
+          // second overflow on the same turn would arm a second recovery.
+          // The suppressed original failure surfaces HERE: the racing
+          // Send cancels the recovery worker above, whose cancelled
+          // completion would otherwise find the marker already cleared and
+          // never emit it — leaving the overflowing message with no reply
+          // and no terminal event at all. Emission is safe at this point:
+          // the old turn is over (its WorkerDone set the marker) and the
+          // new one has not started. The new turn then gets its own
+          // single-recovery allowance.
+          let state = case state.overflow_reason {
+            Some(reason) -> {
+              emit(state, TurnFailed(reason, None))
+              State(..state, overflow_reason: None)
+            }
+            None -> state
+          }
+          let state = State(..state, overflow_recoveries: 0)
           // One stamp for the append AND the echo broadcast, so the
           // sender's bubble and every other tab's (and a reload's replay)
           // render the same wall-clock age for the same message. The
@@ -3121,9 +3140,11 @@ fn handle_manual_compact(
             }
             Ok(clean_focus) -> {
               let keep_tail =
-                compaction.keep_tail_tokens(
+                compaction.active_keep_tail_tokens(
                   state.cfg.compaction_keep_tail_pct,
+                  state.cfg.compaction_max_tokens,
                   state.usage.context_window,
+                  state.usage.tokens,
                 )
               case
                 compaction.pick_cutoff(
@@ -3315,9 +3336,11 @@ fn arm_overflow_compaction(state: State) -> State {
     False -> overflow_terminal(state)
     True -> {
       let keep_tail =
-        compaction.keep_tail_tokens(
+        compaction.active_keep_tail_tokens(
           state.cfg.compaction_keep_tail_pct,
+          state.cfg.compaction_max_tokens,
           state.usage.context_window,
+          state.usage.tokens,
         )
       case
         compaction.pick_cutoff(
@@ -3595,7 +3618,7 @@ fn finish_compaction(
         False -> "compaction discarded because transcript changed"
       }
       emit(state, CompactionFinished(trigger, Some(err)))
-      actor.continue(finish_compaction_failure(state, trigger, cancelled))
+      actor.continue(finish_compaction_discard(state, trigger))
     }
     True, Error(reason) -> {
       emit(state, CompactionFinished(trigger, Some(reason)))
@@ -3628,9 +3651,41 @@ fn finish_compaction_failure(
   let state = overflow_failed(state, trigger)
   let state =
     State(..state, compaction: CompactIdle)
-    |> drain_pending_roster
+    |> maybe_drain_roster
     |> arm_utility(False)
   arm_compaction(state, False)
+}
+
+/// A DISCARDED completion (cancelled, or the transcript changed under the
+/// worker — a roster row landed, a turn committed): the newer transcript
+/// was never attempted, so NO failure backoff is recorded (recording the
+/// new length would block auto-compaction of a never-tried state), and the
+/// trigger re-arms against the newer state. A cancelled worker finishing
+/// under a live turn re-arms as owed — that turn's `WorkerDone` delivers
+/// it.
+fn finish_compaction_discard(
+  state: State,
+  trigger: transcript.CompactionTrigger,
+) -> State {
+  let state = overflow_failed(state, trigger)
+  let state =
+    State(..state, compaction: CompactIdle)
+    |> maybe_drain_roster
+    |> arm_utility(False)
+  arm_compaction(state, True)
+}
+
+/// Drain the queued roster changes ONLY when no turn owns the transcript
+/// (CodeRabbit PR review): a compaction completing (usually cancelled) while
+/// a NEWER turn streams must NOT commit a queued roster row — the turn's
+/// `WorkerDone` installs the worker's send-time snapshot, which lacks that
+/// row, and the live transcript would silently lose it. `WorkerDone` /
+/// `WorkerDown` drain the queue themselves once the turn slot releases.
+fn maybe_drain_roster(state: State) -> State {
+  case state.turn {
+    Idle -> drain_pending_roster(state)
+    _ -> state
+  }
 }
 
 /// True when `tr` already carries a system-authored roster row at or after

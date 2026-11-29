@@ -255,6 +255,38 @@ pub fn keep_tail_tokens(
   }
 }
 
+/// The kept-tail budget for an ACTIVE compaction attempt (CodeRabbit PR
+/// review, request-fit): `keep_tail_tokens` BUMPED so the summarized prefix
+/// (≈ `active_tokens` − keep-tail) plus the summarization reserve fits
+/// `context_window`. Without the bump, a turn that overshoots the trigger
+/// far in one jump can hand the summarization call a prefix that already
+/// fills the budget — the provider 400s, the attempt fails, and backoff
+/// blocks every retry at that length. Bumping the kept tail SHRINKS the
+/// summarized prefix back under the budget instead. No effect while the
+/// thread sits near the trigger (the bump is negative there) — it is an
+/// overshoot correction, not a new policy. Unbudgeted threads keep the
+/// base value.
+pub fn active_keep_tail_tokens(
+  keep_tail_pct: Int,
+  cfg_max_tokens: Int,
+  context_window: Option(Int),
+  active_tokens: Int,
+) -> Int {
+  let base = keep_tail_tokens(keep_tail_pct, context_window)
+  case context_window {
+    Some(limit) if limit > 0 -> {
+      let reserve =
+        summary_max_tokens(cfg_max_tokens, Some(limit))
+        + instruction_headroom_tokens
+      case reserve < limit {
+        True -> int.max(base, active_tokens - { limit - reserve })
+        False -> base
+      }
+    }
+    _ -> base
+  }
+}
+
 /// Upper bound in characters for the stored summary text, derived from
 /// `summary_max_tokens` and the thread's calibrated `bytes_per_token` (with
 /// a `32_000`-char ceiling when `context_window` is `None`).
