@@ -456,3 +456,101 @@ pub fn run_respects_cancel_signal_test() {
     )
   res |> should.equal(Error("cancelled"))
 }
+
+// ---------------------------------------------------------------------------
+// Phase 3: auto-compaction trigger math & overflow detection
+// ---------------------------------------------------------------------------
+
+pub fn trigger_at_reserves_summary_headroom_test() {
+  // 8192 window, 4096 cfg cap: summary_max = min(4096, 2048) = 2048,
+  // reserve = 2048 + 512 = 2560, threshold 80% = 6553 -> trigger 5632.
+  compaction.trigger_at(80, 4096, Some(8192))
+  |> should.equal(Some(5632))
+
+  // A lower threshold binds first: 50% of 8192 = 4096 < 5632.
+  compaction.trigger_at(50, 4096, Some(8192))
+  |> should.equal(Some(4096))
+
+  // The 4096 floor: threshold 80% = 3276, reserve = 1024 + 512 = 1536,
+  // limit - reserve = 2560 -> 2560.
+  compaction.trigger_at(80, 4096, Some(4096))
+  |> should.equal(Some(2560))
+
+  // No budget: never auto-arms.
+  compaction.trigger_at(80, 4096, None) |> should.equal(None)
+
+  // A window smaller than the reserve (defensive guard, unreachable under
+  // the 4096 floor): disabled rather than negative.
+  compaction.trigger_at(80, 4096, Some(1024)) |> should.equal(None)
+}
+
+pub fn should_auto_compact_test() {
+  let over = compaction.should_auto_compact(80, 4096, 5632, Some(8192))
+  over |> should.be_true
+  compaction.should_auto_compact(80, 4096, 5631, Some(8192))
+  |> should.be_false
+  // Unbudgeted threads never auto-arm (manual /compact + overflow only).
+  compaction.should_auto_compact(80, 4096, 100_000, None)
+  |> should.be_false
+}
+
+pub fn is_overflow_error_test() {
+  // The documented backend wordings, all on HTTP 400.
+  compaction.is_overflow_error(
+    "non-200 response: 400: This model's maximum context length is 8192 tokens.",
+  )
+  |> should.be_true
+  compaction.is_overflow_error(
+    "non-200 response: 400: {\"error\":{\"code\":\"context_length_exceeded\"}}",
+  )
+  |> should.be_true
+  compaction.is_overflow_error(
+    "non-200 response: 400: the request exceeds the available context size",
+  )
+  |> should.be_true
+  compaction.is_overflow_error(
+    "non-200 response: 400: Requested tokens exceeds the context window",
+  )
+  |> should.be_true
+
+  // Never on other statuses, transport/decode failures, or unrelated 400s.
+  compaction.is_overflow_error(
+    "non-200 response: 500: This model's maximum context length is 8192 tokens.",
+  )
+  |> should.be_false
+  compaction.is_overflow_error("non-200 response: 400: invalid request body")
+  |> should.be_false
+  compaction.is_overflow_error("transport error: econnrefused")
+  |> should.be_false
+  compaction.is_overflow_error("decode error: bad chunk")
+  |> should.be_false
+}
+
+pub fn is_unmatched_400_test() {
+  compaction.is_unmatched_400("non-200 response: 400: invalid request body")
+  |> should.be_true
+  compaction.is_unmatched_400(
+    "non-200 response: 400: This model's maximum context length is 8192 tokens.",
+  )
+  |> should.be_false
+  compaction.is_unmatched_400("non-200 response: 500: nope")
+  |> should.be_false
+  compaction.is_unmatched_400("transport error: timeout")
+  |> should.be_false
+}
+
+pub fn overflow_marker_matching_is_case_insensitive_test() {
+  // The lowercase path: backend casing must not silently disable recovery.
+  compaction.is_overflow_error(
+    "non-200 response: 400: Context_Length_Exceeded: prompt 9000 > 8192",
+  )
+  |> should.be_true
+}
+
+pub fn trigger_at_defensive_disable_branches_test() {
+  // Unreachable under the 50..95 config clamp, but pinned: at <= 0 disables.
+  compaction.trigger_at(0, 4096, Some(8192)) |> should.equal(None)
+  // reserve >= window: disabled via trigger_at == None, not under-threshold.
+  compaction.should_auto_compact(80, 4096, 10_000, Some(1024))
+  |> should.be_false
+}

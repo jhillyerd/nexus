@@ -201,6 +201,22 @@ pub type Config {
     /// summarization call (`NEXUS_COMPACTION_MAX_TOKENS`, min `512`, default
     /// `4096`; bounded by `max(512, context_window / 4)` when a budget is set).
     compaction_max_tokens: Int,
+    /// Master switch for post-turn AUTO-compaction (context-compaction
+    /// plan Phase 3; `NEXUS_COMPACTION_ENABLED`, default `True`). Manual
+    /// `/compact` remains available when disabled.
+    compaction_enabled: Bool,
+    /// Percentage of `context_window` that triggers post-turn
+    /// auto-compaction (`NEXUS_COMPACTION_THRESHOLD_PCT`, `50..95`,
+    /// default `80`), bounded so the summarization call always fits the
+    /// budget (see `compaction.trigger_at`).
+    compaction_threshold_pct: Int,
+    /// Post-turn debounce before spawning the auto-compaction worker
+    /// (`NEXUS_COMPACTION_DELAY_MS`, `>= 0`, default `1500`) — compaction
+    /// runs while the KV cache is still hot and the user reads; an armed
+    /// debounce that fires while a new `Send` owns the request slot is
+    /// invalidated by fire-time re-checks (dropped, or owed and re-armed
+    /// after the turn), and a running worker is cancelled outright.
+    compaction_delay_ms: Int,
   )
 }
 
@@ -603,6 +619,23 @@ fn parse_env(
     min: 512,
     max: max_context_window,
   ))
+  use compaction_enabled <- result.try(optional_bool(
+    get,
+    "NEXUS_COMPACTION_ENABLED",
+    True,
+  ))
+  use compaction_threshold_pct <- result.try(optional_int_range(
+    get,
+    "NEXUS_COMPACTION_THRESHOLD_PCT",
+    80,
+    min: 50,
+    max: 95,
+  ))
+  use compaction_delay_ms <- result.try(optional_non_negative_int(
+    get,
+    "NEXUS_COMPACTION_DELAY_MS",
+    1500,
+  ))
   // The ASCII note rides the DEFAULT prompt only, and only while
   // codemode is enabled: an explicitly set NEXUS_SYSTEM_PROMPT is the
   // operator's own text and is never amended (enable codemode with a
@@ -665,6 +698,9 @@ fn parse_env(
     default_context_window: default_context_window,
     compaction_keep_tail_pct: compaction_keep_tail_pct,
     compaction_max_tokens: compaction_max_tokens,
+    compaction_enabled: compaction_enabled,
+    compaction_threshold_pct: compaction_threshold_pct,
+    compaction_delay_ms: compaction_delay_ms,
   ))
 }
 

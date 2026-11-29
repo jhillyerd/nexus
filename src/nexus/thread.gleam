@@ -44,6 +44,7 @@ import nexus/compaction
 import nexus/config.{type Config}
 import nexus/delivery
 import nexus/env.{type Environment}
+import nexus/log
 import nexus/loop
 import nexus/openai
 import nexus/timing
@@ -906,6 +907,10 @@ pub type Msg {
     before_tokens: Int,
     result: Result(String, String),
   )
+  /// Auto-compaction plumbing (Phase 3): the post-turn debounce fired.
+  /// Every arming condition is re-checked at fire time, so a stale or
+  /// racing timer is simply dropped.
+  CompactionDebounce
   /// Monitor plumbing: a monitored process went down.
   WorkerDown(worker: Pid)
   /// Selector plumbing for non-process monitors; always ignored.
@@ -1134,6 +1139,28 @@ type State {
     compaction: CompactionState,
     /// Cache-piggybacked compaction runner from the thread's frozen `Toolset`.
     compaction_runner: CompactionRunner,
+    /// Phase 3: an auto-compaction trigger is OWED — the debounce armed
+    /// (or fired) while a turn or the utility side call owned the request
+    /// slot. Mirrors `utility_pending`: whoever finds the thread idle
+    /// consumes it (`WorkerDone` / `finish_utility` / `finish_compaction`
+    /// all deliver through `arm_compaction`).
+    compaction_pending: Bool,
+    /// Phase 3 failure backoff (§6.1): the transcript length at which an
+    /// auto-compaction attempt failed on its own (never when cancelled).
+    /// Prevents infinite auto-retry when a model refuses compaction; clears
+    /// when the transcript grows (next committed turn or roster row) or a
+    /// manual `/compact` runs.
+    compaction_failed_at_len: Option(Int),
+    /// Phase 3 (§6.4): overflow recoveries armed since the last human `Send`.
+    /// At most one automatic emergency compaction + retry per Send, so a
+    /// model that overflows even on the compacted window surfaces its error
+    /// instead of looping. Reset in the `Send` message arm only.
+    overflow_recoveries: Int,
+    /// Phase 3 (§6.4): the suppressed terminal error of the turn currently
+    /// being recovered by an overflow compaction. The original `TurnFailed`
+    /// is emitted from here when recovery fails, is cancelled, or its worker
+    /// dies; cleared when the retry turn starts.
+    overflow_reason: Option(String),
   )
 }
 
@@ -1225,6 +1252,10 @@ fn start_builder(spec: ThreadSpec) {
       utility_runner: toolset.utility_runner,
       compaction_runner: toolset.compaction_runner,
       compaction: CompactIdle,
+      compaction_pending: False,
+      compaction_failed_at_len: None,
+      overflow_recoveries: 0,
+      overflow_reason: None,
       compaction_hook: compaction_hook,
       // The starting transcript is the registry's, verbatim — fresh
       // threads get `transcript.new(model, prompt)` built at create,
@@ -1845,7 +1876,50 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
             )
           let _ = state.usage_hook(next_usage.tokens)
           emit(state, UsageUpdated(next_usage))
-          emit(state, event)
+          // Phase 3 reactive overflow recovery (§6.4): a context-length
+          // HTTP 400 arms ONE emergency compaction per `Send` and retries
+          // the turn on the compacted window. The original `TurnFailed` is
+          // suppressed while recovery is armed and surfaces only when
+          // recovery fails, is cancelled (a racing `Send` supersedes it),
+          // or its worker dies. Unmatched 400s are logged so operators can
+          // extend `compaction.is_overflow_error` from evidence.
+          // A turn that already EXECUTED tool rounds must not be retried
+          // (CodeRabbit PR review): the loop's error path commits nothing,
+          // so a retry re-sends from the user message and the model can
+          // re-issue side-effecting calls (a `bot_message` delivered
+          // twice). The turn mirror is the honest signal: it is the
+          // send-time transcript plus every round the worker appended,
+          // while an errored turn's `tr` is still the send-time transcript
+          // — longer mirror means rounds ran.
+          let turn_had_activity = case state.turn_view {
+            Some(live) -> transcript.length(live.view) > transcript.length(tr)
+            None -> False
+          }
+          let overflow_reason = case event, state.overflow_recoveries {
+            TurnFailed(reason, _), recoveries ->
+              case
+                recoveries < 1
+                && !turn_had_activity
+                && compaction.is_overflow_error(reason)
+              {
+                True -> Some(reason)
+                False -> {
+                  case compaction.is_unmatched_400(reason) {
+                    True ->
+                      log.warn("thread", "unmatched http 400 on model request", [
+                        log.str("reason", reason),
+                      ])
+                    False -> Nil
+                  }
+                  None
+                }
+              }
+            _, _ -> None
+          }
+          case overflow_reason {
+            Some(_) -> Nil
+            None -> emit(state, event)
+          }
           let state =
             State(
               ..state,
@@ -1861,6 +1935,11 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
                 True -> timing.wall_now_s()
                 False -> state.last_commit_s
               },
+              overflow_recoveries: case overflow_reason {
+                Some(_) -> state.overflow_recoveries + 1
+                None -> state.overflow_recoveries
+              },
+              overflow_reason: overflow_reason,
             )
           // The utility trigger (utility-titles plan §4.2): the turn
           // committed → maybe arm the title-branch debounce. A failed turn
@@ -1868,7 +1947,23 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           // (environments plan Phase 2a) drain FIRST — they must land
           // after the worker's transcript installs and before the next
           // request is built, and the utility arm reads commit state.
-          actor.continue(arm_utility(drain_pending_roster(state), committed))
+          actor.continue(case overflow_reason {
+            Some(_) ->
+              // Queued roster rows drain first (they are committed
+              // transcript state, and the emergency cut-point picker
+              // must see them) — then the recovery worker spawns on the
+              // drained snapshot.
+              arm_overflow_compaction(drain_pending_roster(state))
+            None ->
+              // The auto-compaction trigger (Phase 3): a committed turn
+              // over threshold arms the post-turn debounce behind the
+              // utility arm (§6.2 serialization — the utility side call
+              // wins the slot, the compaction trigger is owed if blocked).
+              arm_compaction(
+                arm_utility(drain_pending_roster(state), committed),
+                committed,
+              )
+          })
         }
       }
     }
@@ -1981,6 +2076,67 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
         UtilityRunning(pid, monitor, _, cancelled) if pid == worker ->
           finish_utility(state, monitor, cancelled, result)
         _ -> actor.continue(state)
+      }
+
+    CompactionDebounce ->
+      // The auto-compaction debounce fired (Phase 3). Every condition is
+      // re-checked here, so a stale or racing timer is simply dropped. A
+      // turn or the utility side call owning the request slot (`-np 1`
+      // fairness) converts to an owed trigger instead of queueing.
+      case state.cfg.compaction_enabled {
+        False -> actor.continue(State(..state, compaction_pending: False))
+        True -> {
+          let len = transcript.length(state.transcript)
+          let armed =
+            compaction.should_auto_compact(
+              state.cfg.compaction_threshold_pct,
+              state.cfg.compaction_max_tokens,
+              state.usage.tokens,
+              state.usage.context_window,
+            )
+            && state.compaction_failed_at_len != Some(len)
+          case state.turn, state.utility, state.compaction, armed {
+            Idle, UtilityIdle, CompactIdle, True -> {
+              let keep_tail =
+                compaction.active_keep_tail_tokens(
+                  state.cfg.compaction_keep_tail_pct,
+                  state.cfg.compaction_max_tokens,
+                  state.usage.context_window,
+                  state.usage.tokens,
+                )
+              case
+                compaction.pick_cutoff(
+                  state.transcript,
+                  keep_tail,
+                  state.usage.context_window,
+                  state.usage.bytes_per_token,
+                )
+              {
+                Ok(cutoff_index) ->
+                  actor.continue(spawn_compaction_worker(
+                    state,
+                    transcript.AutoCompact,
+                    cutoff_index,
+                    None,
+                  ))
+                // Over threshold but nothing safely cuttable yet (e.g. one
+                // giant exchange): drop the trigger; the next commit
+                // re-arms it.
+                Error(_) ->
+                  actor.continue(State(..state, compaction_pending: False))
+              }
+            }
+            // A turn or the utility side call owns the request slot, or a
+            // compaction is already running: owe the trigger — the owner's
+            // completion point (`WorkerDone` / `finish_utility` /
+            // `finish_compaction`) re-delivers through `arm_compaction`,
+            // which re-checks the threshold against post-activity usage.
+            _, _, _, True ->
+              actor.continue(State(..state, compaction_pending: True))
+            _, _, _, False ->
+              actor.continue(State(..state, compaction_pending: False))
+          }
+        }
       }
 
     CompactStarted(worker, cancel) ->
@@ -2106,7 +2262,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           if pid == worker
         -> {
           let state = State(..state, utility: UtilityIdle)
-          actor.continue(arm_utility(state, False))
+          actor.continue(arm_compaction(arm_utility(state, False), False))
         }
         _, CompactStarting(pid, _, trigger, cancelled, _)
         | _, CompactRunning(pid, _, _, trigger, cancelled, _)
@@ -2117,11 +2273,11 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
             False -> "compaction worker exited unexpectedly"
           }
           emit(state, CompactionFinished(trigger, Some(reason)))
-          let state =
-            State(..state, compaction: CompactIdle)
-            |> drain_pending_roster
-            |> arm_utility(False)
-          actor.continue(state)
+          // The crash teardown is exactly `finish_compaction_failure`
+          // (backoff when not cancelled, suppressed-overflow surfacing,
+          // slot reset + drain + both side-call re-arms) — delegate so the
+          // two paths cannot drift.
+          actor.continue(finish_compaction_failure(state, trigger, cancelled))
         }
         _, _ ->
           case is_current {
@@ -2141,7 +2297,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
               let _ = state.usage_hook(next_usage.tokens)
               emit(state, UsageUpdated(next_usage))
               emit(state, TurnFailed("turn worker exited unexpectedly", None))
-              actor.continue(
+              let state =
                 State(
                   ..state,
                   turn: Idle,
@@ -2169,8 +2325,12 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
                 // there is nothing to clobber — the queued attach/detach
                 // apply against the committed transcript exactly as they
                 // would after `WorkerDone` (which is unreachable now).
-                |> drain_pending_roster,
-              )
+                |> drain_pending_roster
+              // A crashed turn committed nothing, but an auto-compaction
+              // trigger owed from before the turn (finish_utility delivery)
+              // must not be stranded: re-deliver it — usage was just
+              // refreshed above.
+              actor.continue(arm_compaction(state, False))
             }
           }
       }
@@ -2206,8 +2366,35 @@ fn start_send_turn(
       // cancelled attempt does not consume `utility_attempted`; the next
       // turn-commit point re-arms the debounce.
       let state = cancel_utility(state)
+      // Phase 3: an AUTO or OVERFLOW compaction in flight is equally
+      // invisible (§6.2) — cancel it immediately and proceed; the turn's
+      // own commit point re-arms it if still over threshold. (A MANUAL
+      // compaction was refused `Busy` above.) A Send racing overflow
+      // recovery supersedes the suppressed retry: the new message is the
+      // user's intent.
+      let state = cancel_auto_compaction(state)
       case state.turn {
         Idle -> {
+          // A fresh human Send supersedes any in-flight overflow recovery
+          // (§6.4) — but ONLY an ACCEPTED Send: a `Busy` reply below must
+          // leave the in-flight turn's recovery allowance intact, or a
+          // second overflow on the same turn would arm a second recovery.
+          // The suppressed original failure surfaces HERE: the racing
+          // Send cancels the recovery worker above, whose cancelled
+          // completion would otherwise find the marker already cleared and
+          // never emit it — leaving the overflowing message with no reply
+          // and no terminal event at all. Emission is safe at this point:
+          // the old turn is over (its WorkerDone set the marker) and the
+          // new one has not started. The new turn then gets its own
+          // single-recovery allowance.
+          let state = case state.overflow_reason {
+            Some(reason) -> {
+              emit(state, TurnFailed(reason, None))
+              State(..state, overflow_reason: None)
+            }
+            None -> state
+          }
+          let state = State(..state, overflow_recoveries: 0)
           // One stamp for the append AND the echo broadcast, so the
           // sender's bubble and every other tab's (and a reload's replay)
           // render the same wall-clock age for the same message. The
@@ -2698,6 +2885,10 @@ fn finish_utility(
     UtilityPassed, True -> arm_utility(state, False)
     _, _ -> state
   }
+  // Phase 3: the utility slot just cleared — deliver any auto-compaction
+  // trigger that armed while the side call was in flight (§6.2
+  // serialization; `arm_compaction` re-checks threshold and state).
+  let state = arm_compaction(state, False)
   case result {
     UtilityApplied(title, tags) -> {
       emit(state, MetaUpdated(Some(title), tags))
@@ -2949,9 +3140,11 @@ fn handle_manual_compact(
             }
             Ok(clean_focus) -> {
               let keep_tail =
-                compaction.keep_tail_tokens(
+                compaction.active_keep_tail_tokens(
                   state.cfg.compaction_keep_tail_pct,
+                  state.cfg.compaction_max_tokens,
                   state.usage.context_window,
+                  state.usage.tokens,
                 )
               case
                 compaction.pick_cutoff(
@@ -2981,65 +3174,17 @@ fn handle_manual_compact(
                       utility_pending: state.utility_pending
                         || utility_preempted,
                     )
-                  let before_tokens = case state.usage.tokens > 0 {
-                    True -> state.usage.tokens
-                    False ->
-                      estimate_tokens_from_bytes(
-                        string.byte_size(transcript.request_body(
-                          state.transcript,
-                          state.base_opts,
-                        )),
-                        state.usage.bytes_per_token,
-                      )
-                  }
-                  let snapshot = state.transcript
-                  let base_len = transcript.length(snapshot)
-                  let self = state.self
-                  let endpoint = state.endpoint
-                  let runner = state.compaction_runner
-                  let context_window = state.usage.context_window
-                  let bytes_per_token = state.usage.bytes_per_token
-                  let worker =
-                    process.spawn_unlinked(fn() {
-                      let cancel = process.new_subject()
-                      let pid = process.self()
-                      process.send(self, CompactStarted(pid, cancel))
-                      let result =
-                        runner(
-                          endpoint,
-                          snapshot,
-                          cutoff_index,
-                          clean_focus,
-                          context_window,
-                          bytes_per_token,
-                          cancel,
-                        )
-                      process.send(
-                        self,
-                        CompactDone(
-                          pid,
-                          cutoff_index,
-                          clean_focus,
-                          before_tokens,
-                          result,
-                        ),
-                      )
-                    })
-                  let monitor = process.monitor(worker)
-                  emit(state, CompactionStarted(transcript.ManualCompact))
+                  // A manual `/compact` also clears the auto-compaction
+                  // failure backoff (§6.1): the operator's explicit ask is
+                  // a fresh attempt.
+                  let state = State(..state, compaction_failed_at_len: None)
                   process.send(reply, Compacting)
-                  actor.continue(
-                    State(
-                      ..state,
-                      compaction: CompactStarting(
-                        worker,
-                        monitor,
-                        transcript.ManualCompact,
-                        False,
-                        base_len,
-                      ),
-                    ),
-                  )
+                  actor.continue(spawn_compaction_worker(
+                    state,
+                    transcript.ManualCompact,
+                    cutoff_index,
+                    clean_focus,
+                  ))
                 }
               }
             }
@@ -3049,6 +3194,281 @@ fn handle_manual_compact(
           actor.continue(state)
         }
       }
+  }
+}
+
+/// Spawn the (already-decided) compaction worker (Phase 3: shared by the
+/// manual, auto, and overflow paths). The worker takes an immutable
+/// transcript snapshot and the pre-computed `cutoff_index`, runs the frozen
+/// cache-piggybacked runner with its own cancel subject (ownership rule),
+/// and reports through the `CompactStarted`/`CompactDone` handshake — the
+/// deferred-cancel window is covered by `CompactStarting.cancelled`.
+fn spawn_compaction_worker(
+  state: State,
+  trigger: transcript.CompactionTrigger,
+  cutoff_index: Int,
+  focus: Option(String),
+) -> State {
+  let before_tokens = case state.usage.tokens > 0 {
+    True -> state.usage.tokens
+    False ->
+      estimate_tokens_from_bytes(
+        string.byte_size(transcript.request_body(
+          state.transcript,
+          state.base_opts,
+        )),
+        state.usage.bytes_per_token,
+      )
+  }
+  let snapshot = state.transcript
+  let base_len = transcript.length(snapshot)
+  let self = state.self
+  let endpoint = state.endpoint
+  let runner = state.compaction_runner
+  let context_window = state.usage.context_window
+  let bytes_per_token = state.usage.bytes_per_token
+  let worker =
+    process.spawn_unlinked(fn() {
+      let cancel = process.new_subject()
+      let pid = process.self()
+      process.send(self, CompactStarted(pid, cancel))
+      let result =
+        runner(
+          endpoint,
+          snapshot,
+          cutoff_index,
+          focus,
+          context_window,
+          bytes_per_token,
+          cancel,
+        )
+      process.send(
+        self,
+        CompactDone(pid, cutoff_index, focus, before_tokens, result),
+      )
+    })
+  let monitor = process.monitor(worker)
+  emit(state, CompactionStarted(trigger))
+  State(
+    ..state,
+    compaction: CompactStarting(worker, monitor, trigger, False, base_len),
+  )
+}
+
+/// The auto-compaction trigger (Phase 3, §6.2), mirroring `arm_utility`:
+/// called at the turn-commit point (and from every side-call completion)
+/// to arm the post-turn debounce when the thread is over threshold. All
+/// conditions re-check at fire time (`CompactionDebounce`), so a racing
+/// timer is harmless. When the request slot is owned by a turn or the
+/// utility side call, the trigger is owed (`compaction_pending`) rather
+/// than dropped or queued behind it.
+fn arm_compaction(state: State, committed: Bool) -> State {
+  case
+    state.cfg.compaction_enabled,
+    compaction.should_auto_compact(
+      state.cfg.compaction_threshold_pct,
+      state.cfg.compaction_max_tokens,
+      state.usage.tokens,
+      state.usage.context_window,
+    )
+  {
+    // Feature off or not over threshold: nothing owed.
+    False, _ | _, False -> State(..state, compaction_pending: False)
+    True, True -> {
+      let len = transcript.length(state.transcript)
+      case
+        committed || state.compaction_pending,
+        state.compaction_failed_at_len == Some(len),
+        state.turn,
+        state.utility,
+        state.compaction
+      {
+        // Idle everywhere and not backed off: arm the debounce.
+        True, False, Idle, UtilityIdle, CompactIdle -> {
+          process.send_after(
+            state.self,
+            state.cfg.compaction_delay_ms,
+            CompactionDebounce,
+          )
+          State(..state, compaction_pending: False)
+        }
+        // Backed off at this length: nothing owed.
+        True, True, _, _, _ -> State(..state, compaction_pending: False)
+        // The request slot is owned — a turn, the utility side call, or a
+        // compaction still in flight (e.g. one a Send cancelled, whose
+        // completion must re-deliver): owe the trigger to the owner's
+        // completion point. (Losing it here would strand an over-threshold
+        // committed turn until the NEXT commit — the cancelled worker's
+        // `finish_compaction` re-arm has nothing to deliver otherwise.)
+        True, False, _, _, _ -> State(..state, compaction_pending: True)
+        // No trigger owed (failed turn, no pending): drop.
+        _, _, _, _, _ -> State(..state, compaction_pending: False)
+      }
+    }
+  }
+}
+
+/// Arm the emergency overflow compaction (Phase 3, §6.4) after a turn
+/// failed with a context-length HTTP 400. The failed turn's user message is
+/// the transcript's LAST row and stays committed: `pick_cutoff`'s right-side
+/// rule lands the cut on a non-system `UserMessage` boundary at or before
+/// it, so every candidate keeps the user's message verbatim in the tail —
+/// the retry re-runs the turn on the compacted window without re-appending
+/// the text (no duplicate row, no broken role alternation). When no valid
+/// cut-point exists, the suppressed failure surfaces unchanged.
+fn arm_overflow_compaction(state: State) -> State {
+  // The utility side call cannot be in flight (the failing Send cancelled
+  // it), but cancel defensively anyway — the same `-np 1` fairness rule as
+  // the manual path, without the re-arm bookkeeping (a failed turn owes
+  // the utility arm nothing).
+  let state = cancel_utility(state)
+  // Never spawn a second worker over a slot a compaction still owns: a
+  // compaction running at WorkerDone is necessarily a Send-cancelled
+  // leftover (turns cancel auto/overflow compaction at Send; manual blocks
+  // Send with Busy). Surface the failure instead — killing the cancelled
+  // worker here would race its own imminent completion, and the new turn
+  // already got its fresh recovery allowance from the Send's reset.
+  let slot_free = case state.compaction {
+    CompactIdle -> True
+    CompactStarting(..) | CompactRunning(..) -> False
+  }
+  case slot_free {
+    False -> overflow_terminal(state)
+    True -> {
+      let keep_tail =
+        compaction.active_keep_tail_tokens(
+          state.cfg.compaction_keep_tail_pct,
+          state.cfg.compaction_max_tokens,
+          state.usage.context_window,
+          state.usage.tokens,
+        )
+      case
+        compaction.pick_cutoff(
+          state.transcript,
+          keep_tail,
+          state.usage.context_window,
+          state.usage.bytes_per_token,
+        )
+      {
+        Ok(cutoff_index) ->
+          spawn_compaction_worker(
+            state,
+            transcript.OverflowCompact,
+            cutoff_index,
+            None,
+          )
+        // No valid cut-point (e.g. a single-message thread): fall through
+        // to the terminal below.
+        Error(compaction.NothingToCompact) -> overflow_terminal(state)
+      }
+    }
+  }
+}
+
+/// The no-worker terminal of overflow recovery: surface the suppressed
+/// failure and re-arm any owed utility trigger — no compaction worker will
+/// ever complete to deliver it (WorkerDone routed here instead of the
+/// normal `arm_utility` path).
+fn overflow_terminal(state: State) -> State {
+  arm_utility(overflow_failed(state, transcript.OverflowCompact), False)
+}
+
+/// Surface the suppressed `TurnFailed` of an overflow recovery that could
+/// not complete (failed, cancelled, crashed, or no valid cut-point) and
+/// clear the marker. No-op for non-overflow triggers.
+fn overflow_failed(
+  state: State,
+  trigger: transcript.CompactionTrigger,
+) -> State {
+  case trigger, state.overflow_reason {
+    transcript.OverflowCompact, Some(reason) -> {
+      emit(state, TurnFailed(reason, None))
+      State(..state, overflow_reason: None)
+    }
+    _, _ -> state
+  }
+}
+
+/// Retry the overflowed turn (Phase 3, §6.4) on the freshly compacted
+/// window. The user message is already committed in the transcript (the
+/// failed turn kept it — retries preserve the prefix), so this re-spawns
+/// the turn worker WITHOUT appending: no `UserEcho` (the bubble already
+/// rendered at the original Send), no extra `commit_hook` (the row is
+/// already durable; the turn commits its own additions at `WorkerDone`).
+fn retry_overflow_turn(state: State) -> actor.Next(State, Msg) {
+  case state.turn {
+    Idle -> {
+      let tr = state.transcript
+      let self = state.self
+      let runner = state.runner
+      let endpoint = state.endpoint
+      let worker =
+        process.spawn_unlinked(fn() {
+          let cancel = process.new_subject()
+          let pid = process.self()
+          process.send(self, TurnStarted(pid, cancel))
+          let on_event = fn(event) {
+            process.send(self, WorkerEvent(pid, event))
+          }
+          let outcome = runner(endpoint, tr, cancel, None, None, on_event)
+          process.send(self, WorkerDone(pid, outcome))
+        })
+      let monitor = process.monitor(worker)
+      actor.continue(
+        State(
+          ..state,
+          turn: Starting(worker, monitor, False, timing.now_us()),
+          turn_view: Some(LiveTurn(tr, "", "")),
+        ),
+      )
+    }
+    // Unreachable in practice (a Send racing recovery cancels it and the
+    // retry never fires), but never start a second turn defensively.
+    _ -> actor.continue(state)
+  }
+}
+
+/// Cancel an in-flight AUTO or OVERFLOW compaction (Phase 3, §6.2): a Send
+/// cancels it immediately and proceeds — the thread must never report
+/// `Busy` because of a background compaction. Manual compaction is not
+/// handled here (its Send path already refused `Busy`), and a compaction
+/// already flagged cancelled is left alone.
+fn cancel_auto_compaction(state: State) -> State {
+  case state.compaction {
+    CompactStarting(worker, monitor, trigger, False, base_len) ->
+      case trigger {
+        transcript.ManualCompact -> state
+        _ ->
+          State(
+            ..state,
+            compaction: CompactStarting(
+              worker,
+              monitor,
+              trigger,
+              True,
+              base_len,
+            ),
+          )
+      }
+    CompactRunning(worker, monitor, cancel, trigger, False, base_len) ->
+      case trigger {
+        transcript.ManualCompact -> state
+        _ -> {
+          process.send(cancel, Nil)
+          State(
+            ..state,
+            compaction: CompactRunning(
+              worker,
+              monitor,
+              cancel,
+              trigger,
+              True,
+              base_len,
+            ),
+          )
+        }
+      }
+    _ -> state
   }
 }
 
@@ -3064,10 +3484,19 @@ fn finish_compaction(
   result: Result(String, String),
 ) -> actor.Next(State, Msg) {
   process.demonitor_process(monitor)
+  // AUTO compactions additionally refuse to install behind a queued roster
+  // change (§6.2): the guard trips on `base_len` anyway when the line lands,
+  // but the empty-queue check keeps a mid-checkpoint queue from slipping
+  // between install and drain. Manual and overflow installs drain the
+  // queue immediately after (foreground discipline).
   let install_ok =
     state.turn == Idle
     && !cancelled
     && transcript.length(state.transcript) == base_len
+    && case trigger {
+      transcript.AutoCompact -> state.pending_roster == []
+      _ -> True
+    }
   case install_ok, result {
     True, Ok(summary) -> {
       let roster_snapshot = case
@@ -3106,11 +3535,7 @@ fn finish_compaction(
               Some("compaction summary was not smaller than active context"),
             ),
           )
-          let next_state =
-            State(..state, compaction: CompactIdle)
-            |> drain_pending_roster
-            |> arm_utility(False)
-          actor.continue(next_state)
+          actor.continue(finish_compaction_failure(state, trigger, cancelled))
         }
         False -> {
           let after_tokens =
@@ -3169,7 +3594,21 @@ fn finish_compaction(
             }
             False -> drained
           }
-          actor.continue(arm_utility(synced, False))
+          // A successful install clears the failure backoff (§6.1) and,
+          // for an overflow recovery, retries the overflowed turn on the
+          // compacted window (§6.4) — the user message is already in the
+          // tail, so the retry re-spawns the worker WITHOUT appending.
+          let state =
+            State(
+              ..synced,
+              compaction_failed_at_len: None,
+              overflow_reason: None,
+            )
+          case trigger {
+            transcript.OverflowCompact -> retry_overflow_turn(state)
+            _ ->
+              actor.continue(arm_compaction(arm_utility(state, False), False))
+          }
         }
       }
     }
@@ -3179,20 +3618,73 @@ fn finish_compaction(
         False -> "compaction discarded because transcript changed"
       }
       emit(state, CompactionFinished(trigger, Some(err)))
-      let next_state =
-        State(..state, compaction: CompactIdle)
-        |> drain_pending_roster
-        |> arm_utility(False)
-      actor.continue(next_state)
+      actor.continue(finish_compaction_discard(state, trigger))
     }
     True, Error(reason) -> {
       emit(state, CompactionFinished(trigger, Some(reason)))
-      let next_state =
-        State(..state, compaction: CompactIdle)
-        |> drain_pending_roster
-        |> arm_utility(False)
-      actor.continue(next_state)
+      actor.continue(finish_compaction_failure(state, trigger, cancelled))
     }
+  }
+}
+
+/// The shared terminal of every FAILED / cancelled / discarded compaction
+/// (Phase 3): reset the worker slot, drain any queued roster rows, arm the
+/// failure backoff for a non-cancelled failure, surface a suppressed
+/// overflow error, and re-arm both side-call triggers.
+fn finish_compaction_failure(
+  state: State,
+  trigger: transcript.CompactionTrigger,
+  cancelled: Bool,
+) -> State {
+  // Failure backoff (§6.1): an attempt that failed on its own (never one
+  // a Send deliberately cancelled) refuses to re-fire at the same
+  // transcript length. The next committed turn or roster row grows the
+  // length past it; a manual `/compact` clears it outright.
+  let state = case cancelled {
+    False ->
+      State(
+        ..state,
+        compaction_failed_at_len: Some(transcript.length(state.transcript)),
+      )
+    True -> state
+  }
+  let state = overflow_failed(state, trigger)
+  let state =
+    State(..state, compaction: CompactIdle)
+    |> maybe_drain_roster
+    |> arm_utility(False)
+  arm_compaction(state, False)
+}
+
+/// A DISCARDED completion (cancelled, or the transcript changed under the
+/// worker — a roster row landed, a turn committed): the newer transcript
+/// was never attempted, so NO failure backoff is recorded (recording the
+/// new length would block auto-compaction of a never-tried state), and the
+/// trigger re-arms against the newer state. A cancelled worker finishing
+/// under a live turn re-arms as owed — that turn's `WorkerDone` delivers
+/// it.
+fn finish_compaction_discard(
+  state: State,
+  trigger: transcript.CompactionTrigger,
+) -> State {
+  let state = overflow_failed(state, trigger)
+  let state =
+    State(..state, compaction: CompactIdle)
+    |> maybe_drain_roster
+    |> arm_utility(False)
+  arm_compaction(state, True)
+}
+
+/// Drain the queued roster changes ONLY when no turn owns the transcript
+/// (CodeRabbit PR review): a compaction completing (usually cancelled) while
+/// a NEWER turn streams must NOT commit a queued roster row — the turn's
+/// `WorkerDone` installs the worker's send-time snapshot, which lacks that
+/// row, and the live transcript would silently lose it. `WorkerDone` /
+/// `WorkerDown` drain the queue themselves once the turn slot releases.
+fn maybe_drain_roster(state: State) -> State {
+  case state.turn {
+    Idle -> drain_pending_roster(state)
+    _ -> state
   }
 }
 

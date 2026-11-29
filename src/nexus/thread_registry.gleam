@@ -3782,8 +3782,16 @@ fn last_user_depth(
 ) -> Int {
   case newest_first {
     [] -> 0
-    [chat.UserMessage(..), ..] ->
+    [chat.UserMessage(..), ..rest] ->
       case transcript.origin_at(tr, index) {
+        // A system-authored roster row (env attach/detach, environments
+        // plan 2b) is transcript STATUS, not an initiating message: skip
+        // it — a row can land AFTER the initiating bot message (e.g. queued
+        // mid-turn and drained while an overflow recovery runs before the
+        // retry), and resolving it would reset the delivery depth to 1 and
+        // silently bypass the bot-hop guard (CodeRabbit PR review).
+        Some(transcript.Origin("system", _)) ->
+          last_user_depth(tr, index - 1, rest)
         Some(transcript.Origin(_, depth)) -> depth
         None -> 0
       }

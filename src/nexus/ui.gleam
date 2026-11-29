@@ -1461,7 +1461,28 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           Model(..model, compacting: True),
           effect.none(),
         )
-        _ -> #(model, effect.none())
+        // Overflow recovery supersedes a FAILED turn whose terminal event
+        // is suppressed (§6.4): roll the failed attempt's uncommitted
+        // display back to the user line here — same shape as a non-guard
+        // `TurnFailed` — so the retry's tokens rebuild the bubble over a
+        // clean log instead of leaving abandoned tool chips behind
+        // (CodeRabbit PR review).
+        transcript.OverflowCompact -> {
+          let model =
+            Model(
+              ..settle_flushed(model, None),
+              log: rollback_log(model.log, model.turn_base),
+              bubble: None,
+              bubble_hidden: True,
+              thinking: None,
+              pop: None,
+              pending: [],
+              loop: None,
+            )
+          #(model, effect.none())
+        }
+        // Background auto-compaction is invisible.
+        transcript.AutoCompact -> #(model, effect.none())
       }
 
     Compacted(checkpoint, kept_user_messages) -> #(
