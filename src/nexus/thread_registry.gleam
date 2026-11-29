@@ -1809,112 +1809,126 @@ fn handle_rest(state: State, msg: Msg) -> actor.Next(State, Msg) {
           process.send(reply, False)
           actor.continue(state)
         }
-        True -> {
-          let subtree = channel_subtree(state, id)
-          let write = case archived {
-            True -> state.store.archive(id)
-            False -> state.store.unarchive(id)
-          }
-          case write {
-            Error(error) -> {
-              // The cascade aborts LOUDLY with memory untouched: both
-              // dicts still say active (or archived) — a consistent
-              // state. Retry re-runs the idempotent update; nothing
-              // hydrates archived behind the failed write.
-              log_store_error(
-                "archive cascade "
-                  <> id
-                  <> " ("
-                  <> int.to_string(list.length(subtree))
-                  <> " threads)",
-                error,
-              )
+        True ->
+          case !archived && has_archived_ancestor(state, id) {
+            // Invariant: an active channel must never sit under an archived
+            // parent. Refuse unarchiving any descendant whose ancestor is
+            // still archived — store and memory stay untouched.
+            True -> {
               process.send(reply, False)
               actor.continue(state)
             }
-            Ok(_) -> {
-              let flip = fn(meta: thread.ThreadMeta) -> thread.ThreadMeta {
-                case archived {
-                  True ->
-                    thread.ThreadMeta(..meta, archived: True, pinned: False)
-                  False -> thread.ThreadMeta(..meta, archived: False)
-                }
+            False -> {
+              let subtree = channel_subtree(state, id)
+              let write = case archived {
+                True -> state.store.archive(id)
+                False -> state.store.unarchive(id)
               }
-              let state =
-                list.fold(subtree, state, fn(state, sid) {
-                  case dict.get(state.threads, sid) {
-                    Ok(record) ->
-                      State(
-                        ..state,
-                        threads: dict.insert(
-                          state.threads,
-                          sid,
-                          Record(..record, meta: flip(record.meta)),
-                        ),
-                      )
-                    Error(_) ->
-                      case dict.get(state.dormant, sid) {
-                        Ok(summary) ->
-                          State(
-                            ..state,
-                            dormant: dict.insert(
-                              state.dormant,
-                              sid,
-                              store.StoredSummary(
-                                ..summary,
-                                meta: flip(summary.meta),
-                              ),
-                            ),
-                          )
-                        // Written by the store but unknown here: a row
-                        // another instance created — the acknowledged
-                        // store write already governs it.
-                        Error(_) -> state
-                      }
-                  }
-                })
-              // Notify every LIVE subtree member (bounded ask, the
-              // non-fatal manual-send pattern): the actor flips its own
-              // refusal flag. Records with a failed start or a queued
-              // DOWN are skipped — their subject is dead — and no
-              // liveness check closes the check→send window, so the
-              // send itself runs rescued (try_send_named, the provider
-              // adapter's discipline): a dying descendant is the
-              // tolerated skip, never a crashed registry. The
-              // rehydrated replacement reads its archived state from
-              // the store (born archived), closing the stale-Send
-              // window by construction. A live actor that simply
-              // answers slowly within the bound is tolerated the same
-              // way.
-              list.each(subtree, fn(sid) {
-                case dict.get(state.threads, sid) {
-                  Ok(record) -> {
-                    let reply_subject = process.new_subject()
-                    case
-                      try_send_named(
-                        record.name,
-                        thread.SetArchived(archived, reply_subject),
-                      )
-                    {
+              case write {
+                Error(error) -> {
+                  // The cascade aborts LOUDLY with memory untouched: both
+                  // dicts still say active (or archived) — a consistent
+                  // state. Retry re-runs the idempotent update; nothing
+                  // hydrates archived behind the failed write.
+                  log_store_error(
+                    "archive cascade "
+                      <> id
+                      <> " ("
+                      <> int.to_string(list.length(subtree))
+                      <> " threads)",
+                    error,
+                  )
+                  process.send(reply, False)
+                  actor.continue(state)
+                }
+                Ok(_) -> {
+                  let flip = fn(meta: thread.ThreadMeta) -> thread.ThreadMeta {
+                    case archived {
                       True ->
-                        case process.receive(reply_subject, 5000) {
-                          Ok(_) -> Nil
-                          Error(_) ->
-                            log.warn("registry", "archive notify unreachable", [
-                              log.str("thread_id", sid),
-                            ])
-                        }
-                      False -> Nil
+                        thread.ThreadMeta(..meta, archived: True, pinned: False)
+                      False -> thread.ThreadMeta(..meta, archived: False)
                     }
                   }
-                  Error(_) -> Nil
+                  let state =
+                    list.fold(subtree, state, fn(state, sid) {
+                      case dict.get(state.threads, sid) {
+                        Ok(record) ->
+                          State(
+                            ..state,
+                            threads: dict.insert(
+                              state.threads,
+                              sid,
+                              Record(..record, meta: flip(record.meta)),
+                            ),
+                          )
+                        Error(_) ->
+                          case dict.get(state.dormant, sid) {
+                            Ok(summary) ->
+                              State(
+                                ..state,
+                                dormant: dict.insert(
+                                  state.dormant,
+                                  sid,
+                                  store.StoredSummary(
+                                    ..summary,
+                                    meta: flip(summary.meta),
+                                  ),
+                                ),
+                              )
+                            // Written by the store but unknown here: a row
+                            // another instance created — the acknowledged
+                            // store write already governs it.
+                            Error(_) -> state
+                          }
+                      }
+                    })
+                  // Notify every LIVE subtree member (bounded ask, the
+                  // non-fatal manual-send pattern): the actor flips its own
+                  // refusal flag. Records with a failed start or a queued
+                  // DOWN are skipped — their subject is dead — and no
+                  // liveness check closes the check→send window, so the
+                  // send itself runs rescued (try_send_named, the provider
+                  // adapter's discipline): a dying descendant is the
+                  // tolerated skip, never a crashed registry. The
+                  // rehydrated replacement reads its archived state from
+                  // the store (born archived), closing the stale-Send
+                  // window by construction. A live actor that simply
+                  // answers slowly within the bound is tolerated the same
+                  // way.
+                  list.each(subtree, fn(sid) {
+                    case dict.get(state.threads, sid) {
+                      Ok(record) -> {
+                        let reply_subject = process.new_subject()
+                        case
+                          try_send_named(
+                            record.name,
+                            thread.SetArchived(archived, reply_subject),
+                          )
+                        {
+                          True ->
+                            case process.receive(reply_subject, 5000) {
+                              Ok(_) -> Nil
+                              Error(_) ->
+                                log.warn(
+                                  "registry",
+                                  "archive notify unreachable",
+                                  [
+                                    log.str("thread_id", sid),
+                                  ],
+                                )
+                            }
+                          False -> Nil
+                        }
+                      }
+                      Error(_) -> Nil
+                    }
+                  })
+                  process.send(reply, True)
+                  actor.continue(state)
                 }
-              })
-              process.send(reply, True)
-              actor.continue(state)
+              }
             }
           }
-        }
       }
 
     Delete(id, reply) -> {
@@ -3430,6 +3444,54 @@ fn subtree_grow(
         list.append(acc, fresh),
       )
     }
+  }
+}
+
+/// True when `id` has any ancestor (via `parent_thread_id`) whose
+/// metadata currently reads `archived: True` — across live records and
+/// dormant summaries alike. Guards `SetArchived(id, False)` so a child
+/// channel can never be restored into an active state underneath an
+/// archived parent.
+fn has_archived_ancestor(state: State, id: String) -> Bool {
+  has_archived_ancestor_loop(state, id, [id])
+}
+
+fn has_archived_ancestor_loop(
+  state: State,
+  current: String,
+  visited: List(String),
+) -> Bool {
+  let parent_id = case dict.get(state.threads, current) {
+    Ok(record) -> record.meta.parent_thread_id
+    Error(_) ->
+      case dict.get(state.dormant, current) {
+        Ok(summary) -> summary.meta.parent_thread_id
+        Error(_) -> None
+      }
+  }
+  case parent_id {
+    None -> False
+    Some(pid) ->
+      case list.contains(visited, pid) {
+        True -> False
+        False -> {
+          let parent_archived = case dict.get(state.threads, pid) {
+            Ok(record) -> record.meta.archived
+            Error(_) ->
+              case dict.get(state.dormant, pid) {
+                Ok(summary) -> summary.meta.archived
+                // Fail closed when an ancestor is missing from registry state
+                // (e.g. skipped during hydration) so unarchiving never bypasses
+                // an unverified parent's archive state.
+                Error(_) -> True
+              }
+          }
+          case parent_archived {
+            True -> True
+            False -> has_archived_ancestor_loop(state, pid, [pid, ..visited])
+          }
+        }
+      }
   }
 }
 

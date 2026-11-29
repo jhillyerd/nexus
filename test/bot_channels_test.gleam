@@ -505,12 +505,15 @@ pub fn parent_archive_cascades_and_restores_test() {
   should.equal(stored_by_id(booted, c2).meta.archived, True)
 
   // Memory synced immediately (no restart): the Channels asks report
-  // archived children, and the LIVE c1 actor refuses human Sends via
-  // the notify.
+  // archived children, and BOTH the parent and live c1 actors refuse
+  // human Sends via the notify.
   let infos = thread_registry.channels(booted.registry, parent)
   let assert [info] = infos
   should.equal(info.thread_id, c1)
   should.equal(info.archived, True)
+  let assert Ok(parent_subject) = thread_registry.get(booted.registry, parent)
+  thread.send_message(parent_subject, "parent anyone?")
+  |> should.equal(thread.Refused("thread is archived"))
   let assert Ok(subject) = thread_registry.get(booted.registry, c1)
   thread.send_message(subject, "anyone?")
   |> should.equal(thread.Refused("thread is archived"))
@@ -526,6 +529,53 @@ pub fn parent_archive_cascades_and_restores_test() {
   let assert Ok(subject2) = thread_registry.get(booted.registry, c1)
   should.equal(thread.send_message(subject2, "back"), thread.Sent)
   wait_idle(booted.registry, c1)
+}
+
+/// Unarchiving a channel while any ancestor is still archived is refused
+/// at the registry (live and dormant parents alike) so an active channel
+/// can never be persisted under an archived parent. An individually
+/// archived channel whose parent is active still restores cleanly.
+pub fn unarchive_child_under_archived_parent_refuses_test() {
+  let booted = boot()
+  let alpha = create_bot(booted, "alpha")
+  let beta = create_bot(booted, "beta")
+  let _gamma = create_bot(booted, "gamma")
+  let parent = create_parent_thread(booted, alpha.id)
+
+  let assert delivery.Delivered(c1) =
+    deliver(booted.registry, alpha.id, "alpha", parent, 1, "beta", "one")
+  wait_idle(booted.registry, c1)
+  let assert delivery.Delivered(c2) =
+    deliver(booted.registry, beta.id, "beta", c1, 2, "gamma", "nested")
+  wait_idle(booted.registry, c2)
+
+  // Archive the parent: child and grandchild cannot be restored on their own.
+  should.equal(
+    thread_registry.set_archived(booted.registry, parent, True),
+    True,
+  )
+  should.equal(thread_registry.set_archived(booted.registry, c1, False), False)
+  should.equal(thread_registry.set_archived(booted.registry, c2, False), False)
+  should.equal(stored_by_id(booted, c1).meta.archived, True)
+  should.equal(stored_by_id(booted, c2).meta.archived, True)
+
+  // Same refusal after restart when parent & channels are dormant.
+  let booted2 = boot_over(booted.seam, refused_endpoint())
+  should.equal(thread_registry.set_archived(booted2.registry, c1, False), False)
+  should.equal(thread_registry.set_archived(booted2.registry, c2, False), False)
+  should.equal(stored_by_id(booted2, c1).meta.archived, True)
+
+  // Restore the parent, then archive c1 alone: restoring c1 succeeds
+  // because its parent is active.
+  should.equal(
+    thread_registry.set_archived(booted2.registry, parent, False),
+    True,
+  )
+  should.equal(thread_registry.set_archived(booted2.registry, c1, True), True)
+  should.equal(stored_by_id(booted2, c1).meta.archived, True)
+  should.equal(thread_registry.set_archived(booted2.registry, c1, False), True)
+  should.equal(stored_by_id(booted2, c1).meta.archived, False)
+  should.equal(stored_by_id(booted2, c2).meta.archived, False)
 }
 
 fn stored_by_id(booted: Booted, id: String) -> store.StoredSummary {

@@ -75,7 +75,7 @@ system_prompt, tools)` tuple at creation.
 - `DELETE /threads/<id>` — cancel any running turn, stop the actor, and
   delete the thread (`204`).
 - `POST /threads/<id>/send` `{"text":"…"}` — start a turn (`202`, or
-  `409` while a turn is in flight).
+  `409` while a turn is in flight or the thread is archived).
 - `POST /threads/<id>/stop` — cancel the active turn and commit partial
   text.
 - `GET /threads/<id>/state` — read-only debug dump returning JSON

@@ -1201,73 +1201,84 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
 
     SendRequested(text) -> {
       let text = string.trim(text)
-      case compaction.parse_command(text) {
-        Some(compaction.Compact(focus)) ->
-          case model.streaming || model.compacting || model.create_pending {
-            True -> #(model, effect.none())
-            False ->
-              case model.selected {
-                None -> #(
-                  Model(..model, log: [
-                    NoteLine(False, "Nothing to compact in a new thread"),
-                    ..model.log
-                  ]),
-                  effect.none(),
-                )
-                Some(thread_id) ->
-                  case compaction.validate_focus(focus) {
-                    Error(_) -> #(
+      case selected_archived(model) {
+        True -> #(model, effect.none())
+        False ->
+          case compaction.parse_command(text) {
+            Some(compaction.Compact(focus)) ->
+              case model.streaming || model.compacting || model.create_pending {
+                True -> #(model, effect.none())
+                False ->
+                  case model.selected {
+                    None -> #(
                       Model(..model, log: [
-                        NoteLine(
-                          True,
-                          "Compact instructions must be at most "
-                            <> int.to_string(compaction.max_focus_chars)
-                            <> " characters",
-                        ),
+                        NoteLine(False, "Nothing to compact in a new thread"),
                         ..model.log
                       ]),
                       effect.none(),
                     )
-                    Ok(clean_focus) -> #(
-                      Model(..model, compacting: True),
-                      compact_effect(model, thread_id, clean_focus),
-                    )
+                    Some(thread_id) ->
+                      case compaction.validate_focus(focus) {
+                        Error(_) -> #(
+                          Model(..model, log: [
+                            NoteLine(
+                              True,
+                              "Compact instructions must be at most "
+                                <> int.to_string(compaction.max_focus_chars)
+                                <> " characters",
+                            ),
+                            ..model.log
+                          ]),
+                          effect.none(),
+                        )
+                        Ok(clean_focus) -> #(
+                          Model(..model, compacting: True),
+                          compact_effect(model, thread_id, clean_focus),
+                        )
+                      }
                   }
               }
-          }
-        None ->
-          case
-            text,
-            model.streaming || model.compacting,
-            model.selected,
-            model.create_pending
-          {
-            // Empty text: nothing to send in either mode.
-            "", _, _, _ -> #(model, effect.none())
-            // The streaming/compacting guard: a turn or manual compact is in flight.
-            _, True, _, _ -> #(model, effect.none())
-            // The create guard (compose-new): the bot-sourced create is in
-            // flight; its `Created` reply will send the stashed draft.
-            _, _, _, True -> #(model, effect.none())
-            // A selected thread: the ordinary send.
-            text, False, Some(_), False -> #(model, send_effect(model, text))
-            // COMPOSE-NEW: the text starts the thread. The picked bot sources
-            // the create (bots-required — there is no provider+model shape);
-            // the draft is stashed so `Created` can send it into the fresh
-            // thread. The textarea is NOT re-keyed here: the visible draft
-            // and the stash stay the same text, and changing the bot picker
-            // meanwhile is just a model write — the draft survives every
-            // change of mind (requirement: type first, pick the bot second).
-            text, False, None, False ->
-              case model.create_bot {
-                Some(bot_id) -> #(
-                  Model(..model, create_pending: True, pending_send: Some(text)),
-                  create_from_bot_effect(model, bot_id),
+            None ->
+              case
+                text,
+                model.streaming || model.compacting,
+                model.selected,
+                model.create_pending
+              {
+                // Empty text: nothing to send in either mode.
+                "", _, _, _ -> #(model, effect.none())
+                // The streaming/compacting guard: a turn or manual compact is in flight.
+                _, True, _, _ -> #(model, effect.none())
+                // The create guard (compose-new): the bot-sourced create is in
+                // flight; its `Created` reply will send the stashed draft.
+                _, _, _, True -> #(model, effect.none())
+                // A selected thread: the ordinary send.
+                text, False, Some(_), False -> #(
+                  model,
+                  send_effect(model, text),
                 )
-                // No bot to source the thread from: the picker is empty
-                // (no bots exist yet) and the composer is disabled — the
-                // defensive arm stays a no-op.
-                None -> #(model, effect.none())
+                // COMPOSE-NEW: the text starts the thread. The picked bot sources
+                // the create (bots-required — there is no provider+model shape);
+                // the draft is stashed so `Created` can send it into the fresh
+                // thread. The textarea is NOT re-keyed here: the visible draft
+                // and the stash stay the same text, and changing the bot picker
+                // meanwhile is just a model write — the draft survives every
+                // change of mind (requirement: type first, pick the bot second).
+                text, False, None, False ->
+                  case model.create_bot {
+                    Some(bot_id) -> #(
+                      Model(
+                        ..model,
+                        create_pending: True,
+                        pending_send: Some(text),
+                      ),
+                      create_from_bot_effect(model, bot_id),
+                    )
+                    // No bot to source the thread from: the picker is empty
+                    // (no bots exist yet) and the composer is disabled — the
+                    // defensive arm stays a no-op.
+                    None -> #(model, effect.none())
+                  }
               }
           }
       }
@@ -2977,9 +2988,8 @@ fn send_into_subject(
       dispatch(SendAccepted)
     }
     thread.Busy -> dispatch(SendRejected("busy"))
-    // An archived channel refuses human Sends (bot-channels plan,
-    // #123): same rejection surface as busy, with the honest
-    // reason text.
+    // An archived thread refuses human Sends: same rejection surface as
+    // busy, with the honest reason text.
     thread.Refused(reason) -> dispatch(SendRejected(reason))
   }
 }
@@ -3201,7 +3211,12 @@ fn mutate_effect(
       // the cached context's word until some unrelated refresh
       // (the cubic PR review finding).
       True -> load_threads_asks(registry, selected, gen, dispatch)
-      False -> dispatch(ThreadOpFailed("thread is gone"))
+      False -> {
+        // Refresh even on refusal so stale client state (e.g. a parent
+        // archived concurrently by another session) reconciles immediately.
+        load_threads_asks(registry, selected, gen, dispatch)
+        dispatch(ThreadOpFailed("thread could not be updated"))
+      }
     }
   })
 }
@@ -3240,18 +3255,14 @@ pub fn view(model: Model) -> Element(Msg) {
       html.span([attr.id("model"), attr.class("muted")], [
         html.text(header_title(model)),
       ]),
-      // The archived chip rides the header while an archived channel is
-      // viewed (the mock): the actor refuses Sends, so the state must be
-      // legible before the composer says so.
-      case model.channel_ctx, model.view {
-        Some(ctx), ChatView ->
-          case ctx.archived {
-            True ->
-              html.span([attr.class("ch-archived-chip")], [
-                html.text("archived"),
-              ])
-            False -> element.none()
-          }
+      // The archived chip rides the header while any archived thread or
+      // channel is viewed: the actor refuses Sends and the composer stands
+      // down, so the state is legible at a glance.
+      case selected_archived(model), model.view {
+        True, ChatView ->
+          html.span([attr.class("ch-archived-chip")], [
+            html.text("archived"),
+          ])
         _, _ -> element.none()
       },
       info_button(model),
@@ -4452,7 +4463,7 @@ fn chat(model: Model) -> Element(Msg) {
     // the first send will start the thread from. It is NOT keyed with
     // the textarea and replacing it never touches the draft.
     case has_thread {
-      True -> element.none()
+      True -> archived_bar(model)
       False -> bot_picker_bar(model)
     },
     composer(model, has_thread),
@@ -4548,6 +4559,84 @@ fn loop_chip(model: Model) -> Element(Msg) {
   }
 }
 
+/// True when the currently selected thread (ordinary or channel) is
+/// archived. Compose-new (`selected: None`) is never archived.
+fn selected_archived(model: Model) -> Bool {
+  case model.selected, model.channel_ctx {
+    None, _ -> False
+    Some(_), Some(ctx) -> ctx.archived
+    Some(id), None ->
+      case list.find(model.threads, fn(s) { s.id == id }) {
+        Ok(summary) -> summary.archived
+        Error(_) -> False
+      }
+  }
+}
+
+/// Inline restore bar rendered directly above the disabled composer when
+/// viewing an archived thread or channel. Ordinary threads restore
+/// themselves; channels archived with a top-level parent restore that
+/// parent (preserving the cascade invariant that no active channel sits
+/// under an archived parent); nested grandchild channels link back to
+/// their parent; individually archived channels restore themselves.
+fn archived_bar(model: Model) -> Element(Msg) {
+  case selected_archived(model), model.selected, model.channel_ctx {
+    False, _, _ | _, None, _ -> element.none()
+    True, Some(id), None ->
+      html.div([attr.id("archived-bar")], [
+        html.span([attr.role("status")], [html.text("This thread is archived.")]),
+        html.button(
+          [
+            attr.id("restore-thread"),
+            attr.type_("button"),
+            attr.title("Restore this thread to resume sending messages"),
+            event.on_click(Archived(id, False)),
+          ],
+          [html.text("Restore")],
+        ),
+      ])
+    True, Some(id), Some(ctx) -> {
+      let #(notice, label, title, msg) = case
+        list.find(model.threads, fn(s) { s.id == ctx.parent_id })
+      {
+        Ok(parent) ->
+          case parent.archived {
+            True -> #(
+              "This channel is archived with its parent thread.",
+              "Restore parent",
+              "Restore the parent thread and its channels",
+              Archived(parent.id, False),
+            )
+            False -> #(
+              "This channel is archived.",
+              "Restore",
+              "Restore this channel to resume sending messages",
+              Archived(id, False),
+            )
+          }
+        Error(_) -> #(
+          "This channel is archived with its parent thread.",
+          "Go to parent",
+          "Open the parent thread",
+          Select(ctx.parent_id),
+        )
+      }
+      html.div([attr.id("archived-bar")], [
+        html.span([attr.role("status")], [html.text(notice)]),
+        html.button(
+          [
+            attr.id("restore-thread"),
+            attr.type_("button"),
+            attr.title(title),
+            event.on_click(msg),
+          ],
+          [html.text(label)],
+        ),
+      ])
+    }
+  }
+}
+
 /// The composer is a `<form>` holding an *uncontrolled* textarea inside a
 /// *keyed* container — the pattern Lustre documents for server components.
 ///
@@ -4565,13 +4654,15 @@ fn loop_chip(model: Model) -> Element(Msg) {
 ///   element wholesale — clearing it no `value` patch ever could — and its
 ///   `autofocus` attribute puts the caret right back for the next turn.
 fn composer(model: Model, has_thread: Bool) -> Element(Msg) {
-  // Where a send can go: a selected thread, or — compose-new — any bot
-  // to start one from. No bots and no thread means the composer stands
-  // down entirely (the empty-state hint points at Settings). While a
-  // compose-new create is in flight the Send button stands down too —
-  // the update-level guard rejects duplicates, and the button stays
-  // honest with it (the #88 rule, composer edition).
-  let can_send = has_thread || model.create_bot != None
+  // Where a send can go: an active selected thread, or — compose-new — any
+  // bot to start one from. An archived thread stands the composer down
+  // (paired with `#archived-bar` above it to restore). No bots and no
+  // thread means the composer stands down entirely (the empty-state hint
+  // points at Settings). While a compose-new create is in flight the Send
+  // button stands down too — the update-level guard rejects duplicates,
+  // and the button stays honest with it (the #88 rule, composer edition).
+  let archived = selected_archived(model)
+  let can_send = !archived && { has_thread || model.create_bot != None }
   let busy = model.streaming || model.compacting
   // While a compose-new create is in flight BOTH controls stand down —
   // even if the user selects some other thread in the meantime
@@ -4589,9 +4680,11 @@ fn composer(model: Model, has_thread: Bool) -> Element(Msg) {
             attr.id("input"),
             attr.name("text"),
             attr.rows(3),
-            attr.placeholder(case has_thread {
-              True -> "Send a message… (Enter · Shift+Enter for a new line)"
-              False ->
+            attr.placeholder(case archived, has_thread {
+              True, _ -> "Archived — restore to send messages"
+              False, True ->
+                "Send a message… (Enter · Shift+Enter for a new line)"
+              False, False ->
                 "Describe your first message — it starts the thread with"
                 <> " the picked bot (Enter to send)"
             }),
