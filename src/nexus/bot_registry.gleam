@@ -90,6 +90,8 @@ pub type RegistryError {
   InvalidTools(reason: String)
   /// A submitted context window was below `bot.min_context_window` (4096).
   InvalidContextWindow
+  /// One or more submitted proxy domain allowlist entries were malformed.
+  InvalidWorkspaceDomains(reason: String)
   /// The store refused or failed; carries the seam's sanitized text.
   StoreFailed(String)
 }
@@ -104,6 +106,7 @@ pub fn describe(error: RegistryError) -> String {
     DuplicateName -> "bot name already exists (names are case-insensitive)"
     InvalidTools(reason) -> reason
     InvalidContextWindow -> bot.describe(bot.InvalidContextWindow)
+    InvalidWorkspaceDomains(reason) -> reason
     StoreFailed(reason) -> reason
   }
 }
@@ -405,8 +408,17 @@ fn create_row(
     bot.validate_context_window(params.context_window)
     |> result.replace_error(InvalidContextWindow),
   )
+  use workspace_domains <- result.try(
+    bot.validate_workspace_domains(params.workspace_domains)
+    |> result.map_error(fn(err) { InvalidWorkspaceDomains(bot.describe(err)) }),
+  )
   let params =
-    bot.BotParams(..params, tools: tools, context_window: context_window)
+    bot.BotParams(
+      ..params,
+      tools: tools,
+      context_window: context_window,
+      workspace_domains: workspace_domains,
+    )
   // Uniqueness pre-check against loaded state (the schema's UNIQUE is
   // the cross-instance backstop, surfaced as StoreFailed).
   case name_taken(state.rows, id, name) {
@@ -439,6 +451,18 @@ fn update_row(
         |> result.replace_error(InvalidContextWindow),
       )
       Ok(bot.BotUpdate(..patch, context_window: Some(window)))
+    }
+    None -> Ok(patch)
+  })
+  use patch <- result.try(case patch.workspace_domains {
+    Some(domains) -> {
+      use domains <- result.try(
+        bot.validate_workspace_domains(domains)
+        |> result.map_error(fn(err) {
+          InvalidWorkspaceDomains(bot.describe(err))
+        }),
+      )
+      Ok(bot.BotUpdate(..patch, workspace_domains: Some(domains)))
     }
     None -> Ok(patch)
   })

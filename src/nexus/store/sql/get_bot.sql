@@ -12,6 +12,9 @@ select
   tools,
   allow_inbound,
   context_window,
+  workspace_mode,
+  workspace_net,
+  workspace_domains,
   extract(epoch from created_at)::int8 as created_s,
   extract(epoch from updated_at)::int8 as updated_s
 from bot

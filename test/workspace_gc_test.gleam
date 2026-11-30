@@ -129,6 +129,8 @@ fn env_summary(
     message_count: message_count,
     context_window: None,
     last_context_tokens: None,
+    workspace_net: bot.NetNone,
+    workspace_domains: [],
   )
 }
 
@@ -469,6 +471,9 @@ pub fn registry_create_tracks_workspaces_lazily_and_delete_cleans_disk_test() {
         parent_thread_id: None,
         title: "",
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
     )
 
@@ -524,6 +529,8 @@ pub fn env_workspace_dir_uses_rel_path_when_present_test() {
       thread_id: "s5",
       workspace_rel_path: Some("threads/s5"),
       tmp_rel_path: Some("tmp/s5"),
+      workspace_net: env.NetNone,
+      workspace_domains: [],
       roster: env.attached_targets(),
       remote: None,
     )
@@ -536,6 +543,8 @@ pub fn env_workspace_dir_uses_rel_path_when_present_test() {
       thread_id: "s5",
       workspace_rel_path: Some("s5"),
       tmp_rel_path: None,
+      workspace_net: env.NetNone,
+      workspace_domains: [],
       roster: env.attached_targets(),
       remote: None,
     )
@@ -554,6 +563,8 @@ pub fn env_workspace_dir_uses_rel_path_when_present_test() {
           thread_id: "s5",
           workspace_rel_path: Some(bad),
           tmp_rel_path: Some(bad),
+          workspace_net: env.NetNone,
+          workspace_domains: [],
           roster: env.attached_targets(),
           remote: None,
         )
@@ -583,6 +594,9 @@ pub fn delete_bot_tombstones_unreferenced_workspace_and_preserves_referenced_tes
       created_at: now,
       updated_at: now,
       context_window: None,
+      workspace_mode: bot.WorkspaceThread,
+      workspace_net: bot.NetNone,
+      workspace_domains: [],
     )
   }
   let assert Ok(Nil) = seam.insert_bot(mk_bot("b-free", "FreeBot"))

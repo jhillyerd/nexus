@@ -183,6 +183,8 @@ fn node_handle(root: String) -> env.Environment {
     thread_id: "srv-thread",
     workspace_rel_path: None,
     tmp_rel_path: None,
+    workspace_net: env.NetHost,
+    workspace_domains: [],
     roster: env.attached_targets(),
     remote: None,
   )

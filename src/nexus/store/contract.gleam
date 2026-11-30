@@ -129,6 +129,9 @@ fn make_bot(id: String, name: String, provider_id: String) -> store.StoredBot {
     tools: None,
     allow_inbound: True,
     context_window: None,
+    workspace_mode: bot.WorkspaceThread,
+    workspace_net: bot.NetNone,
+    workspace_domains: [],
     created_at: test_epoch,
     updated_at: test_epoch,
   )
@@ -170,6 +173,8 @@ fn make_summary(
     ],
     workspace_root: None,
     workspaces: None,
+    workspace_net: bot.NetNone,
+    workspace_domains: [],
     roster: None,
     last_active_at: created_at,
     message_count: 1,
@@ -464,6 +469,8 @@ fn case_atomic_creation_roster_and_watermarks(s: Store) -> Result(Nil, String) {
         tmp_id: Some("ws-tmp-t-env"),
         tmp_rel_path: Some("tmp/t-env"),
       )),
+      workspace_net: bot.NetProxy,
+      workspace_domains: ["api.github.com", "*.pypi.org"],
       roster: Some(#(roster_text, test_epoch + 1)),
       last_active_at: test_epoch + 999,
       message_count: 2,
@@ -543,6 +550,17 @@ fn case_atomic_creation_roster_and_watermarks(s: Store) -> Result(Nil, String) {
     got.summary.workspaces,
     env_summary.workspaces,
   ))
+  use _ <- result.try(expect_eq(
+    "workspace_net round-tripped",
+    got.summary.workspace_net,
+    bot.NetProxy,
+  ))
+  use _ <- result.try(
+    expect_eq("workspace_domains round-tripped", got.summary.workspace_domains, [
+      "api.github.com",
+      "*.pypi.org",
+    ]),
+  )
 
   // Creation-time roster row exists at seq 0 BEFORE any Commit.
   use initial_rows <- result.try(expect_ok(
@@ -936,7 +954,27 @@ fn case_workspace_lifecycle_and_gc(s: Store) -> Result(Nil, String) {
     ),
   )
 
-  // Shared BotWorkspace constraints & ref-counted tombstoning.
+  // Shared BotWorkspace constraints, idempotent ensure_bot_workspace, & ref-counted tombstoning.
+  use ensured1 <- result.try(expect_ok(
+    "ensure_bot_workspace b1 creates row",
+    s.ensure_bot_workspace("b1", root, "bots/b1", now),
+  ))
+  use _ <- result.try(expect_eq(
+    "ensure_bot_workspace ref",
+    ensured1,
+    store.BotWorkspaceRef(id: "ws-bot-b1", root: root, rel_path: "bots/b1"),
+  ))
+  // Second call is idempotent and preserves the existing live row (even with a
+  // different root passed in, mirroring a NEXUS_WORKSPACE_ROOT change).
+  use ensured2 <- result.try(expect_ok(
+    "ensure_bot_workspace b1 idempotent",
+    s.ensure_bot_workspace("b1", "/other/root", "bots/b1", now + 10),
+  ))
+  use _ <- result.try(expect_eq(
+    "ensure_bot_workspace returns original live row",
+    ensured2,
+    ensured1,
+  ))
   let ws_b1 =
     store.StoredWorkspace(
       id: "ws-bot-b1",
@@ -949,7 +987,6 @@ fn case_workspace_lifecycle_and_gc(s: Store) -> Result(Nil, String) {
       last_used_at: None,
       deleted_at: None,
     )
-  use _ <- result.try(expect_ok("insert ws-bot-b1", s.insert_workspace(ws_b1)))
   // Duplicate live BotWorkspace for b1 refused (workspace_bot_live).
   use _ <- result.try(expect_err(
     "duplicate live bot workspace refused",
@@ -978,6 +1015,17 @@ fn case_workspace_lifecycle_and_gc(s: Store) -> Result(Nil, String) {
       ["ws-bot-b1"],
     ),
   )
+
+  // Calling ensure_bot_workspace while ws-bot-b1 is tombstoned (pending GC)
+  // fails closed instead of resurrecting or leaking the tombstoned row.
+  use _ <- result.try(expect_ok(
+    "re-insert bot b1 for tombstoned ensure check",
+    s.insert_bot(make_bot("b1", "Bot One Reborn", "p1")),
+  ))
+  use _ <- result.try(expect_err(
+    "ensure_bot_workspace fails closed on tombstoned row",
+    s.ensure_bot_workspace("b1", root, "bots/b1", now + 20),
+  ))
 
   // Referenced bot workspace stays live across delete_bot until last thread dies.
   let ws_b2 =
@@ -1364,13 +1412,16 @@ fn case_providers_and_bots(s: Store) -> Result(Nil, String) {
   ))
 
   // Bots: tools tri-state (None vs Some([]) vs Some([...])), CI-unique name,
-  // allow_inbound, FK guards.
+  // allow_inbound, workspace policies, FK guards.
   let b1 =
     bot.Bot(
       ..make_bot("b1", "Researcher", "p1"),
       system_prompt: None,
       tools: Some([]),
       allow_inbound: False,
+      workspace_mode: bot.WorkspaceBot,
+      workspace_net: bot.NetProxy,
+      workspace_domains: ["api.github.com", "*.pypi.org"],
     )
   use _ <- result.try(expect_ok("insert b1", s.insert_bot(b1)))
   use _ <- result.try(expect_err(
@@ -1393,8 +1444,24 @@ fn case_providers_and_bots(s: Store) -> Result(Nil, String) {
     got_b1.allow_inbound,
     False,
   ))
+  use _ <- result.try(expect_eq(
+    "b1 workspace_mode Bot",
+    got_b1.workspace_mode,
+    bot.WorkspaceBot,
+  ))
+  use _ <- result.try(expect_eq(
+    "b1 workspace_net Proxy",
+    got_b1.workspace_net,
+    bot.NetProxy,
+  ))
+  use _ <- result.try(
+    expect_eq("b1 workspace_domains", got_b1.workspace_domains, [
+      "api.github.com",
+      "*.pypi.org",
+    ]),
+  )
 
-  // Update bot across tools states and verify created_at preserved.
+  // Update bot across tools & workspace policy states and verify created_at preserved.
   use _ <- result.try(expect_ok(
     "update b1",
     s.update_bot(
@@ -1404,6 +1471,9 @@ fn case_providers_and_bots(s: Store) -> Result(Nil, String) {
         system_prompt: Some("Custom sys"),
         tools: Some(["web_search", "http_fetch"]),
         allow_inbound: True,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetHost,
+        workspace_domains: [],
         created_at: 9_999_999_999,
         updated_at: 9_999_999_999,
       ),
@@ -1426,6 +1496,19 @@ fn case_providers_and_bots(s: Store) -> Result(Nil, String) {
     got_b1_u.allow_inbound,
     True,
   ))
+  use _ <- result.try(expect_eq(
+    "b1 workspace_mode updated",
+    got_b1_u.workspace_mode,
+    bot.WorkspaceThread,
+  ))
+  use _ <- result.try(expect_eq(
+    "b1 workspace_net updated",
+    got_b1_u.workspace_net,
+    bot.NetHost,
+  ))
+  use _ <- result.try(
+    expect_eq("b1 workspace_domains cleared", got_b1_u.workspace_domains, []),
+  )
   use _ <- result.try(expect_eq(
     "b1 created_at preserved",
     got_b1_u.created_at,

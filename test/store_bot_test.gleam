@@ -25,6 +25,9 @@ fn row(id: String, name: String) -> store.StoredBot {
     created_at: 1_700_000_000,
     updated_at: 1_700_000_000,
     context_window: None,
+    workspace_mode: bot.WorkspaceThread,
+    workspace_net: bot.NetNone,
+    workspace_domains: [],
   )
 }
 
@@ -53,6 +56,8 @@ fn summary(id: String, bot_id: option.Option(String)) -> store.StoredSummary {
     message_count: 1,
     context_window: None,
     last_context_tokens: None,
+    workspace_net: bot.NetNone,
+    workspace_domains: [],
   )
 }
 

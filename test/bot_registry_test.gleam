@@ -91,6 +91,9 @@ fn params(name: String) -> bot.BotParams {
     system_prompt: None,
     tools: None,
     context_window: None,
+    workspace_mode: bot.WorkspaceThread,
+    workspace_net: bot.NetNone,
+    workspace_domains: [],
   )
 }
 
@@ -147,19 +150,24 @@ pub fn boot_loads_and_mints_past_stored_ids_test() {
   let seam = store_mock.seam(mock)
   store_mock.ensure_fixture_provider(seam)
   let assert Ok(Nil) =
-    seam.insert_bot(bot.Bot(
-      id: "b7",
-      name: "seeded",
-      description: "",
-      provider_id: store_mock.fixture_provider_id,
-      model: "alias-1",
-      system_prompt: None,
-      tools: None,
-      allow_inbound: True,
-      created_at: 1_700_000_000,
-      updated_at: 1_700_000_000,
-      context_window: None,
-    ))
+    seam.insert_bot(
+      bot.Bot(
+        id: "b7",
+        name: "seeded",
+        description: "",
+        provider_id: store_mock.fixture_provider_id,
+        model: "alias-1",
+        system_prompt: None,
+        tools: None,
+        allow_inbound: True,
+        created_at: 1_700_000_000,
+        updated_at: 1_700_000_000,
+        context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
+      ),
+    )
   let registry = start_registry(seam)
 
   let assert Ok(all) = bot_registry.list_bots(registry)
@@ -185,19 +193,24 @@ pub fn mint_reseeds_past_rows_minted_elsewhere_test() {
   should.equal(all, [])
   // Another instance's mint lands after this registry's boot.
   let assert Ok(Nil) =
-    seam.insert_bot(bot.Bot(
-      id: "b3",
-      name: "minted-elsewhere",
-      description: "",
-      provider_id: store_mock.fixture_provider_id,
-      model: "alias-1",
-      system_prompt: None,
-      tools: None,
-      allow_inbound: True,
-      created_at: 1_700_000_000,
-      updated_at: 1_700_000_000,
-      context_window: None,
-    ))
+    seam.insert_bot(
+      bot.Bot(
+        id: "b3",
+        name: "minted-elsewhere",
+        description: "",
+        provider_id: store_mock.fixture_provider_id,
+        model: "alias-1",
+        system_prompt: None,
+        tools: None,
+        allow_inbound: True,
+        created_at: 1_700_000_000,
+        updated_at: 1_700_000_000,
+        context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
+      ),
+    )
   // The mint re-seeds past it instead of colliding on b1.
   let assert Ok(created) = bot_registry.create_bot(registry, params("fresh"))
   should.equal(created.id, "b4")
@@ -233,6 +246,9 @@ pub fn crud_round_trip_test() {
         system_prompt: Some("  "),
         tools: None,
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
     )
   should.equal(created.name, "Researcher")
@@ -263,6 +279,9 @@ pub fn crud_round_trip_test() {
         tools: None,
         allow_inbound: None,
         context_window: None,
+        workspace_mode: None,
+        workspace_net: None,
+        workspace_domains: None,
       ),
     )
   should.equal(updated.name, "Researcher")
@@ -283,6 +302,9 @@ pub fn crud_round_trip_test() {
         tools: None,
         allow_inbound: None,
         context_window: None,
+        workspace_mode: None,
+        workspace_net: None,
+        workspace_domains: None,
       ),
     )
   should.equal(cleared.system_prompt, None)
@@ -326,6 +348,9 @@ pub fn allow_inbound_patch_round_trip_test() {
         tools: None,
         allow_inbound: Some(False),
         context_window: None,
+        workspace_mode: None,
+        workspace_net: None,
+        workspace_domains: None,
       ),
     )
   should.be_false(closed.allow_inbound)
@@ -349,6 +374,9 @@ pub fn allow_inbound_patch_round_trip_test() {
         tools: None,
         allow_inbound: None,
         context_window: None,
+        workspace_mode: None,
+        workspace_net: None,
+        workspace_domains: None,
       ),
     )
   should.equal(untouched.description, "described")
@@ -370,6 +398,9 @@ pub fn allow_inbound_patch_round_trip_test() {
         tools: None,
         allow_inbound: Some(True),
         context_window: None,
+        workspace_mode: None,
+        workspace_net: None,
+        workspace_domains: None,
       ),
     )
   should.be_true(opened.allow_inbound)
@@ -407,6 +438,9 @@ pub fn duplicate_name_pre_check_test() {
       tools: None,
       allow_inbound: None,
       context_window: None,
+      workspace_mode: None,
+      workspace_net: None,
+      workspace_domains: None,
     ),
   )
   |> should.equal(Error(bot_registry.DuplicateName))
@@ -422,6 +456,9 @@ pub fn duplicate_name_pre_check_test() {
       tools: None,
       allow_inbound: None,
       context_window: None,
+      workspace_mode: None,
+      workspace_net: None,
+      workspace_domains: None,
     ),
   )
   |> should.equal(Error(bot_registry.DuplicateName))
@@ -441,6 +478,9 @@ pub fn duplicate_name_pre_check_test() {
         tools: None,
         allow_inbound: None,
         context_window: None,
+        workspace_mode: None,
+        workspace_net: None,
+        workspace_domains: None,
       ),
     )
 }
@@ -462,6 +502,9 @@ pub fn unknown_id_update_delete_refused_test() {
       tools: None,
       allow_inbound: None,
       context_window: None,
+      workspace_mode: None,
+      workspace_net: None,
+      workspace_domains: None,
     ),
   )
   |> should.equal(Error(bot_registry.Unknown))
@@ -511,6 +554,9 @@ pub fn invalid_name_and_model_refused_test() {
         tools: None,
         allow_inbound: None,
         context_window: None,
+        workspace_mode: None,
+        workspace_net: None,
+        workspace_domains: None,
       ),
     )
   should.equal(kept.name, "ok")
@@ -691,6 +737,9 @@ pub fn unknown_tool_name_refused_test() {
       tools: Some(Some(["web_search", "ghost"])),
       allow_inbound: None,
       context_window: None,
+      workspace_mode: None,
+      workspace_net: None,
+      workspace_domains: None,
     ),
   )
   |> should.equal(Error(bot_registry.InvalidTools("unknown tool name: ghost")))
@@ -765,6 +814,9 @@ pub fn toolset_normalization_test() {
         tools: Some(Some(["web_search"])),
         allow_inbound: None,
         context_window: None,
+        workspace_mode: None,
+        workspace_net: None,
+        workspace_domains: None,
       ),
     )
   should.equal(replaced.tools, Some(["web_search"]))
@@ -782,6 +834,9 @@ pub fn toolset_normalization_test() {
         tools: Some(None),
         allow_inbound: None,
         context_window: None,
+        workspace_mode: None,
+        workspace_net: None,
+        workspace_domains: None,
       ),
     )
   should.equal(cleared.tools, None)
@@ -799,6 +854,9 @@ pub fn toolset_normalization_test() {
         tools: None,
         allow_inbound: None,
         context_window: None,
+        workspace_mode: None,
+        workspace_net: None,
+        workspace_domains: None,
       ),
     )
   should.equal(kept.tools, None)
@@ -898,6 +956,9 @@ pub fn context_window_create_update_clear_and_reject_test() {
         tools: None,
         allow_inbound: None,
         context_window: None,
+        workspace_mode: None,
+        workspace_net: None,
+        workspace_domains: None,
       ),
     )
   kept.context_window |> should.equal(Some(32_768))
@@ -915,6 +976,9 @@ pub fn context_window_create_update_clear_and_reject_test() {
       tools: None,
       allow_inbound: None,
       context_window: Some(Some(1024)),
+      workspace_mode: None,
+      workspace_net: None,
+      workspace_domains: None,
     ),
   )
   |> should.equal(Error(bot_registry.InvalidContextWindow))
@@ -935,6 +999,9 @@ pub fn context_window_create_update_clear_and_reject_test() {
         tools: None,
         allow_inbound: None,
         context_window: Some(Some(131_072)),
+        workspace_mode: None,
+        workspace_net: None,
+        workspace_domains: None,
       ),
     )
   replaced.context_window |> should.equal(Some(131_072))
@@ -952,7 +1019,140 @@ pub fn context_window_create_update_clear_and_reject_test() {
         tools: None,
         allow_inbound: None,
         context_window: Some(None),
+        workspace_mode: None,
+        workspace_net: None,
+        workspace_domains: None,
       ),
     )
   cleared.context_window |> should.equal(None)
+}
+
+pub fn workspace_policy_create_update_and_domain_validation_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  store_mock.ensure_fixture_provider(seam)
+  let registry = start_registry(seam)
+
+  // Invalid domain entries refuse loudly at create.
+  let assert Error(bot_registry.InvalidWorkspaceDomains(_)) =
+    bot_registry.create_bot(
+      registry,
+      bot.BotParams(
+        ..params("bad-url-domain"),
+        workspace_net: bot.NetProxy,
+        workspace_domains: ["https://api.github.com"],
+      ),
+    )
+  let assert Error(bot_registry.InvalidWorkspaceDomains(_)) =
+    bot_registry.create_bot(
+      registry,
+      bot.BotParams(
+        ..params("bad-ip-domain"),
+        workspace_net: bot.NetProxy,
+        workspace_domains: ["127.0.0.1"],
+      ),
+    )
+
+  // Valid create normalizes & deduplicates domains and persists mode + net.
+  let assert Ok(created) =
+    bot_registry.create_bot(
+      registry,
+      bot.BotParams(
+        ..params("researcher"),
+        workspace_mode: bot.WorkspaceBot,
+        workspace_net: bot.NetProxy,
+        workspace_domains: ["  API.GitHub.COM ", "*.PyPI.org", "api.github.com"],
+      ),
+    )
+  created.workspace_mode |> should.equal(bot.WorkspaceBot)
+  created.workspace_net |> should.equal(bot.NetProxy)
+  created.workspace_domains |> should.equal(["api.github.com", "*.pypi.org"])
+
+  // PATCH absent keeps workspace policies; PATCH invalid domains refuses.
+  let assert Ok(kept) =
+    bot_registry.update_bot(
+      registry,
+      created.id,
+      bot.BotUpdate(
+        name: None,
+        description: Some("unchanged ws"),
+        provider_id: None,
+        model: None,
+        system_prompt: None,
+        tools: None,
+        allow_inbound: None,
+        context_window: None,
+        workspace_mode: None,
+        workspace_net: None,
+        workspace_domains: None,
+      ),
+    )
+  kept.workspace_mode |> should.equal(bot.WorkspaceBot)
+  kept.workspace_net |> should.equal(bot.NetProxy)
+  kept.workspace_domains |> should.equal(["api.github.com", "*.pypi.org"])
+
+  let assert Error(bot_registry.InvalidWorkspaceDomains(_)) =
+    bot_registry.update_bot(
+      registry,
+      created.id,
+      bot.BotUpdate(
+        name: None,
+        description: None,
+        provider_id: None,
+        model: None,
+        system_prompt: None,
+        tools: None,
+        allow_inbound: None,
+        context_window: None,
+        workspace_mode: None,
+        workspace_net: None,
+        workspace_domains: Some(["bad host"]),
+      ),
+    )
+
+  // PATCH updates mode, net, and clears domains.
+  let assert Ok(updated) =
+    bot_registry.update_bot(
+      registry,
+      created.id,
+      bot.BotUpdate(
+        name: None,
+        description: None,
+        provider_id: None,
+        model: None,
+        system_prompt: None,
+        tools: None,
+        allow_inbound: None,
+        context_window: None,
+        workspace_mode: Some(bot.WorkspaceThread),
+        workspace_net: Some(bot.NetHost),
+        workspace_domains: Some([]),
+      ),
+    )
+  updated.workspace_mode |> should.equal(bot.WorkspaceThread)
+  updated.workspace_net |> should.equal(bot.NetHost)
+  updated.workspace_domains |> should.equal([])
+
+  // workspace_domains with NetNone is still syntactically validated and
+  // preserved (inert outside proxy so toggling proxy off/on keeps the list).
+  let assert Error(bot_registry.InvalidWorkspaceDomains(_)) =
+    bot_registry.create_bot(
+      registry,
+      bot.BotParams(
+        ..params("inert-bad-dom"),
+        workspace_net: bot.NetNone,
+        workspace_domains: ["not a host"],
+      ),
+    )
+  let assert Ok(inert_kept) =
+    bot_registry.create_bot(
+      registry,
+      bot.BotParams(
+        ..params("inert-good-dom"),
+        workspace_net: bot.NetNone,
+        workspace_domains: ["API.GitHub.com"],
+      ),
+    )
+  inert_kept.workspace_net |> should.equal(bot.NetNone)
+  inert_kept.workspace_domains |> should.equal(["api.github.com"])
 }

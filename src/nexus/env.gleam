@@ -62,6 +62,7 @@ import gleam/result
 import gleam/string
 import glopenai/chat
 import glopenai/shared.{FunctionObject}
+import nexus/egress_proxy
 import nexus/timing
 import simplifile
 
@@ -110,6 +111,14 @@ pub type RemoteRouter =
 /// create/hydrate): live routing consults the thread actor through the
 /// `remote` ask, never this list — it stays for `route`'s local
 /// fail-fast text and as a value the offline tests can build by hand.
+/// Outbound network egress tier for local workspace `bash` (mirrors
+/// `bot.WorkspaceNet` so this leaf module stays independent of `nexus/bot`).
+pub type WorkspaceNet {
+  NetNone
+  NetProxy
+  NetHost
+}
+
 pub type Environment {
   Environment(
     workspace_root: String,
@@ -123,6 +132,12 @@ pub type Environment {
     /// scratch temp directory (e.g. `"tmp/<id>"`). `None` for legacy
     /// Phase 1 rows without a managed `tmp` workspace and TUI nodes.
     tmp_rel_path: Option(String),
+    /// Frozen outbound network tier for local `bash` (workspace-sandbox plan
+    /// Phase 3).
+    workspace_net: WorkspaceNet,
+    /// Frozen domain allowlist when `workspace_net == NetProxy` (`[]` =
+    /// public internet via SSRF-checked proxy).
+    workspace_domains: List(String),
     roster: List(String),
     remote: Option(RemoteRouter),
   )
@@ -690,10 +705,53 @@ const default_passthrough_env = ["TZ", "SSL_CERT_FILE", "SSL_CERT_DIR"]
 const nono_nexus_profile_json =
   "{\"meta\":{\"name\":\"nexus\"},\"groups\":{\"exclude\":[\"system_write_linux\"]}}\n"
 
+/// Concrete network posture wired into one `SpawnPlan` by `build_spawn_plan`
+/// (workspace-sandbox plan Phase 3). Kept pure so offline unit tests can pin
+/// exact spawn argv/env across every backend × network tier without opening
+/// sockets.
+pub type NetworkSpec {
+  /// Offline (default): `--unshare-net` (bwrap) / `--block-net` (nono).
+  NetworkOffline
+  /// Explicit opt-in host networking: omit `--unshare-net` and ro-bind host
+  /// DNS files (bwrap) / omit `--block-net` (nono).
+  NetworkHost
+  /// SSRF-guarded loopback TCP egress proxy with a per-invocation Basic auth
+  /// token (`nono --block-net --allow-connect-port <port>`, or cooperative
+  /// proxy env under `SandboxNone`).
+  NetworkProxyTcp(port: Int, token: String)
+  /// SSRF-guarded host Unix domain socket egress proxy bind-mounted into
+  /// `bwrap --unshare-net` at `/run/nexus-proxy.sock`, bridged to private
+  /// in-namespace `127.0.0.1:3128`.
+  NetworkProxyUnix(socket_path: String)
+}
+
 /// Sentinel line emitted by the cgroup launcher when joining `cgroup.procs`
 /// fails before execing the sandbox wrapper, so `finish` surfaces it as a
 /// sandbox startup `Error` rather than command output data.
 const cgroup_join_failed_sentinel = "__nexus_cgroup_join_failed__"
+
+/// Sentinel line emitted by the in-sandbox `bwrap` proxy bridge prelude when
+/// the local TCP→UDS forwarder fails to bind inside `--unshare-net`, so
+/// `finish` surfaces it as a sandbox startup `Error`.
+const proxy_bridge_failed_sentinel = "__nexus_proxy_bridge_failed__"
+
+/// Fixed loopback port used inside `bwrap --unshare-net` (each invocation has
+/// its own private network namespace, so this port never collides with host or
+/// sibling sandboxes).
+const bwrap_proxy_port = "3128"
+
+/// Container path where the host egress proxy's Unix domain socket is
+/// bind-mounted inside `bwrap --unshare-net`.
+const bwrap_proxy_sock_in_container = "/run/nexus-proxy.sock"
+
+/// Single-threaded non-blocking `selectors` TCP (`127.0.0.1:3128`) ↔ Unix
+/// domain socket (`/run/nexus-proxy.sock`) bridge run inside `bwrap
+/// --unshare-net`. Consumes exactly 1 OS thread/PID inside the cgroup
+/// regardless of concurrent connections, signals readiness with `"ok\n"` on
+/// stdout immediately after `listen()`, then redirects stdout/stderr to
+/// `/dev/null` so the command's stdio is never held open.
+const bwrap_proxy_bridge_py =
+  "import os,selectors,socket\nsel=selectors.DefaultSelector()\nsrv=socket.socket(socket.AF_INET,socket.SOCK_STREAM)\nsrv.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)\nsrv.bind(('127.0.0.1',3128))\nsrv.listen(64)\nsrv.setblocking(False)\nos.write(1,b'ok\\n')\ndn=os.open('/dev/null',os.O_RDWR)\nos.dup2(dn,1);os.dup2(dn,2);os.close(dn)\npeers={};bufs={};eof=set();reg=set()\ndef unreg(s):\n if s in reg:\n  reg.discard(s)\n  try: sel.unregister(s)\n  except Exception: pass\ndef drop(s):\n unreg(s)\n try: s.close()\n except Exception: pass\n bufs.pop(s,None);eof.discard(s)\n p=peers.pop(s,None)\n if p is not None and peers.get(p) is s:\n  peers.pop(p,None)\n  if not bufs.get(p): drop(p)\n  else:\n   eof.add(p)\n   try: p.shutdown(socket.SHUT_RD)\n   except Exception: pass\n   upd(p)\ndef upd(s):\n if s not in bufs: return\n ev=(selectors.EVENT_READ if s not in eof else 0)|(selectors.EVENT_WRITE if bufs[s] else 0)\n try:\n  if ev:\n   if s in reg: sel.modify(s,ev)\n   else: sel.register(s,ev); reg.add(s)\n  else: unreg(s)\n except Exception: drop(s)\ndef maybe_close(s,p):\n if p is None:\n  if not bufs.get(s): drop(s)\n elif s in eof and p in eof and not bufs.get(s) and not bufs.get(p):\n  drop(s); drop(p)\ndef acc():\n while True:\n  try: c,_=srv.accept()\n  except BlockingIOError: break\n  c.setblocking(False)\n  u=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)\n  try: u.connect('/run/nexus-proxy.sock')\n  except Exception:\n   c.close();u.close();continue\n  u.setblocking(False)\n  peers[c]=u;peers[u]=c;bufs[c]=bytearray();bufs[u]=bytearray()\n  upd(c);upd(u)\nsel.register(srv,selectors.EVENT_READ)\nwhile True:\n for k,m in sel.select():\n  s=k.fileobj\n  if s is srv: acc(); continue\n  p=peers.get(s)\n  if m&selectors.EVENT_READ:\n   try: d=s.recv(16384)\n   except BlockingIOError: d=None\n   except Exception: d=b''\n   if d==b'':\n    eof.add(s)\n    if p is not None and not bufs.get(p):\n     try: p.shutdown(socket.SHUT_WR)\n     except Exception: pass\n    upd(s); maybe_close(s,p); continue\n   elif d:\n    if p is not None: bufs[p].extend(d); upd(p)\n  if (m&selectors.EVENT_WRITE) and s in bufs:\n   b=bufs[s]\n   if b:\n    try: n=s.send(b); del b[:n]\n    except BlockingIOError: pass\n    except Exception: drop(s); continue\n   if not b and p is not None and p in eof:\n    try: s.shutdown(socket.SHUT_WR)\n    except Exception: pass\n   upd(s); maybe_close(s,p)\n"
 
 /// POSIX single-quote escaping for shell embedding (`'foo'\''bar'`).
 pub fn shell_single_quote(value: String) -> String {
@@ -746,7 +804,8 @@ pub fn ensure_nono_state(state_dir: String) -> Result(Nil, String) {
 }
 
 /// Build the exact command, arguments, scrubbed environment, and kill mode
-/// for one local workspace `bash` invocation.
+/// for one local workspace `bash` invocation under the default offline network
+/// posture (`NetworkOffline`).
 pub fn build_spawn_plan(
   sandbox sandbox: SandboxConfig,
   host host: HostProbe,
@@ -754,22 +813,67 @@ pub fn build_spawn_plan(
   tmp_dir tmp_dir: Option(String),
   command command: String,
 ) -> Result(SpawnPlan, String) {
+  build_spawn_plan_with_network(
+    sandbox: sandbox,
+    host: host,
+    workspace_dir: ws_dir,
+    tmp_dir: tmp_dir,
+    network: NetworkOffline,
+    command: command,
+  )
+}
+
+/// Build the exact command, arguments, scrubbed environment, and kill mode
+/// for one local workspace `bash` invocation with an explicit `NetworkSpec`
+/// (workspace-sandbox plan Phase 3).
+pub fn build_spawn_plan_with_network(
+  sandbox sandbox: SandboxConfig,
+  host host: HostProbe,
+  workspace_dir ws_dir: String,
+  tmp_dir tmp_dir: Option(String),
+  network network: NetworkSpec,
+  command command: String,
+) -> Result(SpawnPlan, String) {
   case sandbox.backend {
-    SandboxNone -> build_unsandboxed_plan(host, ws_dir, tmp_dir, command)
-    SandboxBwrap -> build_bwrap_plan(sandbox, host, ws_dir, tmp_dir, command)
-    SandboxNono -> build_nono_plan(sandbox, host, ws_dir, tmp_dir, command)
+    SandboxNone ->
+      build_unsandboxed_plan(host, ws_dir, tmp_dir, network, command)
+    SandboxBwrap ->
+      build_bwrap_plan(sandbox, host, ws_dir, tmp_dir, network, command)
+    SandboxNono ->
+      build_nono_plan(sandbox, host, ws_dir, tmp_dir, network, command)
   }
+}
+
+fn proxy_env_entries(proxy_url: String) -> List(#(String, String)) {
+  [
+    #("HTTP_PROXY", proxy_url),
+    #("HTTPS_PROXY", proxy_url),
+    #("http_proxy", proxy_url),
+    #("https_proxy", proxy_url),
+    #("NO_PROXY", ""),
+    #("no_proxy", ""),
+  ]
 }
 
 fn build_unsandboxed_plan(
   host: HostProbe,
   ws_dir: String,
   tmp_dir: Option(String),
+  network: NetworkSpec,
   command: String,
 ) -> Result(SpawnPlan, String) {
   use bash_path <- result.try(case host.resolve("bash") {
     Ok(path) -> Ok(path)
     Error(_) -> Error("bash: no bash executable found on PATH")
+  })
+  use net_env <- result.try(case network {
+    NetworkOffline | NetworkHost -> Ok([])
+    NetworkProxyTcp(port, token) ->
+      Ok(proxy_env_entries(
+        "http://nexus:" <> token <> "@127.0.0.1:" <> int.to_string(port),
+      ))
+    NetworkProxyUnix(_) ->
+      Error("bash: unsandboxed proxy mode requires a loopback TCP proxy")
   })
   let setsid = host.resolve("setsid")
   let #(exe, argv, kill_mode) = build_bash_inner(bash_path, setsid, "", command)
@@ -780,7 +884,11 @@ fn build_unsandboxed_plan(
   Ok(SpawnPlan(
     exe: exe,
     argv: argv,
-    allow_env: [#("HOME", ws_dir), #("PATH", host.inherited_path), ..tmp_entry],
+    allow_env: list.flatten([
+      [#("HOME", ws_dir), #("PATH", host.inherited_path)],
+      tmp_entry,
+      net_env,
+    ]),
     passthrough_env: default_passthrough_env,
     kill_mode: kill_mode,
   ))
@@ -791,6 +899,7 @@ fn build_bwrap_plan(
   host: HostProbe,
   ws_dir: String,
   tmp_dir: Option(String),
+  network: NetworkSpec,
   command: String,
 ) -> Result(SpawnPlan, String) {
   use bwrap_bin <- result.try(resolve_sandbox_binary(
@@ -803,6 +912,7 @@ fn build_bwrap_plan(
     #(
       inner_bash,
       inner_setsid,
+      inner_python3,
       inner_path,
       ro_binds,
       ssl_bind,
@@ -823,6 +933,25 @@ fn build_bwrap_plan(
       let setsid = case host.is_executable(tc_setsid) {
         True -> Ok(tc_setsid)
         False -> Error(Nil)
+      }
+      let tc_python3 = filepath.join(tc, "bin/python3")
+      let python3 = case host.is_executable(tc_python3) {
+        True -> Ok(tc_python3)
+        False ->
+          case has_nix_store {
+            True -> Error(Nil)
+            False -> {
+              let fhs_prefixes = [tc, ..existing_fhs_paths(host)]
+              case host.resolve("python3") {
+                Ok(p) ->
+                  case path_under_any(p, fhs_prefixes) {
+                    True -> Ok(p)
+                    False -> Error(Nil)
+                  }
+                Error(_) -> Error(Nil)
+              }
+            }
+          }
       }
       let store_binds = case has_nix_store {
         True ->
@@ -879,6 +1008,7 @@ fn build_bwrap_plan(
       Ok(#(
         tc_bash,
         setsid,
+        python3,
         filepath.join(tc, "bin"),
         store_binds,
         ssl_bind,
@@ -922,6 +1052,14 @@ fn build_bwrap_plan(
           }
         Error(_) -> Error(Nil)
       }
+      let python3 = case host.resolve("python3") {
+        Ok(p) ->
+          case path_under_any(p, mounted_prefixes) {
+            True -> Ok(p)
+            False -> Error(Nil)
+          }
+        Error(_) -> Error(Nil)
+      }
       let filtered_path =
         filter_mounted_path(
           host.inherited_path,
@@ -930,11 +1068,43 @@ fn build_bwrap_plan(
         )
       let ro_binds =
         list.flat_map(mounted_prefixes, fn(p) { ["--ro-bind", p, p] })
-      Ok(#(bash_path, setsid, filtered_path, ro_binds, [], [], []))
+      Ok(#(bash_path, setsid, python3, filtered_path, ro_binds, [], [], []))
     }
   })
+  use #(net_binds, net_flags, prelude_prefix, net_env) <- result.try(
+    case network {
+      NetworkOffline -> Ok(#([], ["--unshare-net"], "", []))
+      NetworkHost -> Ok(#(bwrap_host_net_binds(host), [], "", []))
+      NetworkProxyUnix(socket_path) ->
+        case inner_python3 {
+          Ok(py_bin) -> {
+            let bridge_prelude =
+              "exec 4< <("
+              <> shell_single_quote(py_bin)
+              <> " -c "
+              <> shell_single_quote(bwrap_proxy_bridge_py)
+              <> " </dev/null 2>/dev/null &); read -r __nexus_px <&4; exec 4<&-; "
+              <> "if [ \"$__nexus_px\" != \"ok\" ]; then printf '"
+              <> proxy_bridge_failed_sentinel
+              <> "\\n'; exit 125; fi; unset __nexus_px; "
+            Ok(#(
+              ["--bind", socket_path, bwrap_proxy_sock_in_container],
+              ["--unshare-net"],
+              bridge_prelude,
+              proxy_env_entries("http://127.0.0.1:" <> bwrap_proxy_port),
+            ))
+          }
+          Error(Nil) ->
+            Error(
+              "bash: bwrap proxy network mode requires python3 inside the sandbox mount set",
+            )
+        }
+      NetworkProxyTcp(_, _) ->
+        Error("bash: bwrap proxy mode requires a Unix socket proxy")
+    },
+  )
   let #(inner_exe, inner_argv, _inner_kill) =
-    build_bash_inner(inner_bash, inner_setsid, "", command)
+    build_bash_inner(inner_bash, inner_setsid, prelude_prefix, command)
   let tmp_bind = case tmp_dir {
     Some(dir) -> ["--bind", dir, "/tmp"]
     None -> ["--tmpfs", "/tmp"]
@@ -946,9 +1116,11 @@ fn build_bwrap_plan(
       ["--dev", "/dev", "--proc", "/proc"],
       ssl_bind,
       symlinks,
+      net_binds,
       ["--bind", ws_dir, "/workspace", "--chdir", "/workspace"],
       tmp_bind,
-      ["--unshare-net", "--unshare-pid", "--die-with-parent", "--", inner_exe],
+      net_flags,
+      ["--unshare-pid", "--die-with-parent", "--", inner_exe],
       inner_argv,
     ])
   // Under delegated cgroup v2, memory and PID caps ride the cgroup while
@@ -978,13 +1150,25 @@ fn build_bwrap_plan(
   Ok(SpawnPlan(
     exe: final_exe,
     argv: final_argv,
-    allow_env: list.append(
+    allow_env: list.flatten([
       [#("HOME", "/workspace"), #("TMPDIR", "/tmp"), #("PATH", inner_path)],
       ssl_env,
-    ),
+      net_env,
+    ]),
     passthrough_env: default_passthrough_env,
     kill_mode: KillPortOsPid,
   ))
+}
+
+/// Safe read-only DNS / name-resolution host files mounted into `bwrap` only
+/// when `workspace_net == NetHost` (explicit opt-in host networking).
+/// `bwrap --ro-bind` dereferences host symlinks (e.g. systemd-resolved's
+/// `/etc/resolv.conf -> ../run/systemd/resolve/stub-resolv.conf`) without
+/// exposing `/run` or `/etc` as a whole.
+fn bwrap_host_net_binds(host: HostProbe) -> List(String) {
+  ["/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/services"]
+  |> list.filter(host.path_exists)
+  |> list.flat_map(fn(path) { ["--ro-bind", path, path] })
 }
 
 fn build_nono_plan(
@@ -992,6 +1176,7 @@ fn build_nono_plan(
   host: HostProbe,
   ws_dir: String,
   tmp_dir: Option(String),
+  network: NetworkSpec,
   command: String,
 ) -> Result(SpawnPlan, String) {
   use state_dir <- result.try(case sandbox.state_dir {
@@ -1003,6 +1188,19 @@ fn build_nono_plan(
     sandbox.sandbox_bin,
     host,
   ))
+  use #(net_flags, net_env) <- result.try(case network {
+    NetworkOffline -> Ok(#(["--block-net"], []))
+    NetworkHost -> Ok(#([], []))
+    NetworkProxyTcp(port, token) ->
+      Ok(#(
+        ["--block-net", "--allow-connect-port", int.to_string(port)],
+        proxy_env_entries(
+          "http://nexus:" <> token <> "@127.0.0.1:" <> int.to_string(port),
+        ),
+      ))
+    NetworkProxyUnix(_) ->
+      Error("bash: nono proxy mode requires a loopback TCP proxy")
+  })
   use #(inner_bash, inner_setsid, inner_path) <- result.try(
     case sandbox.toolchain {
       Some(tc) -> {
@@ -1085,10 +1283,9 @@ fn build_nono_plan(
   }
   let nono_argv =
     list.flatten([
+      ["wrap", "-s"],
+      net_flags,
       [
-        "wrap",
-        "-s",
-        "--block-net",
         "--allow-cwd",
         "-p",
         "nexus",
@@ -1115,14 +1312,17 @@ fn build_nono_plan(
   Ok(SpawnPlan(
     exe: final_exe,
     argv: final_argv,
-    allow_env: [
-      #("HOME", state_dir),
-      #("XDG_STATE_HOME", filepath.join(state_dir, "state")),
-      #("XDG_CACHE_HOME", filepath.join(state_dir, "cache")),
-      #("XDG_CONFIG_HOME", filepath.join(state_dir, "config")),
-      #("XDG_DATA_HOME", filepath.join(state_dir, "data")),
-      #("PATH", inner_path),
-    ],
+    allow_env: list.append(
+      [
+        #("HOME", state_dir),
+        #("XDG_STATE_HOME", filepath.join(state_dir, "state")),
+        #("XDG_CACHE_HOME", filepath.join(state_dir, "cache")),
+        #("XDG_CONFIG_HOME", filepath.join(state_dir, "config")),
+        #("XDG_DATA_HOME", filepath.join(state_dir, "data")),
+        #("PATH", inner_path),
+      ],
+      net_env,
+    ),
     passthrough_env: default_passthrough_env,
     kill_mode: kill_mode,
   ))
@@ -1365,6 +1565,31 @@ pub fn bash_with_sandbox(
   cancel cancel: Subject(Nil),
   arguments arguments: String,
 ) -> Result(String, String) {
+  bash_with_proxy_policy(
+    timeout_ms: timeout_ms,
+    max_output_bytes: max_output_bytes,
+    sandbox: sandbox,
+    environment: environment,
+    cancel: cancel,
+    arguments: arguments,
+    allow_private_proxy: False,
+  )
+}
+
+/// Like `bash_with_sandbox`, with an explicit `allow_private_proxy` flag for
+/// offline tests and `nexus/env/verify` probes that exercise `NetProxy`
+/// against a local loopback server without touching the internet. Production
+/// callers always use `bash_with_sandbox` (`allow_private_proxy: False`).
+@internal
+pub fn bash_with_proxy_policy(
+  timeout_ms timeout_ms: Int,
+  max_output_bytes max_output_bytes: Int,
+  sandbox sandbox: SandboxConfig,
+  environment environment: Option(Environment),
+  cancel cancel: Subject(Nil),
+  arguments arguments: String,
+  allow_private_proxy allow_private_proxy: Bool,
+) -> Result(String, String) {
   use args <- result.try(parse_bash_args(arguments))
   case remote_result(environment, args.target, "bash", arguments, cancel) {
     Some(result) -> result
@@ -1376,13 +1601,15 @@ pub fn bash_with_sandbox(
         environment,
         cancel,
         args,
+        allow_private_proxy,
       )
   }
 }
 
-/// The local `workspace` path (Phase 1 + Phase 2 sandbox wrapper):
-/// route/ensure workspace + tmp, prepare nono state / transient cgroup when
-/// configured, build the spawn plan, and run the bounded port select loop.
+/// The local `workspace` path (Phase 1 + Phase 2 sandbox wrapper + Phase 3
+/// network tiers): route/ensure workspace + tmp, prepare nono state /
+/// transient cgroup / egress proxy when configured, build the spawn plan, and
+/// run the bounded port select loop.
 fn bash_workspace(
   timeout_ms: Int,
   max_output_bytes: Int,
@@ -1390,6 +1617,7 @@ fn bash_workspace(
   environment: Option(Environment),
   cancel: Subject(Nil),
   args: BashArgs,
+  allow_private_proxy: Bool,
 ) -> Result(String, String) {
   use env <- result.try(route(environment, args.target))
   use _ <- result.try(ensure_workspace(env))
@@ -1400,6 +1628,12 @@ fn bash_workspace(
       Error("bash: nono sandbox requires workspace_state_dir")
     _, _ -> Ok(Nil)
   })
+  use #(network, proxy_handle) <- result.try(start_workspace_network(
+    sandbox.backend,
+    env.workspace_net,
+    env.workspace_domains,
+    allow_private_proxy,
+  ))
   let cgroup_dir = case sandbox.backend {
     SandboxNone -> None
     SandboxBwrap | SandboxNono ->
@@ -1408,28 +1642,86 @@ fn bash_workspace(
   }
   let host = live_host_probe(cgroup_dir)
   case
-    build_spawn_plan(
+    build_spawn_plan_with_network(
       sandbox: sandbox,
       host: host,
       workspace_dir: workspace_dir(env),
       tmp_dir: tmp,
+      network: network,
       command: args.command,
     )
   {
     Error(reason) -> {
+      stop_proxy(proxy_handle)
       cleanup_cgroup(cgroup_dir)
       Error(reason)
     }
-    Ok(plan) ->
-      run_spawn_plan(
-        plan,
-        sandbox.backend,
-        workspace_dir(env),
-        cgroup_dir,
-        timeout_ms,
-        max_output_bytes,
-        cancel,
-      )
+    Ok(plan) -> {
+      let outcome =
+        run_spawn_plan(
+          plan,
+          sandbox.backend,
+          workspace_dir(env),
+          cgroup_dir,
+          timeout_ms,
+          max_output_bytes,
+          cancel,
+        )
+      stop_proxy(proxy_handle)
+      outcome
+    }
+  }
+}
+
+fn start_workspace_network(
+  backend: SandboxBackend,
+  net: WorkspaceNet,
+  domains: List(String),
+  allow_private_proxy: Bool,
+) -> Result(#(NetworkSpec, Option(egress_proxy.ProxyHandle)), String) {
+  case net {
+    NetNone -> Ok(#(NetworkOffline, None))
+    NetHost -> Ok(#(NetworkHost, None))
+    NetProxy ->
+      case backend {
+        SandboxBwrap -> {
+          let started = case allow_private_proxy {
+            False -> egress_proxy.start_unix(domains: domains)
+            True ->
+              egress_proxy.start_unix_with_policy(
+                domains: domains,
+                allow_private: True,
+              )
+          }
+          use handle <- result.try(
+            started |> result.map_error(fn(e) { "bash: " <> e }),
+          )
+          let assert egress_proxy.UnixProxy(_, sock_path) = handle
+          Ok(#(NetworkProxyUnix(sock_path), Some(handle)))
+        }
+        SandboxNono | SandboxNone -> {
+          let started = case allow_private_proxy {
+            False -> egress_proxy.start_tcp(domains: domains)
+            True ->
+              egress_proxy.start_tcp_with_policy(
+                domains: domains,
+                allow_private: True,
+              )
+          }
+          use handle <- result.try(
+            started |> result.map_error(fn(e) { "bash: " <> e }),
+          )
+          let assert egress_proxy.TcpProxy(_, port, token) = handle
+          Ok(#(NetworkProxyTcp(port, token), Some(handle)))
+        }
+      }
+  }
+}
+
+fn stop_proxy(handle: Option(egress_proxy.ProxyHandle)) -> Nil {
+  case handle {
+    Some(h) -> egress_proxy.stop(h)
+    None -> Nil
   }
 }
 
@@ -1758,9 +2050,18 @@ fn finish(
       {
         True -> Error("bash: failed to join transient sandbox cgroup")
         False ->
-          case code {
-            0 -> Ok(output)
-            n -> Ok("exit status " <> int.to_string(n) <> "\n" <> output)
+          case
+            sandbox_backend != SandboxNone
+            && code == 125
+            && state.marker == MarkerAbsent
+            && output == proxy_bridge_failed_sentinel
+          {
+            True -> Error("bash: failed to start in-sandbox proxy bridge")
+            False ->
+              case code {
+                0 -> Ok(output)
+                n -> Ok("exit status " <> int.to_string(n) <> "\n" <> output)
+              }
           }
       }
     }
@@ -2134,6 +2435,7 @@ pub fn serve_node_call(
             Some(handle),
             cancel,
             BashArgs(..args, target: "workspace"),
+            False,
           )
         Error(e) -> Error(e)
       }

@@ -666,6 +666,9 @@ pub type GetBotRow {
     tools: Option(List(String)),
     allow_inbound: Bool,
     context_window: Option(Int),
+    workspace_mode: String,
+    workspace_net: String,
+    workspace_domains: List(String),
     created_s: Int,
     updated_s: Int,
   )
@@ -693,8 +696,11 @@ pub fn get_bot(
     use tools <- decode.field(6, decode.optional(decode.list(decode.string)))
     use allow_inbound <- decode.field(7, decode.bool)
     use context_window <- decode.field(8, decode.optional(decode.int))
-    use created_s <- decode.field(9, decode.int)
-    use updated_s <- decode.field(10, decode.int)
+    use workspace_mode <- decode.field(9, decode.string)
+    use workspace_net <- decode.field(10, decode.string)
+    use workspace_domains <- decode.field(11, decode.list(decode.string))
+    use created_s <- decode.field(12, decode.int)
+    use updated_s <- decode.field(13, decode.int)
     decode.success(GetBotRow(
       id:,
       name:,
@@ -705,6 +711,9 @@ pub fn get_bot(
       tools:,
       allow_inbound:,
       context_window:,
+      workspace_mode:,
+      workspace_net:,
+      workspace_domains:,
       created_s:,
       updated_s:,
     ))
@@ -724,6 +733,9 @@ select
   tools,
   allow_inbound,
   context_window,
+  workspace_mode,
+  workspace_net,
+  workspace_domains,
   extract(epoch from created_at)::int8 as created_s,
   extract(epoch from updated_at)::int8 as updated_s
 from bot
@@ -731,6 +743,48 @@ where id = $1
 "
   |> pog.query
   |> pog.parameter(pog.text(id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `get_bot_workspace` query
+/// defined in `./src/nexus/store/sql/get_bot_workspace.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type GetBotWorkspaceRow {
+  GetBotWorkspaceRow(id: String, root: String, rel_path: String)
+}
+
+/// Fetch the single live shared workspace row for a bot.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn get_bot_workspace(
+  db: pog.Connection,
+  bot_id: String,
+) -> Result(pog.Returned(GetBotWorkspaceRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    use root <- decode.field(1, decode.string)
+    use rel_path <- decode.field(2, decode.string)
+    decode.success(GetBotWorkspaceRow(id:, root:, rel_path:))
+  }
+
+  "-- Fetch the single live shared workspace row for a bot.
+select
+  id,
+  root,
+  rel_path
+from workspace
+where kind = 'bot'
+  and bot_id = $1
+  and deleted_at is null
+"
+  |> pog.query
+  |> pog.parameter(pog.text(bot_id))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -837,6 +891,8 @@ pub type GetThreadRow {
     workspace_rel_path: String,
     tmp_workspace_id: Option(String),
     tmp_rel_path: String,
+    workspace_net: String,
+    workspace_domains: List(String),
     parent_thread_id: Option(String),
     context_window: Option(Int),
     last_context_tokens: Option(Int),
@@ -882,12 +938,14 @@ pub fn get_thread(
     use workspace_rel_path <- decode.field(15, decode.string)
     use tmp_workspace_id <- decode.field(16, decode.optional(decode.string))
     use tmp_rel_path <- decode.field(17, decode.string)
-    use parent_thread_id <- decode.field(18, decode.optional(decode.string))
-    use context_window <- decode.field(19, decode.optional(decode.int))
-    use last_context_tokens <- decode.field(20, decode.optional(decode.int))
-    use created_s <- decode.field(21, decode.int)
-    use last_active_s <- decode.field(22, decode.int)
-    use message_count <- decode.field(23, decode.int)
+    use workspace_net <- decode.field(18, decode.string)
+    use workspace_domains <- decode.field(19, decode.list(decode.string))
+    use parent_thread_id <- decode.field(20, decode.optional(decode.string))
+    use context_window <- decode.field(21, decode.optional(decode.int))
+    use last_context_tokens <- decode.field(22, decode.optional(decode.int))
+    use created_s <- decode.field(23, decode.int)
+    use last_active_s <- decode.field(24, decode.int)
+    use message_count <- decode.field(25, decode.int)
     decode.success(GetThreadRow(
       id:,
       provider_id:,
@@ -907,6 +965,8 @@ pub fn get_thread(
       workspace_rel_path:,
       tmp_workspace_id:,
       tmp_rel_path:,
+      workspace_net:,
+      workspace_domains:,
       parent_thread_id:,
       context_window:,
       last_context_tokens:,
@@ -946,6 +1006,8 @@ select
   coalesce(w.rel_path, '') as workspace_rel_path,
   thread.tmp_workspace_id,
   coalesce(tw.rel_path, '') as tmp_rel_path,
+  thread.workspace_net,
+  thread.workspace_domains,
   thread.parent_thread_id,
   thread.context_window,
   thread.last_context_tokens,
@@ -1048,6 +1110,8 @@ where thread_id = $1 and name = $2
 /// column is a parameter like every other.
 /// `context_window` ($11): optional token budget (>= 4096); the 0 sentinel
 /// inserts NULL (unconfigured).
+/// `workspace_mode` ($12), `workspace_net` ($13), `workspace_domains` ($14):
+/// per-bot workspace sharing and network egress policy.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -1065,6 +1129,9 @@ pub fn insert_bot(
   arg_9: Float,
   arg_10: Bool,
   arg_11: Int,
+  arg_12: String,
+  arg_13: String,
+  arg_14: List(String),
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
@@ -1083,8 +1150,10 @@ pub fn insert_bot(
 -- column is a parameter like every other.
 -- `context_window` ($11): optional token budget (>= 4096); the 0 sentinel
 -- inserts NULL (unconfigured).
-insert into bot (id, name, description, provider_id, model, system_prompt, tools, allow_inbound, context_window, created_at, updated_at)
-values ($1, $2, $3, $4, $5, nullif($6, ''), case when $8::boolean then null else $7::text[] end, $10::boolean, nullif($11::int, 0), to_timestamp($9), to_timestamp($9))
+-- `workspace_mode` ($12), `workspace_net` ($13), `workspace_domains` ($14):
+-- per-bot workspace sharing and network egress policy.
+insert into bot (id, name, description, provider_id, model, system_prompt, tools, allow_inbound, context_window, workspace_mode, workspace_net, workspace_domains, created_at, updated_at)
+values ($1, $2, $3, $4, $5, nullif($6, ''), case when $8::boolean then null else $7::text[] end, $10::boolean, nullif($11::int, 0), $12, $13, $14::text[], to_timestamp($9), to_timestamp($9))
 "
   |> pog.query
   |> pog.parameter(pog.text(arg_1))
@@ -1098,6 +1167,49 @@ values ($1, $2, $3, $4, $5, nullif($6, ''), case when $8::boolean then null else
   |> pog.parameter(pog.float(arg_9))
   |> pog.parameter(pog.bool(arg_10))
   |> pog.parameter(pog.int(arg_11))
+  |> pog.parameter(pog.text(arg_12))
+  |> pog.parameter(pog.text(arg_13))
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_14))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Idempotently insert the single live shared workspace row for a bot.
+/// Unscoped `on conflict do nothing` suppresses conflicts across
+/// `workspace_pkey`, `workspace_path`, and `workspace_bot_live`; the caller
+/// immediately re-selects the live row via `get_bot_workspace.sql` in a fresh
+/// READ COMMITTED statement so concurrent thread creates share the winner's
+/// row race-free and fail closed if no live row exists.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn insert_bot_workspace(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: String,
+  arg_3: String,
+  arg_4: String,
+  arg_5: Float,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Idempotently insert the single live shared workspace row for a bot.
+-- Unscoped `on conflict do nothing` suppresses conflicts across
+-- `workspace_pkey`, `workspace_path`, and `workspace_bot_live`; the caller
+-- immediately re-selects the live row via `get_bot_workspace.sql` in a fresh
+-- READ COMMITTED statement so concurrent thread creates share the winner's
+-- row race-free and fail closed if no live row exists.
+insert into workspace (id, kind, root, rel_path, thread_id, bot_id, created_at)
+values ($1, 'bot', $2, $3, null, $4, to_timestamp($5))
+on conflict do nothing
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.text(arg_3))
+  |> pog.parameter(pog.text(arg_4))
+  |> pog.parameter(pog.float(arg_5))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -1321,6 +1433,8 @@ values ($1, $2, $3, nullif($4, ''::bytea), $5, $6, $7, to_timestamp($8), to_time
 /// context_window ($21) freezes the thread's optional token budget (>= 4096;
 /// 0 sentinel inserts NULL). last_context_tokens ($22) seeds any known token
 /// count (>= 0; -1 sentinel inserts NULL).
+/// workspace_net ($23) and workspace_domains ($24) freeze the bot's workspace
+/// egress policy onto the thread at creation.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -1349,6 +1463,8 @@ pub fn insert_thread(
   arg_20: String,
   arg_21: Int,
   arg_22: Int,
+  arg_23: String,
+  arg_24: List(String),
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
@@ -1380,9 +1496,11 @@ pub fn insert_thread(
 -- context_window ($21) freezes the thread's optional token budget (>= 4096;
 -- 0 sentinel inserts NULL). last_context_tokens ($22) seeds any known token
 -- count (>= 0; -1 sentinel inserts NULL).
+-- workspace_net ($23) and workspace_domains ($24) freeze the bot's workspace
+-- egress policy onto the thread at creation.
 with new_thread as (
-  insert into thread (id, provider_id, title, title_source, model, system_prompt, pinned, tags, tags_manual, created_at, last_active_at, message_count, bot_id, workspace_root, parent_thread_id, workspace_id, tmp_workspace_id, context_window, last_context_tokens)
-  values ($1, $2, $3, $4, $5, $6, $7, $8, '{}', to_timestamp($9), to_timestamp($9), $10, nullif($11, ''), nullif($13, ''), nullif($16, ''), nullif($17, ''), nullif($18, ''), nullif($21::int, 0), nullif($22::int, -1))
+  insert into thread (id, provider_id, title, title_source, model, system_prompt, pinned, tags, tags_manual, created_at, last_active_at, message_count, bot_id, workspace_root, parent_thread_id, workspace_id, tmp_workspace_id, context_window, last_context_tokens, workspace_net, workspace_domains)
+  values ($1, $2, $3, $4, $5, $6, $7, $8, '{}', to_timestamp($9), to_timestamp($9), $10, nullif($11, ''), nullif($13, ''), nullif($16, ''), nullif($17, ''), nullif($18, ''), nullif($21::int, 0), nullif($22::int, -1), $23, $24::text[])
   returning id
 ),
 ws_main as (
@@ -1455,6 +1573,8 @@ on conflict (thread_id, seq) do nothing
   |> pog.parameter(pog.text(arg_20))
   |> pog.parameter(pog.int(arg_21))
   |> pog.parameter(pog.int(arg_22))
+  |> pog.parameter(pog.text(arg_23))
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_24))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -1529,6 +1649,9 @@ pub type ListBotsRow {
     tools: Option(List(String)),
     allow_inbound: Bool,
     context_window: Option(Int),
+    workspace_mode: String,
+    workspace_net: String,
+    workspace_domains: List(String),
     created_s: Int,
     updated_s: Int,
   )
@@ -1556,8 +1679,11 @@ pub fn list_bots(
     use tools <- decode.field(6, decode.optional(decode.list(decode.string)))
     use allow_inbound <- decode.field(7, decode.bool)
     use context_window <- decode.field(8, decode.optional(decode.int))
-    use created_s <- decode.field(9, decode.int)
-    use updated_s <- decode.field(10, decode.int)
+    use workspace_mode <- decode.field(9, decode.string)
+    use workspace_net <- decode.field(10, decode.string)
+    use workspace_domains <- decode.field(11, decode.list(decode.string))
+    use created_s <- decode.field(12, decode.int)
+    use updated_s <- decode.field(13, decode.int)
     decode.success(ListBotsRow(
       id:,
       name:,
@@ -1568,6 +1694,9 @@ pub fn list_bots(
       tools:,
       allow_inbound:,
       context_window:,
+      workspace_mode:,
+      workspace_net:,
+      workspace_domains:,
       created_s:,
       updated_s:,
     ))
@@ -1588,6 +1717,9 @@ select
   tools,
   allow_inbound,
   context_window,
+  workspace_mode,
+  workspace_net,
+  workspace_domains,
   extract(epoch from created_at)::int8 as created_s,
   extract(epoch from updated_at)::int8 as updated_s
 from bot
@@ -1872,6 +2004,8 @@ pub type ListSummariesRow {
     workspace_rel_path: String,
     tmp_workspace_id: Option(String),
     tmp_rel_path: String,
+    workspace_net: String,
+    workspace_domains: List(String),
     parent_thread_id: Option(String),
     context_window: Option(Int),
     last_context_tokens: Option(Int),
@@ -1913,12 +2047,14 @@ pub fn list_summaries(
     use workspace_rel_path <- decode.field(14, decode.string)
     use tmp_workspace_id <- decode.field(15, decode.optional(decode.string))
     use tmp_rel_path <- decode.field(16, decode.string)
-    use parent_thread_id <- decode.field(17, decode.optional(decode.string))
-    use context_window <- decode.field(18, decode.optional(decode.int))
-    use last_context_tokens <- decode.field(19, decode.optional(decode.int))
-    use created_s <- decode.field(20, decode.int)
-    use last_active_s <- decode.field(21, decode.int)
-    use message_count <- decode.field(22, decode.int)
+    use workspace_net <- decode.field(17, decode.string)
+    use workspace_domains <- decode.field(18, decode.list(decode.string))
+    use parent_thread_id <- decode.field(19, decode.optional(decode.string))
+    use context_window <- decode.field(20, decode.optional(decode.int))
+    use last_context_tokens <- decode.field(21, decode.optional(decode.int))
+    use created_s <- decode.field(22, decode.int)
+    use last_active_s <- decode.field(23, decode.int)
+    use message_count <- decode.field(24, decode.int)
     decode.success(ListSummariesRow(
       id:,
       provider_id:,
@@ -1937,6 +2073,8 @@ pub fn list_summaries(
       workspace_rel_path:,
       tmp_workspace_id:,
       tmp_rel_path:,
+      workspace_net:,
+      workspace_domains:,
       parent_thread_id:,
       context_window:,
       last_context_tokens:,
@@ -1973,6 +2111,8 @@ select
   coalesce(w.rel_path, '') as workspace_rel_path,
   thread.tmp_workspace_id,
   coalesce(tw.rel_path, '') as tmp_rel_path,
+  thread.workspace_net,
+  thread.workspace_domains,
   thread.parent_thread_id,
   thread.context_window,
   thread.last_context_tokens,
@@ -2619,6 +2759,8 @@ where id in (select id from tree)
 /// default set). `allow_inbound` (bots plan P3a) is the merged row's gate.
 /// `context_window` ($10): optional token budget (>= 4096); 0 sentinel
 /// clears to NULL.
+/// `workspace_mode` ($11), `workspace_net` ($12), `workspace_domains` ($13):
+/// per-bot workspace sharing and network egress policy.
 /// `updated_at` is server-side now(), like the provider/thread metadata
 /// writes.
 ///
@@ -2637,6 +2779,9 @@ pub fn update_bot(
   arg_8: Bool,
   arg_9: Bool,
   arg_10: Int,
+  arg_11: String,
+  arg_12: String,
+  arg_13: List(String),
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
@@ -2648,6 +2793,8 @@ pub fn update_bot(
 -- default set). `allow_inbound` (bots plan P3a) is the merged row's gate.
 -- `context_window` ($10): optional token budget (>= 4096); 0 sentinel
 -- clears to NULL.
+-- `workspace_mode` ($11), `workspace_net` ($12), `workspace_domains` ($13):
+-- per-bot workspace sharing and network egress policy.
 -- `updated_at` is server-side now(), like the provider/thread metadata
 -- writes.
 update bot set
@@ -2659,6 +2806,9 @@ update bot set
   tools = case when $8::boolean then null else $7::text[] end,
   allow_inbound = $9::boolean,
   context_window = nullif($10::int, 0),
+  workspace_mode = $11,
+  workspace_net = $12,
+  workspace_domains = $13::text[],
   updated_at = now()
 where id = $1
 "
@@ -2673,6 +2823,9 @@ where id = $1
   |> pog.parameter(pog.bool(arg_8))
   |> pog.parameter(pog.bool(arg_9))
   |> pog.parameter(pog.int(arg_10))
+  |> pog.parameter(pog.text(arg_11))
+  |> pog.parameter(pog.text(arg_12))
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_13))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }

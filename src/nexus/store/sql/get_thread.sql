@@ -28,6 +28,8 @@ select
   coalesce(w.rel_path, '') as workspace_rel_path,
   thread.tmp_workspace_id,
   coalesce(tw.rel_path, '') as tmp_rel_path,
+  thread.workspace_net,
+  thread.workspace_domains,
   thread.parent_thread_id,
   thread.context_window,
   thread.last_context_tokens,

@@ -3234,6 +3234,8 @@ pub fn send_moves_previous_day_row_into_today_immediately_test() {
         message_count: 1,
         context_window: None,
         last_context_tokens: None,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       "test system prompt",
     )
@@ -3736,6 +3738,9 @@ fn new_thread(provider_id: String, model: String) -> thread_registry.NewThread {
     parent_thread_id: None,
     title: "",
     context_window: None,
+    workspace_mode: bot.WorkspaceThread,
+    workspace_net: bot.NetNone,
+    workspace_domains: [],
   )
 }
 
@@ -3893,6 +3898,9 @@ fn bot_row(
     created_at: 0,
     updated_at: 0,
     context_window: None,
+    workspace_mode: bot.WorkspaceThread,
+    workspace_net: bot.NetNone,
+    workspace_domains: [],
   )
 }
 
@@ -4332,6 +4340,9 @@ pub fn bot_picker_submit_roundtrip_test() {
         "",
         "",
         "",
+        "thread",
+        "none",
+        "",
       )),
     ),
   )
@@ -4359,6 +4370,9 @@ pub fn bot_picker_submit_roundtrip_test() {
         "",
         "",
         "",
+        "thread",
+        "none",
+        "",
       )),
     ),
   )
@@ -4378,6 +4392,9 @@ pub fn bot_picker_submit_roundtrip_test() {
         "smart",
         "",
         "",
+        "",
+        "thread",
+        "none",
         "",
       )),
     ),
@@ -4402,19 +4419,24 @@ pub fn settings_inbound_toggle_runtime_round_trip_test() {
   let #(registry, providers, bots) =
     start_offline_registries(
       fn(seam) {
-        seam.insert_bot(bot.Bot(
-          id: "b1",
-          name: "<script>alert(3)</script>",
-          description: "",
-          provider_id: store_mock.fixture_provider_id,
-          model: "alias-1",
-          system_prompt: None,
-          tools: None,
-          allow_inbound: True,
-          created_at: 0,
-          updated_at: 0,
-          context_window: None,
-        ))
+        seam.insert_bot(
+          bot.Bot(
+            id: "b1",
+            name: "<script>alert(3)</script>",
+            description: "",
+            provider_id: store_mock.fixture_provider_id,
+            model: "alias-1",
+            system_prompt: None,
+            tools: None,
+            allow_inbound: True,
+            created_at: 0,
+            updated_at: 0,
+            context_window: None,
+            workspace_mode: bot.WorkspaceThread,
+            workspace_net: bot.NetNone,
+            workspace_domains: [],
+          ),
+        )
       },
       fn(_endpoint) { Error(openai.Transport("offline test")) },
     )
@@ -5142,19 +5164,24 @@ pub fn create_worker_lands_off_list_alias_and_runtime_stays_live_test() {
   let #(registry, providers, bots) =
     start_offline_registries_with_resolver(
       fn(seam) {
-        seam.insert_bot(bot.Bot(
-          id: "b-off",
-          name: "Writer",
-          description: "",
-          provider_id: store_mock.fixture_provider_id,
-          model: "alias-gone",
-          system_prompt: None,
-          tools: None,
-          allow_inbound: True,
-          created_at: 0,
-          updated_at: 0,
-          context_window: None,
-        ))
+        seam.insert_bot(
+          bot.Bot(
+            id: "b-off",
+            name: "Writer",
+            description: "",
+            provider_id: store_mock.fixture_provider_id,
+            model: "alias-gone",
+            system_prompt: None,
+            tools: None,
+            allow_inbound: True,
+            created_at: 0,
+            updated_at: 0,
+            context_window: None,
+            workspace_mode: bot.WorkspaceThread,
+            workspace_net: bot.NetNone,
+            workspace_domains: [],
+          ),
+        )
       },
       fn(_endpoint) {
         let gate = process.new_subject()
@@ -5204,19 +5231,24 @@ pub fn create_from_bot_worker_lands_provenance_test() {
   let #(registry, providers, bots) =
     start_offline_registries_with_resolver(
       fn(seam) {
-        seam.insert_bot(bot.Bot(
-          id: "b7",
-          name: "Writer",
-          description: "",
-          provider_id: store_mock.fixture_provider_id,
-          model: "alias-1",
-          system_prompt: Some("be terse"),
-          tools: None,
-          allow_inbound: True,
-          created_at: 0,
-          updated_at: 0,
-          context_window: None,
-        ))
+        seam.insert_bot(
+          bot.Bot(
+            id: "b7",
+            name: "Writer",
+            description: "",
+            provider_id: store_mock.fixture_provider_id,
+            model: "alias-1",
+            system_prompt: Some("be terse"),
+            tools: None,
+            allow_inbound: True,
+            created_at: 0,
+            updated_at: 0,
+            context_window: None,
+            workspace_mode: bot.WorkspaceThread,
+            workspace_net: bot.NetNone,
+            workspace_domains: [],
+          ),
+        )
       },
       fn(_endpoint) {
         let gate = process.new_subject()
@@ -5255,19 +5287,24 @@ pub fn create_worker_crash_releases_guard_test() {
   let #(registry, providers, bots) =
     start_offline_registries(
       fn(seam) {
-        seam.insert_bot(bot.Bot(
-          id: "b7",
-          name: "Writer",
-          description: "",
-          provider_id: store_mock.fixture_provider_id,
-          model: "alias-1",
-          system_prompt: None,
-          tools: None,
-          allow_inbound: True,
-          created_at: 0,
-          updated_at: 0,
-          context_window: None,
-        ))
+        seam.insert_bot(
+          bot.Bot(
+            id: "b7",
+            name: "Writer",
+            description: "",
+            provider_id: store_mock.fixture_provider_id,
+            model: "alias-1",
+            system_prompt: None,
+            tools: None,
+            allow_inbound: True,
+            created_at: 0,
+            updated_at: 0,
+            context_window: None,
+            workspace_mode: bot.WorkspaceThread,
+            workspace_net: bot.NetNone,
+            workspace_domains: [],
+          ),
+        )
       },
       fn(_endpoint) {
         let gate = process.new_subject()
@@ -6298,6 +6335,9 @@ pub fn settings_exit_syncs_threads_and_bots_from_other_session_test() {
         "",
         "",
         "",
+        "thread",
+        "none",
+        "",
       )),
     ),
   )
@@ -6366,6 +6406,9 @@ pub fn settings_enter_and_tab_switch_sync_other_session_changes_test() {
         system_prompt: None,
         tools: None,
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
     )
 
@@ -6448,6 +6491,9 @@ pub fn first_run_settings_exit_syncs_other_session_chat_test() {
         system_prompt: None,
         tools: None,
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
     )
   let assert Ok(_) =
@@ -6462,6 +6508,9 @@ pub fn first_run_settings_exit_syncs_other_session_chat_test() {
         parent_thread_id: None,
         title: "created while away",
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
     )
 
@@ -6549,6 +6598,9 @@ pub fn bot_edit_toggle_refreshes_bots_from_other_session_test() {
         tools: Some(Some(["codemode"])),
         allow_inbound: None,
         context_window: None,
+        workspace_mode: None,
+        workspace_net: None,
+        workspace_domains: None,
       ),
     )
 
@@ -6584,6 +6636,9 @@ pub fn bot_edit_toggle_refreshes_bots_from_other_session_test() {
         "",
         "",
         "",
+        "thread",
+        "none",
+        "",
       )),
     ),
   )
@@ -6611,6 +6666,9 @@ pub fn bot_edit_sync_respects_local_edits_and_remote_delete_test() {
       created_at: 0,
       updated_at: 0,
       context_window: None,
+      workspace_mode: bot.WorkspaceThread,
+      workspace_net: bot.NetNone,
+      workspace_domains: [],
     )
   // Opening arms sync, then user flips Custom ON and ticks `http_fetch`
   // before `BotsLoaded` arrives -> local choice must win.
@@ -6773,6 +6831,9 @@ pub fn bot_settings_form_shows_provider_context_hint_and_validates_int_test() {
         "",
         "",
         "128k",
+        "thread",
+        "none",
+        "",
       )),
     )
   invalid.settings.bots_open |> should.be_true
@@ -7042,4 +7103,78 @@ pub fn compose_new_with_only_archived_threads_stays_enabled_test() {
   should_not_contain(html, "id=\"archived-bar\"")
   should_not_contain(html, "disabled id=\"input\"")
   should_not_contain(html, "disabled id=\"send\"")
+}
+
+pub fn bot_settings_workspace_policy_fields_summary_and_validation_test() {
+  let shared_proxy_bot =
+    bot.Bot(
+      ..bot_row("b-net", "Researcher", "", None),
+      workspace_mode: bot.WorkspaceBot,
+      workspace_net: bot.NetProxy,
+      workspace_domains: ["api.github.com", "*.pypi.org"],
+    )
+  let model =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([shared_proxy_bot]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
+    |> step(ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
+
+  let html = view_string(model)
+  should_contain(html, "name=\"workspace_mode\"")
+  should_contain(html, "name=\"workspace_net\"")
+  should_contain(html, "name=\"workspace_domains\"")
+  should_contain(
+    html,
+    "workspace: shared per bot · network: proxy (api.github.com, *.pypi.org)",
+  )
+
+  // Parsing newline/comma-separated domains trims and drops blank entries.
+  ui_settings.parse_workspace_domains_field(
+    "api.github.com, *.pypi.org\n\n  docs.rs  ",
+  )
+  |> should.equal(["api.github.com", "*.pypi.org", "docs.rs"])
+
+  // Invalid workspace_net keeps form open and surfaces clear error.
+  let invalid =
+    step(
+      model,
+      ui.Settings(ui_settings.BotSubmitted(
+        "BadBot",
+        "",
+        "p1",
+        "smart",
+        "",
+        "",
+        "",
+        "thread",
+        "bogus",
+        "",
+      )),
+    )
+  invalid.settings.bots_open |> should.be_true
+  invalid.settings.bot_last_error
+  |> should.equal(Some("workspace network must be 'none', 'proxy', or 'host'"))
+
+  // Invalid workspace_mode keeps form open and surfaces clear error.
+  let invalid_mode =
+    step(
+      model,
+      ui.Settings(ui_settings.BotSubmitted(
+        "BadModeBot",
+        "",
+        "p1",
+        "smart",
+        "",
+        "",
+        "",
+        "bogus",
+        "none",
+        "",
+      )),
+    )
+  invalid_mode.settings.bots_open |> should.be_true
+  invalid_mode.settings.bot_last_error
+  |> should.equal(Some("workspace mode must be 'thread' or 'bot'"))
 }

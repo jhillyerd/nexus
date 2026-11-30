@@ -135,6 +135,9 @@ pub fn create_thread_from_bot(
               parent_thread_id: option.None,
               title: "",
               context_window: bot.context_window,
+              workspace_mode: bot.workspace_mode,
+              workspace_net: bot.workspace_net,
+              workspace_domains: bot.workspace_domains,
             ),
           )
           |> result.map_error(CreateFailed)

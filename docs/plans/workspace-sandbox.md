@@ -470,16 +470,41 @@ to keep threads self-contained even after bot edits/deletes, freeze
     port/kill/env/silent-exit tests; real `bwrap`/`nono` integration tests
     are gated strictly on `NEXUS_TEST_BWRAP=1` / `NEXUS_TEST_NONO=1`.
 
-### Phase 3 — Per-bot policies: network tiers + Option B bot-shared workspace
-- Schema additions on `bot` (`workspace_mode`, `workspace_net`,
-  `workspace_domains`) and frozen counterparts on `thread`
-  (`workspace_net`, `workspace_domains`).
-- Bot settings UI + HTTP validation (reject invalid mode/net/domain
-  entries loudly).
-- Wire `workspace_mode = 'bot'` creation/hydration and safe bot-delete GC
-  (ref-checked against remaining threads).
-- Wire `none` / `proxy` / `host` egress enforcement (using `nono`'s proxy
-  or a host-side SSRF-checked Unix-socket proxy if `bwrap` wins Phase 0).
+### Phase 3 — Per-bot policies: network tiers + Option B bot-shared workspace *(shipped)*
+- Schema migration `sql/migrations/0005_workspace_policies.sql` adding
+  `workspace_mode` (`'thread' | 'bot'`), `workspace_net` (`'none' | 'proxy' | 'host'`),
+  and `workspace_domains` (`text[]`) on `bot`, plus frozen `workspace_net` and
+  `workspace_domains` on `thread`, with `insert_bot_workspace.sql` +
+  `get_bot_workspace.sql` for race-free `ensure_bot_workspace`.
+- Bot domain & registry validation (`src/nexus/bot.gleam`, `src/nexus/bot_registry.gleam`),
+  HTTP API (`POST`/`PATCH`/`GET /bots` in `src/nexus/web.gleam`), and Settings
+  UI forms & bot row summary (`src/nexus/ui_settings.gleam`).
+- Option B shared bot workspaces wired through `thread_create.gleam` and
+  `thread_registry.gleam`: `WorkspaceBot` shares one `bots/<bot_id>` directory
+  across all threads of the bot (preserving its live root across config changes)
+  while each thread still gets an isolated ephemeral `tmp/<thread_id>`; deleting
+  the bot ref-checks referencing threads and tombstones unreferenced bot
+  workspaces atomically.
+- In-BEAM SSRF-guarded HTTP/HTTPS egress proxy (`src/nexus/egress_proxy.gleam` +
+  `src/nexus_egress_proxy_ffi.erl`) + `env.NetworkSpec` in `src/nexus/env.gleam`:
+  - `none`: offline (`--unshare-net` on `bwrap`, `--block-net` on `nono`).
+  - `proxy`: resolves ALL A+AAAA records on the host, rejects any private/loopback/
+    link-local/RFC1918/CGNAT/ULA/multicast/IPv4-mapped private IP, enforces the
+    optional exact/`*.domain` allowlist, and connects directly to the validated
+    IP tuple (immune to DNS rebinding). Under `bwrap`, runs over a `0700`/`0600`
+    ephemeral Unix domain socket bind-mounted at `/run/nexus-proxy.sock` inside
+    `--unshare-net`, bridged to private in-namespace `127.0.0.1:3128` by a
+    single-threaded `selectors` Python forwarder (1 PID in the cgroup). Under
+    `nono`, runs over an ephemeral loopback TCP port with a per-invocation
+    constant-time Basic `Proxy-Authorization` token (`--block-net
+    --allow-connect-port <port>`; note Linux Landlock TCP rules match port
+    only, so `bwrap` is the strict destination-confined Linux `proxy` backend).
+  - `host`: omits `--unshare-net` and ro-binds `/etc/resolv.conf`, `/etc/hosts`,
+    `/etc/nsswitch.conf`, `/etc/services` on `bwrap`; omits `--block-net` on
+    `nono`; filesystem, PID, env-scrub, and cgroup/prlimit caps stay enforced.
+- Verified by offline tests (`test/egress_proxy_test.gleam`, `bot_registry_test`,
+  `web_routes_test`, `thread_registry_test`, `ui_test`), Postgres contract
+  parity (`nexus/store/verify`), and live sandbox probes (`nexus/env/verify`).
 
 ### Phase 4 — NixOS module & packaging
 - Add `packages.<system>.default` and `nixosModules.default` to

@@ -391,6 +391,30 @@ deltas; the rules that bite silently:
   neither `--fsize` nor the `--as` fallback applies (supporting `nono` on
   macOS/minimal hosts). Real `bwrap`/`nono` tests stay strictly opt-in
   (`NEXUS_TEST_BWRAP=1` / `NEXUS_TEST_NONO=1`), never PATH-probed.
+- **Per-bot workspace policies & network tiers (workspace-sandbox Phase 3
+  shipped):** `bot` carries `workspace_mode` (`thread` | `bot`),
+  `workspace_net` (`none` | `proxy` | `host`), and `workspace_domains`
+  (`text[]`), with `workspace_net` and `workspace_domains` frozen onto
+  `thread` at creation (execution metadata only — never request bytes or
+  tool schema changes). `WorkspaceBot` shares one `bots/<bot_id>` row via
+  `store.ensure_bot_workspace` (two sequential READ COMMITTED statements:
+  unscoped `insert_bot_workspace` ON CONFLICT DO NOTHING followed by
+  `get_bot_workspace`) while giving every thread its own
+  ephemeral `tmp/<thread_id>`. `NetProxy` runs an in-BEAM SSRF-guarded
+  HTTP/CONNECT egress proxy (`src/nexus/egress_proxy.gleam` +
+  `src/nexus_egress_proxy_ffi.erl`) that resolves all A/AAAA records,
+  refuses any private/loopback/link-local/RFC1918/CGNAT/ULA/multicast/
+  IPv4-mapped-private address, connects directly to the validated IP tuple
+  (preventing DNS rebinding), and enforces `workspace_domains`: over a
+  `0700`/`0600` Unix socket bind-mounted into `bwrap --unshare-net` at
+  `/run/nexus-proxy.sock` with a single-threaded `selectors` Python bridge
+  on in-namespace `127.0.0.1:3128` (1 cgroup PID, readiness handshake on
+  FD 4 — never FD 3, which belongs to the stdin-EOF sentinel), or over an
+  auth-protected ephemeral loopback TCP port on `nono` (`--block-net
+  --allow-connect-port <port>`). `NetHost` omits `--unshare-net` (ro-binding
+  host `/etc/resolv.conf`, `/etc/hosts`, `/etc/nsswitch.conf`,
+  `/etc/services` when present) on `bwrap` and omits `--block-net` on
+  `nono`, while keeping FS/PID/env-scrub/cgroup isolation intact.
 - **Caps are enforced WHILE READING** (bash output, `read_file` via
   the FFI's chunked read) — post-hoc truncation does not bound
   memory. Non-UTF-8 command output decodes lossily (latin-1

@@ -222,6 +222,8 @@ fn run(config: Config) -> Nil {
       thread_id: config.thread_id,
       workspace_rel_path: None,
       tmp_rel_path: None,
+      workspace_net: env.NetHost,
+      workspace_domains: [],
       roster: env.attached_targets(),
       remote: None,
     )

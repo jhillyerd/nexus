@@ -11,6 +11,7 @@ import gleam/bit_array
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleeunit/should
+import nexus/bot
 import nexus/crypto
 import nexus/store
 import nexus/thread
@@ -58,6 +59,8 @@ fn summary(id: String, provider_id: String) -> store.StoredSummary {
     message_count: 1,
     context_window: None,
     last_context_tokens: None,
+    workspace_net: bot.NetNone,
+    workspace_domains: [],
   )
 }
 

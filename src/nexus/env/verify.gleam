@@ -149,6 +149,41 @@ fn run_backend(backend: env.SandboxBackend) -> Int {
       thread_id: "t1",
       workspace_rel_path: Some("threads/t1"),
       tmp_rel_path: Some("tmp/t1"),
+      workspace_net: env.NetNone,
+      workspace_domains: [],
+      roster: env.attached_targets(),
+      remote: None,
+    ))
+  let host_net_handle =
+    Some(env.Environment(
+      workspace_root: root,
+      thread_id: "t1",
+      workspace_rel_path: Some("threads/t1"),
+      tmp_rel_path: Some("tmp/t1"),
+      workspace_net: env.NetHost,
+      workspace_domains: [],
+      roster: env.attached_targets(),
+      remote: None,
+    ))
+  let proxy_ssrf_handle =
+    Some(env.Environment(
+      workspace_root: root,
+      thread_id: "t1",
+      workspace_rel_path: Some("threads/t1"),
+      tmp_rel_path: Some("tmp/t1"),
+      workspace_net: env.NetProxy,
+      workspace_domains: [],
+      roster: env.attached_targets(),
+      remote: None,
+    ))
+  let proxy_allow_handle =
+    Some(env.Environment(
+      workspace_root: root,
+      thread_id: "t1",
+      workspace_rel_path: Some("threads/t1"),
+      tmp_rel_path: Some("tmp/t1"),
+      workspace_net: env.NetProxy,
+      workspace_domains: ["localhost"],
       roster: env.attached_targets(),
       remote: None,
     ))
@@ -176,6 +211,18 @@ fn run_backend(backend: env.SandboxBackend) -> Int {
         }),
         #("offline network isolation", fn() {
           probe_network_isolation(handle, sandbox)
+        }),
+        #("host network tier preserves fs isolation", fn() {
+          probe_host_networking(
+            backend,
+            sibling_dir,
+            uniq,
+            host_net_handle,
+            sandbox,
+          )
+        }),
+        #("proxy network tier SSRF + allowlist enforcement", fn() {
+          probe_proxy_networking(proxy_ssrf_handle, proxy_allow_handle, sandbox)
         }),
         #("timeout reaps background grandchildren", fn() {
           probe_timeout_reap(label, uniq, handle, sandbox)
@@ -488,6 +535,166 @@ fn probe_network_isolation(
   )
 }
 
+fn probe_host_networking(
+  backend: env.SandboxBackend,
+  sibling_dir: String,
+  uniq: String,
+  handle: Option(env.Environment),
+  sandbox: env.SandboxConfig,
+) -> Nil {
+  let assert Ok(#(sock, port)) = listen_loopback()
+  let cmd =
+    "bash -c 'exec 3<>/dev/tcp/127.0.0.1/"
+    <> int.to_string(port)
+    <> "' 2>&1; echo host_tcp rc=$?; "
+    <> "cat "
+    <> env.shell_single_quote(filepath.join(sibling_dir, "secret.txt"))
+    <> " 2>&1 || true"
+  let res =
+    with_cleanup(
+      fn() { run_cmd(handle, sandbox, process.new_subject(), 10_000, cmd) },
+      fn() { close_socket(sock) },
+    )
+  let assert Ok(out) = res
+  assert_true(
+    string.contains(out, "host_tcp rc=0"),
+    "host network tier allows loopback TCP connect",
+  )
+  assert_false(
+    string.contains(out, "sibling-thread-secret-" <> uniq),
+    "host network tier still blocks sibling workspace reads",
+  )
+  case backend {
+    env.SandboxBwrap -> {
+      let assert Ok(resolv_out) =
+        run_cmd(
+          handle,
+          sandbox,
+          process.new_subject(),
+          10_000,
+          "test -r /etc/resolv.conf && echo resolv_ok || echo resolv_missing",
+        )
+      assert_true(
+        string.contains(resolv_out, "resolv_ok"),
+        "bwrap host network tier mounts /etc/resolv.conf",
+      )
+    }
+    _ -> Nil
+  }
+}
+
+fn probe_proxy_networking(
+  ssrf_handle: Option(env.Environment),
+  allow_handle: Option(env.Environment),
+  sandbox: env.SandboxConfig,
+) -> Nil {
+  let assert Ok(#(sock, port)) = listen_loopback()
+  let port_s = int.to_string(port)
+  // 1. Production SSRF posture (`allow_private_proxy: False`):
+  //    direct loopback TCP is still blocked AND proxy refuses 127.0.0.1 with 403.
+  let ssrf_cmd =
+    "bash -c 'exec 3<>/dev/tcp/127.0.0.1/"
+    <> port_s
+    <> "' 2>/dev/null; echo direct_rc=$?; "
+    <> "python3 -c \"import os,urllib.request,urllib.error\n"
+    <> "print('proxy_env=' + str(bool(os.environ.get('HTTP_PROXY'))))\n"
+    <> "try:\n"
+    <> " urllib.request.urlopen('http://127.0.0.1:"
+    <> port_s
+    <> "/', timeout=5)\n"
+    <> " print('ssrf_status=200')\n"
+    <> "except urllib.error.HTTPError as e:\n"
+    <> " print('ssrf_status=' + str(e.code))\n"
+    <> "except Exception as e:\n"
+    <> " print('ssrf_err=' + type(e).__name__)\n"
+    <> "\""
+  let ssrf_res =
+    with_cleanup(
+      fn() {
+        run_cmd(ssrf_handle, sandbox, process.new_subject(), 10_000, ssrf_cmd)
+      },
+      fn() { close_socket(sock) },
+    )
+  let assert Ok(ssrf_out) = ssrf_res
+  assert_false(
+    string.contains(ssrf_out, "direct_rc=0"),
+    "proxy tier blocks direct TCP loopback connect",
+  )
+  assert_true(
+    string.contains(ssrf_out, "proxy_env=True"),
+    "proxy tier exports HTTP_PROXY inside sandbox",
+  )
+  assert_true(
+    string.contains(ssrf_out, "ssrf_status=403"),
+    "proxy tier refuses loopback SSRF with 403",
+  )
+
+  // 2. Allowlist enforcement (with test-only `allow_private_proxy: True` and
+  //    `workspace_domains: ["localhost"]`): disallowed domain returns 403.
+  let deny_cmd =
+    "python3 -c \"import urllib.request,urllib.error\n"
+    <> "try:\n"
+    <> " urllib.request.urlopen('http://blocked.example/', timeout=5)\n"
+    <> " print('deny_status=200')\n"
+    <> "except urllib.error.HTTPError as e:\n"
+    <> " print('deny_status=' + str(e.code))\n"
+    <> "\""
+  let assert Ok(deny_out) =
+    env.bash_with_proxy_policy(
+      timeout_ms: 10_000,
+      max_output_bytes: 65_536,
+      sandbox: sandbox,
+      environment: allow_handle,
+      cancel: process.new_subject(),
+      arguments: json_args([#("target", "workspace"), #("command", deny_cmd)]),
+      allow_private_proxy: True,
+    )
+  assert_true(
+    string.contains(deny_out, "deny_status=403"),
+    "proxy tier refuses disallowed domain with 403",
+  )
+
+  // 3. Half-close resilience: sending a request over HTTP_PROXY and
+  //    immediately calling SHUT_WR must still return the proxy's reply
+  //    (verifies bwrap's in-namespace Python TCP<->UDS bridge keeps the pair
+  //    open for replies after client write EOF).
+  let half_close_cmd =
+    "python3 -c \"import base64,os,socket,urllib.parse\n"
+    <> "u=urllib.parse.urlparse(os.environ['HTTP_PROXY'])\n"
+    <> "auth=''\n"
+    <> "if u.username is not None:\n"
+    <> " tok=base64.b64encode((u.username+':'+(u.password or '')).encode()).decode()\n"
+    <> " auth='Proxy-Authorization: Basic '+tok+'\\r\\n'\n"
+    <> "s=socket.create_connection((u.hostname,u.port),timeout=5)\n"
+    <> "s.sendall(('GET http://blocked.example/ HTTP/1.1\\r\\nHost: blocked.example\\r\\n'+auth+'\\r\\n').encode())\n"
+    <> "s.shutdown(socket.SHUT_WR)\n"
+    <> "chunks=[]\n"
+    <> "while True:\n"
+    <> " d=s.recv(4096)\n"
+    <> " if not d: break\n"
+    <> " chunks.append(d)\n"
+    <> "s.close()\n"
+    <> "print(b''.join(chunks).decode('utf-8','replace').splitlines()[0])\n"
+    <> "\""
+  let assert Ok(hc_out) =
+    env.bash_with_proxy_policy(
+      timeout_ms: 10_000,
+      max_output_bytes: 65_536,
+      sandbox: sandbox,
+      environment: allow_handle,
+      cancel: process.new_subject(),
+      arguments: json_args([
+        #("target", "workspace"),
+        #("command", half_close_cmd),
+      ]),
+      allow_private_proxy: True,
+    )
+  assert_true(
+    string.contains(hc_out, "403 Forbidden"),
+    "proxy tier returns reply after client SHUT_WR half-close: " <> hc_out,
+  )
+}
+
 fn probe_timeout_reap(
   label: String,
   uniq: String,
@@ -620,6 +827,8 @@ fn poll_tag_present(pattern: String, attempts: Int) -> Nil {
       thread_id: "probe",
       workspace_rel_path: None,
       tmp_rel_path: None,
+      workspace_net: env.NetNone,
+      workspace_domains: [],
       roster: env.attached_targets(),
       remote: None,
     ))
@@ -656,6 +865,8 @@ fn poll_tag_gone(pattern: String, attempts: Int) -> Nil {
       thread_id: "probe",
       workspace_rel_path: None,
       tmp_rel_path: None,
+      workspace_net: env.NetNone,
+      workspace_domains: [],
       roster: env.attached_targets(),
       remote: None,
     ))

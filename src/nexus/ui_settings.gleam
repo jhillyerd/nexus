@@ -221,6 +221,9 @@ pub type Msg {
     system_prompt: String,
     tools: String,
     context_window: String,
+    workspace_mode: String,
+    workspace_net: String,
+    workspace_domains: String,
   )
   /// Toggling open carries the bot's provider (the select's
   /// preselected value) for the same combobox scoping, its current
@@ -249,6 +252,9 @@ pub type Msg {
     system_prompt: String,
     tools: String,
     context_window: String,
+    workspace_mode: String,
+    workspace_net: String,
+    workspace_domains: String,
   )
   /// The row's inbound gate toggled (bots plan P3a): `allow` is the NEW
   /// value. A one-field PATCH — nothing else on the row moves.
@@ -653,14 +659,24 @@ pub fn update(
       system_prompt,
       tools_text,
       context_window_text,
+      workspace_mode_text,
+      workspace_net_text,
+      workspace_domains_text,
     ) ->
-      case parse_context_window_field(context_window_text) {
+      case
+        parse_bot_workspace_fields(
+          context_window_text,
+          workspace_mode_text,
+          workspace_net_text,
+          workspace_domains_text,
+        )
+      {
         Error(reason) -> #(
           State(..state, bot_last_error: Some(reason)),
           effect.none(),
           [OpFailed("bot operation failed: " <> reason)],
         )
-        Ok(context_window) -> {
+        Ok(#(context_window, workspace_mode, workspace_net, workspace_domains)) -> {
           // The toolset's channel is the Custom switch (issue #121): OFF
           // saves the default set; ON the ticks (or, degraded, the text
           // field) are the toolset, empty = chat-only.
@@ -676,6 +692,9 @@ pub fn update(
               system_prompt,
               tools,
               context_window,
+              workspace_mode,
+              workspace_net,
+              workspace_domains,
             ),
             [],
           )
@@ -743,14 +762,24 @@ pub fn update(
       system_prompt,
       tools_text,
       context_window_text,
+      workspace_mode_text,
+      workspace_net_text,
+      workspace_domains_text,
     ) ->
-      case parse_context_window_field(context_window_text) {
+      case
+        parse_bot_workspace_fields(
+          context_window_text,
+          workspace_mode_text,
+          workspace_net_text,
+          workspace_domains_text,
+        )
+      {
         Error(reason) -> #(
           State(..state, bot_last_error: Some(reason)),
           effect.none(),
           [OpFailed("bot operation failed: " <> reason)],
         )
-        Ok(context_window) -> {
+        Ok(#(context_window, workspace_mode, workspace_net, workspace_domains)) -> {
           // The toolset's channel is the Custom switch (see
           // `BotSubmitted`): the ticks are always seeded on open, so an
           // untouched form resubmits the stored state verbatim (bots plan
@@ -777,6 +806,9 @@ pub fn update(
               system_prompt,
               tools,
               context_window,
+              workspace_mode,
+              workspace_net,
+              workspace_domains,
             ),
             [],
           )
@@ -1210,6 +1242,7 @@ fn bot_row(
           ])
         None -> element.none()
       },
+      bot_workspace_summary(b),
     ]),
     html.div([attr.class("row-controls")], [
       // The inbound gate toggle (bots plan P3a): the button names the
@@ -1337,6 +1370,13 @@ fn bot_row(
         // unfold over the ticks seeded from the stored toolset (empty
         // saves chat-only).
         bot_tools_picker(state),
+        bot_workspace_fields(
+          "bot-ws-" <> id,
+          b.name,
+          b.workspace_mode,
+          b.workspace_net,
+          b.workspace_domains,
+        ),
         html.div([attr.class("provider-form-buttons")], [
           html.button([attr.type_("submit")], [html.text("Save")]),
           html.button(
@@ -1470,6 +1510,13 @@ fn add_bot_form(state: State, provider_list: List(Provider)) -> Element(Msg) {
       // The tool picker (issue #121), same as the editor's: a fresh
       // form starts switch-OFF — the default set.
       bot_tools_picker(state),
+      bot_workspace_fields(
+        "add-bot-ws",
+        "new bot",
+        bot.WorkspaceThread,
+        bot.NetNone,
+        [],
+      ),
       html.div([attr.class("provider-form-buttons")], [
         html.button([attr.type_("submit")], [html.text("Add bot")]),
         html.button(
@@ -2111,6 +2158,9 @@ fn create_bot_effect(
   system_prompt: String,
   tools: Option(List(String)),
   context_window: Option(Int),
+  workspace_mode: bot.WorkspaceMode,
+  workspace_net: bot.WorkspaceNet,
+  workspace_domains: List(String),
 ) -> Effect(Msg) {
   let params =
     bot.BotParams(
@@ -2124,6 +2174,9 @@ fn create_bot_effect(
       },
       tools: tools,
       context_window: context_window,
+      workspace_mode: workspace_mode,
+      workspace_net: workspace_net,
+      workspace_domains: workspace_domains,
     )
   effect.from(fn(dispatch) {
     case bot_registry.create_bot(bots, params) {
@@ -2148,6 +2201,9 @@ fn update_bot_effect(
   system_prompt: String,
   tools: Option(List(String)),
   context_window: Option(Int),
+  workspace_mode: bot.WorkspaceMode,
+  workspace_net: bot.WorkspaceNet,
+  workspace_domains: List(String),
 ) -> Effect(Msg) {
   let patch =
     bot.BotUpdate(
@@ -2167,6 +2223,9 @@ fn update_bot_effect(
       // Context window always replaces from the form field (blank = clear
       // back to server default, integer = set).
       context_window: Some(context_window),
+      workspace_mode: Some(workspace_mode),
+      workspace_net: Some(workspace_net),
+      workspace_domains: Some(workspace_domains),
     )
   effect.from(fn(dispatch) {
     case bot_registry.update_bot(bots, id, patch) {
@@ -2194,6 +2253,9 @@ fn set_bot_inbound_effect(
       tools: None,
       allow_inbound: Some(allow),
       context_window: None,
+      workspace_mode: None,
+      workspace_net: None,
+      workspace_domains: None,
     )
   effect.from(fn(dispatch) {
     case bot_registry.update_bot(bots, id, patch) {
@@ -2201,6 +2263,138 @@ fn set_bot_inbound_effect(
       Error(error) -> dispatch(BotMutateFailed(bot_registry.describe(error)))
     }
   })
+}
+
+fn bot_workspace_summary(b: Bot) -> Element(Msg) {
+  let mode_part = case b.workspace_mode {
+    bot.WorkspaceThread -> []
+    bot.WorkspaceBot -> ["workspace: shared per bot"]
+  }
+  let net_part = case b.workspace_net {
+    bot.NetNone -> []
+    bot.NetHost -> ["network: host (unrestricted)"]
+    bot.NetProxy ->
+      case b.workspace_domains {
+        [] -> ["network: proxy (public internet)"]
+        domains -> ["network: proxy (" <> string.join(domains, ", ") <> ")"]
+      }
+  }
+  case list.append(mode_part, net_part) {
+    [] -> element.none()
+    parts ->
+      html.span([attr.class("provider-sub muted")], [
+        html.text(string.join(parts, " · ")),
+      ])
+  }
+}
+
+fn bot_workspace_fields(
+  prefix: String,
+  label_subject: String,
+  mode: bot.WorkspaceMode,
+  net: bot.WorkspaceNet,
+  domains: List(String),
+) -> Element(Msg) {
+  html.fieldset([], [
+    html.label([attr.for(prefix <> "-mode")], [html.text("Workspace mode")]),
+    html.select(
+      [
+        attr.id(prefix <> "-mode"),
+        attr.name("workspace_mode"),
+        attr.aria("label", "Workspace mode for " <> label_subject),
+      ],
+      [
+        html.option(
+          [attr.value("thread"), attr.selected(mode == bot.WorkspaceThread)],
+          "Per thread (isolated, deleted with thread)",
+        ),
+        html.option(
+          [attr.value("bot"), attr.selected(mode == bot.WorkspaceBot)],
+          "Shared across bot's threads (persistent)",
+        ),
+      ],
+    ),
+    html.label([attr.for(prefix <> "-net")], [html.text("Workspace network")]),
+    html.select(
+      [
+        attr.id(prefix <> "-net"),
+        attr.name("workspace_net"),
+        attr.aria("label", "Workspace network for " <> label_subject),
+      ],
+      [
+        html.option(
+          [attr.value("none"), attr.selected(net == bot.NetNone)],
+          "Offline (no outbound network)",
+        ),
+        html.option(
+          [attr.value("proxy"), attr.selected(net == bot.NetProxy)],
+          "Proxy (SSRF-guarded HTTP/HTTPS)",
+        ),
+        html.option(
+          [attr.value("host"), attr.selected(net == bot.NetHost)],
+          "Host (unrestricted outbound network)",
+        ),
+      ],
+    ),
+    html.label([attr.for(prefix <> "-domains")], [
+      html.text("Allowed domains (proxy mode, optional)"),
+    ]),
+    html.textarea(
+      [
+        attr.id(prefix <> "-domains"),
+        attr.name("workspace_domains"),
+        attr.rows(2),
+        attr.placeholder(
+          "One domain per line, e.g. api.github.com or *.pypi.org (blank = public internet)",
+        ),
+        attr.aria("label", "Allowed domains for " <> label_subject),
+      ],
+      string.join(domains, "\n"),
+    ),
+  ])
+}
+
+/// Parse the bot form's optional `context_window`, `workspace_mode`,
+/// `workspace_net`, and `workspace_domains` fields.
+fn parse_bot_workspace_fields(
+  context_window_raw: String,
+  workspace_mode_raw: String,
+  workspace_net_raw: String,
+  workspace_domains_raw: String,
+) -> Result(
+  #(Option(Int), bot.WorkspaceMode, bot.WorkspaceNet, List(String)),
+  String,
+) {
+  use context_window <- result.try(parse_context_window_field(
+    context_window_raw,
+  ))
+  use workspace_mode <- result.try(case string.trim(workspace_mode_raw) {
+    "" -> Ok(bot.WorkspaceThread)
+    raw ->
+      bot.workspace_mode_from_string(raw)
+      |> result.replace_error("workspace mode must be 'thread' or 'bot'")
+  })
+  use workspace_net <- result.try(case string.trim(workspace_net_raw) {
+    "" -> Ok(bot.NetNone)
+    raw ->
+      bot.workspace_net_from_string(raw)
+      |> result.replace_error(
+        "workspace network must be 'none', 'proxy', or 'host'",
+      )
+  })
+  let domains = parse_workspace_domains_field(workspace_domains_raw)
+  Ok(#(context_window, workspace_mode, workspace_net, domains))
+}
+
+/// Split the bot form's `workspace_domains` textarea on newlines and commas,
+/// dropping blank lines so an empty textarea saves `[]` (public internet).
+/// Individual entries are validated by `bot_registry`.
+pub fn parse_workspace_domains_field(raw: String) -> List(String) {
+  raw
+  |> string.replace(",", "\n")
+  |> string.split("\n")
+  |> list.map(string.trim)
+  |> list.filter(fn(entry) { entry != "" })
 }
 
 /// Parse the bot form's optional `context_window` numeric field: blank
@@ -2578,7 +2772,10 @@ fn bot_submitted() -> attr.Attribute(Msg) {
       form_field(entries, "model"),
       form_field(entries, "system_prompt"),
       form_field(entries, "tools"),
-      form_field(entries, "context_window")
+      form_field(entries, "context_window"),
+      form_field(entries, "workspace_mode"),
+      form_field(entries, "workspace_net"),
+      form_field(entries, "workspace_domains")
     {
       Ok(name),
         description,
@@ -2586,7 +2783,10 @@ fn bot_submitted() -> attr.Attribute(Msg) {
         Ok(model),
         prompt,
         tools,
-        context_window
+        context_window,
+        Ok(workspace_mode),
+        Ok(workspace_net),
+        Ok(workspace_domains)
       ->
         BotSubmitted(
           name,
@@ -2596,8 +2796,11 @@ fn bot_submitted() -> attr.Attribute(Msg) {
           result.unwrap(prompt, ""),
           result.unwrap(tools, ""),
           result.unwrap(context_window, ""),
+          workspace_mode,
+          workspace_net,
+          workspace_domains,
         )
-      _, _, _, _, _, _, _ -> Ignored
+      _, _, _, _, _, _, _, _, _, _ -> Ignored
     }
   })
   |> server_component.include(["detail.formData"])
@@ -2605,6 +2808,9 @@ fn bot_submitted() -> attr.Attribute(Msg) {
 
 /// The edit form: blank name/model/provider keep the stored values; a
 /// blank system prompt CLEARS back to the default (a real change).
+/// Missing workspace policy inputs drop the submission (`Ignored`, matching
+/// missing name/model) so a stale or partial form can never silently reset
+/// a bot's workspace sharing or network tier.
 fn bot_edit_submitted(id: String) -> attr.Attribute(Msg) {
   event.on_submit(fn(entries) {
     case
@@ -2614,7 +2820,10 @@ fn bot_edit_submitted(id: String) -> attr.Attribute(Msg) {
       form_field(entries, "model"),
       form_field(entries, "system_prompt"),
       form_field(entries, "tools"),
-      form_field(entries, "context_window")
+      form_field(entries, "context_window"),
+      form_field(entries, "workspace_mode"),
+      form_field(entries, "workspace_net"),
+      form_field(entries, "workspace_domains")
     {
       Ok(name),
         description,
@@ -2622,7 +2831,10 @@ fn bot_edit_submitted(id: String) -> attr.Attribute(Msg) {
         Ok(model),
         prompt,
         tools,
-        context_window
+        context_window,
+        Ok(workspace_mode),
+        Ok(workspace_net),
+        Ok(workspace_domains)
       ->
         BotEditSubmitted(
           id,
@@ -2633,8 +2845,11 @@ fn bot_edit_submitted(id: String) -> attr.Attribute(Msg) {
           result.unwrap(prompt, ""),
           result.unwrap(tools, ""),
           result.unwrap(context_window, ""),
+          workspace_mode,
+          workspace_net,
+          workspace_domains,
         )
-      _, _, _, _, _, _, _ -> Ignored
+      _, _, _, _, _, _, _, _, _, _ -> Ignored
     }
   })
   |> server_component.include(["detail.formData"])

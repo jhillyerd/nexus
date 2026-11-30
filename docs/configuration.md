@@ -113,6 +113,8 @@ bot template's explicit toolset.
 | `NEXUS_ENV_TIMEOUT_MS` | `60000` | Per-call wall-clock deadline in ms for `bash` (`>= 1000`; kills process group on Linux). |
 | `NEXUS_ENV_MAX_OUTPUT_BYTES` | `262144` | Byte cap on `bash` output and `read_file` reads (`>= 1024`). |
 
+Per-bot workspace sharing (`workspace_mode`: `thread` | `bot`) and outbound network tiers (`workspace_net`: `none` | `proxy` | `host`, plus optional `workspace_domains`) are configured per bot in **Settings → Bots** or via `POST`/`PATCH /bots` and frozen onto each thread at creation. Workspace settings only take effect when `NEXUS_WORKSPACE_ROOT` is set, and OS-level network enforcement for `none` and `proxy` requires `NEXUS_WORKSPACE_SANDBOX=bwrap` or `nono` (under `none`, `bash` runs unsandboxed and `proxy` exports advisory `HTTP_PROXY`/`HTTPS_PROXY` env vars). Under `NEXUS_WORKSPACE_SANDBOX=bwrap`, `proxy` mode enforces full network-namespace isolation via a Unix socket and requires `python3` inside the sandbox mount set / toolchain for the in-namespace bridge. On Linux, `nono` uses Landlock port-only `--allow-connect-port <ephemeral_port>` rules (which block standard ports like 80/443/metadata but cannot restrict destination IP), so `bwrap` is recommended on Linux for strict `proxy` egress confinement.
+
 ## Remote nodes
 
 | Variable | Default | Meaning |

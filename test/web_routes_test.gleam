@@ -18,6 +18,7 @@ import gleam/result
 import gleam/string
 import gleeunit/should
 import mist
+import nexus/bot
 import nexus/bot_registry
 import nexus/config.{type Config}
 import nexus/hackney
@@ -374,6 +375,9 @@ fn create(
         parent_thread_id: None,
         title: "",
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       toolset(happy_runner),
     )
@@ -1735,4 +1739,131 @@ pub fn bot_context_window_http_routes_and_thread_state_usage_test() {
     ))
   should.equal(null_status, 200)
   should.be_true(string.contains(null_body, "\"context_window\":null"))
+}
+
+pub fn bot_workspace_policy_routes_and_validation_test() {
+  let #(_registry, port) = start_server()
+
+  // Invalid workspace_mode / workspace_net / workspace_domains reject with 400.
+  let #(bad_mode, _) =
+    send_authorized(req(
+      port,
+      Post,
+      "/bots",
+      "{\"name\":\"BadMode\",\"provider\":\"p-test\",\"model\":\"alias-a\",\"workspace_mode\":\"shared\"}",
+    ))
+  should.equal(bad_mode, 400)
+
+  let #(bad_net, _) =
+    send_authorized(req(
+      port,
+      Post,
+      "/bots",
+      "{\"name\":\"BadNet\",\"provider\":\"p-test\",\"model\":\"alias-a\",\"workspace_net\":\"open\"}",
+    ))
+  should.equal(bad_net, 400)
+
+  let #(bad_domain, bad_domain_body) =
+    send_authorized(req(
+      port,
+      Post,
+      "/bots",
+      "{\"name\":\"BadDom\",\"provider\":\"p-test\",\"model\":\"alias-a\",\"workspace_net\":\"proxy\",\"workspace_domains\":[\"https://example.com\"]}",
+    ))
+  should.equal(bad_domain, 400)
+  should.be_true(string.contains(bad_domain_body, "invalid domain pattern"))
+
+  // Valid create persists and serializes workspace_mode, workspace_net, workspace_domains.
+  let #(status, body) =
+    send_authorized(req(
+      port,
+      Post,
+      "/bots",
+      "{\"name\":\"NetBot\",\"provider\":\"p-test\",\"model\":\"alias-a\",\"workspace_mode\":\"bot\",\"workspace_net\":\"proxy\",\"workspace_domains\":[\"API.GitHub.com\",\"*.pypi.org\"]}",
+    ))
+  should.equal(status, 201)
+  should.be_true(string.contains(body, "\"workspace_mode\":\"bot\""))
+  should.be_true(string.contains(body, "\"workspace_net\":\"proxy\""))
+  should.be_true(string.contains(
+    body,
+    "\"workspace_domains\":[\"api.github.com\",\"*.pypi.org\"]",
+  ))
+  let bot_id = first_id(body)
+
+  // PATCH invalid mode/net/domain refuses with 400.
+  let #(p_bad_mode, _) =
+    send_authorized(req(
+      port,
+      Patch,
+      "/bots/" <> bot_id,
+      "{\"workspace_mode\":\"shared\"}",
+    ))
+  should.equal(p_bad_mode, 400)
+
+  let #(p_bad_net, _) =
+    send_authorized(req(
+      port,
+      Patch,
+      "/bots/" <> bot_id,
+      "{\"workspace_net\":\"bogus\"}",
+    ))
+  should.equal(p_bad_net, 400)
+
+  let #(p_bad_domain, _) =
+    send_authorized(req(
+      port,
+      Patch,
+      "/bots/" <> bot_id,
+      "{\"workspace_domains\":[\"https://example.com\"]}",
+    ))
+  should.equal(p_bad_domain, 400)
+
+  // PATCH absent keeps workspace policies; PATCH valid updates them.
+  let #(keep_status, keep_body) =
+    send_authorized(req(
+      port,
+      Patch,
+      "/bots/" <> bot_id,
+      "{\"description\":\"keeps net\"}",
+    ))
+  should.equal(keep_status, 200)
+  should.be_true(string.contains(keep_body, "\"workspace_mode\":\"bot\""))
+  should.be_true(string.contains(keep_body, "\"workspace_net\":\"proxy\""))
+
+  let #(upd_status, upd_body) =
+    send_authorized(req(
+      port,
+      Patch,
+      "/bots/" <> bot_id,
+      "{\"workspace_mode\":\"thread\",\"workspace_net\":\"host\",\"workspace_domains\":[]}",
+    ))
+  should.equal(upd_status, 200)
+  should.be_true(string.contains(upd_body, "\"workspace_mode\":\"thread\""))
+  should.be_true(string.contains(upd_body, "\"workspace_net\":\"host\""))
+  should.be_true(string.contains(upd_body, "\"workspace_domains\":[]"))
+
+  // workspace_domains under workspace_net="none" is validated syntactically
+  // and persisted intact (inert outside "proxy").
+  let #(inert_bad_status, _) =
+    send_authorized(req(
+      port,
+      Post,
+      "/bots",
+      "{\"name\":\"InertBadDom\",\"provider\":\"p-test\",\"model\":\"alias-a\",\"workspace_net\":\"none\",\"workspace_domains\":[\"bad host\"]}",
+    ))
+  should.equal(inert_bad_status, 400)
+
+  let #(inert_ok_status, inert_ok_body) =
+    send_authorized(req(
+      port,
+      Post,
+      "/bots",
+      "{\"name\":\"InertDomBot\",\"provider\":\"p-test\",\"model\":\"alias-a\",\"workspace_net\":\"none\",\"workspace_domains\":[\"Docs.RS\"]}",
+    ))
+  should.equal(inert_ok_status, 201)
+  should.be_true(string.contains(inert_ok_body, "\"workspace_net\":\"none\""))
+  should.be_true(string.contains(
+    inert_ok_body,
+    "\"workspace_domains\":[\"docs.rs\"]",
+  ))
 }

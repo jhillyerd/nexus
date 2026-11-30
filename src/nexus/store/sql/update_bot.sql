@@ -6,6 +6,8 @@
 -- default set). `allow_inbound` (bots plan P3a) is the merged row's gate.
 -- `context_window` ($10): optional token budget (>= 4096); 0 sentinel
 -- clears to NULL.
+-- `workspace_mode` ($11), `workspace_net` ($12), `workspace_domains` ($13):
+-- per-bot workspace sharing and network egress policy.
 -- `updated_at` is server-side now(), like the provider/thread metadata
 -- writes.
 update bot set
@@ -17,5 +19,8 @@ update bot set
   tools = case when $8::boolean then null else $7::text[] end,
   allow_inbound = $9::boolean,
   context_window = nullif($10::int, 0),
+  workspace_mode = $11,
+  workspace_net = $12,
+  workspace_domains = $13::text[],
   updated_at = now()
 where id = $1

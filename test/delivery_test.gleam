@@ -165,6 +165,9 @@ fn create_bot(
         system_prompt: None,
         tools: None,
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
     )
   // The create always opens the gate (P3a); PATCH it closed when a test
@@ -185,6 +188,9 @@ fn create_bot(
             tools: None,
             allow_inbound: Some(False),
             context_window: None,
+            workspace_mode: None,
+            workspace_net: None,
+            workspace_domains: None,
           ),
         )
       patch
@@ -237,6 +243,9 @@ fn create_bot_thread(
         parent_thread_id: None,
         title: "",
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       bundle,
     )
@@ -339,6 +348,9 @@ fn create_parent_thread(
         parent_thread_id: None,
         title: "",
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       thread.Toolset(
         names: [],
@@ -722,6 +734,9 @@ pub fn deliver_hint_only_when_tool_present_test() {
         parent_thread_id: None,
         title: "",
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       thread.Toolset(
         names: [],
@@ -873,6 +888,9 @@ pub fn deliver_by_thread_id_direct_test() {
         parent_thread_id: None,
         title: "",
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       thread.Toolset(
         names: [],
