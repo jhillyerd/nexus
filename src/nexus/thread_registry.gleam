@@ -51,6 +51,7 @@ import gleam/otp/supervision
 import gleam/result
 import gleam/string
 import glopenai/chat
+import nexus/bot
 import nexus/bot_registry
 import nexus/config.{type Config}
 import nexus/delivery
@@ -121,6 +122,15 @@ pub type NewThread {
     /// Optional context-window budget copied from the creating bot (`None`
     /// falls back to `NEXUS_DEFAULT_CONTEXT_WINDOW` at freeze time).
     context_window: Option(Int),
+    /// Workspace directory sharing mode copied from the creating bot
+    /// (workspace-sandbox plan Phase 3).
+    workspace_mode: bot.WorkspaceMode,
+    /// Workspace outbound network tier frozen onto the thread at creation
+    /// (workspace-sandbox plan Phase 3).
+    workspace_net: bot.WorkspaceNet,
+    /// Workspace proxy domain allowlist frozen onto the thread at creation
+    /// (workspace-sandbox plan Phase 3).
+    workspace_domains: List(String),
   )
 }
 
@@ -700,6 +710,8 @@ fn stored_summary_with_id(id: String) -> StoredSummary {
     toolset: [],
     workspace_root: None,
     workspaces: None,
+    workspace_net: bot.NetNone,
+    workspace_domains: [],
     roster: None,
     last_active_at: 0,
     message_count: 0,
@@ -1163,307 +1175,381 @@ fn start_new_thread_bot(
           // plain thread).
           let has_env_tools =
             list.any(entries, fn(entry) { env.is_env_name(entry.name) })
-          let workspace_root = case has_env_tools {
+          let configured_root = case has_env_tools {
             True -> state.cfg.workspace_root
             False -> None
           }
-          // Workspace-sandbox plan Phase 1: new env threads get managed
-          // `thread` (`threads/<id>`) and `tmp` (`tmp/<id>`) workspace rows
-          // persisted atomically with the thread row; directories on disk
-          // stay lazy until the first env tool call (`ensure_workspace`).
-          let workspaces = case workspace_root {
-            Some(_) ->
-              Some(store.ThreadWorkspaces(
-                workspace_id: "ws-thread-" <> id,
-                rel_path: "threads/" <> id,
-                tmp_id: Some("ws-tmp-" <> id),
-                tmp_rel_path: Some("tmp/" <> id),
+          // Workspace-sandbox plan Phase 1 + Phase 3 (Option B):
+          // - `WorkspaceThread`: fresh `threads/<id>` + `tmp/<id>` persisted
+          //   atomically with the thread row.
+          // - `WorkspaceBot`: idempotently find-or-create the bot's single
+          //   live `bots/<bot_id>` workspace row (preserving its existing root
+          //   if `NEXUS_WORKSPACE_ROOT` moved) while still giving every thread
+          //   its own ephemeral `tmp/<id>`.
+          let workspace_setup = case configured_root, requested.workspace_mode {
+            None, _ -> Ok(#(None, None))
+            Some(cfg_root), bot.WorkspaceThread ->
+              Ok(#(
+                Some(cfg_root),
+                Some(store.ThreadWorkspaces(
+                  workspace_id: "ws-thread-" <> id,
+                  rel_path: "threads/" <> id,
+                  tmp_id: Some("ws-tmp-" <> id),
+                  tmp_rel_path: Some("tmp/" <> id),
+                )),
               ))
-            None -> None
-          }
-          let transcript = transcript.new(alias, prompt)
-          // The creation-time roster message (environments plan):
-          // roster changes ride MESSAGES, never the envelope — a
-          // user-role row with the display-only author sidecar
-          // `system`, replayed and persisted like any other row. It
-          // never triggers a turn; the user's first Send carries it.
-          // It rides the STARTING transcript and persists with the
-          // first commit (nothing was requested before that, so
-          // hydration byte-determinism cannot be affected).
-          let transcript = case workspace_root {
-            Some(_) ->
-              transcript
-              |> transcript.append_user(env.roster_attach_text(
-                "workspace",
-                env.attached_targets(),
-              ))
-              |> transcript.mark_origin(Some("system"), 0)
-              |> transcript.stamp(created_at)
-            None -> transcript
-          }
-          // The organizational block, built ONCE and shared by the stored
-          // row and the live record (issue #75) — the reply summary below
-          // only projects the same VALUES into the deliberately flat
-          // `ThreadSummary`. "" title (open auto path), open auto paths,
-          // unlisted — EXCEPT on a channel create (bot-channels plan,
-          // #123): the target bot's name IS the title, persisted at
-          // insert; no title economy ever runs on a channel.
-          let meta =
-            thread.ThreadMeta(
-              title: requested.title,
-              title_source: thread.AutoTitle,
-              pinned: False,
-              tags: [],
-              tags_manual: [],
-              tags_source: thread.AutoTags,
-              archived: False,
-              // Provenance only (bots plan P1): never read back — the
-              // frozen columns above are the thread's truth.
-              bot_id: Some(requested.bot_id),
-              // The parent link (bot-channels plan, #123): routing/
-              // display only — never a request byte.
-              parent_thread_id: requested.parent_thread_id,
-              created_at: created_at,
-            )
-          // Write-through BEFORE the child starts: the thread row lands
-          // now, with the frozen alias and the frozen system prompt
-          // (contract rule 2), so hydration can rebuild the frozen prefix
-          // byte-identically — and so the delivery wrapper below is
-          // decided on the SAME fact the provenance pointer reflects.
-          let persisted = case
-            state.store.insert_thread(
-              store.StoredSummary(
-                id: id,
-                provider_id: requested.provider_id,
-                model: alias,
-                meta: meta,
-                // The creation-time manifest (plugin-api plan Phase
-                // 2): the FROZEN entries this thread will run with —
-                // plain names and foreign (schema, description)
-                // snapshots — always persisted, never NULL-for-default,
-                // so no config change, bot edit, or server drift can
-                // re-aim this envelope.
-                toolset: entries,
-                // Environments plan Phase 1: the frozen root (None =
-                // no env tools).
-                workspace_root: workspace_root,
-                workspaces: workspaces,
-                // The roster row rides the INSERT (persisted
-                // atomically — see StoredSummary.roster) so the
-                // write-behind watermark matches the stored rows.
-                roster: case workspace_root {
-                  Some(_) ->
-                    Some(#(
-                      env.roster_attach_text(
-                        "workspace",
-                        env.attached_targets(),
-                      ),
-                      created_at,
-                    ))
-                  None -> None
-                },
-                last_active_at: created_at,
-                // The STARTING transcript's length (system prompt, plus
-                // the roster row on env threads) — the count the live
-                // actor and every later summary will report, so the
-                // create reply, GET /threads, and the first persisted
-                // state agree (cubic PR review).
-                message_count: transcript.length(transcript),
-                context_window: context_window,
-                last_context_tokens: None,
-              ),
-              // The RESOLVED prompt — the exact bytes frozen into the
-              // transcript above, never the config default an explicit
-              // request may have overridden.
-              prompt,
-            )
-          {
-            Ok(_) -> True
-            Error(error) -> {
-              log_store_error("insert_thread " <> id, error)
-              False
-            }
-          }
-          // The provenance pointer mirrors a STORED row's FK-maintained
-          // column, so an unpersisted create (the insert failed — store
-          // down, or the bot deleted between the orchestration's lookup
-          // and this insert) must not claim one: the bot-delete scrub
-          // cannot reach this record (it did not exist at delete time),
-          // making this the one place a dead id could otherwise ride a
-          // summary for the session's whole life. The insert ATTEMPT
-          // above still carries the pointer — the FK is what rejects a
-          // dead one.
-          let meta = case persisted {
-            True -> meta
-            False ->
-              thread.ThreadMeta(..meta, bot_id: None, parent_thread_id: None)
-          }
-          // The delivery wrapper (bots P3c, #97): identity is per-THREAD,
-          // never per-toolset — bundles are cached by name tuple and
-          // shared across a bot's threads — so the registry wraps the
-          // bundle's turn fn HERE, per thread, closing over this thread's
-          // id + bot id. The cache keeps the unwrapped bundle. ONLY a
-          // persisted bot thread wraps: an unpersisted one presents as
-          // human (pointer scrubbed above), so it must BEHAVE human too —
-          // an unwrapped runner builds no delivery context and its
-          // `bot_message` errors honestly, instead of a bot-capable
-          // runner hiding behind a human summary and skipping the
-          // inbound gate (cubic PR review, P1).
-          let spec =
-            thread.ThreadSpec(
-              id: id,
-              cfg: state.cfg,
-              endpoint: endpoint,
-              toolset: toolset,
-              commit_hook: commit_hook_for(state.store, id),
-              transcript: transcript,
-              hydrated: False,
-              // Fresh threads seed the roster from the FROZEN fact still in
-              // scope — gated on `persisted` (matching bot_id/delivery_toolset)
-              // so an unpersisted create with no durable workspace row never
-              // presents or runs local env tools against an untracked dir.
-              roster: case workspace_root, persisted {
-                Some(_), True -> env.attached_targets()
-                _, _ -> []
-              },
-              utility_apply: utility_apply_for(state.self, id),
-              parent_thread_id: case requested.parent_thread_id, persisted {
-                // The channel guard keys ride only a PERSISTED channel
-                // (bot-channels plan, #123) — the same rule as the bot_id
-                // scrub above: an unpersisted create presents ordinary
-                // and behaves ordinary (the insert failed, so the store
-                // does not know the parent link and the registry's meta
-                // is scrubbed to match).
-                Some(_), True -> requested.parent_thread_id
-                _, _ -> None
-              },
-              archived: False,
-              context_window: context_window,
-              last_context_tokens: None,
-              usage_hook: usage_hook_for(state.store, id),
-              compaction_hook: compaction_hook_for(state.store, id),
-            )
-          // The environment wrapper (environments plan Phase 1): the
-          // SAME per-thread injection point as the delivery wrapper —
-          // the bundle stays cached unwrapped, and an env-carrying
-          // thread's runner closes over its FROZEN root + id. The two
-          // wrappers compose (each passes the other's parameter
-          // through untouched).
-          let spec = case workspace_root, persisted {
-            Some(root), True ->
-              thread.ThreadSpec(
-                ..spec,
-                toolset: env_toolset(
-                  toolset,
-                  id,
-                  root,
-                  workspaces,
-                  state.self,
-                  state.cfg,
-                ),
-              )
-            _, _ -> spec
-          }
-          let spec = case persisted {
-            // Every thread is bot-sourced now: a PERSISTED one wraps (the
-            // unpersisted scrub below presents human and must behave
-            // human — see the meta scrub above).
-            True ->
-              thread.ThreadSpec(
-                ..spec,
-                // `spec.toolset`, not the base bundle: it may already
-                // carry the environment wrapper above, and a wrap of
-                // the base would silently drop it.
-                toolset: delivery_toolset(
-                  state.self,
-                  state.bots_name,
-                  spec.toolset,
-                  id,
-                  requested.bot_id,
-                ),
-              )
-            False -> spec
-          }
-          // The channel-persistence refusal (bot-channels plan, #123;
-          // CodeRabbit PR review on #137): a channel create whose insert
-          // failed never starts — without the parent row it is
-          // unreachable by re-derivation and would be restarted as an
-          // ordinary unpersisted thread, swallowing the exchange behind
-          // a Delivered lie. Ordinary creates keep the Phase 1
-          // unpersisted fallback (the scrub above already presents them
-          // ordinary). No actor starts, no dm entry is mapped, and the
-          // delivery answers an honest refusal.
-          let starting = case requested.parent_thread_id, persisted {
-            Some(_), False -> ChannelRefused
-            _, _ ->
+            Some(cfg_root), bot.WorkspaceBot ->
               case
-                factory_supervisor.start_child(
-                  state.factory,
-                  ChildArgument(spec:, name:),
+                state.store.ensure_bot_workspace(
+                  requested.bot_id,
+                  cfg_root,
+                  "bots/" <> requested.bot_id,
+                  created_at,
                 )
               {
-                Ok(started) -> ChannelStarted(started)
-                Error(reason) -> ChannelStartRefused(string.inspect(reason))
+                Ok(ws) ->
+                  Ok(#(
+                    Some(ws.root),
+                    Some(store.ThreadWorkspaces(
+                      workspace_id: ws.id,
+                      rel_path: ws.rel_path,
+                      tmp_id: Some("ws-tmp-" <> id),
+                      tmp_rel_path: Some("tmp/" <> id),
+                    )),
+                  ))
+                Error(error) -> {
+                  log_store_error(
+                    "ensure_bot_workspace " <> requested.bot_id,
+                    error,
+                  )
+                  Error(case requested.parent_thread_id {
+                    Some(_) -> ChannelPersistFailed
+                    None -> StartFailed("bot workspace unavailable: " <> error)
+                  })
+                }
               }
           }
-          case starting {
-            ChannelStarted(started) -> {
-              let record =
-                Record(
-                  id: id,
-                  provider_id: requested.provider_id,
-                  model: alias,
-                  subject: started.data,
-                  pid: started.pid,
-                  monitor: process.monitor(started.pid),
-                  spec: spec,
-                  name: name,
-                  start_error: None,
-                  meta: meta,
-                  persisted: persisted,
-                )
-              #(
-                State(
-                  ..state,
-                  threads: dict.insert(state.threads, id, record),
-                  counter: counter,
-                ),
-                Ok(record),
+          case workspace_setup {
+            Error(err) -> #(state, Error(err))
+            Ok(#(workspace_root, workspaces)) ->
+              finish_start_new_thread(
+                state,
+                requested,
+                toolset,
+                entries,
+                endpoint,
+                alias,
+                counter,
+                id,
+                name,
+                created_at,
+                prompt,
+                context_window,
+                workspace_root,
+                workspaces,
               )
-            }
-            ChannelRefused -> #(
-              State(..state, counter: counter),
-              Error(ChannelPersistFailed),
-            )
-            ChannelStartRefused(reason) -> {
-              // A failed START (factory refused the child) deletes the
-              // ghost row, or the next create would reuse this id against
-              // a durable half-thread and a restart would hydrate it
-              // (cubic PR review). The counter stays bumped either way —
-              // minted ids never recycle (the boot-sweep rule) — and the
-              // unpersisted lane (insert failed, no row, no child) just
-              // pays the counter bump for the same monotonic guarantee.
-              // The CHANNEL-persistence refusal above carries no ghost
-              // row either (persisted is False — no delete runs).
-              let state = case persisted {
-                True ->
-                  case state.store.delete_thread(id) {
-                    Ok(tombstoned) -> {
-                      workspace_gc.cleanup_async(state.store, tombstoned)
-                      state
-                    }
-                    Error(error) -> {
-                      log_store_error("delete ghost thread " <> id, error)
-                      state
-                    }
-                  }
-                False -> state
-              }
-              #(State(..state, counter: counter), Error(StartFailed(reason)))
-            }
           }
         }
       }
+  }
+}
+
+fn finish_start_new_thread(
+  state: State,
+  requested: NewThread,
+  toolset: thread.Toolset,
+  entries: List(tools.ToolsetEntry),
+  endpoint: openai.Endpoint,
+  alias: String,
+  counter: Int,
+  id: String,
+  name: process.Name(thread.Msg),
+  created_at: Int,
+  prompt: String,
+  context_window: Option(Int),
+  workspace_root: Option(String),
+  workspaces: Option(store.ThreadWorkspaces),
+) -> #(State, Result(Record, CreateError)) {
+  let transcript = transcript.new(alias, prompt)
+  // The creation-time roster message (environments plan):
+  // roster changes ride MESSAGES, never the envelope — a
+  // user-role row with the display-only author sidecar
+  // `system`, replayed and persisted like any other row. It
+  // never triggers a turn; the user's first Send carries it.
+  // It rides the STARTING transcript and persists with the
+  // first commit (nothing was requested before that, so
+  // hydration byte-determinism cannot be affected).
+  let transcript = case workspace_root {
+    Some(_) ->
+      transcript
+      |> transcript.append_user(env.roster_attach_text(
+        "workspace",
+        env.attached_targets(),
+      ))
+      |> transcript.mark_origin(Some("system"), 0)
+      |> transcript.stamp(created_at)
+    None -> transcript
+  }
+  // The organizational block, built ONCE and shared by the stored
+  // row and the live record (issue #75) — the reply summary below
+  // only projects the same VALUES into the deliberately flat
+  // `ThreadSummary`. "" title (open auto path), open auto paths,
+  // unlisted — EXCEPT on a channel create (bot-channels plan,
+  // #123): the target bot's name IS the title, persisted at
+  // insert; no title economy ever runs on a channel.
+  let meta =
+    thread.ThreadMeta(
+      title: requested.title,
+      title_source: thread.AutoTitle,
+      pinned: False,
+      tags: [],
+      tags_manual: [],
+      tags_source: thread.AutoTags,
+      archived: False,
+      // Provenance only (bots plan P1): never read back — the
+      // frozen columns above are the thread's truth.
+      bot_id: Some(requested.bot_id),
+      // The parent link (bot-channels plan, #123): routing/
+      // display only — never a request byte.
+      parent_thread_id: requested.parent_thread_id,
+      created_at: created_at,
+    )
+  // Write-through BEFORE the child starts: the thread row lands
+  // now, with the frozen alias and the frozen system prompt
+  // (contract rule 2), so hydration can rebuild the frozen prefix
+  // byte-identically — and so the delivery wrapper below is
+  // decided on the SAME fact the provenance pointer reflects.
+  let persisted = case
+    state.store.insert_thread(
+      store.StoredSummary(
+        id: id,
+        provider_id: requested.provider_id,
+        model: alias,
+        meta: meta,
+        // The creation-time manifest (plugin-api plan Phase
+        // 2): the FROZEN entries this thread will run with —
+        // plain names and foreign (schema, description)
+        // snapshots — always persisted, never NULL-for-default,
+        // so no config change, bot edit, or server drift can
+        // re-aim this envelope.
+        toolset: entries,
+        // Environments plan Phase 1: the frozen root (None =
+        // no env tools).
+        workspace_root: workspace_root,
+        workspaces: workspaces,
+        workspace_net: requested.workspace_net,
+        workspace_domains: requested.workspace_domains,
+        // The roster row rides the INSERT (persisted
+        // atomically — see StoredSummary.roster) so the
+        // write-behind watermark matches the stored rows.
+        roster: case workspace_root {
+          Some(_) ->
+            Some(#(
+              env.roster_attach_text("workspace", env.attached_targets()),
+              created_at,
+            ))
+          None -> None
+        },
+        last_active_at: created_at,
+        // The STARTING transcript's length (system prompt, plus
+        // the roster row on env threads) — the count the live
+        // actor and every later summary will report, so the
+        // create reply, GET /threads, and the first persisted
+        // state agree (cubic PR review).
+        message_count: transcript.length(transcript),
+        context_window: context_window,
+        last_context_tokens: None,
+      ),
+      // The RESOLVED prompt — the exact bytes frozen into the
+      // transcript above, never the config default an explicit
+      // request may have overridden.
+      prompt,
+    )
+  {
+    Ok(_) -> True
+    Error(error) -> {
+      log_store_error("insert_thread " <> id, error)
+      False
+    }
+  }
+  // The provenance pointer mirrors a STORED row's FK-maintained
+  // column, so an unpersisted create (the insert failed — store
+  // down, or the bot deleted between the orchestration's lookup
+  // and this insert) must not claim one: the bot-delete scrub
+  // cannot reach this record (it did not exist at delete time),
+  // making this the one place a dead id could otherwise ride a
+  // summary for the session's whole life. The insert ATTEMPT
+  // above still carries the pointer — the FK is what rejects a
+  // dead one.
+  let meta = case persisted {
+    True -> meta
+    False -> thread.ThreadMeta(..meta, bot_id: None, parent_thread_id: None)
+  }
+  // The delivery wrapper (bots P3c, #97): identity is per-THREAD,
+  // never per-toolset — bundles are cached by name tuple and
+  // shared across a bot's threads — so the registry wraps the
+  // bundle's turn fn HERE, per thread, closing over this thread's
+  // id + bot id. The cache keeps the unwrapped bundle. ONLY a
+  // persisted bot thread wraps: an unpersisted one presents as
+  // human (pointer scrubbed above), so it must BEHAVE human too —
+  // an unwrapped runner builds no delivery context and its
+  // `bot_message` errors honestly, instead of a bot-capable
+  // runner hiding behind a human summary and skipping the
+  // inbound gate (cubic PR review, P1).
+  let spec =
+    thread.ThreadSpec(
+      id: id,
+      cfg: state.cfg,
+      endpoint: endpoint,
+      toolset: toolset,
+      commit_hook: commit_hook_for(state.store, id),
+      transcript: transcript,
+      hydrated: False,
+      // Fresh threads seed the roster from the FROZEN fact still in
+      // scope — gated on `persisted` (matching bot_id/delivery_toolset)
+      // so an unpersisted create with no durable workspace row never
+      // presents or runs local env tools against an untracked dir.
+      roster: case workspace_root, persisted {
+        Some(_), True -> env.attached_targets()
+        _, _ -> []
+      },
+      utility_apply: utility_apply_for(state.self, id),
+      parent_thread_id: case requested.parent_thread_id, persisted {
+        // The channel guard keys ride only a PERSISTED channel
+        // (bot-channels plan, #123) — the same rule as the bot_id
+        // scrub above: an unpersisted create presents ordinary
+        // and behaves ordinary (the insert failed, so the store
+        // does not know the parent link and the registry's meta
+        // is scrubbed to match).
+        Some(_), True -> requested.parent_thread_id
+        _, _ -> None
+      },
+      archived: False,
+      context_window: context_window,
+      last_context_tokens: None,
+      usage_hook: usage_hook_for(state.store, id),
+      compaction_hook: compaction_hook_for(state.store, id),
+    )
+  // The environment wrapper (environments plan Phase 1): the
+  // SAME per-thread injection point as the delivery wrapper —
+  // the bundle stays cached unwrapped, and an env-carrying
+  // thread's runner closes over its FROZEN root + id. The two
+  // wrappers compose (each passes the other's parameter
+  // through untouched).
+  let spec = case workspace_root, persisted {
+    Some(root), True ->
+      thread.ThreadSpec(
+        ..spec,
+        toolset: env_toolset(
+          toolset,
+          id,
+          root,
+          workspaces,
+          requested.workspace_net,
+          requested.workspace_domains,
+          state.self,
+          state.cfg,
+        ),
+      )
+    _, _ -> spec
+  }
+  let spec = case persisted {
+    // Every thread is bot-sourced now: a PERSISTED one wraps (the
+    // unpersisted scrub below presents human and must behave
+    // human — see the meta scrub above).
+    True ->
+      thread.ThreadSpec(
+        ..spec,
+        // `spec.toolset`, not the base bundle: it may already
+        // carry the environment wrapper above, and a wrap of
+        // the base would silently drop it.
+        toolset: delivery_toolset(
+          state.self,
+          state.bots_name,
+          spec.toolset,
+          id,
+          requested.bot_id,
+        ),
+      )
+    False -> spec
+  }
+  // The channel-persistence refusal (bot-channels plan, #123;
+  // CodeRabbit PR review on #137): a channel create whose insert
+  // failed never starts — without the parent row it is
+  // unreachable by re-derivation and would be restarted as an
+  // ordinary unpersisted thread, swallowing the exchange behind
+  // a Delivered lie. Ordinary creates keep the Phase 1
+  // unpersisted fallback (the scrub above already presents them
+  // ordinary). No actor starts, no dm entry is mapped, and the
+  // delivery answers an honest refusal.
+  let starting = case requested.parent_thread_id, persisted {
+    Some(_), False -> ChannelRefused
+    _, _ ->
+      case
+        factory_supervisor.start_child(
+          state.factory,
+          ChildArgument(spec:, name:),
+        )
+      {
+        Ok(started) -> ChannelStarted(started)
+        Error(reason) -> ChannelStartRefused(string.inspect(reason))
+      }
+  }
+  case starting {
+    ChannelStarted(started) -> {
+      let record =
+        Record(
+          id: id,
+          provider_id: requested.provider_id,
+          model: alias,
+          subject: started.data,
+          pid: started.pid,
+          monitor: process.monitor(started.pid),
+          spec: spec,
+          name: name,
+          start_error: None,
+          meta: meta,
+          persisted: persisted,
+        )
+      #(
+        State(
+          ..state,
+          threads: dict.insert(state.threads, id, record),
+          counter: counter,
+        ),
+        Ok(record),
+      )
+    }
+    ChannelRefused -> #(
+      State(..state, counter: counter),
+      Error(ChannelPersistFailed),
+    )
+    ChannelStartRefused(reason) -> {
+      // A failed START (factory refused the child) deletes the
+      // ghost row, or the next create would reuse this id against
+      // a durable half-thread and a restart would hydrate it
+      // (cubic PR review). The counter stays bumped either way —
+      // minted ids never recycle (the boot-sweep rule) — and the
+      // unpersisted lane (insert failed, no row, no child) just
+      // pays the counter bump for the same monotonic guarantee.
+      // The CHANNEL-persistence refusal above carries no ghost
+      // row either (persisted is False — no delete runs).
+      let state = case persisted {
+        True ->
+          case state.store.delete_thread(id) {
+            Ok(tombstoned) -> {
+              workspace_gc.cleanup_async(state.store, tombstoned)
+              state
+            }
+            Error(error) -> {
+              log_store_error("delete ghost thread " <> id, error)
+              state
+            }
+          }
+        False -> state
+      }
+      #(State(..state, counter: counter), Error(StartFailed(reason)))
+    }
   }
 }
 
@@ -2534,6 +2620,8 @@ fn lazy_start(state: State, summary: StoredSummary) -> Resolved {
                 summary.id,
                 root,
                 summary.workspaces,
+                summary.workspace_net,
+                summary.workspace_domains,
                 state.self,
                 state.cfg,
               )
@@ -3528,6 +3616,9 @@ fn create_dm(
       // it.
       title: bot.name,
       context_window: bot.context_window,
+      workspace_mode: bot.workspace_mode,
+      workspace_net: bot.workspace_net,
+      workspace_domains: bot.workspace_domains,
     )
   case freeze_entries(state, effective_toolset(state, requested)) {
     Error(reason) -> #(
@@ -3696,11 +3787,18 @@ fn env_toolset(
   thread_id: String,
   workspace_root: String,
   workspaces: Option(store.ThreadWorkspaces),
+  workspace_net: bot.WorkspaceNet,
+  workspace_domains: List(String),
   registry: Subject(Msg),
   cfg: Config,
 ) -> thread.Toolset {
   let workspace_rel_path = option.map(workspaces, fn(ws) { ws.rel_path })
   let tmp_rel_path = option.then(workspaces, fn(ws) { ws.tmp_rel_path })
+  let env_net = case workspace_net {
+    bot.NetNone -> env.NetNone
+    bot.NetProxy -> env.NetProxy
+    bot.NetHost -> env.NetHost
+  }
   let base = toolset.runner
   // Bind only the needed scalars outside `router` so the full `Config`
   // (including secrets and system prompt) is not captured into per-thread
@@ -3735,6 +3833,8 @@ fn env_toolset(
           thread_id: thread_id,
           workspace_rel_path: workspace_rel_path,
           tmp_rel_path: tmp_rel_path,
+          workspace_net: env_net,
+          workspace_domains: workspace_domains,
           roster: env.attached_targets(),
           remote: Some(router),
         )),

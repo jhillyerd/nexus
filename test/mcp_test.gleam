@@ -20,6 +20,7 @@ import gleam/otp/factory_supervisor
 import gleam/result
 import gleam/string
 import gleeunit/should
+import nexus/bot
 import nexus/config.{type Config}
 import nexus/mcp
 import nexus/mcp_adapter
@@ -711,6 +712,9 @@ pub fn create_freezes_live_schema_into_manifest_test() {
         parent_thread_id: None,
         title: "",
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       reply,
     ),
@@ -767,6 +771,9 @@ pub fn unmounted_server_create_is_honest_400_test() {
         parent_thread_id: None,
         title: "",
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       reply,
     ),
@@ -816,6 +823,9 @@ pub fn hydration_replays_frozen_schema_without_server_contact_test() {
         parent_thread_id: None,
         title: "",
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       reply,
     ),
@@ -1036,6 +1046,9 @@ pub fn corrupt_row_ids_are_not_reminted_test() {
         parent_thread_id: None,
         title: "",
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       reply,
     ),

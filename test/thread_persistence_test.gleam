@@ -415,6 +415,9 @@ fn new_thread(provider_id: String, model: String) -> thread_registry.NewThread {
     parent_thread_id: None,
     title: "",
     context_window: None,
+    workspace_mode: bot.WorkspaceThread,
+    workspace_net: bot.NetNone,
+    workspace_domains: [],
   )
 }
 
@@ -476,19 +479,24 @@ pub fn channel_parent_link_round_trips_test() {
   store_mock.ensure_fixture_bot(seam)
   // The channel FKs both ways: store the bot the channel points at.
   let assert Ok(_) =
-    seam.insert_bot(bot.Bot(
-      id: "b1",
-      name: "beta",
-      description: "",
-      provider_id: store_mock.fixture_provider_id,
-      model: "alpha",
-      system_prompt: None,
-      tools: None,
-      allow_inbound: True,
-      created_at: 1_700_000_000,
-      updated_at: 1_700_000_000,
-      context_window: None,
-    ))
+    seam.insert_bot(
+      bot.Bot(
+        id: "b1",
+        name: "beta",
+        description: "",
+        provider_id: store_mock.fixture_provider_id,
+        model: "alpha",
+        system_prompt: None,
+        tools: None,
+        allow_inbound: True,
+        created_at: 1_700_000_000,
+        updated_at: 1_700_000_000,
+        context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
+      ),
+    )
   let parent = stored_summary("s1", None, None, "")
   let assert Ok(_) = seam.insert_thread(parent, "prompt")
   let channel = stored_summary("s2", Some("s1"), Some("b1"), "beta")
@@ -544,6 +552,8 @@ fn stored_summary(
     message_count: 1,
     context_window: None,
     last_context_tokens: None,
+    workspace_net: bot.NetNone,
+    workspace_domains: [],
   )
 }
 
@@ -761,6 +771,8 @@ fn stored(id: String) -> store.StoredSummary {
     message_count: 1,
     context_window: None,
     last_context_tokens: None,
+    workspace_net: bot.NetNone,
+    workspace_domains: [],
   )
 }
 
@@ -1466,6 +1478,9 @@ pub fn context_window_freezes_and_last_context_tokens_hydrates_test() {
         parent_thread_id: None,
         title: "",
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       toolset(happy_runner),
     )
@@ -1486,6 +1501,9 @@ pub fn context_window_freezes_and_last_context_tokens_hydrates_test() {
         parent_thread_id: None,
         title: "",
         context_window: Some(32_768),
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       toolset(happy_runner),
     )
@@ -1578,6 +1596,9 @@ pub fn compaction_persists_atomically_and_rehydrates_byte_identically_test() {
         parent_thread_id: None,
         title: "",
         context_window: Some(32_768),
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       cp_bundle,
     )
@@ -1686,6 +1707,8 @@ pub fn hydration_skips_out_of_bounds_compaction_checkpoint_test() {
         message_count: 1,
         context_window: None,
         last_context_tokens: None,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       "sys",
     )

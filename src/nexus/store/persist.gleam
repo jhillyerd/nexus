@@ -109,6 +109,13 @@ pub type Msg {
     workspace: store.StoredWorkspace,
     reply: Subject(Result(Nil, String)),
   )
+  EnsureBotWorkspace(
+    bot_id: String,
+    root: String,
+    rel_path: String,
+    created_at: Int,
+    reply: Subject(Result(store.BotWorkspaceRef, String)),
+  )
   // ---- provider rows (docs/plans/multi-provider.md §5.3) ----
   ListProviders(reply: Subject(Result(List(store.StoredProvider), String)))
   GetProvider(id: String, reply: Subject(Result(store.StoredProvider, String)))
@@ -334,6 +341,11 @@ pub fn seam(store_actor: Subject(Msg)) -> store.Store {
         InsertWorkspace(workspace, reply)
       })
     },
+    ensure_bot_workspace: fn(bot_id, root, rel_path, created_at) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        EnsureBotWorkspace(bot_id, root, rel_path, created_at, reply)
+      })
+    },
     list_providers: fn() {
       actor.call(store_actor, call_timeout_ms, ListProviders)
     },
@@ -511,6 +523,8 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
                         row.tmp_workspace_id,
                         row.tmp_rel_path,
                       ),
+                      workspace_net: workspace_net_from_db(row.workspace_net),
+                      workspace_domains: row.workspace_domains,
                       roster: option.None,
                       last_active_at: row.last_active_s,
                       // The column already counts the system prompt
@@ -659,6 +673,9 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           // Context monitoring (Phase 1, $21..$22): 0 / -1 sentinels insert NULL.
           option.unwrap(summary.context_window, 0),
           option.unwrap(summary.last_context_tokens, -1),
+          // Workspace egress policy (workspace-sandbox plan Phase 3, $23..$24).
+          bot.workspace_net_to_string(summary.workspace_net),
+          summary.workspace_domains,
         )
         |> result.map(fn(_) { Nil })
         |> result.map_error(query_error)
@@ -967,6 +984,9 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
               row.tools,
               row.allow_inbound,
               row.context_window,
+              row.workspace_mode,
+              row.workspace_net,
+              row.workspace_domains,
               row.created_s,
               row.updated_s,
             )
@@ -996,6 +1016,9 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
                 row.tools,
                 row.allow_inbound,
                 row.context_window,
+                row.workspace_mode,
+                row.workspace_net,
+                row.workspace_domains,
                 row.created_s,
                 row.updated_s,
               ))
@@ -1029,6 +1052,10 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           bot.allow_inbound,
           // Context window ($11): 0 sentinel inserts NULL.
           option.unwrap(bot.context_window, 0),
+          // Workspace sharing & egress policy ($12..$14, Phase 3).
+          bot.workspace_mode_to_string(bot.workspace_mode),
+          bot.workspace_net_to_string(bot.workspace_net),
+          bot.workspace_domains,
         )
         |> result.map(fn(_) { Nil })
         |> result.map_error(query_error)
@@ -1055,6 +1082,10 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           bot.allow_inbound,
           // Context window ($10): 0 sentinel clears to NULL.
           option.unwrap(bot.context_window, 0),
+          // Workspace sharing & egress policy ($11..$13, Phase 3).
+          bot.workspace_mode_to_string(bot.workspace_mode),
+          bot.workspace_net_to_string(bot.workspace_net),
+          bot.workspace_domains,
         )
         |> result.map(fn(_) { Nil })
         |> result.map_error(query_error)
@@ -1269,6 +1300,39 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
         )
         |> result.map(fn(_) { Nil })
         |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    EnsureBotWorkspace(bot_id, root, rel_path, created_at, reply) -> {
+      // Two sequential READ COMMITTED statements: ON CONFLICT DO NOTHING on
+      // `workspace_bot_live`, then re-select in a fresh snapshot so the loser
+      // of a concurrent thread create always sees the winner's committed row.
+      let ws_id = "ws-bot-" <> bot_id
+      let result = case
+        sql.insert_bot_workspace(
+          state.db,
+          ws_id,
+          root,
+          rel_path,
+          bot_id,
+          int.to_float(created_at),
+        )
+      {
+        Error(error) -> Error(query_error(error))
+        Ok(_) ->
+          case sql.get_bot_workspace(state.db, bot_id) {
+            Error(error) -> Error(query_error(error))
+            Ok(pog.Returned(_, [row, ..])) ->
+              Ok(store.BotWorkspaceRef(
+                id: row.id,
+                root: row.root,
+                rel_path: row.rel_path,
+              ))
+            Ok(pog.Returned(_, [])) ->
+              Error("bot workspace missing after insert for " <> bot_id)
+          }
+      }
       process.send(reply, result)
       actor.continue(state)
     }
@@ -1601,6 +1665,8 @@ fn stored_summary_from_row(
           row.tmp_workspace_id,
           row.tmp_rel_path,
         ),
+        workspace_net: workspace_net_from_db(row.workspace_net),
+        workspace_domains: row.workspace_domains,
         roster: option.None,
         last_active_at: row.last_active_s,
         // The column already counts the system prompt (Phase 1
@@ -1624,6 +1690,9 @@ fn bot_from_row(
   tools: option.Option(List(String)),
   allow_inbound: Bool,
   context_window: option.Option(Int),
+  workspace_mode: String,
+  workspace_net: String,
+  workspace_domains: List(String),
   created_s: Int,
   updated_s: Int,
 ) -> store.StoredBot {
@@ -1640,9 +1709,26 @@ fn bot_from_row(
     // The inbound gate (bots plan P3a).
     allow_inbound: allow_inbound,
     context_window: context_window,
+    workspace_mode: workspace_mode_from_db(workspace_mode),
+    workspace_net: workspace_net_from_db(workspace_net),
+    workspace_domains: workspace_domains,
     created_at: created_s,
     updated_at: updated_s,
   )
+}
+
+fn workspace_mode_from_db(raw: String) -> bot.WorkspaceMode {
+  case bot.workspace_mode_from_string(raw) {
+    Ok(mode) -> mode
+    Error(Nil) -> bot.WorkspaceThread
+  }
+}
+
+fn workspace_net_from_db(raw: String) -> bot.WorkspaceNet {
+  case bot.workspace_net_from_string(raw) {
+    Ok(net) -> net
+    Error(Nil) -> bot.NetNone
+  }
 }
 
 /// A stored node row from either query shape (get-by-name / list select

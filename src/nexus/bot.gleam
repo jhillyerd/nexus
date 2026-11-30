@@ -16,8 +16,67 @@
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import gleam/string
 import nexus/config
+import nexus/egress_proxy
+
+/// Workspace lifecycle mode for threads created from a bot
+/// (docs/plans/workspace-sandbox.md, Phase 3).
+/// - `WorkspaceThread`: each thread gets its own isolated workspace directory
+///   (`threads/<thread_id>`) wiped on thread delete.
+/// - `WorkspaceBot`: all threads of this bot share one persistent workspace
+///   directory (`bots/<bot_id>`); each thread still gets its own isolated
+///   ephemeral `/tmp` (`tmp/<thread_id>`).
+pub type WorkspaceMode {
+  WorkspaceThread
+  WorkspaceBot
+}
+
+pub fn workspace_mode_to_string(mode: WorkspaceMode) -> String {
+  case mode {
+    WorkspaceThread -> "thread"
+    WorkspaceBot -> "bot"
+  }
+}
+
+pub fn workspace_mode_from_string(raw: String) -> Result(WorkspaceMode, Nil) {
+  case string.trim(raw) |> string.lowercase {
+    "thread" -> Ok(WorkspaceThread)
+    "bot" -> Ok(WorkspaceBot)
+    _ -> Error(Nil)
+  }
+}
+
+/// Outbound network egress tier for local workspace `bash`
+/// (docs/plans/workspace-sandbox.md, Phase 3).
+/// - `NetNone`: offline `bash` (`--unshare-net` / `--block-net`, default).
+/// - `NetProxy`: SSRF-guarded HTTP/HTTPS egress proxy + optional
+///   `workspace_domains` allowlist; direct TCP/UDP/ICMP blocked.
+/// - `NetHost`: explicit opt-in unrestricted host networking (FS/PID/cgroup
+///   isolation still enforced).
+pub type WorkspaceNet {
+  NetNone
+  NetProxy
+  NetHost
+}
+
+pub fn workspace_net_to_string(net: WorkspaceNet) -> String {
+  case net {
+    NetNone -> "none"
+    NetProxy -> "proxy"
+    NetHost -> "host"
+  }
+}
+
+pub fn workspace_net_from_string(raw: String) -> Result(WorkspaceNet, Nil) {
+  case string.trim(raw) |> string.lowercase {
+    "none" -> Ok(NetNone)
+    "proxy" -> Ok(NetProxy)
+    "host" -> Ok(NetHost)
+    _ -> Error(Nil)
+  }
+}
 
 /// A bot profile — the stored row AND the public shape (no secrets, so
 /// no masked twin; see the module docs). `system_prompt: None` is the
@@ -64,6 +123,15 @@ pub type Bot {
     /// `NEXUS_DEFAULT_CONTEXT_WINDOW` fallback when `None`). Display/budget
     /// metadata only — never enters request bytes.
     context_window: Option(Int),
+    /// Workspace directory sharing mode (`thread` or `bot`).
+    workspace_mode: WorkspaceMode,
+    /// Workspace outbound network tier (`none`, `proxy`, or `host`), frozen
+    /// onto new threads at creation.
+    workspace_net: WorkspaceNet,
+    /// Optional domain allowlist for `workspace_net == NetProxy` (`[]` =
+    /// public internet via SSRF-checked proxy), frozen onto new threads at
+    /// creation.
+    workspace_domains: List(String),
     /// Epoch seconds.
     created_at: Int,
     /// Epoch seconds; bumped on update.
@@ -94,6 +162,12 @@ pub type BotParams {
     tools: Option(List(String)),
     /// Optional context window in tokens (`>= 4096`).
     context_window: Option(Int),
+    /// Workspace directory sharing mode (`thread` or `bot`).
+    workspace_mode: WorkspaceMode,
+    /// Workspace outbound network tier (`none`, `proxy`, or `host`).
+    workspace_net: WorkspaceNet,
+    /// Optional domain allowlist for `NetProxy` (validated & normalized).
+    workspace_domains: List(String),
   )
 }
 
@@ -132,6 +206,12 @@ pub type BotUpdate {
     /// budget; `Some(None)` clears it to `None`; `Some(Some(n))` replaces
     /// with `n` (validated `>= min_context_window`).
     context_window: Option(Option(Int)),
+    /// Present replaces the workspace sharing mode; absent keeps.
+    workspace_mode: Option(WorkspaceMode),
+    /// Present replaces the workspace network tier; absent keeps.
+    workspace_net: Option(WorkspaceNet),
+    /// Present replaces the proxy domain allowlist; absent keeps.
+    workspace_domains: Option(List(String)),
   )
 }
 
@@ -154,6 +234,8 @@ pub type BotError {
   InvalidTools
   /// A submitted context window outside `min_context_window..max_context_window`.
   InvalidContextWindow
+  /// One or more submitted proxy domain allowlist entries were malformed.
+  InvalidWorkspaceDomains(reason: String)
 }
 
 /// Fixed human-readable error text.
@@ -172,6 +254,7 @@ pub fn describe(error: BotError) -> String {
       <> " and "
       <> int.to_string(max_context_window)
       <> " tokens when set"
+    InvalidWorkspaceDomains(reason) -> reason
   }
 }
 
@@ -252,6 +335,14 @@ pub fn validate_context_window(
   }
 }
 
+/// Validate, normalize, and deduplicate a workspace proxy domain allowlist.
+pub fn validate_workspace_domains(
+  domains: List(String),
+) -> Result(List(String), BotError) {
+  egress_proxy.validate_domains(domains)
+  |> result.map_error(InvalidWorkspaceDomains)
+}
+
 /// Build a fresh row from validated params (id and stamps are the
 /// registry's — it mints the id and owns the clock; the toolset is
 /// normalized + catalog-checked before this runs).
@@ -274,6 +365,9 @@ pub fn to_row(
     // create-time override — PATCH is the only way to close it).
     allow_inbound: True,
     context_window: params.context_window,
+    workspace_mode: params.workspace_mode,
+    workspace_net: params.workspace_net,
+    workspace_domains: params.workspace_domains,
     created_at: now,
     updated_at: now,
   )
@@ -314,6 +408,18 @@ pub fn apply_update(row: Bot, update: BotUpdate, now: Int) -> Bot {
       Some(window) -> window
       None -> row.context_window
     },
+    workspace_mode: case update.workspace_mode {
+      Some(mode) -> mode
+      None -> row.workspace_mode
+    },
+    workspace_net: case update.workspace_net {
+      Some(net) -> net
+      None -> row.workspace_net
+    },
+    workspace_domains: case update.workspace_domains {
+      Some(domains) -> domains
+      None -> row.workspace_domains
+    },
     updated_at: now,
   )
 }
@@ -342,4 +448,7 @@ pub fn empty_update(update: BotUpdate) -> Bool {
   && option.is_none(update.tools)
   && option.is_none(update.allow_inbound)
   && option.is_none(update.context_window)
+  && option.is_none(update.workspace_mode)
+  && option.is_none(update.workspace_net)
+  && option.is_none(update.workspace_domains)
 }

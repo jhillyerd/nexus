@@ -88,6 +88,12 @@ pub type TombstonedWorkspace {
   TombstonedWorkspace(id: String, root: String, rel_path: String)
 }
 
+/// Resolved live workspace row returned by `ensure_bot_workspace`
+/// (workspace-sandbox plan Phase 3, Option B).
+pub type BotWorkspaceRef {
+  BotWorkspaceRef(id: String, root: String, rel_path: String)
+}
+
 /// Managed workspace links attached to a stored thread (workspace-sandbox
 /// plan Phase 1). `workspace_id` + `rel_path` identify the main workspace
 /// (`threads/<id>`, `bots/<id>`, or legacy `<id>`); `tmp_id` + `tmp_rel_path`
@@ -132,6 +138,14 @@ pub type StoredSummary {
     /// Managed workspace rows linked to this thread (workspace-sandbox
     /// plan Phase 1): `None` on plain threads or legacy test fixtures.
     workspaces: Option(ThreadWorkspaces),
+    /// Frozen workspace outbound network tier copied from the bot at thread
+    /// creation (workspace-sandbox plan Phase 3). Execution metadata only —
+    /// never enters request bytes.
+    workspace_net: bot.WorkspaceNet,
+    /// Frozen proxy domain allowlist copied from the bot at thread creation
+    /// (workspace-sandbox plan Phase 3). Empty = public internet via
+    /// SSRF-checked proxy.
+    workspace_domains: List(String),
     /// The creation-time roster row (environments plan Phase 1):
     /// `Some(#(text, stamp))` on env threads — persisted ATOMICALLY
     /// with the thread row (insert_thread's roster CTE) so the
@@ -358,6 +372,11 @@ pub type Store {
     /// Insert a standalone workspace row (crash-recovery tests and
     /// Phase 3 shared bot workspaces).
     insert_workspace: fn(StoredWorkspace) -> Result(Nil, StoreError),
+    /// Find or create the single live shared workspace row for a bot
+    /// (workspace-sandbox plan Phase 3, Option B): `(bot_id, root, rel_path,
+    /// created_at)`. Idempotent under concurrent thread creates.
+    ensure_bot_workspace: fn(String, String, String, Int) ->
+      Result(BotWorkspaceRef, StoreError),
     // ---- provider rows (docs/plans/multi-provider.md §5.3) ----
     /// Every stored provider, ordered by id (registry boot load). The
     /// ciphertext rides along: decryption lives in the registry.

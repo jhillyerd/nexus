@@ -113,6 +113,8 @@ bot template's explicit toolset.
 | `NEXUS_ENV_TIMEOUT_MS` | `60000` | Per-call wall-clock deadline in ms for `bash` (`>= 1000`; kills process group on Linux). |
 | `NEXUS_ENV_MAX_OUTPUT_BYTES` | `262144` | Byte cap on `bash` output and `read_file` reads (`>= 1024`). |
 
+Per-bot workspace sharing (`workspace_mode`: `thread` | `bot`) and outbound network tiers (`workspace_net`: `none` | `proxy` | `host`, plus optional `workspace_domains`) are configured per bot in **Settings → Bots** or via `POST`/`PATCH /bots` and frozen onto each thread at creation. Under `NEXUS_WORKSPACE_SANDBOX=bwrap`, `proxy` mode requires `python3` inside the sandbox mount set / toolchain for the in-namespace Unix-socket proxy bridge.
+
 ## Remote nodes
 
 | Variable | Default | Meaning |

@@ -33,6 +33,7 @@ import gleam/string
 import gleeunit/should
 import glopenai/chat
 import glopenai/config as oai_config
+import nexus/bot
 import nexus/compaction
 import nexus/config.{type Config}
 import nexus/loop
@@ -362,6 +363,9 @@ fn new_thread(provider_id: String, model: String) -> thread_registry.NewThread {
     parent_thread_id: None,
     title: "",
     context_window: None,
+    workspace_mode: bot.WorkspaceThread,
+    workspace_net: bot.NetNone,
+    workspace_domains: [],
   )
 }
 

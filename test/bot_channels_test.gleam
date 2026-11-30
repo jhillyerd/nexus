@@ -192,6 +192,9 @@ fn create_bot(booted: Booted, name: String) -> bot.Bot {
         system_prompt: None,
         tools: None,
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
     )
   created
@@ -214,6 +217,9 @@ fn create_parent_thread(booted: Booted, bot_id: String) -> String {
         parent_thread_id: None,
         title: "",
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       thread.Toolset(
         names: [],
@@ -818,6 +824,9 @@ pub fn archive_no_cancel_of_parent_turn_test() {
         parent_thread_id: None,
         title: "",
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       thread.Toolset(
         names: [],

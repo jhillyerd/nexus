@@ -537,7 +537,38 @@ pub type BotCreateFields {
     system_prompt: Option(String),
     tools: Option(List(String)),
     context_window: Option(Int),
+    workspace_mode: bot.WorkspaceMode,
+    workspace_net: bot.WorkspaceNet,
+    workspace_domains: List(String),
   )
+}
+
+fn workspace_mode_decoder() -> decode.Decoder(bot.WorkspaceMode) {
+  decode.string
+  |> decode.then(fn(raw) {
+    case bot.workspace_mode_from_string(raw) {
+      Ok(mode) -> decode.success(mode)
+      Error(Nil) ->
+        decode.failure(
+          bot.WorkspaceThread,
+          "workspace_mode ('thread' or 'bot')",
+        )
+    }
+  })
+}
+
+fn workspace_net_decoder() -> decode.Decoder(bot.WorkspaceNet) {
+  decode.string
+  |> decode.then(fn(raw) {
+    case bot.workspace_net_from_string(raw) {
+      Ok(net) -> decode.success(net)
+      Error(Nil) ->
+        decode.failure(
+          bot.NetNone,
+          "workspace_net ('none', 'proxy', or 'host')",
+        )
+    }
+  })
 }
 
 /// Decode a `context_window` JSON value: an integer sets the value; `null`
@@ -580,6 +611,21 @@ pub fn bot_create_fields_decoder() -> decode.Decoder(BotCreateFields) {
     None,
     context_window_value_decoder(),
   )
+  use workspace_mode <- decode.optional_field(
+    "workspace_mode",
+    bot.WorkspaceThread,
+    workspace_mode_decoder(),
+  )
+  use workspace_net <- decode.optional_field(
+    "workspace_net",
+    bot.NetNone,
+    workspace_net_decoder(),
+  )
+  use workspace_domains <- decode.optional_field(
+    "workspace_domains",
+    [],
+    decode.list(decode.string),
+  )
   decode.success(BotCreateFields(
     name: name,
     description: description,
@@ -588,6 +634,9 @@ pub fn bot_create_fields_decoder() -> decode.Decoder(BotCreateFields) {
     system_prompt: system_prompt,
     tools: tools,
     context_window: context_window,
+    workspace_mode: workspace_mode,
+    workspace_net: workspace_net,
+    workspace_domains: workspace_domains,
   ))
 }
 
@@ -631,6 +680,12 @@ pub type BotPatchFields {
     /// Context-window budget in tokens: absent keeps, null/blank clears,
     /// integer replaces.
     context_window: Option(Option(Int)),
+    /// Workspace directory sharing mode: absent keeps, 'thread'|'bot' replaces.
+    workspace_mode: Option(bot.WorkspaceMode),
+    /// Workspace network tier: absent keeps, 'none'|'proxy'|'host' replaces.
+    workspace_net: Option(bot.WorkspaceNet),
+    /// Proxy domain allowlist: absent keeps, array replaces ([] = public internet).
+    workspace_domains: Option(List(String)),
   )
 }
 
@@ -688,6 +743,21 @@ pub fn bot_patch_fields_decoder() -> decode.Decoder(BotPatchFields) {
     None,
     context_window_value_decoder() |> decode.map(Some),
   )
+  use workspace_mode <- decode.optional_field(
+    "workspace_mode",
+    None,
+    workspace_mode_decoder() |> decode.map(Some),
+  )
+  use workspace_net <- decode.optional_field(
+    "workspace_net",
+    None,
+    workspace_net_decoder() |> decode.map(Some),
+  )
+  use workspace_domains <- decode.optional_field(
+    "workspace_domains",
+    None,
+    decode.list(decode.string) |> decode.map(Some),
+  )
   decode.success(BotPatchFields(
     name: blank_as_none(name),
     description: description,
@@ -697,6 +767,9 @@ pub fn bot_patch_fields_decoder() -> decode.Decoder(BotPatchFields) {
     tools: tools,
     allow_inbound: allow_inbound,
     context_window: context_window,
+    workspace_mode: workspace_mode,
+    workspace_net: workspace_net,
+    workspace_domains: workspace_domains,
   ))
 }
 
@@ -989,6 +1062,9 @@ fn create_bot_response(
                 system_prompt: fields.system_prompt,
                 tools: fields.tools,
                 context_window: fields.context_window,
+                workspace_mode: fields.workspace_mode,
+                workspace_net: fields.workspace_net,
+                workspace_domains: fields.workspace_domains,
               ),
             )
           {
@@ -1021,6 +1097,9 @@ fn patch_bot_response(
           tools: fields.tools,
           allow_inbound: fields.allow_inbound,
           context_window: fields.context_window,
+          workspace_mode: fields.workspace_mode,
+          workspace_net: fields.workspace_net,
+          workspace_domains: fields.workspace_domains,
         )
       case bot.empty_update(patch) {
         True -> json_response(400, err_json("empty patch"))
@@ -1126,6 +1205,7 @@ pub fn bot_error_fields(error: bot_registry.RegistryError) -> #(Int, String) {
     bot_registry.InvalidModel -> 400
     bot_registry.InvalidTools(_) -> 400
     bot_registry.InvalidContextWindow -> 400
+    bot_registry.InvalidWorkspaceDomains(_) -> 400
     bot_registry.DuplicateName -> 409
     bot_registry.StoreFailed(_) -> 502
   }
@@ -1813,6 +1893,15 @@ pub fn bot_json(b: bot.Bot) -> Json {
     // delivering into this bot's threads (the P3c guard will enforce it).
     #("allow_inbound", json.bool(b.allow_inbound)),
     #("context_window", optional_int_json(b.context_window)),
+    #(
+      "workspace_mode",
+      json.string(bot.workspace_mode_to_string(b.workspace_mode)),
+    ),
+    #(
+      "workspace_net",
+      json.string(bot.workspace_net_to_string(b.workspace_net)),
+    ),
+    #("workspace_domains", json.array(b.workspace_domains, json.string)),
     #("created_at", json.int(b.created_at)),
     #("created_at_rfc3339", json.string(timing.wall_to_rfc3339(b.created_at))),
     #("updated_at", json.int(b.updated_at)),

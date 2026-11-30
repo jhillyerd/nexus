@@ -234,6 +234,9 @@ fn new_thread(provider_id: String, model: String) -> thread_registry.NewThread {
     parent_thread_id: None,
     title: "",
     context_window: None,
+    workspace_mode: bot.WorkspaceThread,
+    workspace_net: bot.NetNone,
+    workspace_domains: [],
   )
 }
 
@@ -723,6 +726,8 @@ fn seed_with_tags(seam: store.Store, id: String, tags: List(String)) -> Nil {
         message_count: 3,
         context_window: None,
         last_context_tokens: None,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       "test system prompt",
     )
@@ -1079,6 +1084,8 @@ fn seed_at(
         message_count: message_count,
         context_window: None,
         last_context_tokens: None,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       "test system prompt",
     )
@@ -1111,6 +1118,8 @@ fn seed_env(seam: store.Store, id: String, message_count: Int) -> Nil {
         message_count: message_count,
         context_window: None,
         last_context_tokens: None,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       "test system prompt",
     )
@@ -1150,6 +1159,8 @@ fn seed_channel(seam: store.Store, id: String, parent: String) -> Nil {
         message_count: 3,
         context_window: None,
         last_context_tokens: None,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       "test system prompt",
     )
@@ -1431,19 +1442,24 @@ fn seed_bot_with_tools(
   prompt: option.Option(String),
   tools: option.Option(List(String)),
 ) -> Result(Nil, String) {
-  seam.insert_bot(bot.Bot(
-    id: id,
-    name: "bot " <> id,
-    description: "",
-    provider_id: store_mock.fixture_provider_id,
-    model: "alpha",
-    system_prompt: prompt,
-    tools: tools,
-    allow_inbound: True,
-    created_at: 1_700_000_000,
-    updated_at: 1_700_000_000,
-    context_window: None,
-  ))
+  seam.insert_bot(
+    bot.Bot(
+      id: id,
+      name: "bot " <> id,
+      description: "",
+      provider_id: store_mock.fixture_provider_id,
+      model: "alpha",
+      system_prompt: prompt,
+      tools: tools,
+      allow_inbound: True,
+      created_at: 1_700_000_000,
+      updated_at: 1_700_000_000,
+      context_window: None,
+      workspace_mode: bot.WorkspaceThread,
+      workspace_net: bot.NetNone,
+      workspace_domains: [],
+    ),
+  )
 }
 
 /// A dormant stored thread with a MANUAL title (survives the boot sweep)
@@ -1473,6 +1489,8 @@ fn stored_with_toolset(id: String, names: List(String)) -> store.StoredSummary {
     message_count: 1,
     context_window: None,
     last_context_tokens: None,
+    workspace_net: bot.NetNone,
+    workspace_domains: [],
   )
 }
 
@@ -1547,6 +1565,9 @@ pub fn create_from_bot_freezes_columns_and_provenance_test() {
         parent_thread_id: None,
         title: "",
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       toolset(happy_runner),
     )
@@ -1591,6 +1612,9 @@ pub fn create_from_null_prompt_bot_freezes_config_default_test() {
         parent_thread_id: None,
         title: "",
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       toolset(happy_runner),
     )
@@ -1625,6 +1649,9 @@ pub fn toolset_snapshot_persisted_at_creation_test() {
         parent_thread_id: None,
         title: "",
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
     )
   let assert Ok(stored) = seam.get_thread(explicit.id)
@@ -1665,6 +1692,9 @@ pub fn chat_only_toolset_create_test() {
         parent_thread_id: None,
         title: "",
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
     )
   let assert Ok(stored) = seam.get_thread(summary.id)
@@ -1684,6 +1714,9 @@ pub fn chat_only_toolset_create_test() {
         parent_thread_id: None,
         title: "",
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
     )
   let assert Ok(second_stored) = seam.get_thread(second.id)
@@ -1707,6 +1740,9 @@ pub fn unknown_toolset_create_refused_test() {
       parent_thread_id: None,
       title: "",
       context_window: None,
+      workspace_mode: bot.WorkspaceThread,
+      workspace_net: bot.NetNone,
+      workspace_domains: [],
     ),
   )
   |> should.equal(
@@ -1765,6 +1801,9 @@ pub fn plugin_toolset_create_resolves_through_provider_table_test() {
         parent_thread_id: None,
         title: "",
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
     )
   let assert Ok(stored) = seam.get_thread(summary.id)
@@ -1785,6 +1824,9 @@ pub fn plugin_toolset_create_resolves_through_provider_table_test() {
       parent_thread_id: None,
       title: "",
       context_window: None,
+      workspace_mode: bot.WorkspaceThread,
+      workspace_net: bot.NetNone,
+      workspace_domains: [],
     ),
   )
   // Plugin-api Phase 2: a QUALIFIED name whose server half is not a
@@ -1817,6 +1859,9 @@ pub fn create_from_bot_toolset_snapshot_test() {
         parent_thread_id: None,
         title: "",
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
     )
   let assert Ok(stored) = seam.get_thread(summary.id)
@@ -1842,6 +1887,9 @@ pub fn create_from_bot_toolset_snapshot_test() {
         parent_thread_id: None,
         title: "",
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
     )
   let assert Ok(stored) = seam.get_thread(from_default_bot.id)
@@ -1869,6 +1917,9 @@ pub fn create_from_bot_toolset_snapshot_test() {
       parent_thread_id: None,
       title: "",
       context_window: None,
+      workspace_mode: bot.WorkspaceThread,
+      workspace_net: bot.NetNone,
+      workspace_domains: [],
     ),
   )
   |> should.equal(Error(thread_registry.BotRequired))
@@ -1936,6 +1987,9 @@ pub fn create_from_bot_orchestration_carries_bot_toolset_test() {
         system_prompt: None,
         tools: Some(["http_fetch"]),
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
     )
   let assert Ok(summary) =
@@ -1956,6 +2010,9 @@ pub fn create_from_bot_orchestration_carries_bot_toolset_test() {
         system_prompt: None,
         tools: Some([]),
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
     )
   let assert Ok(chat_summary) =
@@ -2161,6 +2218,8 @@ pub fn dormant_summary_carries_bot_provenance_test() {
         message_count: 3,
         context_window: None,
         last_context_tokens: None,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       "frozen",
     )
@@ -2276,6 +2335,8 @@ pub fn bot_delete_scrubs_cached_provenance_test() {
           message_count: 3,
           context_window: None,
           last_context_tokens: None,
+          workspace_net: bot.NetNone,
+          workspace_domains: [],
         ),
         "frozen",
       )
@@ -2302,6 +2363,9 @@ pub fn bot_delete_scrubs_cached_provenance_test() {
         parent_thread_id: None,
         title: "",
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       toolset(happy_runner),
     )
@@ -2368,6 +2432,9 @@ pub fn unpersisted_create_carries_no_provenance_test() {
         parent_thread_id: None,
         title: "",
         context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       toolset(happy_runner),
     )
@@ -2459,6 +2526,8 @@ pub fn env_capable_dormant_thread_test() {
         message_count: 1,
         context_window: None,
         last_context_tokens: None,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       "prompt",
     )
@@ -2477,6 +2546,8 @@ pub fn env_capable_dormant_thread_test() {
         message_count: 1,
         context_window: None,
         last_context_tokens: None,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       "prompt",
     )
@@ -2589,6 +2660,8 @@ pub fn env_toolset_runner_receives_environment_handle_test() {
     id,
     rel_path,
     tmp_rel_path,
+    _workspace_net,
+    _workspace_domains,
     roster,
     _remote,
   ))) = process.receive(seen, 5000)
@@ -2686,6 +2759,8 @@ pub fn env_toolset_hydrates_from_persisted_root_test() {
         message_count: 1,
         context_window: None,
         last_context_tokens: None,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       "prompt",
     )
@@ -2741,6 +2816,8 @@ pub fn env_toolset_hydrate_injects_workspace_and_tmp_rel_paths_test() {
         message_count: 1,
         context_window: None,
         last_context_tokens: None,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       "prompt",
     )
@@ -2791,6 +2868,8 @@ pub fn env_toolset_hydrate_injects_workspace_and_tmp_rel_paths_test() {
     id,
     rel_path,
     tmp_rel_path,
+    _workspace_net,
+    _workspace_domains,
     roster,
     _remote,
   ))) = process.receive(seen, 5000)
@@ -2838,6 +2917,8 @@ pub fn env_roster_legacy_row_falls_back_to_workspace_test() {
         message_count: 1,
         context_window: None,
         last_context_tokens: None,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       "prompt",
     )
@@ -2918,6 +2999,8 @@ pub fn env_roster_rehydrates_from_persisted_attach_row_test() {
         message_count: 1,
         context_window: None,
         last_context_tokens: None,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
       ),
       "prompt",
     )
@@ -3138,4 +3221,148 @@ pub fn codemode_survives_many_prior_threads_without_heap_blowup_test() {
   let assert Ok(res) = process.receive(outcome_sub, 10_000)
   let assert Ok(output) = res
   string.contains(output, "pure script ok") |> should.be_true
+}
+
+/// Workspace-sandbox Phase 3: `WorkspaceBot` shares ONE `bots/<bot_id>`
+/// workspace directory across all threads of that bot while giving every
+/// thread its own isolated `tmp/<thread_id>`, freezes `workspace_net` and
+/// `workspace_domains` onto each thread across hydration, and ref-counts
+/// bot-delete GC cleanly.
+pub fn shared_bot_workspace_and_frozen_net_policy_across_hydration_test() {
+  let root = "/srv/nexus-shared-bot-ws"
+  let cfg = config.Config(..test_config(), workspace_root: Some(root))
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  store_mock.ensure_fixture_provider(seam)
+  store_mock.ensure_fixture_bot(seam)
+
+  let seen = process.new_subject()
+  let runner: thread.TurnRunner = fn(
+    _endpoint,
+    tr,
+    _cancel,
+    _delivery,
+    environment,
+    _on_event,
+  ) {
+    process.send(seen, environment)
+    thread.StreamDone(stats(), transcript.append_assistant(tr, "ok"))
+  }
+  let env_bundle =
+    thread.Toolset(
+      names: ["bash"],
+      specs: [],
+      runner: runner,
+      utility_runner: fn(_, _, _, _) { Error("unused") },
+      compaction_runner: fn(_, _, _, _, _, _, _) { Error("unused") },
+    )
+  let factory_name = process.new_name("nexus_reg_shared_ws_factory")
+  let assert Ok(_factory) =
+    factory_supervisor.start(thread_registry.factory_builder(factory_name))
+  let assert Ok(started) =
+    thread_registry.start_with_toolset(
+      cfg,
+      factory_supervisor.get_by_name(factory_name),
+      process.new_name("nexus_reg_shared_ws"),
+      seam,
+      env_bundle,
+      fn() { [] },
+      fixture_resolver(),
+      process.new_name("nexus_reg_shared_ws_bots"),
+      dict.new(),
+      dict.new(),
+    )
+  let registry = started.data
+
+  let req =
+    thread_registry.NewThread(
+      ..new_thread(store_mock.fixture_provider_id, "alpha"),
+      toolset: Some(["bash"]),
+      workspace_mode: bot.WorkspaceBot,
+      workspace_net: bot.NetProxy,
+      workspace_domains: ["api.github.com", "*.pypi.org"],
+    )
+  let assert Ok(s1) =
+    thread_registry.create_with_toolset(registry, req, env_bundle)
+  let assert Ok(s2) =
+    thread_registry.create_with_toolset(registry, req, env_bundle)
+
+  // Both threads share `bots/<bot_id>`, get distinct `tmp/<id>`, and freeze
+  // `workspace_net` + `workspace_domains`.
+  let assert Ok(t1) = thread_registry.get(registry, s1.id)
+  let assert thread.Sent = thread.send_message(t1, "first")
+  let assert Ok(Some(env1)) = process.receive(seen, 5000)
+  should.equal(env1.workspace_root, root)
+  should.equal(
+    env1.workspace_rel_path,
+    Some("bots/" <> store_mock.fixture_bot_id),
+  )
+  should.equal(env1.tmp_rel_path, Some("tmp/" <> s1.id))
+  should.equal(env1.workspace_net, env.NetProxy)
+  should.equal(env1.workspace_domains, ["api.github.com", "*.pypi.org"])
+
+  let assert Ok(t2) = thread_registry.get(registry, s2.id)
+  let assert thread.Sent = thread.send_message(t2, "second")
+  let assert Ok(Some(env2)) = process.receive(seen, 5000)
+  should.equal(
+    env2.workspace_rel_path,
+    Some("bots/" <> store_mock.fixture_bot_id),
+  )
+  should.equal(env2.tmp_rel_path, Some("tmp/" <> s2.id))
+  should.not_equal(env1.tmp_rel_path, env2.tmp_rel_path)
+
+  // Only ONE `kind = BotWorkspace` row exists for the bot.
+  let bot_ws_rows =
+    store_mock.workspaces(mock)
+    |> list.filter(fn(w) { w.kind == store.BotWorkspace })
+  list.length(bot_ws_rows) |> should.equal(1)
+
+  // Deleting s1 tombstones ONLY `tmp/s1`, leaving the shared bot workspace live.
+  thread_registry.delete_thread(registry, s1.id) |> should.be_true
+  let assert Ok(bot_ws_after_s1) =
+    store_mock.workspaces(mock)
+    |> list.find(fn(w) { w.kind == store.BotWorkspace })
+  should.equal(bot_ws_after_s1.deleted_at, None)
+
+  // Restart into a fresh registry over the same store with a different
+  // workspace_root: s2 rehydrates its frozen bot workspace & network policy.
+  let seen_rehydrated = process.new_subject()
+  let rehydrated_bundle =
+    thread.Toolset(
+      ..env_bundle,
+      runner: fn(_endpoint, tr, _cancel, _delivery, environment, _on_event) {
+        process.send(seen_rehydrated, environment)
+        thread.StreamDone(stats(), transcript.append_assistant(tr, "ok"))
+      },
+    )
+  let factory_name2 = process.new_name("nexus_reg_shared_ws_factory2")
+  let assert Ok(_factory2) =
+    factory_supervisor.start(thread_registry.factory_builder(factory_name2))
+  let assert Ok(started2) =
+    thread_registry.start_with_toolset(
+      config.Config(..cfg, workspace_root: Some("/srv/moved-root")),
+      factory_supervisor.get_by_name(factory_name2),
+      process.new_name("nexus_reg_shared_ws2"),
+      seam,
+      rehydrated_bundle,
+      fn() { [] },
+      fixture_resolver(),
+      process.new_name("nexus_reg_shared_ws_bots2"),
+      dict.new(),
+      dict.new(),
+    )
+  let assert Ok(t2_rehydrated) = thread_registry.get(started2.data, s2.id)
+  let assert thread.Sent = thread.send_message(t2_rehydrated, "after restart")
+  let assert Ok(Some(env2_rehydrated)) = process.receive(seen_rehydrated, 5000)
+  should.equal(env2_rehydrated.workspace_root, root)
+  should.equal(
+    env2_rehydrated.workspace_rel_path,
+    Some("bots/" <> store_mock.fixture_bot_id),
+  )
+  should.equal(env2_rehydrated.tmp_rel_path, Some("tmp/" <> s2.id))
+  should.equal(env2_rehydrated.workspace_net, env.NetProxy)
+  should.equal(env2_rehydrated.workspace_domains, [
+    "api.github.com",
+    "*.pypi.org",
+  ])
 }

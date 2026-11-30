@@ -125,6 +125,13 @@ pub type MockMsg {
     workspace: store.StoredWorkspace,
     reply: Subject(Result(Nil, String)),
   )
+  EnsureBotWorkspace(
+    bot_id: String,
+    root: String,
+    rel_path: String,
+    created_at: Int,
+    reply: Subject(Result(store.BotWorkspaceRef, String)),
+  )
   // ---- provider rows (docs/plans/multi-provider.md §5.3) ----
   ListProviders(reply: Subject(Result(List(StoredProvider), String)))
   GetProvider(id: String, reply: Subject(Result(store.StoredProvider, String)))
@@ -273,6 +280,9 @@ pub fn fixture_bot() -> StoredBot {
     tools: None,
     allow_inbound: True,
     context_window: None,
+    workspace_mode: bot.WorkspaceThread,
+    workspace_net: bot.NetNone,
+    workspace_domains: [],
     created_at: 0,
     updated_at: 0,
   )
@@ -360,6 +370,11 @@ pub fn seam(mock: Subject(MockMsg)) -> Store {
     },
     insert_workspace: fn(ws) {
       call(mock, 5000, fn(r) { InsertWorkspace(ws, r) })
+    },
+    ensure_bot_workspace: fn(bot_id, root, rel_path, created_at) {
+      call(mock, 5000, fn(r) {
+        EnsureBotWorkspace(bot_id, root, rel_path, created_at, r)
+      })
     },
     list_providers: fn() { call(mock, 5000, ListProviders) },
     get_provider: fn(id) { call(mock, 5000, fn(r) { GetProvider(id, r) }) },
@@ -1319,6 +1334,70 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
               actor.continue(State(..state, workspaces: workspaces))
             }
           }
+      }
+    }
+
+    EnsureBotWorkspace(bot_id, root, rel_path, created_at, reply) -> {
+      case dict.has_key(state.bots, bot_id) {
+        False -> {
+          process.send(reply, Error("unknown bot " <> bot_id))
+          actor.continue(state)
+        }
+        True -> {
+          let existing =
+            state.workspaces
+            |> dict.values
+            |> list.find(fn(ws) {
+              ws.kind == store.BotWorkspace
+              && ws.bot_id == Some(bot_id)
+              && ws.deleted_at == None
+            })
+          case existing {
+            Ok(ws) -> {
+              process.send(
+                reply,
+                Ok(store.BotWorkspaceRef(
+                  id: ws.id,
+                  root: ws.root,
+                  rel_path: ws.rel_path,
+                )),
+              )
+              actor.continue(state)
+            }
+            Error(_) -> {
+              let id = "ws-bot-" <> bot_id
+              let ws =
+                store.StoredWorkspace(
+                  id: id,
+                  kind: store.BotWorkspace,
+                  root: root,
+                  rel_path: rel_path,
+                  thread_id: None,
+                  bot_id: Some(bot_id),
+                  created_at: created_at,
+                  last_used_at: None,
+                  deleted_at: None,
+                )
+              case insert_workspace_checked(state.workspaces, ws) {
+                Error(err) -> {
+                  process.send(reply, Error(err))
+                  actor.continue(state)
+                }
+                Ok(workspaces) -> {
+                  process.send(
+                    reply,
+                    Ok(store.BotWorkspaceRef(
+                      id: id,
+                      root: root,
+                      rel_path: rel_path,
+                    )),
+                  )
+                  actor.continue(State(..state, workspaces: workspaces))
+                }
+              }
+            }
+          }
+        }
       }
     }
 
