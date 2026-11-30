@@ -6,7 +6,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleeunit/should
 import glopenai/chat
-import nexus/tool_calls
+import nexus/thread/tool_calls
 
 fn chunk(
   index index: Int,

@@ -13,9 +13,9 @@ import gleam/otp/actor
 import gleam/string
 import gleeunit/should
 import nexus/config
-import nexus/delivery
-import nexus/tool_provider
+import nexus/thread/delivery
 import nexus/tools
+import nexus/tools/tool_provider
 
 /// A config from env overrides; only `NEXUS_ENCRYPTION_KEY` is required,
 /// everything else keeps its default (no SearxNG, codemode off).

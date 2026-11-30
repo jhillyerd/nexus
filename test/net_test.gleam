@@ -13,7 +13,7 @@ import gleam/option.{type Option, Some}
 import gleam/string
 import gleeunit/should
 import mist
-import nexus/net
+import nexus/tools/net
 
 @external(erlang, "net_test_ffi", "gzip")
 fn gzip(body: String) -> String

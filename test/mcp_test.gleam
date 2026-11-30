@@ -22,13 +22,13 @@ import gleam/string
 import gleeunit/should
 import nexus/bot
 import nexus/config.{type Config}
-import nexus/mcp
-import nexus/mcp_adapter
-import nexus/openai
+import nexus/llm/openai
 import nexus/store
-import nexus/thread_registry
-import nexus/tool_provider
+import nexus/thread/thread_registry
 import nexus/tools
+import nexus/tools/mcp
+import nexus/tools/mcp_adapter
+import nexus/tools/tool_provider
 import store_mock
 
 // ---------------------------------------------------------------------------

@@ -6,7 +6,7 @@
 //// frozen-at-creation columns and keeps `bot_id` as a provenance
 //// pointer; editing or deleting a bot never changes an existing thread.
 ////
-//// Like `nexus/provider` this module never touches the network or the
+//// Like `nexus/llm/provider` this module never touches the network or the
 //// store. Unlike providers, bots carry no secret material — nothing to
 //// mask — so the stored row and the public shape are ONE type
 //// (`Bot`), shared verbatim by the store seam and the registry the
@@ -19,7 +19,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import nexus/config
-import nexus/egress_proxy
+import nexus/workspace/egress_proxy
 
 /// Workspace lifecycle mode for threads created from a bot
 /// (docs/plans/workspace-sandbox.md, Phase 3).

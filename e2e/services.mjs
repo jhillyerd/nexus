@@ -37,7 +37,7 @@ export const UTILITY_REPLY_DELAY_MS = 15000;
 /// with the loop bound instead of failing as an opaque poll timeout.
 export const REASONING_LONG_STEPS = 150;
 
-/// Must mirror `src/nexus/utility.gleam` `utility_token_cap` (and
+/// Must mirror `src/nexus/thread/utility.gleam` `utility_token_cap` (and
 /// `e2e/browser.spec.mjs` `UTILITY_DELTA`): utility title/tags side calls are
 /// identified — and excluded from the 429 fault gate — by this exact cap.
 const UTILITY_MAX_COMPLETION_TOKENS = 512;

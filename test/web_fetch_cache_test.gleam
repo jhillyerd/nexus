@@ -6,7 +6,7 @@ import gleam/erlang/process
 import gleam/option.{None, Some}
 import gleam/string
 import gleeunit/should
-import nexus/web_fetch_cache.{type CachedDoc, CachedDoc}
+import nexus/tools/web_fetch_cache.{type CachedDoc, CachedDoc}
 
 fn doc(url: String, content: String) -> CachedDoc {
   CachedDoc(

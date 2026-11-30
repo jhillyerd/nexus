@@ -13,7 +13,7 @@
 //// gating — so a thread can carry a toolset snapshot other than the
 //// default one. The plugin-api plan (Phase 1) widens the catalog to
 //// compiled ∪ providers: `by_names_with` also resolves the boot-built
-//// provider table (`ProviderTable`, built by `nexus/plugin` from each
+//// provider table (`ProviderTable`, built by `nexus/tools/plugin` from each
 //// provider actor's `ListTools`), so a plugin's qualified tools
 //// (`<provider>__<tool>`) behave exactly like compiled names —
 //// resolvable offline, snapshot-pinnable, loudly refused when stale —
@@ -31,15 +31,15 @@ import gleam/result
 import gleam/string
 import glopenai/chat.{type ChatCompletionTool}
 import glopenai/shared.{FunctionObject}
-import nexus/codemode
 import nexus/config.{type Config}
-import nexus/delivery.{type Delivery}
-import nexus/env.{type Environment}
-import nexus/http_fetch
-import nexus/tool_provider
-import nexus/web_fetch
-import nexus/web_fetch_cache
-import nexus/web_search
+import nexus/thread/delivery.{type Delivery}
+import nexus/tools/codemode
+import nexus/tools/http_fetch
+import nexus/tools/tool_provider
+import nexus/tools/web_fetch
+import nexus/tools/web_fetch_cache
+import nexus/tools/web_search
+import nexus/workspace.{type Environment}
 
 /// Per-turn context handed to every executor alongside the raw arguments.
 /// `cancel` is the turn's cancel subject (owned by the per-turn worker):
@@ -140,7 +140,7 @@ pub fn catalog_names() -> List(String) {
     "bot_message",
     "list_bots",
     "codemode",
-    ..env.tool_names()
+    ..workspace.tool_names()
   ]
   |> list.sort(string.compare)
 }
@@ -181,7 +181,7 @@ pub fn default_names(cfg: Config) -> List(String) {
       "bot_message" | "list_bots" | "http_fetch" -> False
       "web_search" -> option.is_some(cfg.searxng_base_url)
       "codemode" -> cfg.codemode
-      name -> !env.is_env_name(name) || option.is_some(cfg.workspace_root)
+      name -> !workspace.is_env_name(name) || option.is_some(cfg.workspace_root)
     }
   })
 }
@@ -246,10 +246,12 @@ pub fn by_names_with_cache(
         // can be frozen (the registry's gate), and hydration replays
         // the persisted per-thread root.
         "bash" -> Ok([env_bash_spec(cfg)])
-        "read_file" -> Ok([env_spec(cfg, env.read_file_schema(), env_read_run)])
+        "read_file" ->
+          Ok([env_spec(cfg, workspace.read_file_schema(), env_read_run)])
         "write_file" ->
-          Ok([env_spec(cfg, env.write_file_schema(), env_write_run)])
-        "list_dir" -> Ok([env_spec(cfg, env.list_dir_schema(), env_list_run)])
+          Ok([env_spec(cfg, workspace.write_file_schema(), env_write_run)])
+        "list_dir" ->
+          Ok([env_spec(cfg, workspace.list_dir_schema(), env_list_run)])
         other ->
           case dict.get(providers, other) {
             Ok(spec) -> Ok([spec])
@@ -486,15 +488,15 @@ fn dispatch_entry(
     ToolsetEntry("bash", _, _) -> Ok([env_bash_spec(cfg)])
     ToolsetEntry("read_file", _, _) ->
       Ok([
-        env_spec(cfg, env.read_file_schema(), env_read_run),
+        env_spec(cfg, workspace.read_file_schema(), env_read_run),
       ])
     ToolsetEntry("write_file", _, _) ->
       Ok([
-        env_spec(cfg, env.write_file_schema(), env_write_run),
+        env_spec(cfg, workspace.write_file_schema(), env_write_run),
       ])
     ToolsetEntry("list_dir", _, _) ->
       Ok([
-        env_spec(cfg, env.list_dir_schema(), env_list_run),
+        env_spec(cfg, workspace.list_dir_schema(), env_list_run),
       ])
     ToolsetEntry(name, _, None) ->
       case dict.get(providers, name) {
@@ -797,7 +799,7 @@ pub fn flatten_bot_name(name: String) -> String {
 }
 
 /// The environment tools' spec assembly (environments plan Phase 1):
-/// the schema and executor live in the leaf `nexus/env`; this bridge
+/// the schema and executor live in the leaf `nexus/workspace`; this bridge
 /// closes over the CONFIG constants (timeout, output cap) exactly like
 /// `fetch_spec`, and the executor reads its routing from the ctx's
 /// `environment` handle — the registry's per-thread runner wrapper's
@@ -811,8 +813,8 @@ type EnvRun =
 
 fn env_bash_spec(cfg: Config) -> ToolSpec {
   let sandbox = sandbox_config(cfg)
-  ToolSpec(tool: env.bash_schema(), run: fn(ctx, arguments) {
-    env.bash_with_sandbox(
+  ToolSpec(tool: workspace.bash_schema(), run: fn(ctx, arguments) {
+    workspace.bash_with_sandbox(
       timeout_ms: cfg.env_timeout_ms,
       max_output_bytes: cfg.env_max_output_bytes,
       sandbox: sandbox,
@@ -823,13 +825,13 @@ fn env_bash_spec(cfg: Config) -> ToolSpec {
   })
 }
 
-fn sandbox_config(cfg: Config) -> env.SandboxConfig {
+fn sandbox_config(cfg: Config) -> workspace.SandboxConfig {
   let backend = case cfg.workspace_sandbox {
-    config.SandboxNone -> env.SandboxNone
-    config.SandboxBwrap -> env.SandboxBwrap
-    config.SandboxNono -> env.SandboxNono
+    config.SandboxNone -> workspace.SandboxNone
+    config.SandboxBwrap -> workspace.SandboxBwrap
+    config.SandboxNono -> workspace.SandboxNono
   }
-  env.SandboxConfig(
+  workspace.SandboxConfig(
     backend: backend,
     sandbox_bin: cfg.workspace_sandbox_bin,
     toolchain: cfg.workspace_toolchain,
@@ -846,7 +848,7 @@ fn env_read_run(
   cancel: Subject(Nil),
   arguments: String,
 ) -> Result(String, String) {
-  env.read_file(
+  workspace.read_file(
     max_output_bytes: max_bytes,
     environment: environment,
     cancel: cancel,
@@ -861,7 +863,11 @@ fn env_write_run(
   cancel: Subject(Nil),
   arguments: String,
 ) -> Result(String, String) {
-  env.write_file(environment: environment, cancel: cancel, arguments: arguments)
+  workspace.write_file(
+    environment: environment,
+    cancel: cancel,
+    arguments: arguments,
+  )
 }
 
 fn env_list_run(
@@ -871,7 +877,11 @@ fn env_list_run(
   cancel: Subject(Nil),
   arguments: String,
 ) -> Result(String, String) {
-  env.list_dir(environment: environment, cancel: cancel, arguments: arguments)
+  workspace.list_dir(
+    environment: environment,
+    cancel: cancel,
+    arguments: arguments,
+  )
 }
 
 fn env_spec(cfg: Config, schema: ChatCompletionTool, run: EnvRun) -> ToolSpec {

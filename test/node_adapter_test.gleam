@@ -14,11 +14,11 @@ import gleam/otp/actor
 import gleam/string
 import gleeunit/should
 import nexus/config
-import nexus/log
-import nexus/node_adapter
-import nexus/node_protocol
+import nexus/node/adapter as node_adapter
+import nexus/node/protocol as node_protocol
+import nexus/support/log
 import nexus/thread
-import nexus/tool_provider
+import nexus/tools/tool_provider
 
 // ---------------------------------------------------------------------------
 // The fake thread: a plain process answering the three arms the

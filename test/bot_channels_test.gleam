@@ -28,12 +28,12 @@ import mist
 import nexus/bot
 import nexus/bot_registry
 import nexus/config.{type Config}
-import nexus/delivery
-import nexus/log
-import nexus/openai
+import nexus/llm/openai
 import nexus/store
+import nexus/support/log
 import nexus/thread
-import nexus/thread_registry
+import nexus/thread/delivery
+import nexus/thread/thread_registry
 import nexus/tools
 import store_mock
 

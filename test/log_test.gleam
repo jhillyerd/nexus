@@ -1,7 +1,7 @@
 import gleam/list
 import gleam/string
 import gleeunit/should
-import nexus/log
+import nexus/support/log
 
 @external(erlang, "nexus_log_test_ffi", "format_nexus_event")
 fn format_nexus_event(

@@ -16,9 +16,9 @@ import gleam/option.{type Option, None, Some}
 import gleam/string
 import gleeunit/should
 import nexus/config
-import nexus/env
-import nexus/timing
+import nexus/support/timing
 import nexus/tools
+import nexus/workspace
 import simplifile
 
 /// A fresh workspace root per test: `/tmp/nexus-env-test-<now_us>`.
@@ -26,26 +26,26 @@ fn fresh_root() -> String {
   "/tmp/nexus-env-test-" <> int.to_string(timing.now_us())
 }
 
-fn env_for(root: String) -> Option(env.Environment) {
-  Some(env.Environment(
+fn env_for(root: String) -> Option(workspace.Environment) {
+  Some(workspace.Environment(
     workspace_root: root,
     thread_id: "t1",
     workspace_rel_path: None,
     tmp_rel_path: None,
-    workspace_net: env.NetNone,
+    workspace_net: workspace.NetNone,
     workspace_domains: [],
-    roster: env.attached_targets(),
+    roster: workspace.attached_targets(),
     remote: None,
   ))
 }
 
 fn bash(
-  environment: Option(env.Environment),
+  environment: Option(workspace.Environment),
   timeout_ms: Int,
   command: String,
 ) -> Result(String, String) {
   let cancel = process.new_subject()
-  env.bash(
+  workspace.bash(
     timeout_ms: timeout_ms,
     max_output_bytes: 100_000,
     environment: environment,
@@ -70,7 +70,7 @@ fn json_args(pairs: List(#(String, String))) -> String {
 // ---------------------------------------------------------------------------
 
 pub fn attached_targets_test() {
-  env.attached_targets()
+  workspace.attached_targets()
   |> should_equal(["workspace"])
 }
 
@@ -78,16 +78,16 @@ pub fn roster_texts_test() {
   // Both directions share the ONE tail-short shape: the full CURRENT
   // list, self-healing, with no direction (the human pane reads it
   // from the event stream).
-  env.roster_attach_text("proxmox-2", ["workspace", "proxmox-2"])
+  workspace.roster_attach_text("proxmox-2", ["workspace", "proxmox-2"])
   |> should_equal("attached targets: workspace, proxmox-2.")
-  env.roster_detach_text("proxmox-2", ["workspace"])
+  workspace.roster_detach_text("proxmox-2", ["workspace"])
   |> should_equal("attached targets: workspace.")
 }
 
 pub fn target_message_text_test() {
-  env.target_message_text("proxmox-2", "why is disk usage spiking?")
+  workspace.target_message_text("proxmox-2", "why is disk usage spiking?")
   |> should_equal("[from target: proxmox-2]\nwhy is disk usage spiking?")
-  env.target_message_text("james@laptop", "check logs")
+  workspace.target_message_text("james@laptop", "check logs")
   |> should_equal("[from target: james@laptop]\ncheck logs")
 }
 
@@ -97,44 +97,44 @@ pub fn roster_parse_roundtrips_test() {
   // The serialized inputs come from the EMITTERS (attach/detach), so a
   // change to the emitters cannot silently break hydration — the
   // round-trip is asserted end to end, not against hardcoded strings.
-  env.roster_attach_text("proxmox-2", ["workspace", "proxmox-2"])
-  |> env.roster_parse
+  workspace.roster_attach_text("proxmox-2", ["workspace", "proxmox-2"])
+  |> workspace.roster_parse
   |> should_equal(Some(["workspace", "proxmox-2"]))
-  env.roster_detach_text("proxmox-2", ["workspace"])
-  |> env.roster_parse
+  workspace.roster_detach_text("proxmox-2", ["workspace"])
+  |> workspace.roster_parse
   |> should_equal(Some(["workspace"]))
   // Not a roster line: a plain user message or bot-authored row is None.
-  env.roster_parse("what is the weather?")
+  workspace.roster_parse("what is the weather?")
   |> should_equal(None)
   // Tolerant of a missing trailing dot (defensive on hand-written rows).
-  env.roster_parse("attached targets: workspace")
+  workspace.roster_parse("attached targets: workspace")
   |> should_equal(Some(["workspace"]))
 }
 
 pub fn valid_target_name_test() {
-  let assert Ok(Nil) = env.valid_target_name("proxmox-2")
-  let assert Ok(Nil) = env.valid_target_name("node_a_1")
+  let assert Ok(Nil) = workspace.valid_target_name("proxmox-2")
+  let assert Ok(Nil) = workspace.valid_target_name("node_a_1")
   // Reserved: the thread's own workspace never attaches/detaches.
-  let assert Error(_) = env.valid_target_name("workspace")
+  let assert Error(_) = workspace.valid_target_name("workspace")
   // Empty and charset violations refuse loudly.
-  let assert Error(_) = env.valid_target_name("")
-  let assert Error(_) = env.valid_target_name("bad name")
-  let assert Error(_) = env.valid_target_name("bad/name")
+  let assert Error(_) = workspace.valid_target_name("")
+  let assert Error(_) = workspace.valid_target_name("bad name")
+  let assert Error(_) = workspace.valid_target_name("bad/name")
 }
 
 pub fn is_env_name_test() {
-  let assert True = env.is_env_name("bash")
-  let assert True = env.is_env_name("read_file")
-  let assert True = env.is_env_name("write_file")
-  let assert True = env.is_env_name("list_dir")
-  let assert False = env.is_env_name("http_fetch")
-  let assert False = env.is_env_name("bash__x")
+  let assert True = workspace.is_env_name("bash")
+  let assert True = workspace.is_env_name("read_file")
+  let assert True = workspace.is_env_name("write_file")
+  let assert True = workspace.is_env_name("list_dir")
+  let assert False = workspace.is_env_name("http_fetch")
+  let assert False = workspace.is_env_name("bash__x")
 }
 
 pub fn unknown_target_fails_fast_test() {
   let cancel = process.new_subject()
   let result =
-    env.bash(
+    workspace.bash(
       timeout_ms: 1000,
       max_output_bytes: 1000,
       environment: env_for(fresh_root()),
@@ -153,12 +153,12 @@ pub fn route_names_live_roster_test() {
   // names. `workspace` still routes to execution; a non-workspace
   // member is attached-by-name but not routable yet (2b wires it).
   let env =
-    env.Environment(
+    workspace.Environment(
       workspace_root: "/srv/nexus",
       thread_id: "s12",
       workspace_rel_path: None,
       tmp_rel_path: None,
-      workspace_net: env.NetNone,
+      workspace_net: workspace.NetNone,
       workspace_domains: [],
       roster: [
         "workspace",
@@ -166,16 +166,16 @@ pub fn route_names_live_roster_test() {
       ],
       remote: None,
     )
-  let assert Ok(_) = env.route(Some(env), "workspace")
+  let assert Ok(_) = workspace.route(Some(env), "workspace")
   let assert Error(
     "target \"typo\" is not attached. attached targets: workspace, proxmox-2",
-  ) = env.route(Some(env), "typo")
+  ) = workspace.route(Some(env), "typo")
 }
 
 pub fn no_environment_handle_errors_honestly_test() {
   let cancel = process.new_subject()
   let assert Error("this thread has no environment attached") =
-    env.bash(
+    workspace.bash(
       timeout_ms: 1000,
       max_output_bytes: 1000,
       environment: None,
@@ -195,14 +195,14 @@ pub fn bash_runs_in_workspace_cwd_test() {
   let assert True =
     string.contains(
       out,
-      env.workspace_dir(env.Environment(
+      workspace.workspace_dir(workspace.Environment(
         workspace_root: root,
         thread_id: "t1",
         workspace_rel_path: None,
         tmp_rel_path: None,
-        workspace_net: env.NetNone,
+        workspace_net: workspace.NetNone,
         workspace_domains: [],
-        roster: env.attached_targets(),
+        roster: workspace.attached_targets(),
         remote: None,
       )),
     )
@@ -262,14 +262,14 @@ pub fn bash_environment_is_allowlisted_test() {
   // home, which may well be this test's real HOME).
   let assert True = string.contains(out, "PATH=")
   let ws =
-    env.workspace_dir(env.Environment(
+    workspace.workspace_dir(workspace.Environment(
       workspace_root: root,
       thread_id: "t1",
       workspace_rel_path: None,
       tmp_rel_path: None,
-      workspace_net: env.NetNone,
+      workspace_net: workspace.NetNone,
       workspace_domains: [],
-      roster: env.attached_targets(),
+      roster: workspace.attached_targets(),
       remote: None,
     ))
   let assert True = string.contains(out, "HOME=" <> ws)
@@ -287,18 +287,18 @@ pub fn bash_environment_is_allowlisted_test() {
 pub fn bash_sets_and_lazily_creates_per_thread_tmpdir_test() {
   let root = fresh_root()
   let handle =
-    env.Environment(
+    workspace.Environment(
       workspace_root: root,
       thread_id: "t1",
       workspace_rel_path: Some("threads/t1"),
       tmp_rel_path: Some("tmp/t1"),
-      workspace_net: env.NetNone,
+      workspace_net: workspace.NetNone,
       workspace_domains: [],
-      roster: env.attached_targets(),
+      roster: workspace.attached_targets(),
       remote: None,
     )
   let expected_tmp = filepath.join(root, "tmp/t1")
-  env.tmp_dir(handle) |> should_equal(Some(expected_tmp))
+  workspace.tmp_dir(handle) |> should_equal(Some(expected_tmp))
   // Lazy creation: the tmp directory does not exist before bash runs.
   simplifile.is_directory(expected_tmp) |> should_equal(Ok(False))
 
@@ -416,7 +416,7 @@ pub fn bash_cancel_replies_and_resignals_test() {
         })
       let _ = timer
       let result =
-        env.bash(
+        workspace.bash(
           timeout_ms: 60_000,
           max_output_bytes: 100_000,
           environment: env_for(root),
@@ -445,7 +445,7 @@ pub fn bash_output_cap_truncates_and_kills_test() {
   // The generator keeps producing past the cap; the executor kills it
   // and returns the capped output with the omission note.
   let assert Ok(out) =
-    env.bash(
+    workspace.bash(
       timeout_ms: 10_000,
       max_output_bytes: 1000,
       environment: env_for(root),
@@ -512,7 +512,7 @@ pub fn bash_owner_death_kills_group_test() {
     process.spawn_unlinked(fn() {
       let cancel = process.new_subject()
       let _ =
-        env.bash(
+        workspace.bash(
           timeout_ms: 60_000,
           max_output_bytes: 100_000,
           environment: e,
@@ -591,7 +591,7 @@ pub fn bash_cancel_midrun_reaps_group_and_signal_test() {
       let cancel = process.new_subject()
       process.send(handoff, cancel)
       let result =
-        env.bash(
+        workspace.bash(
           timeout_ms: 60_000,
           max_output_bytes: 100_000,
           environment: env_for(root),
@@ -660,7 +660,7 @@ pub fn bash_invalid_arguments_test() {
   let assert Error("bash requires a non-empty `command`") =
     bash(env_for(root), 1000, "")
   let assert Error("invalid bash arguments: {\"target\", \"command\"}") =
-    env.bash(
+    workspace.bash(
       timeout_ms: 1000,
       max_output_bytes: 100,
       environment: env_for(root),
@@ -677,21 +677,21 @@ pub fn fs_round_trip_test() {
   let root = fresh_root()
   let e = env_for(root)
   let assert Ok(msg) =
-    env.write_file(
+    workspace.write_file(
       cancel: process.new_subject(),
       environment: e,
       arguments: "{\"target\":\"workspace\",\"path\":\"sub/dir/notes.md\",\"content\":\"hello workspace\"}",
     )
   let assert True = string.contains(msg, "sub/dir/notes.md")
   let assert Ok("hello workspace") =
-    env.read_file(
+    workspace.read_file(
       max_output_bytes: 10_000,
       cancel: process.new_subject(),
       environment: e,
       arguments: "{\"target\":\"workspace\",\"path\":\"sub/dir/notes.md\"}",
     )
   let assert Ok(listing) =
-    env.list_dir(
+    workspace.list_dir(
       cancel: process.new_subject(),
       environment: e,
       arguments: "{\"target\":\"workspace\"}",
@@ -706,13 +706,13 @@ pub fn read_file_exact_cap_not_truncated_test() {
   let root = fresh_root()
   let e = env_for(root)
   let assert Ok(_) =
-    env.write_file(
+    workspace.write_file(
       cancel: process.new_subject(),
       environment: e,
       arguments: "{\"target\":\"workspace\",\"path\":\"exact.txt\",\"content\":\"abcd\"}",
     )
   let assert Ok("abcd") =
-    env.read_file(
+    workspace.read_file(
       max_output_bytes: 4,
       cancel: process.new_subject(),
       environment: e,
@@ -725,13 +725,13 @@ pub fn read_file_cap_truncates_test() {
   let root = fresh_root()
   let e = env_for(root)
   let assert Ok(_) =
-    env.write_file(
+    workspace.write_file(
       cancel: process.new_subject(),
       environment: e,
       arguments: "{\"target\":\"workspace\",\"path\":\"big.txt\",\"content\":\"0123456789abcdefghij\"}",
     )
   let assert Ok(text) =
-    env.read_file(
+    workspace.read_file(
       max_output_bytes: 4,
       cancel: process.new_subject(),
       environment: e,
@@ -752,7 +752,7 @@ pub fn fifo_refused_by_fs_tools_test() {
   let assert Ok(_) = bash(env_for(root), 5000, "mkfifo pipe; mkfifo pipe2")
   // Reading a FIFO blocks until a writer appears — refused, not read.
   let assert Error("read_file: not a regular file: pipe") =
-    env.read_file(
+    workspace.read_file(
       max_output_bytes: 100,
       cancel: process.new_subject(),
       environment: e,
@@ -760,14 +760,14 @@ pub fn fifo_refused_by_fs_tools_test() {
     )
   // Writing one blocks until a reader appears — refused too.
   let assert Error("write_file: not a regular file: pipe2") =
-    env.write_file(
+    workspace.write_file(
       cancel: process.new_subject(),
       environment: e,
       arguments: "{\"target\":\"workspace\",\"path\":\"pipe2\",\"content\":\"x\"}",
     )
   // Regular files are unaffected.
   let assert Ok(_) =
-    env.write_file(
+    workspace.write_file(
       cancel: process.new_subject(),
       environment: e,
       arguments: "{\"target\":\"workspace\",\"path\":\"plain.txt\",\"content\":\"ok\"}",
@@ -783,7 +783,7 @@ pub fn read_file_directory_refused_test() {
   // The workspace root itself is a directory (a subdirectory would
   // need creating first — "." is always there).
   let assert Error("read_file: not a regular file: .") =
-    env.read_file(
+    workspace.read_file(
       max_output_bytes: 100,
       cancel: process.new_subject(),
       environment: e,
@@ -797,13 +797,13 @@ pub fn list_dir_root_and_missing_test() {
   let e = env_for(root)
   // Path omitted = the workspace root.
   let assert Ok("(empty)") =
-    env.list_dir(
+    workspace.list_dir(
       cancel: process.new_subject(),
       environment: e,
       arguments: "{\"target\":\"workspace\"}",
     )
   let assert Error("list_dir: not a directory: nope") =
-    env.list_dir(
+    workspace.list_dir(
       cancel: process.new_subject(),
       environment: e,
       arguments: "{\"target\":\"workspace\",\"path\":\"nope\"}",
@@ -819,14 +819,14 @@ pub fn path_escape_refused_test() {
   let root = fresh_root()
   let e = env_for(root)
   let assert Error("path escapes the workspace: ../../etc/passwd") =
-    env.read_file(
+    workspace.read_file(
       max_output_bytes: 100,
       cancel: process.new_subject(),
       environment: e,
       arguments: "{\"target\":\"workspace\",\"path\":\"../../etc/passwd\"}",
     )
   let assert Error(_) =
-    env.read_file(
+    workspace.read_file(
       max_output_bytes: 100,
       cancel: process.new_subject(),
       environment: e,
@@ -835,7 +835,7 @@ pub fn path_escape_refused_test() {
   // A normalized-inside path stays fine: `sub/../x` folds to the
   // workspace's own `x` (the honest read error names the file).
   let assert Error("read_file: file not found") =
-    env.read_file(
+    workspace.read_file(
       max_output_bytes: 100,
       cancel: process.new_subject(),
       environment: e,
@@ -846,22 +846,22 @@ pub fn path_escape_refused_test() {
 
 pub fn confinement_normalization_test() {
   let e =
-    env.Environment(
+    workspace.Environment(
       workspace_root: "/srv/nexus",
       thread_id: "s12",
       workspace_rel_path: None,
       tmp_rel_path: None,
-      workspace_net: env.NetNone,
+      workspace_net: workspace.NetNone,
       workspace_domains: [],
-      roster: env.attached_targets(),
+      roster: workspace.attached_targets(),
       remote: None,
     )
-  let assert Ok("/srv/nexus/s12") = env.confined(e, ".")
+  let assert Ok("/srv/nexus/s12") = workspace.confined(e, ".")
   // `a/../..` folds ABOVE the workspace root: refused (the pop is
   // lexical — it cannot take the path past the confinement check).
-  let assert Error(_) = env.confined(e, "a/../..")
-  let assert Ok("/srv/nexus/s12/data/x") = env.confined(e, "a/../data/x")
-  let assert Error(_) = env.confined(e, "a/../../x")
+  let assert Error(_) = workspace.confined(e, "a/../..")
+  let assert Ok("/srv/nexus/s12/data/x") = workspace.confined(e, "a/../data/x")
+  let assert Error(_) = workspace.confined(e, "a/../../x")
 }
 
 // ---------------------------------------------------------------------------
@@ -869,14 +869,14 @@ pub fn confinement_normalization_test() {
 // ---------------------------------------------------------------------------
 
 pub fn workspace_dir_derivation_test() {
-  env.workspace_dir(env.Environment(
+  workspace.workspace_dir(workspace.Environment(
     workspace_root: "/srv/nx",
     thread_id: "s3",
     workspace_rel_path: None,
     tmp_rel_path: None,
-    workspace_net: env.NetNone,
+    workspace_net: workspace.NetNone,
     workspace_domains: [],
-    roster: env.attached_targets(),
+    roster: workspace.attached_targets(),
     remote: None,
   ))
   |> should_equal("/srv/nx/s3")
@@ -904,7 +904,7 @@ fn should_equal(got: a, want: a) -> Nil {
 /// and answers a canned result.
 fn capture_router(
   seen: process.Subject(#(String, String, String)),
-) -> env.RemoteRouter {
+) -> workspace.RemoteRouter {
   fn(target, tool, arguments, _cancel) {
     process.send(seen, #(target, tool, arguments))
     Ok("from the node: " <> tool)
@@ -914,12 +914,12 @@ fn capture_router(
 pub fn remote_dispatch_routes_all_four_tools_test() {
   let seen = process.new_subject()
   let handle =
-    Some(env.Environment(
+    Some(workspace.Environment(
       workspace_root: "/srv/nx",
       thread_id: "t1",
       workspace_rel_path: None,
       tmp_rel_path: None,
-      workspace_net: env.NetNone,
+      workspace_net: workspace.NetNone,
       workspace_domains: [],
       roster: ["workspace", "node-a"],
       remote: Some(capture_router(seen)),
@@ -928,7 +928,7 @@ pub fn remote_dispatch_routes_all_four_tools_test() {
 
   // bash: the whole call goes to the node — tool name + RAW arguments.
   let assert Ok("from the node: bash") =
-    env.bash(
+    workspace.bash(
       timeout_ms: 5000,
       max_output_bytes: 1000,
       environment: handle,
@@ -942,7 +942,7 @@ pub fn remote_dispatch_routes_all_four_tools_test() {
   )) = process.receive(seen, 1000)
 
   let assert Ok("from the node: read_file") =
-    env.read_file(
+    workspace.read_file(
       max_output_bytes: 1000,
       environment: handle,
       cancel: cancel,
@@ -955,7 +955,7 @@ pub fn remote_dispatch_routes_all_four_tools_test() {
   )) = process.receive(seen, 1000)
 
   let assert Ok("from the node: write_file") =
-    env.write_file(
+    workspace.write_file(
       environment: handle,
       cancel: cancel,
       arguments: "{\"target\":\"node-a\",\"path\":\"x\",\"content\":\"y\"}",
@@ -967,7 +967,7 @@ pub fn remote_dispatch_routes_all_four_tools_test() {
   )) = process.receive(seen, 1000)
 
   let assert Ok("from the node: list_dir") =
-    env.list_dir(
+    workspace.list_dir(
       environment: handle,
       cancel: cancel,
       arguments: "{\"target\":\"node-a\"}",
@@ -980,12 +980,12 @@ pub fn remote_errors_pass_through_test() {
   // The router's Error is the tool result verbatim (a failed tool
   // result, never a loop error).
   let handle =
-    Some(env.Environment(
+    Some(workspace.Environment(
       workspace_root: "/srv/nx",
       thread_id: "t1",
       workspace_rel_path: None,
       tmp_rel_path: None,
-      workspace_net: env.NetNone,
+      workspace_net: workspace.NetNone,
       workspace_domains: [],
       roster: ["workspace", "node-a"],
       remote: Some(fn(_t, _tool, _args, _c) {
@@ -996,7 +996,7 @@ pub fn remote_errors_pass_through_test() {
   let assert Error(
     "target \"node-a\" is not attached. attached targets: workspace",
   ) =
-    env.bash(
+    workspace.bash(
       timeout_ms: 5000,
       max_output_bytes: 1000,
       environment: handle,
@@ -1010,19 +1010,19 @@ pub fn remote_none_falls_back_to_local_route_test() {
   // path's `route` answers — the honest not-routable wording, never a
   // "not attached" lie about a name the roster snapshot carries.
   let handle =
-    Some(env.Environment(
+    Some(workspace.Environment(
       workspace_root: "/srv/nx",
       thread_id: "t1",
       workspace_rel_path: None,
       tmp_rel_path: None,
-      workspace_net: env.NetNone,
+      workspace_net: workspace.NetNone,
       workspace_domains: [],
       roster: ["workspace", "node-a"],
       remote: None,
     ))
   let cancel = process.new_subject()
   let assert Error(reason) =
-    env.bash(
+    workspace.bash(
       timeout_ms: 5000,
       max_output_bytes: 1000,
       environment: handle,
@@ -1041,19 +1041,19 @@ pub fn workspace_target_never_dispatches_remotely_test() {
   let root = fresh_root()
   let seen = process.new_subject()
   let handle =
-    Some(env.Environment(
+    Some(workspace.Environment(
       workspace_root: root,
       thread_id: "t1",
       workspace_rel_path: None,
       tmp_rel_path: None,
-      workspace_net: env.NetNone,
+      workspace_net: workspace.NetNone,
       workspace_domains: [],
       roster: ["workspace"],
       remote: Some(capture_router(seen)),
     ))
   let cancel = process.new_subject()
   let assert Ok(_) =
-    env.write_file(
+    workspace.write_file(
       environment: handle,
       cancel: cancel,
       arguments: "{\"target\":\"workspace\",\"path\":\"local.txt\",\"content\":\"hi\"}",
@@ -1076,9 +1076,9 @@ fn fake_probe(
   dirs dirs: List(String),
   inherited_path inherited_path: String,
   cgroup_dir cgroup_dir: Option(String),
-) -> env.HostProbe {
+) -> workspace.HostProbe {
   let resolve_map = dict.from_list(resolved)
-  env.HostProbe(
+  workspace.HostProbe(
     resolve: fn(name) { dict.get(resolve_map, name) },
     is_executable: fn(path) { list.contains(executables, path) },
     path_exists: fn(path) {
@@ -1103,15 +1103,15 @@ pub fn sandbox_plan_none_matches_phase1_test() {
       cgroup_dir: None,
     )
   let assert Ok(plan) =
-    env.build_spawn_plan(
-      sandbox: env.default_sandbox(),
+    workspace.build_spawn_plan(
+      sandbox: workspace.default_sandbox(),
       host: host,
       workspace_dir: "/srv/ws/threads/t1",
       tmp_dir: Some("/srv/ws/tmp/t1"),
       command: "echo hi",
     )
   plan.exe |> should_equal("/usr/bin/setsid")
-  plan.kill_mode |> should_equal(env.KillGroup)
+  plan.kill_mode |> should_equal(workspace.KillGroup)
   plan.allow_env
   |> should_equal([
     #("HOME", "/srv/ws/threads/t1"),
@@ -1133,15 +1133,15 @@ pub fn sandbox_plan_none_matches_phase1_test() {
       cgroup_dir: None,
     )
   let assert Ok(plan2) =
-    env.build_spawn_plan(
-      sandbox: env.default_sandbox(),
+    workspace.build_spawn_plan(
+      sandbox: workspace.default_sandbox(),
       host: host_no_setsid,
       workspace_dir: "/srv/ws/threads/t1",
       tmp_dir: None,
       command: "true",
     )
   plan2.exe |> should_equal("/usr/bin/bash")
-  plan2.kill_mode |> should_equal(env.KillPid)
+  plan2.kill_mode |> should_equal(workspace.KillPid)
   plan2.allow_env
   |> should_equal([
     #("HOME", "/srv/ws/threads/t1"),
@@ -1169,8 +1169,8 @@ pub fn sandbox_plan_bwrap_nixos_toolchain_test() {
       cgroup_dir: None,
     )
   let sandbox =
-    env.SandboxConfig(
-      backend: env.SandboxBwrap,
+    workspace.SandboxConfig(
+      backend: workspace.SandboxBwrap,
       sandbox_bin: None,
       toolchain: Some(tc),
       state_dir: None,
@@ -1178,7 +1178,7 @@ pub fn sandbox_plan_bwrap_nixos_toolchain_test() {
       max_pids: 64,
     )
   let assert Ok(plan) =
-    env.build_spawn_plan(
+    workspace.build_spawn_plan(
       sandbox: sandbox,
       host: host,
       workspace_dir: "/var/lib/nexus/ws/threads/t1",
@@ -1187,7 +1187,7 @@ pub fn sandbox_plan_bwrap_nixos_toolchain_test() {
     )
   // Fallback prlimit wraps bwrap in-place (no --nproc, no --cpu).
   plan.exe |> should_equal("/nix/store/ul-1/bin/prlimit")
-  plan.kill_mode |> should_equal(env.KillPortOsPid)
+  plan.kill_mode |> should_equal(workspace.KillPortOsPid)
   list.any(plan.argv, fn(a) { string.starts_with(a, "--nproc") })
   |> should_equal(False)
   list.any(plan.argv, fn(a) { string.starts_with(a, "--cpu") })
@@ -1266,8 +1266,8 @@ pub fn sandbox_plan_bwrap_nixos_without_toolchain_test() {
       cgroup_dir: None,
     )
   let sandbox =
-    env.SandboxConfig(
-      backend: env.SandboxBwrap,
+    workspace.SandboxConfig(
+      backend: workspace.SandboxBwrap,
       sandbox_bin: None,
       toolchain: None,
       state_dir: None,
@@ -1275,7 +1275,7 @@ pub fn sandbox_plan_bwrap_nixos_without_toolchain_test() {
       max_pids: 64,
     )
   let assert Ok(plan) =
-    env.build_spawn_plan(
+    workspace.build_spawn_plan(
       sandbox: sandbox,
       host: host,
       workspace_dir: "/var/lib/nexus/ws/threads/t1",
@@ -1325,8 +1325,8 @@ pub fn sandbox_plan_bwrap_fhs_and_legacy_no_tmp_test() {
       cgroup_dir: None,
     )
   let sandbox =
-    env.SandboxConfig(
-      backend: env.SandboxBwrap,
+    workspace.SandboxConfig(
+      backend: workspace.SandboxBwrap,
       sandbox_bin: None,
       toolchain: None,
       state_dir: None,
@@ -1334,7 +1334,7 @@ pub fn sandbox_plan_bwrap_fhs_and_legacy_no_tmp_test() {
       max_pids: 64,
     )
   let assert Ok(plan) =
-    env.build_spawn_plan(
+    workspace.build_spawn_plan(
       sandbox: sandbox,
       host: host,
       workspace_dir: "/srv/ws/t-legacy",
@@ -1343,7 +1343,7 @@ pub fn sandbox_plan_bwrap_fhs_and_legacy_no_tmp_test() {
     )
   // Without prlimit or cgroup, bwrap is spawned directly.
   plan.exe |> should_equal("/usr/bin/bwrap")
-  plan.kill_mode |> should_equal(env.KillPortOsPid)
+  plan.kill_mode |> should_equal(workspace.KillPortOsPid)
   // Legacy thread without tmp_dir gets an ephemeral --tmpfs /tmp.
   has_pair(plan.argv, "--tmpfs", "/tmp") |> should_equal(True)
   // Safe FHS mounts are present; host /etc as a whole, /home, /run are absent.
@@ -1378,8 +1378,8 @@ pub fn sandbox_plan_bwrap_cgroup_keeps_fsize_drops_as_test() {
       cgroup_dir: Some("/sys/fs/cgroup/system.slice/nexus.service/ws-42"),
     )
   let sandbox =
-    env.SandboxConfig(
-      backend: env.SandboxBwrap,
+    workspace.SandboxConfig(
+      backend: workspace.SandboxBwrap,
       sandbox_bin: None,
       toolchain: None,
       state_dir: None,
@@ -1387,7 +1387,7 @@ pub fn sandbox_plan_bwrap_cgroup_keeps_fsize_drops_as_test() {
       max_pids: 64,
     )
   let assert Ok(plan) =
-    env.build_spawn_plan(
+    workspace.build_spawn_plan(
       sandbox: sandbox,
       host: host,
       workspace_dir: "/srv/ws/threads/t1",
@@ -1426,8 +1426,8 @@ pub fn sandbox_plan_bwrap_symlink_toolchain_outside_store_test() {
       cgroup_dir: None,
     )
   let sandbox =
-    env.SandboxConfig(
-      backend: env.SandboxBwrap,
+    workspace.SandboxConfig(
+      backend: workspace.SandboxBwrap,
       sandbox_bin: Some("/opt/bin/bwrap"),
       toolchain: Some(tc),
       state_dir: None,
@@ -1435,7 +1435,7 @@ pub fn sandbox_plan_bwrap_symlink_toolchain_outside_store_test() {
       max_pids: 64,
     )
   let assert Ok(plan) =
-    env.build_spawn_plan(
+    workspace.build_spawn_plan(
       sandbox: sandbox,
       host: host,
       workspace_dir: "/var/lib/nexus/threads/t1",
@@ -1467,8 +1467,8 @@ pub fn sandbox_plan_nono_embedding_contract_test() {
       cgroup_dir: None,
     )
   let sandbox =
-    env.SandboxConfig(
-      backend: env.SandboxNono,
+    workspace.SandboxConfig(
+      backend: workspace.SandboxNono,
       sandbox_bin: None,
       toolchain: Some(tc),
       state_dir: Some(state),
@@ -1476,7 +1476,7 @@ pub fn sandbox_plan_nono_embedding_contract_test() {
       max_pids: 32,
     )
   let assert Ok(plan) =
-    env.build_spawn_plan(
+    workspace.build_spawn_plan(
       sandbox: sandbox,
       host: host,
       workspace_dir: ws,
@@ -1485,7 +1485,7 @@ pub fn sandbox_plan_nono_embedding_contract_test() {
     )
   plan.exe |> should_equal("/nix/store/nono-1/bin/nono")
   // nono shares the host PID namespace so setsid group-kill stays active.
-  plan.kill_mode |> should_equal(env.KillGroup)
+  plan.kill_mode |> should_equal(workspace.KillGroup)
   // Wrapper HOME/XDG_* point at state_dir outside all grants.
   plan.allow_env
   |> should_equal([
@@ -1545,7 +1545,7 @@ pub fn sandbox_plan_nono_embedding_contract_test() {
 }
 
 pub fn sandbox_plan_nono_quotes_special_paths_test() {
-  env.shell_single_quote("/srv/o'brien/$ws")
+  workspace.shell_single_quote("/srv/o'brien/$ws")
   |> should_equal("'/srv/o'\"'\"'brien/$ws'")
 }
 
@@ -1561,10 +1561,10 @@ pub fn sandbox_plan_refusals_test() {
     )
   // bwrap missing on PATH
   let assert Error(msg1) =
-    env.build_spawn_plan(
-      sandbox: env.SandboxConfig(
-        ..env.default_sandbox(),
-        backend: env.SandboxBwrap,
+    workspace.build_spawn_plan(
+      sandbox: workspace.SandboxConfig(
+        ..workspace.default_sandbox(),
+        backend: workspace.SandboxBwrap,
       ),
       host: empty_host,
       workspace_dir: "/srv/ws/t1",
@@ -1575,10 +1575,10 @@ pub fn sandbox_plan_refusals_test() {
 
   // explicit non-executable sandbox_bin
   let assert Error(msg2) =
-    env.build_spawn_plan(
-      sandbox: env.SandboxConfig(
-        ..env.default_sandbox(),
-        backend: env.SandboxBwrap,
+    workspace.build_spawn_plan(
+      sandbox: workspace.SandboxConfig(
+        ..workspace.default_sandbox(),
+        backend: workspace.SandboxBwrap,
         sandbox_bin: Some("/opt/missing-bwrap"),
       ),
       host: empty_host,
@@ -1590,10 +1590,10 @@ pub fn sandbox_plan_refusals_test() {
 
   // nono without state_dir
   let assert Error(msg3) =
-    env.build_spawn_plan(
-      sandbox: env.SandboxConfig(
-        ..env.default_sandbox(),
-        backend: env.SandboxNono,
+    workspace.build_spawn_plan(
+      sandbox: workspace.SandboxConfig(
+        ..workspace.default_sandbox(),
+        backend: workspace.SandboxNono,
       ),
       host: empty_host,
       workspace_dir: "/srv/ws/t1",
@@ -1613,10 +1613,10 @@ pub fn sandbox_plan_refusals_test() {
       cgroup_dir: None,
     )
   let assert Error(msg4) =
-    env.build_spawn_plan(
-      sandbox: env.SandboxConfig(
-        ..env.default_sandbox(),
-        backend: env.SandboxBwrap,
+    workspace.build_spawn_plan(
+      sandbox: workspace.SandboxConfig(
+        ..workspace.default_sandbox(),
+        backend: workspace.SandboxBwrap,
         toolchain: Some("/opt/empty-tc"),
       ),
       host: host_with_bwrap,
@@ -1640,10 +1640,10 @@ pub fn sandbox_plan_refusals_test() {
       cgroup_dir: None,
     )
   let assert Error(msg5) =
-    env.build_spawn_plan(
-      sandbox: env.SandboxConfig(
-        ..env.default_sandbox(),
-        backend: env.SandboxBwrap,
+    workspace.build_spawn_plan(
+      sandbox: workspace.SandboxConfig(
+        ..workspace.default_sandbox(),
+        backend: workspace.SandboxBwrap,
       ),
       host: host_unmounted_bash,
       workspace_dir: "/srv/ws/t1",
@@ -1699,8 +1699,8 @@ pub fn sandbox_silent_wrapper_exit_surfaces_as_error_test() {
   write_executable_script(fake_nono, "#!/bin/sh\nexit 1\n")
 
   let sandbox =
-    env.SandboxConfig(
-      backend: env.SandboxNono,
+    workspace.SandboxConfig(
+      backend: workspace.SandboxNono,
       sandbox_bin: Some(fake_nono),
       toolchain: None,
       state_dir: Some(state_dir),
@@ -1708,7 +1708,7 @@ pub fn sandbox_silent_wrapper_exit_surfaces_as_error_test() {
       max_pids: 64,
     )
   let result =
-    env.bash_with_sandbox(
+    workspace.bash_with_sandbox(
       timeout_ms: 5000,
       max_output_bytes: 10_000,
       sandbox: sandbox,
@@ -1748,8 +1748,8 @@ pub fn sandbox_cgroup_join_failure_surfaces_as_error_test() {
   )
 
   let sandbox =
-    env.SandboxConfig(
-      backend: env.SandboxBwrap,
+    workspace.SandboxConfig(
+      backend: workspace.SandboxBwrap,
       sandbox_bin: Some(fake_bwrap),
       toolchain: Some(tc),
       state_dir: None,
@@ -1757,7 +1757,7 @@ pub fn sandbox_cgroup_join_failure_surfaces_as_error_test() {
       max_pids: 64,
     )
   let res =
-    env.bash_with_sandbox(
+    workspace.bash_with_sandbox(
       timeout_ms: 5000,
       max_output_bytes: 10_000,
       sandbox: sandbox,
@@ -1791,8 +1791,8 @@ pub fn sandbox_plan_bwrap_fhs_explicit_toolchain_skips_colliding_symlinks_test()
       cgroup_dir: None,
     )
   let sandbox =
-    env.SandboxConfig(
-      backend: env.SandboxBwrap,
+    workspace.SandboxConfig(
+      backend: workspace.SandboxBwrap,
       sandbox_bin: None,
       toolchain: Some(tc),
       state_dir: None,
@@ -1800,7 +1800,7 @@ pub fn sandbox_plan_bwrap_fhs_explicit_toolchain_skips_colliding_symlinks_test()
       max_pids: 64,
     )
   let assert Ok(plan) =
-    env.build_spawn_plan(
+    workspace.build_spawn_plan(
       sandbox: sandbox,
       host: host,
       workspace_dir: "/srv/ws/threads/t1",
@@ -1826,7 +1826,7 @@ pub fn sandbox_nono_fake_wrapper_env_and_reexport_test() {
   let script =
     "#!/bin/sh\n"
     <> "printf 'WRAP_HOME=%s\\nWRAP_XDG=%s\\nWRAP_CANARY=%s\\n' \"$HOME\" \"$XDG_CONFIG_HOME\" \"$NEXUS_TEST_SECRET_CANARY\" > "
-    <> env.shell_single_quote(wrapper_log)
+    <> workspace.shell_single_quote(wrapper_log)
     <> "\n"
     <> "while [ \"$#\" -gt 0 ]; do\n"
     <> "  arg=\"$1\"; shift\n"
@@ -1836,19 +1836,19 @@ pub fn sandbox_nono_fake_wrapper_env_and_reexport_test() {
   write_executable_script(fake_nono, script)
 
   let handle =
-    env.Environment(
+    workspace.Environment(
       workspace_root: root,
       thread_id: "t1",
       workspace_rel_path: Some("threads/t1"),
       tmp_rel_path: Some("tmp/t1"),
-      workspace_net: env.NetNone,
+      workspace_net: workspace.NetNone,
       workspace_domains: [],
-      roster: env.attached_targets(),
+      roster: workspace.attached_targets(),
       remote: None,
     )
   let sandbox =
-    env.SandboxConfig(
-      backend: env.SandboxNono,
+    workspace.SandboxConfig(
+      backend: workspace.SandboxNono,
       sandbox_bin: Some(fake_nono),
       toolchain: None,
       state_dir: Some(state_dir),
@@ -1858,7 +1858,7 @@ pub fn sandbox_nono_fake_wrapper_env_and_reexport_test() {
   let original_canary = get_env("NEXUS_TEST_SECRET_CANARY")
   put_env("NEXUS_TEST_SECRET_CANARY", "secret-must-not-leak")
   let res =
-    env.bash_with_sandbox(
+    workspace.bash_with_sandbox(
       timeout_ms: 5000,
       max_output_bytes: 10_000,
       sandbox: sandbox,
@@ -1925,13 +1925,13 @@ pub fn sandbox_bwrap_fake_wrapper_kill_port_os_pid_test() {
     <> "exec -a "
     <> tag
     <> " "
-    <> env.shell_single_quote(string.trim(real_bash))
+    <> workspace.shell_single_quote(string.trim(real_bash))
     <> " -c 'read -t 30; true'\n"
   write_executable_script(fake_bwrap, script)
 
   let sandbox =
-    env.SandboxConfig(
-      backend: env.SandboxBwrap,
+    workspace.SandboxConfig(
+      backend: workspace.SandboxBwrap,
       sandbox_bin: Some(fake_bwrap),
       toolchain: Some(tc),
       state_dir: None,
@@ -1945,7 +1945,7 @@ pub fn sandbox_bwrap_fake_wrapper_kill_port_os_pid_test() {
       let cancel = process.new_subject()
       process.send(handoff, cancel)
       let res =
-        env.bash_with_sandbox(
+        workspace.bash_with_sandbox(
           timeout_ms: 30_000,
           max_output_bytes: 10_000,
           sandbox: sandbox,
@@ -2028,19 +2028,19 @@ fn run_real_bwrap_integration() -> Nil {
     simplifile.write(filepath.join(sibling_dir, "secret.txt"), "sibling-secret")
 
   let handle =
-    Some(env.Environment(
+    Some(workspace.Environment(
       workspace_root: root,
       thread_id: "t1",
       workspace_rel_path: Some("threads/t1"),
       tmp_rel_path: Some("tmp/t1"),
-      workspace_net: env.NetNone,
+      workspace_net: workspace.NetNone,
       workspace_domains: [],
-      roster: env.attached_targets(),
+      roster: workspace.attached_targets(),
       remote: None,
     ))
   let sandbox =
-    env.SandboxConfig(
-      backend: env.SandboxBwrap,
+    workspace.SandboxConfig(
+      backend: workspace.SandboxBwrap,
       sandbox_bin: get_env("NEXUS_TEST_BWRAP_BIN") |> option.from_result,
       toolchain: get_env("NEXUS_TEST_TOOLCHAIN") |> option.from_result,
       state_dir: None,
@@ -2048,7 +2048,7 @@ fn run_real_bwrap_integration() -> Nil {
       max_pids: 64,
     )
   let run = fn(timeout_ms, cmd) {
-    env.bash_with_sandbox(
+    workspace.bash_with_sandbox(
       timeout_ms: timeout_ms,
       max_output_bytes: 50_000,
       sandbox: sandbox,
@@ -2144,19 +2144,19 @@ fn run_real_nono_integration() -> Nil {
     simplifile.write(filepath.join(sibling_dir, "secret.txt"), "sibling-secret")
 
   let handle =
-    Some(env.Environment(
+    Some(workspace.Environment(
       workspace_root: root,
       thread_id: "t1",
       workspace_rel_path: Some("threads/t1"),
       tmp_rel_path: Some("tmp/t1"),
-      workspace_net: env.NetNone,
+      workspace_net: workspace.NetNone,
       workspace_domains: [],
-      roster: env.attached_targets(),
+      roster: workspace.attached_targets(),
       remote: None,
     ))
   let sandbox =
-    env.SandboxConfig(
-      backend: env.SandboxNono,
+    workspace.SandboxConfig(
+      backend: workspace.SandboxNono,
       sandbox_bin: get_env("NEXUS_TEST_NONO_BIN") |> option.from_result,
       toolchain: get_env("NEXUS_TEST_TOOLCHAIN") |> option.from_result,
       state_dir: Some(state_dir),
@@ -2164,7 +2164,7 @@ fn run_real_nono_integration() -> Nil {
       max_pids: 64,
     )
   let run = fn(timeout_ms, cmd) {
-    env.bash_with_sandbox(
+    workspace.bash_with_sandbox(
       timeout_ms: timeout_ms,
       max_output_bytes: 50_000,
       sandbox: sandbox,

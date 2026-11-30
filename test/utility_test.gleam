@@ -29,9 +29,9 @@ import gleam/string
 import gleeunit/should
 import glopenai/chat
 import nexus/config.{type Config}
+import nexus/thread/transcript.{type Options, type Transcript}
+import nexus/thread/utility
 import nexus/tools
-import nexus/transcript.{type Options, type Transcript}
-import nexus/utility
 
 @external(erlang, "nexus_loop_test_ffi", "read_file")
 fn read_file(path: String) -> BitArray

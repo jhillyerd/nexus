@@ -22,15 +22,15 @@ import glopenai/chat
 import nexus/bot
 import nexus/bot_registry
 import nexus/config.{type Config}
-import nexus/delivery
-import nexus/log
-import nexus/loop
-import nexus/openai
+import nexus/llm/openai
 import nexus/store
+import nexus/support/log
 import nexus/thread
-import nexus/thread_registry
+import nexus/thread/delivery
+import nexus/thread/loop
+import nexus/thread/thread_registry
+import nexus/thread/transcript
 import nexus/tools
-import nexus/transcript
 import store_mock
 
 // ---------------------------------------------------------------------------

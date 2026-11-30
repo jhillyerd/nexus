@@ -5,8 +5,8 @@ import gleam/result
 import gleam/string
 import gleeunit/should
 import glopenai/shared
-import nexus/openai
-import nexus/transcript
+import nexus/llm/openai
+import nexus/thread/transcript
 
 pub fn deterministic_transcript_test() {
   let body =

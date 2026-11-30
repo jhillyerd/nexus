@@ -11,7 +11,7 @@ import gleam/option.{type Option, None, Some}
 import gleeunit/should
 import glopenai/chat
 import glopenai/shared
-import nexus/openai
+import nexus/llm/openai
 
 fn stream_chunk(
   content content: Option(String),

@@ -15,12 +15,12 @@ import gleam/otp/actor
 import gleam/string
 import gleeunit/should
 import nexus/config
-import nexus/log
-import nexus/plugin
-import nexus/tool_provider.{
+import nexus/support/log
+import nexus/tools
+import nexus/tools/plugin
+import nexus/tools/tool_provider.{
   type Plugin, type ToolDef, Call, Cancelled, Plugin, ToolDef,
 }
-import nexus/tools
 
 const schema = "{\"type\":\"object\",\"properties\":{}}"
 

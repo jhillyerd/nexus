@@ -11,12 +11,12 @@ import gleam/option.{type Option, None, Some}
 import gleeunit/should
 import nexus/bot
 import nexus/config
-import nexus/log
 import nexus/node
 import nexus/store
 import nexus/store/persist
+import nexus/support/log
+import nexus/support/timing
 import nexus/thread
-import nexus/timing
 import store_mock
 
 fn seed_thread(seam: store.Store, id: String) -> Nil {

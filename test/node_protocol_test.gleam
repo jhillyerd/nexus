@@ -10,10 +10,10 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
 import gleeunit/should
-import nexus/node_protocol
-import nexus/openai
+import nexus/llm/openai
+import nexus/node/protocol as node_protocol
 import nexus/thread
-import nexus/transcript
+import nexus/thread/transcript
 
 // ---------------------------------------------------------------------------
 // Client → server decode

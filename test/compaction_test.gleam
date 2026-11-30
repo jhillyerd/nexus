@@ -11,9 +11,9 @@ import gleam/option.{None, Some}
 import gleam/string
 import gleeunit/should
 import glopenai/chat
-import nexus/compaction
-import nexus/openai
-import nexus/transcript
+import nexus/llm/openai
+import nexus/thread/compaction
+import nexus/thread/transcript
 
 @external(erlang, "openai_property_test_ffi", "serve_once")
 fn serve_once(response: BitArray) -> Int

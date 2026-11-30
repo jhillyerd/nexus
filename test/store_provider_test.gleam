@@ -12,8 +12,8 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleeunit/should
 import nexus/bot
-import nexus/crypto
 import nexus/store
+import nexus/support/crypto
 import nexus/thread
 import store_mock
 

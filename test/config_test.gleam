@@ -4,7 +4,7 @@ import gleam/option.{None, Some}
 import gleam/string
 import gleeunit/should
 import nexus/config
-import nexus/log
+import nexus/support/log
 
 /// Valid base64 of exactly 32 bytes — the shared test fixture value
 /// (same convention as the other suites' `encryption_key` field).

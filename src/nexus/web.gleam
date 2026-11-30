@@ -10,7 +10,7 @@
 //// resolved through the registry at request time, so HTTP traffic
 //// reaches the live subject after a registry-owned restart. The browser
 //// UI does not use these routes — it talks to the Lustre server
-//// component over `/ws` (see `nexus/ui_runtime`).
+//// component over `/ws` (see `nexus/ui/runtime`).
 
 import gleam/bit_array
 import gleam/bytes_tree
@@ -31,18 +31,18 @@ import mist
 import nexus/bot
 import nexus/bot_registry
 import nexus/config.{type Config}
+import nexus/llm/provider
+import nexus/llm/provider_registry
 import nexus/node
-import nexus/node_adapter
-import nexus/page
-import nexus/provider
-import nexus/provider_registry
+import nexus/node/adapter as node_adapter
 import nexus/store
+import nexus/support/timing
 import nexus/thread
-import nexus/thread_create
-import nexus/thread_registry
-import nexus/timing
-import nexus/transcript
-import nexus/ui_runtime
+import nexus/thread/thread_create
+import nexus/thread/thread_registry
+import nexus/thread/transcript
+import nexus/ui/page
+import nexus/ui/runtime as ui_runtime
 
 /// Registry-backed handler. Threads are resolved by ID at request time so
 /// HTTP traffic reaches the live actor after a registry-owned restart.
@@ -50,7 +50,7 @@ import nexus/ui_runtime
 /// path validates against (multi-provider plan §11); `bots_name` the bot
 /// registry behind `/bots` and the create-from-bot half of `POST
 /// /threads`. The `/ws` route starts a dedicated component runtime per
-/// connection from these same subjects (see `nexus/ui_runtime`).
+/// connection from these same subjects (see `nexus/ui/runtime`).
 pub fn handler(
   cfg: Config,
   registry_name: process.Name(thread_registry.Msg),
@@ -1803,7 +1803,7 @@ fn query_param(req: Request(a), name: String) -> Result(String, Nil) {
 }
 
 /// Wire shape for one stored metric sample. Display-only data:
-/// it never crosses into `nexus/transcript`.
+/// it never crosses into `nexus/thread/transcript`.
 fn metric_sample_json(sample: thread.MetricSample) -> Json {
   let outcome = case sample.outcome {
     thread.Completed -> "completed"

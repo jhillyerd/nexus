@@ -34,13 +34,13 @@ import gleam/result
 import gleam/string
 import nexus/bot
 import nexus/config.{type Config}
-import nexus/log
 import nexus/node
 import nexus/store
 import nexus/store/sql
+import nexus/support/log
 import nexus/thread
-import nexus/transcript.{type Transcript}
-import nexus/workspace_gc
+import nexus/thread/transcript.{type Transcript}
+import nexus/workspace/gc as workspace_gc
 import pog
 
 pub type Msg {

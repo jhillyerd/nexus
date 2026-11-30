@@ -21,7 +21,7 @@
 ////
 //// KV-cache contract: the transcript is only ever appended to
 //// (`append_user` / `append_assistant`), and every request is rebuilt from
-//// the immutable message list through `nexus/transcript.to_request` — the
+//// the immutable message list through `nexus/thread/transcript.to_request` — the
 //// single encode path guarded by the golden test. A failed turn commits
 //// nothing, so retrying sends a byte-identical prefix.
 ////
@@ -40,18 +40,18 @@ import gleam/result
 import gleam/string
 import glopenai/chat
 import glopenai/shared.{type CompletionUsage}
-import nexus/compaction
 import nexus/config.{type Config}
-import nexus/delivery
-import nexus/env.{type Environment}
-import nexus/log
-import nexus/loop
-import nexus/openai
-import nexus/timing
-import nexus/tool_provider
+import nexus/llm/openai
+import nexus/support/log
+import nexus/support/timing
+import nexus/thread/compaction
+import nexus/thread/delivery
+import nexus/thread/loop
+import nexus/thread/transcript.{type Transcript}
+import nexus/thread/utility
 import nexus/tools
-import nexus/transcript.{type Transcript}
-import nexus/utility
+import nexus/tools/tool_provider
+import nexus/workspace.{type Environment}
 
 /// One attached remote environment's EXECUTION plane (environments plan
 /// Phase 2b-2): the node adapter's provider-protocol subject and the
@@ -568,7 +568,7 @@ pub type CompactResult {
 ///   anything; the transcript it receives is the immutable actor state.
 /// - `transcript` supplies the transcript to start from — fresh or
 ///   rebuilt from the store, both built by the registry. It must have
-///   been built through `nexus/transcript.new` + the `append_*`
+///   been built through `nexus/thread/transcript.new` + the `append_*`
 ///   functions (the one construction path); a hydrated actor therefore
 ///   re-encodes byte-identically by construction. `hydrated` says which
 ///   kind it was (a restored thread never attempts the utility-titles
@@ -653,7 +653,7 @@ pub type MetricOutcome {
 }
 
 /// One turn's metrics. Display state only — never passed to
-/// `nexus/transcript` or into any request body.
+/// `nexus/thread/transcript` or into any request body.
 pub type MetricSample {
   MetricSample(
     outcome: MetricOutcome,
@@ -1844,7 +1844,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           // user-visible (the TurnFailed event carries them into the chat
           // log), but a turn watched by nobody left no server-side trace;
           // same for the decode-error counts, which were folded across
-          // rounds and then dropped. `format_value` in nexus/log quotes and
+          // rounds and then dropped. `format_value` in nexus/support/log quotes and
           // escapes model-derived reason text, so the line stays logfmt.
           case outcome {
             StreamDone(stats, _) if stats.decode_errors > 0 ->
@@ -2547,7 +2547,7 @@ fn emit(state: State, kind: EventKind) -> Nil {
 // ---------------------------------------------------------------------------
 
 /// Compute the roster a change produces, or the loud refusal. Pure:
-/// `workspace` is validated as reserved by `env.valid_target_name`; an
+/// `workspace` is validated as reserved by `workspace.valid_target_name`; an
 /// attach is refused when the name is already live; a detach is refused
 /// when it is not (and `workspace` is never detachable — it is the
 /// thread's own environment and always attached). Names-only for now.
@@ -2557,7 +2557,7 @@ fn compute_roster(
 ) -> Result(List(String), String) {
   case change {
     RosterAttach(name) -> {
-      use Nil <- result.try(env.valid_target_name(name))
+      use Nil <- result.try(workspace.valid_target_name(name))
       case list.contains(roster, name) {
         True -> Error("target \"" <> name <> "\" is already attached")
         False -> Ok(list.append(roster, [name]))
@@ -2588,8 +2588,8 @@ fn apply_roster_change(
 ) -> State {
   let stamped = timing.wall_now_s()
   let text = case change {
-    RosterAttach(_) -> env.roster_attach_text("", new_roster)
-    RosterDetach(_) -> env.roster_detach_text("", new_roster)
+    RosterAttach(_) -> workspace.roster_attach_text("", new_roster)
+    RosterDetach(_) -> workspace.roster_detach_text("", new_roster)
   }
   let tr =
     state.transcript
@@ -3564,7 +3564,7 @@ fn finish_compaction(
       let roster_snapshot = case
         state.roster != [] && !has_roster_from(state.transcript, cutoff_index)
       {
-        True -> Some(env.roster_attach_text("", state.roster))
+        True -> Some(workspace.roster_attach_text("", state.roster))
         False -> None
       }
       let now_s = timing.wall_now_s()
@@ -3771,7 +3771,7 @@ fn has_roster_from(tr: Transcript, cutoff_index: Int) -> Bool {
         case msg, transcript.origin_at(tr, cutoff_index + offset) {
           chat.UserMessage(content: chat.UserTextContent(text), ..),
             Some(transcript.Origin("system", _))
-          -> string.starts_with(text, env.roster_prefix)
+          -> string.starts_with(text, workspace.roster_prefix)
           _, _ -> False
         }
     }

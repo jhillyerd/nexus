@@ -21,8 +21,8 @@ import gleam/string
 import gleeunit/should
 import glopenai/chat
 import mist
-import nexus/http_fetch
-import nexus/net
+import nexus/tools/http_fetch
+import nexus/tools/net
 
 const port = 18_041
 

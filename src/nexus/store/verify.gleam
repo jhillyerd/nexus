@@ -31,10 +31,10 @@ import nexus/store
 import nexus/store/contract
 import nexus/store/migrate
 import nexus/store/persist
+import nexus/support/timing
 import nexus/thread
-import nexus/timing
+import nexus/thread/transcript
 import nexus/tools
-import nexus/transcript
 import pog
 
 @external(erlang, "nexus_store_ffi", "database_url")

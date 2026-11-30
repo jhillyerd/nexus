@@ -16,19 +16,19 @@ import glopenai/chat as glopenai_chat
 import nexus/bot
 import nexus/bot_registry
 import nexus/config
-import nexus/env
-import nexus/log
-import nexus/loop
-import nexus/openai
-import nexus/plugin
-import nexus/provider_registry
+import nexus/llm/openai
+import nexus/llm/provider_registry
 import nexus/store
+import nexus/support/log
+import nexus/support/timing
 import nexus/thread
-import nexus/thread_create
-import nexus/thread_registry
-import nexus/timing
+import nexus/thread/loop
+import nexus/thread/thread_create
+import nexus/thread/thread_registry
+import nexus/thread/transcript
 import nexus/tools
-import nexus/transcript
+import nexus/tools/plugin
+import nexus/workspace
 import store_mock
 
 fn test_config() -> config.Config {
@@ -2519,7 +2519,10 @@ pub fn env_capable_dormant_thread_test() {
         workspace_root: Some("/srv/dormant"),
         workspaces: None,
         roster: Some(#(
-          env.roster_attach_text("workspace", env.attached_targets()),
+          workspace.roster_attach_text(
+            "workspace",
+            workspace.attached_targets(),
+          ),
           1_700_000_000,
         )),
         last_active_at: timing.wall_now_s(),
@@ -2655,7 +2658,7 @@ pub fn env_toolset_runner_receives_environment_handle_test() {
     )
   let assert Ok(sess) = thread_registry.get(registry, summary.id)
   let assert thread.Sent = thread.send_message(sess, "run something")
-  let assert Ok(Some(env.Environment(
+  let assert Ok(Some(workspace.Environment(
     got_root,
     id,
     rel_path,
@@ -2752,7 +2755,10 @@ pub fn env_toolset_hydrates_from_persisted_root_test() {
         workspaces: None,
         // The creation-time roster row, as insert_thread persists it.
         roster: Some(#(
-          env.roster_attach_text("workspace", env.attached_targets()),
+          workspace.roster_attach_text(
+            "workspace",
+            workspace.attached_targets(),
+          ),
           1_700_000_000,
         )),
         last_active_at: timing.wall_now_s(),
@@ -2809,7 +2815,10 @@ pub fn env_toolset_hydrate_injects_workspace_and_tmp_rel_paths_test() {
           tmp_rel_path: Some("tmp/s78"),
         )),
         roster: Some(#(
-          env.roster_attach_text("workspace", env.attached_targets()),
+          workspace.roster_attach_text(
+            "workspace",
+            workspace.attached_targets(),
+          ),
           1_700_000_000,
         )),
         last_active_at: timing.wall_now_s(),
@@ -2863,7 +2872,7 @@ pub fn env_toolset_hydrate_injects_workspace_and_tmp_rel_paths_test() {
     )
   let assert Ok(sess) = thread_registry.get(started.data, "s78")
   let assert thread.Sent = thread.send_message(sess, "run hydrated")
-  let assert Ok(Some(env.Environment(
+  let assert Ok(Some(workspace.Environment(
     got_root,
     id,
     rel_path,
@@ -2992,7 +3001,10 @@ pub fn env_roster_rehydrates_from_persisted_attach_row_test() {
         workspace_root: Some("/srv/old-root"),
         workspaces: None,
         roster: Some(#(
-          env.roster_attach_text("workspace", env.attached_targets()),
+          workspace.roster_attach_text(
+            "workspace",
+            workspace.attached_targets(),
+          ),
           1_700_000_000,
         )),
         last_active_at: timing.wall_now_s(),
@@ -3298,7 +3310,7 @@ pub fn shared_bot_workspace_and_frozen_net_policy_across_hydration_test() {
     Some("bots/" <> store_mock.fixture_bot_id),
   )
   should.equal(env1.tmp_rel_path, Some("tmp/" <> s1.id))
-  should.equal(env1.workspace_net, env.NetProxy)
+  should.equal(env1.workspace_net, workspace.NetProxy)
   should.equal(env1.workspace_domains, ["api.github.com", "*.pypi.org"])
 
   let assert Ok(t2) = thread_registry.get(registry, s2.id)
@@ -3360,7 +3372,7 @@ pub fn shared_bot_workspace_and_frozen_net_policy_across_hydration_test() {
     Some("bots/" <> store_mock.fixture_bot_id),
   )
   should.equal(env2_rehydrated.tmp_rel_path, Some("tmp/" <> s2.id))
-  should.equal(env2_rehydrated.workspace_net, env.NetProxy)
+  should.equal(env2_rehydrated.workspace_net, workspace.NetProxy)
   should.equal(env2_rehydrated.workspace_domains, [
     "api.github.com",
     "*.pypi.org",

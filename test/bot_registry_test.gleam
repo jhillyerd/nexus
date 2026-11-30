@@ -17,11 +17,11 @@ import nexus/boot
 import nexus/bot
 import nexus/bot_registry
 import nexus/config
-import nexus/log
-import nexus/openai
-import nexus/provider
-import nexus/provider_registry
+import nexus/llm/openai
+import nexus/llm/provider
+import nexus/llm/provider_registry
 import nexus/store
+import nexus/support/log
 import store_mock
 
 const test_key = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
