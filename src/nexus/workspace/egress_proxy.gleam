@@ -2,13 +2,13 @@
 //// (docs/plans/workspace-sandbox.md, Phase 3).
 ////
 //// Leaf module (imports only stdlib + FFI) so both `nexus/bot` (domain
-//// validation) and `nexus/env` (sandboxed `bash` execution) can depend on it
+//// validation) and `nexus/workspace` (sandboxed `bash` execution) can depend on it
 //// without introducing cycles.
 ////
 //// Security invariants:
 //// - Unconditional SSRF protection on all public entrypoints (`start_tcp`,
 ////   `start_unix`; the `@internal` `*_with_policy` helpers exist solely for
-////   offline tests and `nexus/env/verify`): every target hostname resolves ALL
+////   offline tests and `nexus/workspace/verify`): every target hostname resolves ALL
 ////   A + AAAA records, refuses if ANY resolved address is loopback, RFC1918,
 ////   link-local / metadata, CGNAT/Tailscale, ULA, multicast, reserved,
 ////   IANA special-use, or IPv4-mapped private IPv6, and connects directly to

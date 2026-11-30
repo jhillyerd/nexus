@@ -1,6 +1,6 @@
 //// The node adapter actor + `/node/ws` socket glue (environments plan
 //// Phase 2b-3): one adapter per connection, translating between the
-//// client protocol (`nexus/node_protocol`, version 1) and the two
+//// client protocol (`nexus/node/protocol`, version 1) and the two
 //// in-process seams it bridges — the thread's fan-out (`Join`, the
 //// `ui_runtime` pattern) and the tool-provider protocol
 //// (`tool_provider.Msg`, the plugin-api seam; this actor is the

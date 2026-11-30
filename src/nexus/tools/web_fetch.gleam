@@ -41,7 +41,7 @@ pub const request_headers = [
 ]
 
 /// Maximum manual redirect hops per fetch (each hop re-validated via SSRF
-/// guard in `nexus/net`) — one shared policy decision with `http_fetch`.
+/// guard in `nexus/tools/net`) — one shared policy decision with `http_fetch`.
 const max_redirects = net.default_follow_limit
 
 /// Runtime configuration + optional cache seam for `web_fetch`.
@@ -74,7 +74,7 @@ pub fn schema() -> chat.ChatCompletionTool {
   ))
 }
 
-/// Production executor wired to `nexus/net.fetch`.
+/// Production executor wired to `nexus/tools/net.fetch`.
 pub fn run(opts: Options) -> fn(String) -> Result(String, String) {
   run_with(opts, fn(url, headers) {
     net.fetch(

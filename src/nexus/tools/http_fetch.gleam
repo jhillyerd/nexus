@@ -2,7 +2,7 @@
 //// docs/plans/completed/web-fetch.md): the low-level opt-in raw HTTP tool for bots
 //// without `bash`. Fetches one public http/https URL per call with an
 //// optional method, request headers, and request body — under the
-//// SSRF/size/time policy in `nexus/net` — and reports status, final URL,
+//// SSRF/size/time policy in `nexus/tools/net` — and reports status, final URL,
 //// response headers, and the (byte-capped) body.
 
 import gleam/dict
@@ -32,7 +32,7 @@ const parameters =
   <> "},\"required\":[\"url\"],\"additionalProperties\":false}"
 
 /// Redirect chain budget shared with `web_fetch` — one policy decision
-/// in `nexus/net`.
+/// in `nexus/tools/net`.
 const max_redirects = net.default_follow_limit
 
 pub fn schema() -> chat.ChatCompletionTool {

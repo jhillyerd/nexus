@@ -11,7 +11,7 @@
 ////   read;
 //// - the async-response types plus `close` and `selecting_http_message`,
 ////   which type hackney's stream messages for the selector receive in
-////   `nexus/openai`.
+////   `nexus/llm/openai`.
 ////
 //// Streaming request setup itself goes through
 //// `nexus_boot_ffi.hackney_stream_start`, which exists so the request can

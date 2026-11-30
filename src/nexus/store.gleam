@@ -1,6 +1,6 @@
 //// Phase 2 durable persistence: the swappable store seam.
 ////
-//// Mirrors the seam pattern of `nexus/net`: policy and pure mapping live
+//// Mirrors the seam pattern of `nexus/tools/net`: policy and pure mapping live
 //// here, the byte-moving implementation lives behind it
 //// (`nexus/store/persist` — a pog-backed actor over the queries generated
 //// by squirrel from `src/nexus/store/sql`). The seam is a record of
@@ -9,7 +9,7 @@
 ////
 //// KV-cache contract (the hard constraint): the store persists *rows*,
 //// never request bodies. Hydration rebuilds a transcript exclusively
-//// through `nexus/transcript.new(model, system_prompt)` + the existing
+//// through `nexus/thread/transcript.new(model, system_prompt)` + the existing
 //// `append_*` functions — there is no second encoding or construction
 //// path anywhere — so a hydrated thread re-encodes byte-identically
 //// (guarded by the golden restart tests).
@@ -176,7 +176,7 @@ pub type StoredThread {
 }
 
 /// A stored provider row — **ciphertext only**. `api_key_encrypted` is
-/// the `nexus/crypto` envelope; the store never sees plaintext keys
+/// the `nexus/support/crypto` envelope; the store never sees plaintext keys
 /// (encryption lives in the provider registry, so this seam and its
 /// mocks stay secret-free). `None` = a keyless provider (local
 /// endpoints).

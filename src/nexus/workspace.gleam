@@ -42,10 +42,10 @@
 //// I/O through simplifile + a capped-read FFI.
 ////
 //// This module is deliberately a LEAF on the nexus side (stdlib +
-//// filepath + simplifile + the tiny `nexus/timing` clock; the
+//// filepath + simplifile + the tiny `nexus/support/timing` clock; the
 //// ToolSpec assembly lives in `nexus/tools`, which imports this
 //// module — the codemode↔tools cycle rule). It never imports
-//// `nexus/tools`, `nexus/loop`, or any actor module.
+//// `nexus/tools`, `nexus/thread/loop`, or any actor module.
 
 import filepath
 import gleam/bit_array
@@ -1577,7 +1577,7 @@ pub fn bash_with_sandbox(
 }
 
 /// Like `bash_with_sandbox`, with an explicit `allow_private_proxy` flag for
-/// offline tests and `nexus/env/verify` probes that exercise `NetProxy`
+/// offline tests and `nexus/workspace/verify` probes that exercise `NetProxy`
 /// against a local loopback server without touching the internet. Production
 /// callers always use `bash_with_sandbox` (`allow_private_proxy: False`).
 @internal
@@ -2574,7 +2574,7 @@ fn ffi_read_capped(
 fn ffi_split_line(buf: BitArray) -> Result(#(BitArray, BitArray), Nil)
 
 // The port message is {Port, Inner}: peel element 1 (the inner
-// tuple), then classify `data` / `exit_status` (the nexus/mcp decode
+// tuple), then classify `data` / `exit_status` (the nexus/tools/mcp decode
 // pattern verbatim). Anything else matching the tag is treated as an
 // empty chunk (harmless).
 fn decode_port_msg(message: Dynamic) -> SelectMsg {

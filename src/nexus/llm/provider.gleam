@@ -5,7 +5,7 @@
 //// leaves it, so List/Get replies and the UI are structurally incapable
 //// of leaking key material.
 ////
-//// The registry (`nexus/provider_registry`) owns the impure half:
+//// The registry (`nexus/llm/provider_registry`) owns the impure half:
 //// encrypt/decrypt against the store seam, caching, and resolution into
 //// a runtime `openai.Endpoint`.
 

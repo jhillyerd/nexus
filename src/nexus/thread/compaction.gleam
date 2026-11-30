@@ -1,8 +1,8 @@
 //// Pure context compaction logic and `/compact` slash-command parsing
 //// (`docs/plans/completed/context-compaction.md` §5.2, §5.3, §7.1).
 ////
-//// Mirrors `nexus/utility`: zero actor imports, fully offline-testable, and
-//// rides the single `nexus/transcript` encode path with the thread's frozen
+//// Mirrors `nexus/thread/utility`: zero actor imports, fully offline-testable, and
+//// rides the single `nexus/thread/transcript` encode path with the thread's frozen
 //// envelope (`loop.frozen_options`) so cache-capable backends reuse the
 //// already-cached prompt prefix up to `cutoff_index`.
 ////

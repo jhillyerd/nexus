@@ -5,7 +5,7 @@
 ////
 //// Multi-provider P3: creation and lazy hydration resolve each thread's
 //// provider id into a FROZEN `openai.Endpoint` through an injected
-//// resolver (boot maps `nexus/provider_registry`; tests inject a pure
+//// resolver (boot maps `nexus/llm/provider_registry`; tests inject a pure
 //// fn) — a thread only ever exists with its (provider, model) pin in
 //// place, and the endpoint rides the spec for the actor's whole life.
 ////
@@ -31,7 +31,7 @@
 //// threads exist because someone put a message in them. The
 //// first `Get` of a dormant id lazily
 //// starts a hydrated actor — the transcript is rebuilt through
-//// `nexus/transcript.new(model, system_prompt)` + the existing `append_*`
+//// `nexus/thread/transcript.new(model, system_prompt)` + the existing `append_*`
 //// functions only, so the request prefix is byte-identical across the
 //// restart (KV-cache contract). Turn commits persist write-behind through
 //// the hook; metadata mutations write through synchronously. A dead
@@ -172,7 +172,7 @@ type Starting {
 }
 
 /// Why a provider id could not be turned into a frozen endpoint. The
-/// registry's own vocabulary, decoupled from `nexus/provider_registry`
+/// registry's own vocabulary, decoupled from `nexus/llm/provider_registry`
 /// (the resolver is an injected fn; boot maps the registry's errors onto
 /// these, tests build them directly).
 pub type ProviderError {
@@ -185,7 +185,7 @@ pub type ProviderError {
 }
 
 /// The provider seam: `provider_id` → the endpoint a thread freezes for
-/// its lifetime. Production resolves through `nexus/provider_registry`;
+/// its lifetime. Production resolves through `nexus/llm/provider_registry`;
 /// tests inject a pure fn.
 pub type ResolveProvider =
   fn(String) -> Result(openai.Endpoint, ProviderError)
@@ -2899,7 +2899,7 @@ fn log_store_error(context: String, error: String) -> Nil {
 }
 
 /// Tags are normalized on write through the ONE shared rule
-/// (`nexus/utility.normalize_tags`, utility-tags plan §3.1): trimmed,
+/// (`nexus/thread/utility.normalize_tags`, utility-tags plan §3.1): trimmed,
 /// lowercased, internal whitespace collapsed to kebab-case, empties
 /// dropped, duplicates removed (first occurrence wins — insertion order
 /// is display order), each tag truncated at 24 characters. Manual saves
@@ -2920,7 +2920,7 @@ const corpus_floor = 2
 
 /// The corpus cap: top entries by thread count, ties broken
 /// alphabetically — deterministic for a given registry state. With the
-/// per-tag cap in `nexus/utility` this bounds Y's corpus share at
+/// per-tag cap in `nexus/thread/utility` this bounds Y's corpus share at
 /// 30 × 24 characters, whatever older rows contain.
 const corpus_size = 30
 
@@ -2986,7 +2986,7 @@ fn tag_corpus_for(name: process.Name(Msg)) -> fn() -> List(String) {
 /// UI component's send effect (both are places that already hold the
 /// outgoing text; message content never crosses thread→registry).
 ///
-/// The shaping rule lives in `nexus/utility.shape_title` — the SAME rule
+/// The shaping rule lives in `nexus/thread/utility.shape_title` — the SAME rule
 /// caps a model-generated title, so the two can never drift apart.
 pub fn title_from_first_message(text: String) -> String {
   utility.shape_title(text)
@@ -3386,7 +3386,7 @@ fn refused_unknown_target(to: String, names: List(String)) -> delivery.Reply {
 /// Guard discipline as before: find-or-create runs only through
 /// `start_new_thread` — the one creation path, no new frozen-value path;
 /// the registry-side create performs no live model-alias validation (see
-/// `nexus/thread_create`'s module doc) and no network call runs inside
+/// `nexus/thread/thread_create`'s module doc) and no network call runs inside
 /// this actor (§8 — the registry answers from state + bounded asks only).
 fn find_or_create_dm(
   state: State,
@@ -4084,7 +4084,7 @@ fn try_send_named(to: process.Name(msg), msg: msg) -> Bool {
 // ---------------------------------------------------------------------------
 
 /// Create a thread from the request record. Provider resolution belongs
-/// in `nexus/thread_create`, OUTSIDE this loop — this ask only resolves
+/// in `nexus/thread/thread_create`, OUTSIDE this loop — this ask only resolves
 /// the endpoint and starts the child. Model aliases are not validated on
 /// any create path (a dead alias fails its first turn at stream time).
 /// Replies with the fresh summary.

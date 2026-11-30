@@ -3,7 +3,7 @@
 ////
 //// Design (from the M0 plan, §5):
 ////
-//// - Requests are always built through `nexus/transcript.to_request`, so
+//// - Requests are always built through `nexus/thread/transcript.to_request`, so
 ////   every caller (the TTFT audit tool, and the thread server) encodes
 ////   identically — the precondition for the audit's byte-stability evidence.
 //// - Streaming uses hackney's async messages directly so the request can set
@@ -345,7 +345,7 @@ fn stream_request(
     Ok(Nil) -> {
       let bytes_req = request.map(req, bytes_tree.from_string)
       let url = bytes_req |> request.to_uri |> uri.to_string
-      // nexus/hackney's buffered send does not expose hackney's
+      // nexus/llm/hackney's buffered send does not expose hackney's
       // recv_timeout option. Supply it here so
       // a reasoning model can remain silent for the configured idle interval
       // without hackney's five-second default closing the socket.

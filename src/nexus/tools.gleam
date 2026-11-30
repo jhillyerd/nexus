@@ -13,7 +13,7 @@
 //// gating — so a thread can carry a toolset snapshot other than the
 //// default one. The plugin-api plan (Phase 1) widens the catalog to
 //// compiled ∪ providers: `by_names_with` also resolves the boot-built
-//// provider table (`ProviderTable`, built by `nexus/plugin` from each
+//// provider table (`ProviderTable`, built by `nexus/tools/plugin` from each
 //// provider actor's `ListTools`), so a plugin's qualified tools
 //// (`<provider>__<tool>`) behave exactly like compiled names —
 //// resolvable offline, snapshot-pinnable, loudly refused when stale —
@@ -799,7 +799,7 @@ pub fn flatten_bot_name(name: String) -> String {
 }
 
 /// The environment tools' spec assembly (environments plan Phase 1):
-/// the schema and executor live in the leaf `nexus/env`; this bridge
+/// the schema and executor live in the leaf `nexus/workspace`; this bridge
 /// closes over the CONFIG constants (timeout, output cap) exactly like
 /// `fetch_spec`, and the executor reads its routing from the ctx's
 /// `environment` handle — the registry's per-thread runner wrapper's

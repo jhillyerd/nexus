@@ -4,7 +4,7 @@
 //// drops non-content subtrees (`script`, `style`, `svg`, form controls, and
 //// `nav`/`footer`/`aside` with an empty-body safety fallback), preserves
 //// `<pre>` whitespace verbatim (`htmgrrrl` invokes `htmerl` with
-//// `{preserve_ws, true}`), resolves relative links via `nexus/net`, and
+//// `{preserve_ws, true}`), resolves relative links via `nexus/tools/net`, and
 //// normalizes whitespace outside `<pre>` into compact Markdown suitable for
 //// LLM tool results.
 

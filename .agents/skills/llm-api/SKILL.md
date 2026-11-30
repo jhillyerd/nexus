@@ -95,7 +95,7 @@ Sources:
 - `src/nexus/thread/transcript.gleam` — the **single** request-encoding path;
   `request_body` is byte-stable by construction; `Options` carries the
   frozen envelope.
-- `src/nexus/thread/loop.gleam` (~L146) — the per-turn `Options` are built
+- `src/nexus/thread/loop.gleam` (`frozen_options`) — the per-turn `Options` are built
   once at boot from global config (stream true, frozen tool schemas,
   `tool_choice: auto`); one session, one endpoint, never swapped.
 - `test/m3_prefix_test.gleam` — offline golden: replaying the captured

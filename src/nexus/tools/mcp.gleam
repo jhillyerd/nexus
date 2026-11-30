@@ -4,7 +4,7 @@
 //// newline-delimited JSON-RPC on stdin/stdout (the MCP transport
 //// spec: one message per line, no embedded newlines, UTF-8). This
 //// module is the pure layer between those frames and the provider
-//// protocol (`nexus/tool_provider`): request builders, response
+//// protocol (`nexus/tools/tool_provider`): request builders, response
 //// parsers, the canonical-JSON normalizer that turns an untrusted
 //// `inputSchema` into FREEZABLE TEXT, the bounded line reader, and
 //// the `Transport` seam that lets `gleam test` run the adapter actor
@@ -28,7 +28,7 @@
 ////   unbounded from an untrusted source.
 ////
 //// The actor that speaks `tool_provider.Msg` on top of a Transport
-//// lives in `nexus/mcp_adapter`; this module deliberately knows
+//// lives in `nexus/tools/mcp_adapter`; this module deliberately knows
 //// nothing about actors beyond the selector contribution a Transport
 //// carries (`arm`), which is what makes the fake transport possible.
 

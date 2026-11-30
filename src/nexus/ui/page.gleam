@@ -502,7 +502,7 @@ fn autoscroll_js() -> String {
   <> "      lastSetHeight = log.scrollHeight;\n"
   <> "    });\n"
   <> "  };\n"
-  <> "  // The live thinking block's body (capped at 40vh by nexus/page) is\n"
+  <> "  // The live thinking block's body (capped at 40vh by nexus/ui/page) is\n"
   <> "  // a scroll container of its own: past the cap the trace streams in\n"
   <> "  // below ITS fold while #log stops growing, so following #log alone\n"
   <> "  // left the block parked at the top of its trace. It follows by the\n"

@@ -15,7 +15,7 @@
 //// each other's selected thread or panels; threads themselves are
 //// server-global, so every client still sees the same sidebar.
 ////
-//// A reload therefore boots a fresh model: the page shell (`nexus/page`)
+//// A reload therefore boots a fresh model: the page shell (`nexus/ui/page`)
 //// persists the client's last-selected thread and re-supplies it as the
 //// `/ws` route's `thread` query parameter, which lands in
 //// `ui.Flags.thread` so `init` re-opens that thread (Hello + replay
@@ -100,7 +100,7 @@ pub fn websocket(
 /// shared live-model budget (the ONE `list_models` timeout rule — the
 /// UI's picker and its create path both use it), plus the
 /// client-supplied last-selected thread from the route's query string
-/// (the page shell persists it; see `nexus/page`). The store seam and
+/// (the page shell persists it; see `nexus/ui/page`). The store seam and
 /// the mint URL's base ride along for the info pane's Environments
 /// section (tui-pairing plan Phase C).
 fn runtime_flags(

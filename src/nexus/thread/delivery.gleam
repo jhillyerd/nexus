@@ -4,7 +4,7 @@
 ////
 //// This module is a LEAF: it imports nothing from nexus, because
 //// `nexus/tools` (which holds `ToolCtx`) is imported by
-//// `nexus/thread_registry`, and raw `Subject` fields typed against the
+//// `nexus/thread/thread_registry`, and raw `Subject` fields typed against the
 //// registry message types would close an import cycle. The two registry
 //// asks therefore ride as CLOSURES — capabilities built by the thread
 //// registry when it wraps a bot thread's turn runner (create/hydrate),

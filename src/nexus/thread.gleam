@@ -21,7 +21,7 @@
 ////
 //// KV-cache contract: the transcript is only ever appended to
 //// (`append_user` / `append_assistant`), and every request is rebuilt from
-//// the immutable message list through `nexus/transcript.to_request` — the
+//// the immutable message list through `nexus/thread/transcript.to_request` — the
 //// single encode path guarded by the golden test. A failed turn commits
 //// nothing, so retrying sends a byte-identical prefix.
 ////
@@ -568,7 +568,7 @@ pub type CompactResult {
 ///   anything; the transcript it receives is the immutable actor state.
 /// - `transcript` supplies the transcript to start from — fresh or
 ///   rebuilt from the store, both built by the registry. It must have
-///   been built through `nexus/transcript.new` + the `append_*`
+///   been built through `nexus/thread/transcript.new` + the `append_*`
 ///   functions (the one construction path); a hydrated actor therefore
 ///   re-encodes byte-identically by construction. `hydrated` says which
 ///   kind it was (a restored thread never attempts the utility-titles
@@ -653,7 +653,7 @@ pub type MetricOutcome {
 }
 
 /// One turn's metrics. Display state only — never passed to
-/// `nexus/transcript` or into any request body.
+/// `nexus/thread/transcript` or into any request body.
 pub type MetricSample {
   MetricSample(
     outcome: MetricOutcome,
@@ -1844,7 +1844,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           // user-visible (the TurnFailed event carries them into the chat
           // log), but a turn watched by nobody left no server-side trace;
           // same for the decode-error counts, which were folded across
-          // rounds and then dropped. `format_value` in nexus/log quotes and
+          // rounds and then dropped. `format_value` in nexus/support/log quotes and
           // escapes model-derived reason text, so the line stays logfmt.
           case outcome {
             StreamDone(stats, _) if stats.decode_errors > 0 ->
@@ -2547,7 +2547,7 @@ fn emit(state: State, kind: EventKind) -> Nil {
 // ---------------------------------------------------------------------------
 
 /// Compute the roster a change produces, or the loud refusal. Pure:
-/// `workspace` is validated as reserved by `env.valid_target_name`; an
+/// `workspace` is validated as reserved by `workspace.valid_target_name`; an
 /// attach is refused when the name is already live; a detach is refused
 /// when it is not (and `workspace` is never detachable — it is the
 /// thread's own environment and always attached). Names-only for now.

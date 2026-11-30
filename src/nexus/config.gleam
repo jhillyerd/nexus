@@ -167,7 +167,7 @@ pub type Config {
     /// refuses any grant overlapping its `HOME`/`XDG_*` state roots) and
     /// forbidden from overlapping `workspace_root` (checked lexically in pure
     /// `from_env` — symlinks are not resolved at config load, matching
-    /// `env.confined` and `workspace_gc.safe_target_path`).
+    /// `workspace.confined` and `workspace_gc.safe_target_path`).
     workspace_state_dir: Option(String),
     /// Per-command workspace memory cap in MiB (`NEXUS_WORKSPACE_MAX_MEMORY_MB`,
     /// default `1024`, floor `16`).
@@ -233,7 +233,7 @@ pub type WorkspaceSandbox {
 
 /// One configured MCP server (plugin-api plan Phase 2): a stdio child
 /// process speaking newline-delimited JSON-RPC on stdin/stdout, adapted
-/// into the provider protocol by `nexus/mcp`. `name` is the provider
+/// into the provider protocol by `nexus/tools/mcp`. `name` is the provider
 /// half of the qualified wire name (`<name>__<tool>`) — same rules as
 /// a plugin name. `env` entries OVERRIDE/ADD to nexus's inherited
 /// environment; `timeout_ms` overrides the per-call deadline the same
@@ -315,7 +315,7 @@ fn optional_port(
 }
 
 /// Plugins: the per-call timeout floor shared by `NEXUS_PLUGIN_TIMEOUT_MS`
-/// and a plugin's `timeout_ms` override (validated in `nexus/plugin`) —
+/// and a plugin's `timeout_ms` override (validated in `nexus/tools/plugin`) —
 /// ONE definition so the two rules cannot drift apart.
 pub const plugin_timeout_floor_ms = 100
 
@@ -540,7 +540,7 @@ fn parse_env(
   // comma list: a stdio command carries arguments with spaces, and a
   // command list would need quoting rules JSON already has. Parsed and
   // validated HERE (loud config failure, the boot philosophy); the
-  // adapter's per-server degrade lives in `nexus/mcp`'s boot mount.
+  // adapter's per-server degrade lives in `nexus/tools/mcp`'s boot mount.
   use mcp_servers <- result.try(mcp_servers(get))
   // ---- Environments plan Phase 1. `NEXUS_WORKSPACE_ROOT` gates env
   // toolset AVAILABILITY at create/bot-save (the SearxNG pattern),

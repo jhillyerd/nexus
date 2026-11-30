@@ -55,7 +55,7 @@ pub type Node {
 
 /// Validate a proposed node name. Trimmed non-empty, charset-checked,
 /// and `workspace` reserved. The charset + reserved check DELEGATES to
-/// `env.valid_target_name` (one rule, no drift): a node's name IS its
+/// `workspace.valid_target_name` (one rule, no drift): a node's name IS its
 /// roster target name. The trim + return-the-trimmed-name shape mirrors
 /// `bot.validate_name`.
 pub fn valid_name(name: String) -> Result(String, String) {

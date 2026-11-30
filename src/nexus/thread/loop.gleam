@@ -5,7 +5,7 @@
 ////
 //// Invariants preserved:
 ////
-//// - the transcript is only ever appended to, through `nexus/transcript`;
+//// - the transcript is only ever appended to, through `nexus/thread/transcript`;
 ////   every model call re-encodes the whole (immutable) message list, so
 ////   prefixes stay byte-identical (KV-cache contract rule 4);
 //// - the tool schema is whatever the caller passes — built once per

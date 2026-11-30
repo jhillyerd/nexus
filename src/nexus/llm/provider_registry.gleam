@@ -7,7 +7,7 @@
 ////
 //// Key-material boundary: plaintext keys exist only here (in flight,
 //// during encrypt/decrypt) and inside the `ResolvedProvider` handed to
-//// the caller. Reads reply with `nexus/provider.Provider` — `has_key`
+//// the caller. Reads reply with `nexus/llm/provider.Provider` — `has_key`
 //// instead of any envelope bytes — and every error is a fixed string
 //// or the store's already-sanitized text. The store seam stays
 //// ciphertext-only by construction (see `nexus/store`).
@@ -580,7 +580,7 @@ fn still_pinned(state: State, id: String) -> Bool {
 
 /// Build the runtime pair for a row: decrypt the envelope (or go
 /// keyless), attach the server-global SSE timeout policy. The only
-/// place plaintext appears outside `nexus/crypto`.
+/// place plaintext appears outside `nexus/support/crypto`.
 fn resolve_row(
   state: State,
   row: StoredProvider,

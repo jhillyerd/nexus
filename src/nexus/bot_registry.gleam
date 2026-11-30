@@ -13,7 +13,7 @@
 //// nothing to validate at load: a bot row cannot be invalid at rest,
 //// and a stale model alias is legitimate (aliases are not validated
 //// at thread create either — a dead alias fails its first turn at
-//// stream time; see `nexus/thread_create`).
+//// stream time; see `nexus/thread/thread_create`).
 ////
 //// **No registry-to-registry edges** (ARCHITECTURE.md §8): this actor
 //// never resolves providers — `bot.provider_id` existence is validated
@@ -22,7 +22,7 @@
 //// provider registry's delete guard counts bots through the STORE
 //// (`count_bots_for_provider`), never through a call in here.
 //// Create-from-bot orchestration lives with its callers too, in
-//// `nexus/thread_create` — the one creation path web and the UI
+//// `nexus/thread/thread_create` — the one creation path web and the UI
 //// runtime share.
 
 import gleam/dict.{type Dict}

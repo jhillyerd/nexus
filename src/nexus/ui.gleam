@@ -1,6 +1,6 @@
 //// The M3 chat UI as a Lustre server component: Model, Msg, init, update,
 //// and view. This module is the pure half — transport, WebSocket upgrade,
-//// and runtime wiring live in `nexus/ui_runtime`.
+//// and runtime wiring live in `nexus/ui/runtime`.
 ////
 //// The component mirrors the M2 client plus the M3 tool surface: alias
 //// picker, thread sidebar, streaming log with a single in-flight assistant
@@ -21,7 +21,7 @@
 //// no `innerHTML` anywhere.
 ////
 //// The shell hosts two views (per client): the chat layout and the
-//// Settings page (`nexus/ui_settings`, provider management), swapped
+//// Settings page (`nexus/ui/settings`, provider management), swapped
 //// via the header button. Settings state is a lifted sub-component —
 //// `ui.Settings(msg)` delegates to `ui_settings.update` and folds its
 //// signals back into this model.
@@ -521,7 +521,7 @@ pub type Msg {
   CreateBotChanged(String)
   /// The header button toggled between the chat and Settings views.
   SettingsToggled
-  /// A message for the Settings sub-component (`nexus/ui_settings`),
+  /// A message for the Settings sub-component (`nexus/ui/settings`),
   /// lifted into this app: `update` delegates to `ui_settings.update`
   /// and folds the returned signals back into this model.
   Settings(ui_settings.Msg)
@@ -3270,7 +3270,7 @@ pub fn view(model: Model) -> Element(Msg) {
       // The connection state is a labelled group, not a bare dot
       // (ui-polish F8): the dot plus a text twin, so the state stays
       // legible without color. The label flips with the dot via the
-      // page's static indicator script (nexus/page.gleam); the server
+      // page's static indicator script (nexus/ui/page.gleam); the server
       // always renders "connected" — one runtime serves exactly one
       // live client, the only truth it can know — exactly like the
       // dot's green render above.
@@ -4450,7 +4450,7 @@ fn chat(model: Model) -> Element(Msg) {
     html.div([attr.id("log-wrap")], [
       // `.conversation` is the centered column that keeps wide screens from
       // pinning user/assistant turns to opposite edges (ui-polish F6) — see
-      // the css() comment in `nexus/page`. `#log` stays the scroll container
+      // the css() comment in `nexus/ui/page`. `#log` stays the scroll container
       // (the autoscroll script observes it), so the wrapper goes inside it.
       html.div([attr.id("log"), attr.aria("live", "polite")], [
         html.div([attr.class("conversation")], log_lines(model)),
@@ -4507,7 +4507,7 @@ fn composer_hints(model: Model) -> Element(Msg) {
 /// shell's autoscroll script un-hides it. Inert by construction — no
 /// event handler, a text node, nothing derived from model output: only
 /// the browser knows the scroll position and the user's intent, so the
-/// static `autoscroll_js` script in `nexus/page` owns the behaviour
+/// static `autoscroll_js` script in `nexus/ui/page` owns the behaviour
 /// (delegated click, `hidden` toggling). It starts hidden because a
 /// fresh view opens at the bottom.
 fn jump_latest() -> Element(Msg) {
@@ -5274,7 +5274,7 @@ fn pop_content(model: Model) -> Option(PopContent) {
   }
 }
 
-/// Codemode calls (the tool registered in `nexus/codemode`, schema
+/// Codemode calls (the tool registered in `nexus/tools/codemode`, schema
 /// `{"code": string}`) carry their script as a JSON string value — every
 /// newline escaped, so the raw arguments render as one unreadable line.
 /// Only an object whose SINGLE key is a string `code` decodes as a

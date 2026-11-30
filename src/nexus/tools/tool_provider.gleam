@@ -5,20 +5,20 @@
 //// restart cannot dangle a reference in the catalog.
 ////
 //// Three deployments share this protocol: compiled-in plugin actors
-//// (tier-1 via `nexus/plugin`, v1 compiled into the release), MCP
+//// (tier-1 via `nexus/tools/plugin`, v1 compiled into the release), MCP
 //// client adapters (a config option, Phase 2), and remote node
 //// adapters (the environments plan's tool plane). The agent loop never
-//// learns what a provider is — `nexus/plugin` turns ToolDefs into
+//// learns what a provider is — `nexus/tools/plugin` turns ToolDefs into
 //// ordinary `ToolSpec`s at the catalog, and the loop executes them like
 //// any compiled tool.
 ////
 //// This module is deliberately a LEAF (gleam_erlang + stdlib + the
-//// tiny `nexus/rescue` catch-all — nothing nexus-side imports back):
+//// tiny `nexus/support/rescue` catch-all — nothing nexus-side imports back):
 //// the protocol types, the boundary validation every ToolDef passes
 //// before its name may enter the catalog, the per-call adapter
 //// executor (the select loop), and the bounded boot-time ListTools
 //// ask. Catalog assembly (`ToolSpec` construction, bundle wiring)
-//// lives in `nexus/plugin`, which imports this module; nothing here
+//// lives in `nexus/tools/plugin`, which imports this module; nothing here
 //// imports `nexus/tools` — no cycle, and the protocol stays testable
 //// against fake actors alone.
 ////
@@ -64,12 +64,12 @@ pub type ToolReply {
 }
 
 /// A tier-1 plugin DECLARATION (the vocabulary; the actor that runs it
-/// lives in `nexus/plugin`). One synchronous `call` fn serves every
+/// lives in `nexus/tools/plugin`). One synchronous `call` fn serves every
 /// tool — dispatch by `tool` name is the plugin's business — and the
 /// SDK gives each call its own process, so `call` may block and a
 /// crash is answered as a tool error, never an actor death.
 /// `timeout_ms` overrides the config default per provider. Hosted here
-/// (not in `nexus/plugin`) so plugin declarations — `nexus/plugins/*` —
+/// (not in `nexus/tools/plugin`) so plugin declarations — `nexus/tools/plugin_*` —
 /// import only this leaf, never the SDK module that imports them
 /// (the codemode↔tools cycle rule).
 pub type Plugin {

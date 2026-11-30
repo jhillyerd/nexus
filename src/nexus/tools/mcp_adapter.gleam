@@ -2,7 +2,7 @@
 ////
 //// One actor per configured stdio server (a config option, NOT a
 //// plugin — `NEXUS_MCP_SERVERS_JSON`), speaking the provider protocol
-//// (`tool_provider.Msg`) on top of an MCP transport (`nexus/mcp`). The
+//// (`tool_provider.Msg`) on top of an MCP transport (`nexus/tools/mcp`). The
 //// actor registers under `nexus_plugin_<server>` — the SAME name
 //// scheme and subject-ownership rules as a plugin — so the compiled
 //// executor (`tool_provider.run`) addresses it exactly like a plugin

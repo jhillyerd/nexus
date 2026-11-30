@@ -8,7 +8,7 @@
 ////     NEXUS_VERIFY_SANDBOX=bwrap gleam run -m nexus/workspace/verify
 ////     NEXUS_VERIFY_SANDBOX=bwrap,nono gleam run -m nexus/workspace/verify
 ////
-//// Executes hostile bash probes through Nexus's real `env.bash_with_sandbox`
+//// Executes hostile bash probes through Nexus's real `workspace.bash_with_sandbox`
 //// spawn plan for each selected backend (`bwrap` and/or `nono`):
 ////
 ////   1. Workspace confinement & per-thread TMPDIR wiring

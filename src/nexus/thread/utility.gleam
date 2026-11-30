@@ -43,7 +43,7 @@
 //// actor of its own. The runner executes inside the thread's unlinked
 //// utility worker (like the turn worker), never the thread actor.
 ////
-//// Cache contract: the request is built by the SAME `nexus/transcript`
+//// Cache contract: the request is built by the SAME `nexus/thread/transcript`
 //// encoder from the committed transcript with the SAME envelope as every
 //// turn (`loop.frozen_options`, the one shared construction site), with
 //// exactly one delta — `max_completion_tokens` — which is generation-side

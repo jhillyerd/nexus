@@ -10,7 +10,7 @@
 //// resolved through the registry at request time, so HTTP traffic
 //// reaches the live subject after a registry-owned restart. The browser
 //// UI does not use these routes — it talks to the Lustre server
-//// component over `/ws` (see `nexus/ui_runtime`).
+//// component over `/ws` (see `nexus/ui/runtime`).
 
 import gleam/bit_array
 import gleam/bytes_tree
@@ -50,7 +50,7 @@ import nexus/ui/runtime as ui_runtime
 /// path validates against (multi-provider plan §11); `bots_name` the bot
 /// registry behind `/bots` and the create-from-bot half of `POST
 /// /threads`. The `/ws` route starts a dedicated component runtime per
-/// connection from these same subjects (see `nexus/ui_runtime`).
+/// connection from these same subjects (see `nexus/ui/runtime`).
 pub fn handler(
   cfg: Config,
   registry_name: process.Name(thread_registry.Msg),
@@ -1803,7 +1803,7 @@ fn query_param(req: Request(a), name: String) -> Result(String, Nil) {
 }
 
 /// Wire shape for one stored metric sample. Display-only data:
-/// it never crosses into `nexus/transcript`.
+/// it never crosses into `nexus/thread/transcript`.
 fn metric_sample_json(sample: thread.MetricSample) -> Json {
   let outcome = case sample.outcome {
     thread.Completed -> "completed"

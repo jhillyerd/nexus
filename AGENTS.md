@@ -259,7 +259,7 @@ Pinned by the e2e browser suite (`docs/plans/completed/m3-verification.md`);
   `src/nexus/ui/runtime.gleam`), pierceable by the browser suite and
   devtools. A closed root broke the whole browser suite once
   (m3-verification §1, bug 2).
-- **One Lustre runtime per `/ws` connection.** `ui_runtime.init_socket`
+- **One Lustre runtime per `/ws` connection.** `ui/runtime.init_socket`
   starts a per-connection runtime (`lustre.start_server_component`)
   linked to its socket — no shared component child in `boot.gleam`, no
   cross-client model, so tabs never mirror each other's selection or
@@ -427,7 +427,7 @@ deltas; the rules that bite silently:
   resolved — v1 is hygiene, not a security boundary (the recorded
   accepted risk; the escalation is Phase 3's container workspace).
 - **Offline tests**: `gleam test` runs real `bash` in temp dirs — no
-  network. The env module is a LEAF (`nexus/workspace` imports no nexus
+  network. The workspace module is a LEAF (`nexus/workspace` imports no nexus
   actor module; the `nexus/tools` bridge builds the ToolSpecs — the
   codemode cycle rule).
 
