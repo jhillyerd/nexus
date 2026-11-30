@@ -521,7 +521,8 @@ pub fn parse_provider_patch_json(
 
 /// The POST /bots body: `{"name":…, "provider":…, "model":…,
 /// "description":…?, "system_prompt":…?, "tools":…?,
-/// "context_window":…?}` — name/provider/model are required; a blank or
+/// "context_window":…?, "workspace_mode":…?, "workspace_net":…?,
+/// "workspace_domains":…?}` — name/provider/model are required; a blank or
 /// absent `system_prompt` is the global default; `tools` absent or null is
 /// the default set (resolved at thread creation), `[]` is chat-only, a
 /// non-empty array is an explicit list (bots plan P2; the registry

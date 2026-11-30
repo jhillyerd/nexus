@@ -1580,6 +1580,7 @@ pub fn bash_with_sandbox(
 /// offline tests and `nexus/env/verify` probes that exercise `NetProxy`
 /// against a local loopback server without touching the internet. Production
 /// callers always use `bash_with_sandbox` (`allow_private_proxy: False`).
+@internal
 pub fn bash_with_proxy_policy(
   timeout_ms timeout_ms: Int,
   max_output_bytes max_output_bytes: Int,
@@ -1684,23 +1685,31 @@ fn start_workspace_network(
     NetProxy ->
       case backend {
         SandboxBwrap -> {
+          let started = case allow_private_proxy {
+            False -> egress_proxy.start_unix(domains: domains)
+            True ->
+              egress_proxy.start_unix_with_policy(
+                domains: domains,
+                allow_private: True,
+              )
+          }
           use handle <- result.try(
-            egress_proxy.start_unix(
-              domains: domains,
-              allow_private: allow_private_proxy,
-            )
-            |> result.map_error(fn(e) { "bash: " <> e }),
+            started |> result.map_error(fn(e) { "bash: " <> e }),
           )
           let assert egress_proxy.UnixProxy(_, sock_path) = handle
           Ok(#(NetworkProxyUnix(sock_path), Some(handle)))
         }
         SandboxNono | SandboxNone -> {
+          let started = case allow_private_proxy {
+            False -> egress_proxy.start_tcp(domains: domains)
+            True ->
+              egress_proxy.start_tcp_with_policy(
+                domains: domains,
+                allow_private: True,
+              )
+          }
           use handle <- result.try(
-            egress_proxy.start_tcp(
-              domains: domains,
-              allow_private: allow_private_proxy,
-            )
-            |> result.map_error(fn(e) { "bash: " <> e }),
+            started |> result.map_error(fn(e) { "bash: " <> e }),
           )
           let assert egress_proxy.TcpProxy(_, port, token) = handle
           Ok(#(NetworkProxyTcp(port, token), Some(handle)))

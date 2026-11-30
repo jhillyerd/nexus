@@ -1016,6 +1016,17 @@ fn case_workspace_lifecycle_and_gc(s: Store) -> Result(Nil, String) {
     ),
   )
 
+  // Calling ensure_bot_workspace while ws-bot-b1 is tombstoned (pending GC)
+  // fails closed instead of resurrecting or leaking the tombstoned row.
+  use _ <- result.try(expect_ok(
+    "re-insert bot b1 for tombstoned ensure check",
+    s.insert_bot(make_bot("b1", "Bot One Reborn", "p1")),
+  ))
+  use _ <- result.try(expect_err(
+    "ensure_bot_workspace fails closed on tombstoned row",
+    s.ensure_bot_workspace("b1", root, "bots/b1", now + 20),
+  ))
+
   // Referenced bot workspace stays live across delete_bot until last thread dies.
   let ws_b2 =
     store.StoredWorkspace(

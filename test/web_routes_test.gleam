@@ -1791,6 +1791,15 @@ pub fn bot_workspace_policy_routes_and_validation_test() {
   let bot_id = first_id(body)
 
   // PATCH invalid mode/net/domain refuses with 400.
+  let #(p_bad_mode, _) =
+    send_authorized(req(
+      port,
+      Patch,
+      "/bots/" <> bot_id,
+      "{\"workspace_mode\":\"shared\"}",
+    ))
+  should.equal(p_bad_mode, 400)
+
   let #(p_bad_net, _) =
     send_authorized(req(
       port,
@@ -1799,6 +1808,15 @@ pub fn bot_workspace_policy_routes_and_validation_test() {
       "{\"workspace_net\":\"bogus\"}",
     ))
   should.equal(p_bad_net, 400)
+
+  let #(p_bad_domain, _) =
+    send_authorized(req(
+      port,
+      Patch,
+      "/bots/" <> bot_id,
+      "{\"workspace_domains\":[\"https://example.com\"]}",
+    ))
+  should.equal(p_bad_domain, 400)
 
   // PATCH absent keeps workspace policies; PATCH valid updates them.
   let #(keep_status, keep_body) =

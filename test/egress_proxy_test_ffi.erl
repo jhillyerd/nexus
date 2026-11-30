@@ -52,13 +52,18 @@ target_guard(Caller, LSock, HandleFun) ->
                 {'DOWN', Mon, process, _, _} ->
                     catch gen_tcp:close(LSock),
                     exit(AcceptPid, kill);
-                stop ->
+                {stop, From, Ref} ->
                     erlang:demonitor(Mon, [flush]),
                     catch gen_tcp:close(LSock),
-                    exit(AcceptPid, kill)
+                    exit(AcceptPid, kill),
+                    From ! {stopped, Ref}
             end;
         {'DOWN', Mon, process, _, _} ->
-            catch gen_tcp:close(LSock)
+            catch gen_tcp:close(LSock);
+        {stop, From, Ref} ->
+            erlang:demonitor(Mon, [flush]),
+            catch gen_tcp:close(LSock),
+            From ! {stopped, Ref}
     end.
 
 target_accept(LSock, HandleFun) ->
@@ -100,7 +105,18 @@ echo_handle(Sock) ->
     end.
 
 stop_target(Pid) when is_pid(Pid) ->
-    Pid ! stop,
+    Mon = erlang:monitor(process, Pid),
+    Ref = make_ref(),
+    Pid ! {stop, self(), Ref},
+    receive
+        {stopped, Ref} ->
+            erlang:demonitor(Mon, [flush]);
+        {'DOWN', Mon, process, Pid, _} ->
+            ok
+    after 2000 ->
+        erlang:demonitor(Mon, [flush]),
+        exit(Pid, kill)
+    end,
     nil.
 
 tcp_exchange(Host, Port, Payload) ->
@@ -109,7 +125,7 @@ tcp_exchange(Host, Port, Payload) ->
             ok = gen_tcp:send(Sock, Payload),
             Res = recv_all(Sock, <<>>),
             gen_tcp:close(Sock),
-            {ok, Res};
+            format_recv(Res);
         {error, Reason} ->
             {error, iolist_to_binary(io_lib:format("~p", [Reason]))}
     end.
@@ -120,7 +136,7 @@ unix_exchange(SockPath, Payload) ->
             ok = gen_tcp:send(Sock, Payload),
             Res = recv_all(Sock, <<>>),
             gen_tcp:close(Sock),
-            {ok, Res};
+            format_recv(Res);
         {error, Reason} ->
             {error, iolist_to_binary(io_lib:format("~p", [Reason]))}
     end.
@@ -137,9 +153,14 @@ connect_exchange(Host, Port, ConnectReq, TunnelPayload) ->
                             {ok, {Head, <<>>}};
                         _ ->
                             ok = gen_tcp:send(Sock, TunnelPayload),
-                            Body = recv_all(Sock, <<>>),
+                            Res = recv_all(Sock, <<>>),
                             gen_tcp:close(Sock),
-                            {ok, {Head, Body}}
+                            case Res of
+                                {ok, Body} ->
+                                    {ok, {Head, Body}};
+                                {error, Reason} ->
+                                    {error, iolist_to_binary(io_lib:format("~p", [Reason]))}
+                            end
                     end;
                 {error, Reason} ->
                     gen_tcp:close(Sock),
@@ -161,9 +182,14 @@ unix_connect_exchange(SockPath, ConnectReq, TunnelPayload) ->
                             {ok, {Head, <<>>}};
                         _ ->
                             ok = gen_tcp:send(Sock, TunnelPayload),
-                            Body = recv_all(Sock, <<>>),
+                            Res = recv_all(Sock, <<>>),
                             gen_tcp:close(Sock),
-                            {ok, {Head, Body}}
+                            case Res of
+                                {ok, Body} ->
+                                    {ok, {Head, Body}};
+                                {error, Reason} ->
+                                    {error, iolist_to_binary(io_lib:format("~p", [Reason]))}
+                            end
                     end;
                 {error, Reason} ->
                     gen_tcp:close(Sock),
@@ -187,6 +213,11 @@ recv_until_head(Sock, Acc) ->
 recv_all(Sock, Acc) ->
     case gen_tcp:recv(Sock, 0, 5000) of
         {ok, Chunk} -> recv_all(Sock, <<Acc/binary, Chunk/binary>>);
-        {error, closed} -> Acc;
-        {error, _} -> Acc
+        {error, closed} -> {ok, Acc};
+        {error, Reason} -> {error, Reason}
     end.
+
+format_recv({ok, Bin}) ->
+    {ok, Bin};
+format_recv({error, Reason}) ->
+    {error, iolist_to_binary(io_lib:format("~p", [Reason]))}.

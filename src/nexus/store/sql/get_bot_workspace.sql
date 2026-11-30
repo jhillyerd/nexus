@@ -1,5 +1,4 @@
--- Fetch the single live shared workspace row for a bot
--- (workspace-sandbox plan Phase 3, Option B).
+-- Fetch the single live shared workspace row for a bot.
 select
   id,
   root,

@@ -54,10 +54,13 @@ leaves existing threads intact (`bot_id` becomes `NULL`).
   `"thread"` (default) or `"bot"` (shared persistent workspace across the
   bot's threads; each thread keeps its own ephemeral `/tmp`). `workspace_net`
   is `"none"` (default offline), `"proxy"` (SSRF-guarded HTTP/HTTPS egress
-  proxy), or `"host"` (unrestricted host networking). `workspace_domains` is
-  an optional array of exact (`example.com`) or subdomain-wildcard
-  (`*.example.com`) hostnames enforced when `workspace_net` is `"proxy"`
-  (`[]` = public internet via SSRF-checked proxy).
+  proxy), or `"host"` (unrestricted host networking); OS-level network
+  enforcement for `"none"` and `"proxy"` requires `NEXUS_WORKSPACE_SANDBOX`
+  set to `bwrap` or `nono` (under `none`, `bash` runs unsandboxed and
+  `"proxy"` exports advisory `HTTP_PROXY`/`HTTPS_PROXY` variables).
+  `workspace_domains` is an optional array of exact (`example.com`) or
+  subdomain-wildcard (`*.example.com`) hostnames enforced when `workspace_net`
+  is `"proxy"` (`[]` = public internet via SSRF-checked proxy).
 - `PATCH /bots/<id>` `{"name"?,"description"?,"provider"?,"model"?,"system_prompt"?,"tools"?,"allow_inbound"?,"context_window"?,"workspace_mode"?,"workspace_net"?,"workspace_domains"?}` —
   present keys replace, absent keep. Blank `name`/`provider`/`model`
   keeps the stored value; blank `description`/`system_prompt` clears it.
@@ -67,7 +70,8 @@ leaves existing threads intact (`bot_id` becomes `NULL`).
 ## Threads
 
 Every thread is created from a bot and freezes its `(provider, model,
-system_prompt, tools)` tuple at creation.
+system_prompt, tools, context_window, workspace_mode, workspace_net,
+workspace_domains)` tuple at creation.
 
 - `GET /threads` — active thread summaries, pinned first then most
   recently active (excludes child bot-channel threads)

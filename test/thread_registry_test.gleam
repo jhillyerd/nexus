@@ -3365,4 +3365,19 @@ pub fn shared_bot_workspace_and_frozen_net_policy_across_hydration_test() {
     "api.github.com",
     "*.pypi.org",
   ])
+
+  // Deleting the bot while s2 still references its shared workspace leaves
+  // the bot workspace live; deleting s2 (last referencing thread) tombstones
+  // both `tmp/s2` and the shared bot workspace.
+  let assert Ok([]) = seam.delete_bot(store_mock.fixture_bot_id)
+  let assert Ok(bot_ws_after_bot_del) =
+    store_mock.workspaces(mock)
+    |> list.find(fn(w) { w.kind == store.BotWorkspace })
+  should.equal(bot_ws_after_bot_del.deleted_at, None)
+
+  thread_registry.delete_thread(started2.data, s2.id) |> should.be_true
+  let assert Ok(bot_ws_after_s2) =
+    store_mock.workspaces(mock)
+    |> list.find(fn(w) { w.kind == store.BotWorkspace })
+  should.not_equal(bot_ws_after_s2.deleted_at, None)
 }

@@ -7,8 +7,7 @@
 -- `context_window` ($10): optional token budget (>= 4096); 0 sentinel
 -- clears to NULL.
 -- `workspace_mode` ($11), `workspace_net` ($12), `workspace_domains` ($13):
--- per-bot workspace sharing and network egress policy (workspace-sandbox
--- plan Phase 3).
+-- per-bot workspace sharing and network egress policy.
 -- `updated_at` is server-side now(), like the provider/thread metadata
 -- writes.
 update bot set

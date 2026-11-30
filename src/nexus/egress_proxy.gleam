@@ -6,15 +6,19 @@
 //// without introducing cycles.
 ////
 //// Security invariants:
-//// - Unconditional SSRF protection (unless `allow_private` is explicitly
-////   enabled in offline tests): every target hostname resolves ALL A + AAAA
-////   records, refuses if ANY resolved address is loopback, RFC1918, link-local
-////   / metadata, CGNAT/Tailscale, ULA, multicast, reserved, or IPv4-mapped
-////   private IPv6, and connects directly to the validated IP tuple (immune to
-////   DNS rebinding).
+//// - Unconditional SSRF protection on all public entrypoints (`start_tcp`,
+////   `start_unix`; the `@internal` `*_with_policy` helpers exist solely for
+////   offline tests and `nexus/env/verify`): every target hostname resolves ALL
+////   A + AAAA records, refuses if ANY resolved address is loopback, RFC1918,
+////   link-local / metadata, CGNAT/Tailscale, ULA, multicast, reserved,
+////   IANA special-use, or IPv4-mapped private IPv6, and connects directly to
+////   the validated IP tuple (immune to DNS rebinding).
 //// - Optional domain allowlist: empty = public internet (still SSRF-checked);
 ////   non-empty = exact (`example.com`) or subdomain wildcard (`*.example.com`,
 ////   matching `a.example.com` and `a.b.example.com`, not `example.com` itself).
+////   Validation is structural DNS syntax only (no Public Suffix List check):
+////   operators should avoid overly broad multi-tenant suffixes such as
+////   `*.github.io`, `*.amazonaws.com`, or `*.co.uk`.
 //// - Transport isolation:
 ////   - `bwrap`: ephemeral Unix domain socket inside a `0700` temp dir (`0600`
 ////     socket) bind-mounted into `--unshare-net` at `/run/nexus-proxy.sock`,
@@ -71,8 +75,24 @@ pub fn is_private_ip_string(address: String) -> Bool
 @external(erlang, "nexus_egress_proxy_ffi", "domain_allowed")
 pub fn domain_allowed(host: String, allowlist: List(String)) -> Bool
 
-/// Start a loopback TCP egress proxy with a fresh per-invocation auth token.
-pub fn start_tcp(
+/// Start a loopback TCP egress proxy with a fresh per-invocation auth token
+/// and unconditional SSRF protection.
+pub fn start_tcp(domains domains: List(String)) -> Result(ProxyHandle, String) {
+  start_tcp_with_policy(domains: domains, allow_private: False)
+}
+
+/// Start a Unix domain socket egress proxy for bind-mounting into `bwrap`
+/// with unconditional SSRF protection.
+pub fn start_unix(
+  domains domains: List(String),
+) -> Result(ProxyHandle, String) {
+  start_unix_with_policy(domains: domains, allow_private: False)
+}
+
+/// Internal test/verifier entrypoint allowing private/loopback targets so
+/// offline suites can test proxy forwarding without touching the internet.
+@internal
+pub fn start_tcp_with_policy(
   domains domains: List(String),
   allow_private allow_private: Bool,
 ) -> Result(ProxyHandle, String) {
@@ -80,8 +100,10 @@ pub fn start_tcp(
   Ok(TcpProxy(pid: pid, port: port, token: token))
 }
 
-/// Start a Unix domain socket egress proxy for bind-mounting into `bwrap`.
-pub fn start_unix(
+/// Internal test/verifier entrypoint allowing private/loopback targets on the
+/// Unix-socket proxy.
+@internal
+pub fn start_unix_with_policy(
   domains domains: List(String),
   allow_private allow_private: Bool,
 ) -> Result(ProxyHandle, String) {
@@ -103,6 +125,10 @@ pub fn stop(handle: ProxyHandle) -> Nil {
 /// (`*.pypi.org`). Rejects schemes, paths, ports, userinfo, whitespace, bare
 /// wildcards (`*`, `*.`), IP literals, single-label hosts, empty labels, and
 /// non-DNS characters.
+///
+/// Note: validation enforces DNS syntax only and does not consult a Public
+/// Suffix List, so operators should avoid broad multi-tenant suffixes like
+/// `*.github.io`, `*.amazonaws.com`, or `*.co.uk`.
 pub fn validate_domain(raw: String) -> Result(String, String) {
   let trimmed = string.trim(raw) |> string.lowercase
   case trimmed {

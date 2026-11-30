@@ -285,8 +285,13 @@ cleanup_unix({DirList, SockList}) ->
 
 handle_client(CSock, Domains, AllowPrivate, ExpectedAuth) ->
     try
+        %% Bound per-recv chunk size while reading proxy headers so a client
+        %% sending header-less data cannot buffer an unbounded chunk in BEAM
+        %% memory before read_head enforces ?MAX_HEADER_BYTES.
+        _ = inet:setopts(CSock, [{buffer, 4096}]),
         case read_head(CSock, <<>>) of
             {ok, HeadBin, Rest} ->
+                _ = inet:setopts(CSock, [{buffer, 16384}]),
                 handle_head(CSock, HeadBin, Rest, Domains, AllowPrivate, ExpectedAuth);
             {error, header_too_large} ->
                 send_error(CSock, 431, <<"Request Header Fields Too Large">>, <<"proxy headers too large\n">>);
@@ -300,14 +305,16 @@ handle_client(CSock, Domains, AllowPrivate, ExpectedAuth) ->
         catch gen_tcp:close(CSock)
     end.
 
-read_head(_Sock, Acc) when byte_size(Acc) > ?MAX_HEADER_BYTES ->
-    {error, header_too_large};
 read_head(Sock, Acc) ->
     case binary:match(Acc, <<"\r\n\r\n">>) of
+        {Pos, 4} when Pos > ?MAX_HEADER_BYTES ->
+            {error, header_too_large};
         {Pos, 4} ->
             Head = binary:part(Acc, 0, Pos),
             Rest = binary:part(Acc, Pos + 4, byte_size(Acc) - Pos - 4),
             {ok, Head, Rest};
+        nomatch when byte_size(Acc) >= ?MAX_HEADER_BYTES ->
+            {error, header_too_large};
         nomatch ->
             case gen_tcp:recv(Sock, 0, ?HEADER_TIMEOUT_MS) of
                 {ok, Chunk} ->

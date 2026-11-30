@@ -180,10 +180,11 @@ pub fn tcp_proxy_enforces_auth_ssrf_and_allowlist_test() {
   let assert Ok(#(http_pid, http_port)) = start_http_target()
   let assert Ok(#(echo_pid, echo_port)) = start_echo_target()
 
-  // 1. Production SSRF posture (`allow_private: False`): blocks 127.0.0.1 on
-  //    both HTTP and CONNECT, and requires valid Proxy-Authorization.
+  // 1. Production SSRF posture (`start_tcp` unconditionally blocks private
+  //    targets): blocks 127.0.0.1 on both HTTP and CONNECT, and requires
+  //    valid Proxy-Authorization.
   let assert Ok(egress_proxy.TcpProxy(_, p1, tok1) as h1) =
-    egress_proxy.start_tcp(domains: [], allow_private: False)
+    egress_proxy.start_tcp(domains: [])
 
   let http_req =
     "GET http://127.0.0.1:"
@@ -247,7 +248,10 @@ pub fn tcp_proxy_enforces_auth_ssrf_and_allowlist_test() {
 
   // 2. Allowlist + relay test (`allow_private: True`, `domains: ["localhost"]`).
   let assert Ok(egress_proxy.TcpProxy(_, p2, tok2) as h2) =
-    egress_proxy.start_tcp(domains: ["localhost"], allow_private: True)
+    egress_proxy.start_tcp_with_policy(
+      domains: ["localhost"],
+      allow_private: True,
+    )
 
   // Allowed HTTP GET succeeds and strips Proxy-Authorization before upstream.
   let ok_http_req =
@@ -305,7 +309,7 @@ pub fn unix_proxy_enforces_ssrf_relays_and_cleans_up_socket_test() {
 
   // 1. SSRF refusal over Unix socket (no HTTP auth required; UID-confined).
   let assert Ok(egress_proxy.UnixProxy(_, sock1) as h1) =
-    egress_proxy.start_unix(domains: [], allow_private: False)
+    egress_proxy.start_unix(domains: [])
   let ssrf_req =
     "GET http://127.0.0.1:"
     <> int.to_string(http_port)
@@ -318,7 +322,10 @@ pub fn unix_proxy_enforces_ssrf_relays_and_cleans_up_socket_test() {
 
   // 2. Allowed HTTP + CONNECT relay over Unix socket.
   let assert Ok(egress_proxy.UnixProxy(_, sock2) as h2) =
-    egress_proxy.start_unix(domains: ["localhost"], allow_private: True)
+    egress_proxy.start_unix_with_policy(
+      domains: ["localhost"],
+      allow_private: True,
+    )
   let ok_req =
     "GET http://localhost:"
     <> int.to_string(http_port)
@@ -347,7 +354,7 @@ pub fn unix_proxy_cleans_up_socket_on_caller_crash_test() {
   let worker =
     process.spawn_unlinked(fn() {
       let assert Ok(egress_proxy.UnixProxy(_, sock_path)) =
-        egress_proxy.start_unix(domains: [], allow_private: False)
+        egress_proxy.start_unix(domains: [])
       process.send(reply, sock_path)
       process.sleep(60_000)
     })
@@ -371,13 +378,15 @@ fn wait_socket_gone(path: String, attempts: Int) -> Nil {
 }
 
 pub fn tcp_proxy_returns_502_on_unreachable_target_test() {
-  // Bind and immediately stop a target to get an unused loopback port.
+  // Bind and synchronously stop a target to get an unused loopback port.
   let assert Ok(#(tmp_pid, dead_port)) = start_echo_target()
   stop_target(tmp_pid)
-  process.sleep(20)
 
   let assert Ok(egress_proxy.TcpProxy(_, proxy_port, tok) as handle) =
-    egress_proxy.start_tcp(domains: ["localhost"], allow_private: True)
+    egress_proxy.start_tcp_with_policy(
+      domains: ["localhost"],
+      allow_private: True,
+    )
   let req =
     "GET http://localhost:"
     <> int.to_string(dead_port)
@@ -386,6 +395,19 @@ pub fn tcp_proxy_returns_502_on_unreachable_target_test() {
     <> "\r\n"
   let assert Ok(resp) = tcp_exchange("127.0.0.1", proxy_port, req)
   string.contains(resp, "502 Bad Gateway") |> should.be_true
+  egress_proxy.stop(handle)
+}
+
+pub fn tcp_proxy_rejects_oversized_headers_with_431_test() {
+  let assert Ok(egress_proxy.TcpProxy(_, proxy_port, _tok) as handle) =
+    egress_proxy.start_tcp(domains: [])
+  // Exceed ?MAX_HEADER_BYTES (64 KiB) without terminating header block.
+  let oversized =
+    "GET http://example.com/ HTTP/1.1\r\nX-Pad: "
+    <> string.repeat("a", 70_000)
+    <> "\r\n\r\n"
+  let assert Ok(resp) = tcp_exchange("127.0.0.1", proxy_port, oversized)
+  string.contains(resp, "431 Request Header Fields Too Large") |> should.be_true
   egress_proxy.stop(handle)
 }
 
@@ -563,4 +585,74 @@ pub fn nono_spawn_plan_network_tiers_test() {
     "http://nexus:tok123@127.0.0.1:43210",
   ))
   |> should.be_true
+}
+
+pub fn none_spawn_plan_network_tiers_test() {
+  let none_cfg =
+    env.SandboxConfig(
+      backend: env.SandboxNone,
+      sandbox_bin: None,
+      toolchain: None,
+      state_dir: None,
+      max_memory_mb: 512,
+      max_pids: 32,
+    )
+  let host = fhs_host_probe(True)
+
+  // Offline and Host plans succeed without proxy env vars.
+  let assert Ok(offline) =
+    env.build_spawn_plan_with_network(
+      sandbox: none_cfg,
+      host: host,
+      workspace_dir: "/srv/ws/threads/s1",
+      tmp_dir: Some("/srv/ws/tmp/s1"),
+      network: env.NetworkOffline,
+      command: "echo ok",
+    )
+  list.any(offline.allow_env, fn(kv) { kv.0 == "HTTP_PROXY" })
+  |> should.be_false
+
+  let assert Ok(host_net) =
+    env.build_spawn_plan_with_network(
+      sandbox: none_cfg,
+      host: host,
+      workspace_dir: "/srv/ws/threads/s1",
+      tmp_dir: Some("/srv/ws/tmp/s1"),
+      network: env.NetworkHost,
+      command: "echo ok",
+    )
+  list.any(host_net.allow_env, fn(kv) { kv.0 == "HTTP_PROXY" })
+  |> should.be_false
+
+  // TCP proxy exports authenticated HTTP_PROXY/HTTPS_PROXY env vars.
+  let assert Ok(proxy_net) =
+    env.build_spawn_plan_with_network(
+      sandbox: none_cfg,
+      host: host,
+      workspace_dir: "/srv/ws/threads/s1",
+      tmp_dir: Some("/srv/ws/tmp/s1"),
+      network: env.NetworkProxyTcp(43_210, "tok123"),
+      command: "echo ok",
+    )
+  list.contains(proxy_net.allow_env, #(
+    "HTTP_PROXY",
+    "http://nexus:tok123@127.0.0.1:43210",
+  ))
+  |> should.be_true
+  list.contains(proxy_net.allow_env, #(
+    "HTTPS_PROXY",
+    "http://nexus:tok123@127.0.0.1:43210",
+  ))
+  |> should.be_true
+
+  // Unix-socket proxy is rejected on SandboxNone.
+  let assert Error(_) =
+    env.build_spawn_plan_with_network(
+      sandbox: none_cfg,
+      host: host,
+      workspace_dir: "/srv/ws/threads/s1",
+      tmp_dir: Some("/srv/ws/tmp/s1"),
+      network: env.NetworkProxyUnix("/tmp/nxp-1/p.sock"),
+      command: "echo ok",
+    )
 }

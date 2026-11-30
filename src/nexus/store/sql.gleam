@@ -757,8 +757,7 @@ pub type GetBotWorkspaceRow {
   GetBotWorkspaceRow(id: String, root: String, rel_path: String)
 }
 
-/// Fetch the single live shared workspace row for a bot
-/// (workspace-sandbox plan Phase 3, Option B).
+/// Fetch the single live shared workspace row for a bot.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -774,8 +773,7 @@ pub fn get_bot_workspace(
     decode.success(GetBotWorkspaceRow(id:, root:, rel_path:))
   }
 
-  "-- Fetch the single live shared workspace row for a bot
--- (workspace-sandbox plan Phase 3, Option B).
+  "-- Fetch the single live shared workspace row for a bot.
 select
   id,
   root,
@@ -1113,8 +1111,7 @@ where thread_id = $1 and name = $2
 /// `context_window` ($11): optional token budget (>= 4096); the 0 sentinel
 /// inserts NULL (unconfigured).
 /// `workspace_mode` ($12), `workspace_net` ($13), `workspace_domains` ($14):
-/// per-bot workspace sharing and network egress policy (workspace-sandbox
-/// plan Phase 3).
+/// per-bot workspace sharing and network egress policy.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -1154,8 +1151,7 @@ pub fn insert_bot(
 -- `context_window` ($11): optional token budget (>= 4096); the 0 sentinel
 -- inserts NULL (unconfigured).
 -- `workspace_mode` ($12), `workspace_net` ($13), `workspace_domains` ($14):
--- per-bot workspace sharing and network egress policy (workspace-sandbox
--- plan Phase 3).
+-- per-bot workspace sharing and network egress policy.
 insert into bot (id, name, description, provider_id, model, system_prompt, tools, allow_inbound, context_window, workspace_mode, workspace_net, workspace_domains, created_at, updated_at)
 values ($1, $2, $3, $4, $5, nullif($6, ''), case when $8::boolean then null else $7::text[] end, $10::boolean, nullif($11::int, 0), $12, $13, $14::text[], to_timestamp($9), to_timestamp($9))
 "
@@ -1178,13 +1174,12 @@ values ($1, $2, $3, $4, $5, nullif($6, ''), case when $8::boolean then null else
   |> pog.execute(db)
 }
 
-/// Idempotently insert the single live shared workspace row for a bot
-/// (workspace-sandbox plan Phase 3, Option B). Unscoped `on conflict do
-/// nothing` suppresses conflicts across `workspace_pkey`, `workspace_path`,
-/// and `workspace_bot_live`; the caller immediately re-selects the live row
-/// via `get_bot_workspace.sql` in a fresh READ COMMITTED statement so
-/// concurrent thread creates share the winner's row race-free and fail
-/// closed if no live row exists.
+/// Idempotently insert the single live shared workspace row for a bot.
+/// Unscoped `on conflict do nothing` suppresses conflicts across
+/// `workspace_pkey`, `workspace_path`, and `workspace_bot_live`; the caller
+/// immediately re-selects the live row via `get_bot_workspace.sql` in a fresh
+/// READ COMMITTED statement so concurrent thread creates share the winner's
+/// row race-free and fail closed if no live row exists.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -1199,13 +1194,12 @@ pub fn insert_bot_workspace(
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
-  "-- Idempotently insert the single live shared workspace row for a bot
--- (workspace-sandbox plan Phase 3, Option B). Unscoped `on conflict do
--- nothing` suppresses conflicts across `workspace_pkey`, `workspace_path`,
--- and `workspace_bot_live`; the caller immediately re-selects the live row
--- via `get_bot_workspace.sql` in a fresh READ COMMITTED statement so
--- concurrent thread creates share the winner's row race-free and fail
--- closed if no live row exists.
+  "-- Idempotently insert the single live shared workspace row for a bot.
+-- Unscoped `on conflict do nothing` suppresses conflicts across
+-- `workspace_pkey`, `workspace_path`, and `workspace_bot_live`; the caller
+-- immediately re-selects the live row via `get_bot_workspace.sql` in a fresh
+-- READ COMMITTED statement so concurrent thread creates share the winner's
+-- row race-free and fail closed if no live row exists.
 insert into workspace (id, kind, root, rel_path, thread_id, bot_id, created_at)
 values ($1, 'bot', $2, $3, null, $4, to_timestamp($5))
 on conflict do nothing
@@ -1440,7 +1434,7 @@ values ($1, $2, $3, nullif($4, ''::bytea), $5, $6, $7, to_timestamp($8), to_time
 /// 0 sentinel inserts NULL). last_context_tokens ($22) seeds any known token
 /// count (>= 0; -1 sentinel inserts NULL).
 /// workspace_net ($23) and workspace_domains ($24) freeze the bot's workspace
-/// egress policy onto the thread at creation (workspace-sandbox plan Phase 3).
+/// egress policy onto the thread at creation.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -1503,7 +1497,7 @@ pub fn insert_thread(
 -- 0 sentinel inserts NULL). last_context_tokens ($22) seeds any known token
 -- count (>= 0; -1 sentinel inserts NULL).
 -- workspace_net ($23) and workspace_domains ($24) freeze the bot's workspace
--- egress policy onto the thread at creation (workspace-sandbox plan Phase 3).
+-- egress policy onto the thread at creation.
 with new_thread as (
   insert into thread (id, provider_id, title, title_source, model, system_prompt, pinned, tags, tags_manual, created_at, last_active_at, message_count, bot_id, workspace_root, parent_thread_id, workspace_id, tmp_workspace_id, context_window, last_context_tokens, workspace_net, workspace_domains)
   values ($1, $2, $3, $4, $5, $6, $7, $8, '{}', to_timestamp($9), to_timestamp($9), $10, nullif($11, ''), nullif($13, ''), nullif($16, ''), nullif($17, ''), nullif($18, ''), nullif($21::int, 0), nullif($22::int, -1), $23, $24::text[])
@@ -2766,8 +2760,7 @@ where id in (select id from tree)
 /// `context_window` ($10): optional token budget (>= 4096); 0 sentinel
 /// clears to NULL.
 /// `workspace_mode` ($11), `workspace_net` ($12), `workspace_domains` ($13):
-/// per-bot workspace sharing and network egress policy (workspace-sandbox
-/// plan Phase 3).
+/// per-bot workspace sharing and network egress policy.
 /// `updated_at` is server-side now(), like the provider/thread metadata
 /// writes.
 ///
@@ -2801,8 +2794,7 @@ pub fn update_bot(
 -- `context_window` ($10): optional token budget (>= 4096); 0 sentinel
 -- clears to NULL.
 -- `workspace_mode` ($11), `workspace_net` ($12), `workspace_domains` ($13):
--- per-bot workspace sharing and network egress policy (workspace-sandbox
--- plan Phase 3).
+-- per-bot workspace sharing and network egress policy.
 -- `updated_at` is server-side now(), like the provider/thread metadata
 -- writes.
 update bot set
