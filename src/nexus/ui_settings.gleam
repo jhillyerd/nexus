@@ -91,6 +91,24 @@ pub type ToolCatalogState {
   ToolCatalogFailed
 }
 
+/// Which field of an open provider form failed validation.
+pub type ProviderField {
+  ProviderNameField
+  ProviderBaseUrlField
+  ProviderApiKeyField
+}
+
+/// Which field of an open bot form failed validation.
+pub type BotField {
+  BotNameField
+  BotModelField
+  BotContextWindowField
+  BotToolsField
+  BotWorkspaceModeField
+  BotWorkspaceNetField
+  BotWorkspaceDomainsField
+}
+
 pub type State {
   State(
     /// The add-provider form is open (at most one form section-wide).
@@ -106,6 +124,17 @@ pub type State {
     /// reason must be visible without switching views (the chat-log
     /// note via `OpFailed` stays for the transcript).
     last_error: Option(String),
+    /// Which field on the open provider form caused `last_error`, if
+    /// any — rendered as `aria-invalid="true"` + inline error text under
+    /// that field so the user sees what to fix without losing inputs.
+    provider_invalid_field: Option(ProviderField),
+    /// Key generation for `#add-provider-form`'s uncontrolled inputs:
+    /// bumped ONLY on successful `Created` so the next open starts blank
+    /// while failed submits preserve what the user typed.
+    add_provider_form_gen: Int,
+    /// Key generation for provider inline-editor password inputs: bumped
+    /// on `Mutated` so a saved replacement key is cleared.
+    edit_provider_form_gen: Int,
     // ---- Bots (bots plan P1) ----
     /// The add-bot form is open (at most one form section-wide).
     bots_open: Bool,
@@ -116,6 +145,11 @@ pub type State {
     /// The latest bot-mutation failure, rendered beside the Bots section
     /// (same rule as `last_error`).
     bot_last_error: Option(String),
+    /// Which field on the open bot form caused `bot_last_error`, if any.
+    bot_invalid_field: Option(BotField),
+    /// Key generation for `#add-bot-form`'s uncontrolled inputs: bumped
+    /// ONLY on successful `BotCreated`.
+    add_bot_form_gen: Int,
     /// The provider whose live model list the OPEN bot form's model
     /// combobox is scoped to (the add form and the single inline editor
     /// are mutually exclusive, so one slot serves whichever is open).
@@ -188,8 +222,9 @@ pub type Msg {
   /// An update/enable/delete landed (the parent reloads the list).
   Mutated
   /// Any provider mutation failed; `reason` is the registry's fixed
-  /// text (e.g. the delete 409 guard) — surfaced as a chat-log note.
-  MutateFailed(reason: String)
+  /// text (e.g. the delete 409 guard) and `field` identifies the
+  /// offending form input when the failure is a field validation error.
+  MutateFailed(reason: String, field: Option(ProviderField))
   ModelsLoaded(id: String, aliases: List(String))
   TestFailed(id: String, reason: String)
   // ---- Bots (bots plan P1) ----
@@ -271,9 +306,10 @@ pub type Msg {
   /// thread registry's provenance mirror — deletion is the one mutation
   /// whose id the parent needs).
   BotDeletedOk(id: String)
-  /// Any bot mutation failed; `reason` is the registry's fixed text —
+  /// Any bot mutation failed; `reason` is the registry's fixed text and
+  /// `field` identifies the offending form input when applicable —
   /// surfaced here AND as a chat-log note via `OpFailed`.
-  BotMutateFailed(reason: String)
+  BotMutateFailed(reason: String, field: Option(BotField))
   /// A bot form's live model list landed (dispatched by the combobox
   /// fetch effect).
   BotAliasesLoaded(provider_id: String, models: List(openai.ModelInfo))
@@ -324,10 +360,15 @@ pub fn init() -> State {
     confirm: None,
     models: ModelsIdle,
     last_error: None,
+    provider_invalid_field: None,
+    add_provider_form_gen: 0,
+    edit_provider_form_gen: 0,
     bots_open: False,
     bot_edit: None,
     bot_confirm: None,
     bot_last_error: None,
+    bot_invalid_field: None,
+    add_bot_form_gen: 0,
     bot_alias_provider: None,
     bot_aliases: dict.new(),
     bot_add_model_draft: "",
@@ -424,10 +465,12 @@ pub fn update(
         open: False,
         edit: None,
         confirm: None,
+        provider_invalid_field: None,
         bots_open: False,
         bot_edit: None,
         bot_edit_sync_pending: False,
         bot_confirm: None,
+        bot_invalid_field: None,
         // The combobox slot goes with the forms; the per-provider
         // alias cache and mounted form model drafts survive (still valid
         // for the next open).
@@ -445,26 +488,40 @@ pub fn update(
         open: !state.open,
         edit: None,
         confirm: None,
+        last_error: None,
+        provider_invalid_field: None,
         // One form section-wide: opening the provider form closes the
         // Bots section's open form/editor/confirm too.
         bots_open: False,
         bot_edit: None,
         bot_edit_sync_pending: False,
         bot_confirm: None,
+        bot_invalid_field: None,
       ),
       effect.none(),
       [],
     )
 
     Submitted(name, base_url, api_key) -> #(
-      State(..state, open: False),
+      // Keep the add form open until `Created` lands: if validation or
+      // persistence fails, the form stays visible with the user's typed
+      // inputs intact and the offending field highlighted (issue #194).
+      State(..state, last_error: None, provider_invalid_field: None),
       create_provider_effect(providers, name, base_url, api_key),
       [],
     )
 
-    Created(_provider) -> #(State(..state, last_error: None), effect.none(), [
-      ProvidersChanged,
-    ])
+    Created(_provider) -> #(
+      State(
+        ..state,
+        open: False,
+        last_error: None,
+        provider_invalid_field: None,
+        add_provider_form_gen: state.add_provider_form_gen + 1,
+      ),
+      effect.none(),
+      [ProvidersChanged],
+    )
 
     EditToggled(id) -> #(
       State(
@@ -472,20 +529,52 @@ pub fn update(
         edit: toggle_open(state.edit, id),
         open: False,
         confirm: None,
+        last_error: None,
+        provider_invalid_field: None,
         bots_open: False,
         bot_edit: None,
         bot_edit_sync_pending: False,
         bot_confirm: None,
+        bot_invalid_field: None,
       ),
       effect.none(),
       [],
     )
 
-    EditSubmitted(id, name, base_url, api_key) -> #(
-      State(..state, edit: None),
-      update_provider_effect(providers, id, name, base_url, api_key),
-      [],
-    )
+    EditSubmitted(id, name, base_url, api_key) -> {
+      let patch =
+        provider.ProviderUpdate(
+          name: keep_blank(name),
+          base_url: keep_blank(base_url),
+          api_key: blank_as_none(api_key),
+          enabled: None,
+        )
+      case
+        option.is_none(patch.name)
+        && option.is_none(patch.base_url)
+        && option.is_none(patch.api_key)
+      {
+        // An all-blank PATCH is a plain no-op: no registry call runs, so
+        // close the editor directly here.
+        True -> #(
+          State(
+            ..state,
+            edit: None,
+            last_error: None,
+            provider_invalid_field: None,
+          ),
+          effect.none(),
+          [],
+        )
+        // Keep the editor open until `Mutated` lands so validation
+        // failures preserve the user's inputs and highlight the field.
+        False -> #(
+          State(..state, last_error: None, provider_invalid_field: None),
+          update_provider_effect(providers, id, patch),
+          [],
+        )
+      }
+    }
 
     EnabledToggled(id, enabled) -> #(
       state,
@@ -499,10 +588,13 @@ pub fn update(
         confirm: Some(id),
         edit: None,
         open: False,
+        last_error: None,
+        provider_invalid_field: None,
         bots_open: False,
         bot_edit: None,
         bot_edit_sync_pending: False,
         bot_confirm: None,
+        bot_invalid_field: None,
       ),
       effect.none(),
       [],
@@ -518,12 +610,16 @@ pub fn update(
 
     Mutated -> #(
       // A provider mutation (edit, enable/disable, delete) landed through
-      // this same connection: drop the bot forms' alias cache so a
-      // re-selected provider refetches instead of showing the pre-edit
-      // list. The cache is connection-lifetime, not mutation-proof.
+      // this same connection: close any open edit form, drop the bot
+      // forms' alias cache so a re-selected provider refetches instead of
+      // showing the pre-edit list. The cache is connection-lifetime, not
+      // mutation-proof.
       State(
         ..state,
+        edit: None,
         last_error: None,
+        provider_invalid_field: None,
+        edit_provider_form_gen: state.edit_provider_form_gen + 1,
         bot_aliases: dict.new(),
         bot_alias_provider: None,
       ),
@@ -531,8 +627,8 @@ pub fn update(
       [ProvidersChanged],
     )
 
-    MutateFailed(reason) -> #(
-      State(..state, last_error: Some(reason)),
+    MutateFailed(reason, field) -> #(
+      State(..state, last_error: Some(reason), provider_invalid_field: field),
       effect.none(),
       [OpFailed("provider operation failed: " <> reason)],
     )
@@ -581,11 +677,14 @@ pub fn update(
             bot_edit: None,
             bot_edit_sync_pending: False,
             bot_confirm: None,
+            bot_last_error: None,
+            bot_invalid_field: None,
             // One form section-wide, like the provider forms: opening
             // one closes the other section's open form/editor/confirm.
             open: False,
             edit: None,
             confirm: None,
+            provider_invalid_field: None,
           ),
           case opening {
             True -> provider
@@ -671,8 +770,12 @@ pub fn update(
           workspace_domains_text,
         )
       {
-        Error(reason) -> #(
-          State(..state, bot_last_error: Some(reason)),
+        Error(#(reason, field)) -> #(
+          State(
+            ..state,
+            bot_last_error: Some(reason),
+            bot_invalid_field: Some(field),
+          ),
           effect.none(),
           [OpFailed("bot operation failed: " <> reason)],
         )
@@ -680,9 +783,17 @@ pub fn update(
           // The toolset's channel is the Custom switch (issue #121): OFF
           // saves the default set; ON the ticks (or, degraded, the text
           // field) are the toolset, empty = chat-only.
+          // Keep the add form open until `BotCreated` lands so registry
+          // validation errors preserve typed inputs and highlight the
+          // offending field.
           let tools = form_toolset(state, tools_text)
           #(
-            State(..state, bots_open: False, bot_add_model_draft: model),
+            State(
+              ..state,
+              bot_last_error: None,
+              bot_invalid_field: None,
+              bot_add_model_draft: model,
+            ),
             create_bot_effect(
               bots,
               name,
@@ -701,9 +812,19 @@ pub fn update(
         }
       }
 
-    BotCreated(_bot) -> #(State(..state, bot_last_error: None), effect.none(), [
-      BotsChanged,
-    ])
+    BotCreated(_bot) -> #(
+      State(
+        ..state,
+        bots_open: False,
+        bot_last_error: None,
+        bot_invalid_field: None,
+        bot_alias_provider: None,
+        bot_add_model_draft: "",
+        add_bot_form_gen: state.add_bot_form_gen + 1,
+      ),
+      effect.none(),
+      [BotsChanged],
+    )
 
     BotEditToggled(id, provider_id, _model, tools) -> {
       // Opening scopes the model combobox to the bot's own provider
@@ -721,11 +842,14 @@ pub fn update(
             bot_edit_sync_pending: opening,
             bots_open: False,
             bot_confirm: None,
+            bot_last_error: None,
+            bot_invalid_field: None,
             // One form section-wide, like the provider forms: opening
             // one closes the other section's open form/editor/confirm.
             open: False,
             edit: None,
             confirm: None,
+            provider_invalid_field: None,
           ),
           case opening {
             True -> Some(provider_id)
@@ -774,8 +898,12 @@ pub fn update(
           workspace_domains_text,
         )
       {
-        Error(reason) -> #(
-          State(..state, bot_last_error: Some(reason)),
+        Error(#(reason, field)) -> #(
+          State(
+            ..state,
+            bot_last_error: Some(reason),
+            bot_invalid_field: Some(field),
+          ),
           effect.none(),
           [OpFailed("bot operation failed: " <> reason)],
         )
@@ -783,12 +911,13 @@ pub fn update(
           // The toolset's channel is the Custom switch (see
           // `BotSubmitted`): the ticks are always seeded on open, so an
           // untouched form resubmits the stored state verbatim (bots plan
-          // P2).
+          // P2). Keep the editor open until `BotMutated` lands.
           let tools = form_toolset(state, tools_text)
           #(
             State(
               ..state,
-              bot_edit: None,
+              bot_last_error: None,
+              bot_invalid_field: None,
               bot_edit_sync_pending: False,
               bot_edit_model_drafts: dict.insert(
                 state.bot_edit_model_drafts,
@@ -828,11 +957,14 @@ pub fn update(
         bot_edit: None,
         bot_edit_sync_pending: False,
         bots_open: False,
+        bot_last_error: None,
+        bot_invalid_field: None,
         // One form section-wide: the provider section's form/editor/
         // confirm stand down with the bots section's own.
         open: False,
         edit: None,
         confirm: None,
+        provider_invalid_field: None,
       ),
       effect.none(),
       [],
@@ -850,22 +982,36 @@ pub fn update(
       [],
     )
 
-    BotMutated -> #(State(..state, bot_last_error: None), effect.none(), [
-      BotsChanged,
-    ])
+    BotMutated -> #(
+      State(
+        ..state,
+        bot_edit: None,
+        bot_edit_sync_pending: False,
+        bot_alias_provider: None,
+        bot_last_error: None,
+        bot_invalid_field: None,
+        bot_edit_model_drafts: case state.bot_edit {
+          Some(id) -> dict.delete(state.bot_edit_model_drafts, id)
+          None -> state.bot_edit_model_drafts
+        },
+      ),
+      effect.none(),
+      [BotsChanged],
+    )
 
     BotDeletedOk(id) -> #(
       State(
         ..state,
         bot_last_error: None,
+        bot_invalid_field: None,
         bot_edit_model_drafts: dict.delete(state.bot_edit_model_drafts, id),
       ),
       effect.none(),
       [BotsChanged, BotRemoved(id)],
     )
 
-    BotMutateFailed(reason) -> #(
-      State(..state, bot_last_error: Some(reason)),
+    BotMutateFailed(reason, field) -> #(
+      State(..state, bot_last_error: Some(reason), bot_invalid_field: field),
       effect.none(),
       [OpFailed("bot operation failed: " <> reason)],
     )
@@ -1043,6 +1189,12 @@ fn providers_section(
   state: State,
   provider_list: List(Provider),
 ) -> Element(Msg) {
+  let form_open =
+    state.open
+    || case state.edit {
+      Some(id) -> list.any(provider_list, fn(p) { p.id == id })
+      None -> False
+    }
   html.section(
     [attr.id("providers-panel"), attr.hidden(state.tab != ProvidersTab)],
     [
@@ -1067,15 +1219,16 @@ fn providers_section(
           <> "at rest and never shown back.",
         ),
       ]),
-      // The latest mutation failure renders HERE (the user is on this
-      // page when it happens) — the chat-log note via `OpFailed` is the
-      // durable transcript copy.
-      case state.last_error {
-        Some(reason) ->
-          html.p([attr.class("settings-error")], [
+      // When no provider form is open (e.g. a refused delete), render
+      // the failure banner here. When a form IS open, the error renders
+      // inside that form beside the offending field (or above its
+      // buttons for non-field errors) so it is never duplicated.
+      case form_open, state.last_error {
+        False, Some(reason) ->
+          html.p([attr.class("settings-error"), attr.role("alert")], [
             html.text("provider operation failed: " <> reason),
           ])
-        None -> element.none()
+        _, _ -> element.none()
       },
       add_provider_form(state),
       ..case provider_list {
@@ -1099,6 +1252,12 @@ fn bots_section(
   provider_list: List(Provider),
   bot_list: List(Bot),
 ) -> Element(Msg) {
+  let form_open =
+    { state.bots_open && provider_list != [] }
+    || case state.bot_edit {
+      Some(id) -> list.any(bot_list, fn(b) { b.id == id })
+      None -> False
+    }
   html.section([attr.id("bots-panel"), attr.hidden(state.tab != BotsTab)], [
     html.div([attr.class("section-head")], [
       html.h2([], [html.text("Bots")]),
@@ -1125,12 +1284,12 @@ fn bots_section(
         <> "what they froze at creation.",
       ),
     ]),
-    case state.bot_last_error {
-      Some(reason) ->
-        html.p([attr.class("settings-error")], [
+    case form_open, state.bot_last_error {
+      False, Some(reason) ->
+        html.p([attr.class("settings-error"), attr.role("alert")], [
           html.text("bot operation failed: " <> reason),
         ])
-      None -> element.none()
+      _, _ -> element.none()
     },
     case bot_list, provider_list {
       // Without a provider there is nothing to template: the add form
@@ -1268,127 +1427,7 @@ fn bot_row(
     // Inline editor: prefilled name/model/prompt; the provider select
     // offers every provider (a bot's provider can be disabled — it only
     // blocks NEW threads, and re-aiming the bot is the cure).
-    html.form(
-      [
-        attr.class("provider-form"),
-        attr.action("#"),
-        attr.hidden(state.bot_edit != Some(id)),
-        bot_edit_submitted(id),
-      ],
-      [
-        html.h3([], [html.text("Edit bot")]),
-        html.input([
-          attr.type_("text"),
-          attr.name("name"),
-          attr.value(b.name),
-          attr.placeholder("Name"),
-          attr.aria("label", "Name for " <> b.name),
-        ]),
-        html.input([
-          attr.type_("text"),
-          attr.name("description"),
-          attr.value(b.description),
-          attr.placeholder("Description (optional)"),
-          attr.aria("label", "Description for " <> b.name),
-        ]),
-        html.label([attr.for("bot-provider-" <> id)], [html.text("Provider")]),
-        html.select(
-          [
-            attr.id("bot-provider-" <> id),
-            attr.name("provider"),
-            attr.aria("label", "Provider for " <> b.name),
-            bot_edit_provider_change(id),
-          ],
-          list.map(provider_list, fn(p) {
-            html.option(
-              [attr.value(p.id), attr.selected(p.id == b.provider_id)],
-              p.name,
-            )
-          }),
-        ),
-        html.div([attr.class("combo-wrap")], [
-          html.input([
-            attr.type_("text"),
-            attr.name("model"),
-            attr.value(b.model),
-            // Combobox: the scoped provider's live aliases suggest, free
-            // entry stays possible (a stale alias saves fine — aliases
-            // are not validated at thread create either). The combo
-            // class draws the
-            // select-style chevron and autocomplete=off keeps the
-            // browser's own history/autofill popup out of the field —
-            // no native datalist, so no popup over the form.
-            attr.class("combo"),
-            attr.attribute("autocomplete", "off"),
-            attr.placeholder("Model alias"),
-            attr.aria("label", "Model alias for " <> b.name),
-            bot_model_changed(),
-          ]),
-          bot_model_suggestions(state, state.bot_edit == Some(id)),
-        ]),
-        bot_model_options(
-          state,
-          state.bot_edit == Some(id),
-          combobox_provider_name(provider_list, state.bot_alias_provider),
-        ),
-        html.label([attr.for("bot-context-window-" <> id)], [
-          html.text("Context window (tokens, optional)"),
-        ]),
-        html.input([
-          attr.id("bot-context-window-" <> id),
-          attr.type_("number"),
-          attr.name("context_window"),
-          attr.value(case b.context_window {
-            Some(window) -> int.to_string(window)
-            None -> ""
-          }),
-          attr.attribute("min", int.to_string(bot.min_context_window)),
-          attr.attribute("max", int.to_string(bot.max_context_window)),
-          attr.attribute("step", "1"),
-          attr.placeholder("e.g. 131072 (blank = server default)"),
-          attr.aria("label", "Context window in tokens for " <> b.name),
-        ]),
-        bot_context_window_hint(
-          state,
-          state.bot_edit == Some(id),
-          dict.get(state.bot_edit_model_drafts, id) |> result.unwrap(b.model),
-        ),
-        html.textarea(
-          [
-            attr.name("system_prompt"),
-            attr.rows(3),
-            attr.placeholder("System prompt (blank = default)"),
-            attr.aria("label", "System prompt for " <> b.name),
-          ],
-          case b.system_prompt {
-            Some(prompt) -> prompt
-            None -> ""
-          },
-        ),
-        // The tool picker (issue #121): the Custom switch folds it —
-        // OFF the bot saves as the default set, ON the checkboxes
-        // unfold over the ticks seeded from the stored toolset (empty
-        // saves chat-only).
-        bot_tools_picker(state),
-        bot_workspace_fields(
-          "bot-ws-" <> id,
-          b.name,
-          b.workspace_mode,
-          b.workspace_net,
-          b.workspace_domains,
-        ),
-        html.div([attr.class("provider-form-buttons")], [
-          html.button([attr.type_("submit")], [html.text("Save")]),
-          html.button(
-            [
-              attr.type_("button"),
-              event.on_click(BotEditToggled(id, b.provider_id, b.model, b.tools)),
-            ],
-            [html.text("Cancel")],
-          ),
-        ]),
-      ],
-    ),
+    bot_edit_form(state, b, provider_list),
     // Two-step delete: no guard behind it — a bot's threads keep their
     // frozen columns (bot_id SET NULL), which the copy makes explicit.
     html.div(
@@ -1420,112 +1459,410 @@ fn bot_row(
   ])
 }
 
-/// The add-bot form: same fields as the editor, blank defaults, the
-/// provider select defaulting to the first provider.
-fn add_bot_form(state: State, provider_list: List(Provider)) -> Element(Msg) {
+/// One bot row's inline edit form. Field error slots stay at fixed VDOM
+/// positions (`element.none()` when clear) so showing/clearing an error
+/// never shifts sibling uncontrolled inputs.
+fn bot_edit_form(
+  state: State,
+  b: Bot,
+  provider_list: List(Provider),
+) -> Element(Msg) {
+  let id = b.id
+  let is_open = state.bot_edit == Some(id)
+  let name_err =
+    active_field_error(
+      is_open,
+      state.bot_last_error,
+      state.bot_invalid_field,
+      BotNameField,
+    )
+  let model_err =
+    active_field_error(
+      is_open,
+      state.bot_last_error,
+      state.bot_invalid_field,
+      BotModelField,
+    )
+  let cw_err =
+    active_field_error(
+      is_open,
+      state.bot_last_error,
+      state.bot_invalid_field,
+      BotContextWindowField,
+    )
+  let tools_err =
+    active_field_error(
+      is_open,
+      state.bot_last_error,
+      state.bot_invalid_field,
+      BotToolsField,
+    )
+  let ws_mode_err =
+    active_field_error(
+      is_open,
+      state.bot_last_error,
+      state.bot_invalid_field,
+      BotWorkspaceModeField,
+    )
+  let ws_net_err =
+    active_field_error(
+      is_open,
+      state.bot_last_error,
+      state.bot_invalid_field,
+      BotWorkspaceNetField,
+    )
+  let ws_domains_err =
+    active_field_error(
+      is_open,
+      state.bot_last_error,
+      state.bot_invalid_field,
+      BotWorkspaceDomainsField,
+    )
+  let general_err =
+    active_form_error(is_open, state.bot_last_error, state.bot_invalid_field)
   html.form(
     [
-      attr.id("add-bot-form"),
       attr.class("provider-form"),
       attr.action("#"),
-      attr.hidden(!state.bots_open),
-      bot_submitted(),
+      attr.hidden(!is_open),
+      bot_edit_submitted(id),
     ],
     [
-      html.h3([], [html.text("Add bot")]),
+      html.h3([], [html.text("Edit bot")]),
       html.input([
         attr.type_("text"),
         attr.name("name"),
-        attr.placeholder("Name (e.g. research assistant)"),
-        attr.aria("label", "New bot name"),
+        attr.value(b.name),
+        attr.placeholder("Name"),
+        attr.aria("label", "Name for " <> b.name),
+        ..invalid_attrs(option.is_some(name_err))
       ]),
+      field_error(name_err),
       html.input([
         attr.type_("text"),
         attr.name("description"),
+        attr.value(b.description),
         attr.placeholder("Description (optional)"),
-        attr.aria("label", "New bot description"),
+        attr.aria("label", "Description for " <> b.name),
       ]),
-      html.label([attr.for("add-bot-provider")], [html.text("Provider")]),
+      html.label([attr.for("bot-provider-" <> id)], [html.text("Provider")]),
       html.select(
         [
-          attr.id("add-bot-provider"),
+          attr.id("bot-provider-" <> id),
           attr.name("provider"),
-          attr.aria("label", "Provider"),
-          bot_add_provider_change(),
+          attr.aria("label", "Provider for " <> b.name),
+          bot_edit_provider_change(id),
         ],
-        case provider_list {
-          [] -> [html.option([attr.value("")], "no providers")]
-          [first, ..] as providers ->
-            list.map(providers, fn(p) {
-              html.option(
-                [attr.value(p.id), attr.selected(p.id == first.id)],
-                p.name,
-              )
-            })
-        },
+        list.map(provider_list, fn(p) {
+          html.option(
+            [attr.value(p.id), attr.selected(p.id == b.provider_id)],
+            p.name,
+          )
+        }),
       ),
       html.div([attr.class("combo-wrap")], [
         html.input([
           attr.type_("text"),
           attr.name("model"),
-          // Combobox, same rule as the edit form: live suggestions over
-          // free entry, chevron + autocomplete=off marking the field as
-          // ours — no native datalist, so no popup over the form.
+          attr.value(b.model),
+          // Combobox: the scoped provider's live aliases suggest, free
+          // entry stays possible (a stale alias saves fine — aliases
+          // are not validated at thread create either). The combo
+          // class draws the
+          // select-style chevron and autocomplete=off keeps the
+          // browser's own history/autofill popup out of the field —
+          // no native datalist, so no popup over the form.
           attr.class("combo"),
           attr.attribute("autocomplete", "off"),
           attr.placeholder("Model alias"),
-          attr.aria("label", "New bot model alias"),
+          attr.aria("label", "Model alias for " <> b.name),
           bot_model_changed(),
+          ..invalid_attrs(option.is_some(model_err))
         ]),
-        bot_model_suggestions(state, state.bots_open),
+        bot_model_suggestions(state, is_open),
       ]),
+      field_error(model_err),
       bot_model_options(
         state,
-        state.bots_open,
+        is_open,
         combobox_provider_name(provider_list, state.bot_alias_provider),
       ),
-      html.label([attr.for("add-bot-context-window")], [
+      html.label([attr.for("bot-context-window-" <> id)], [
         html.text("Context window (tokens, optional)"),
       ]),
       html.input([
-        attr.id("add-bot-context-window"),
+        attr.id("bot-context-window-" <> id),
         attr.type_("number"),
         attr.name("context_window"),
+        attr.value(case b.context_window {
+          Some(window) -> int.to_string(window)
+          None -> ""
+        }),
         attr.attribute("min", int.to_string(bot.min_context_window)),
         attr.attribute("max", int.to_string(bot.max_context_window)),
         attr.attribute("step", "1"),
         attr.placeholder("e.g. 131072 (blank = server default)"),
-        attr.aria("label", "New bot context window in tokens"),
+        attr.aria("label", "Context window in tokens for " <> b.name),
+        ..invalid_attrs(option.is_some(cw_err))
       ]),
-      bot_context_window_hint(state, state.bots_open, state.bot_add_model_draft),
+      field_error(cw_err),
+      bot_context_window_hint(
+        state,
+        is_open,
+        dict.get(state.bot_edit_model_drafts, id) |> result.unwrap(b.model),
+      ),
       html.textarea(
         [
           attr.name("system_prompt"),
           attr.rows(3),
           attr.placeholder("System prompt (blank = default)"),
-          attr.aria("label", "New bot system prompt"),
+          attr.aria("label", "System prompt for " <> b.name),
         ],
-        "",
+        case b.system_prompt {
+          Some(prompt) -> prompt
+          None -> ""
+        },
+      ),
+      // The tool picker (issue #121): the Custom switch folds it —
+      // OFF the bot saves as the default set, ON the checkboxes
+      // unfold over the ticks seeded from the stored toolset (empty
+      // saves chat-only).
+      bot_tools_picker(state, tools_err),
+      field_error(tools_err),
+      bot_workspace_fields(
+        "bot-ws-" <> id,
+        b.name,
+        b.workspace_mode,
+        b.workspace_net,
+        b.workspace_domains,
+        ws_mode_err,
+        ws_net_err,
+        ws_domains_err,
+      ),
+      form_error("bot operation failed: ", general_err),
+      html.div([attr.class("provider-form-buttons")], [
+        html.button([attr.type_("submit")], [html.text("Save")]),
+        html.button(
+          [
+            attr.type_("button"),
+            event.on_click(BotEditToggled(id, b.provider_id, b.model, b.tools)),
+          ],
+          [html.text("Cancel")],
+        ),
+      ]),
+    ],
+  )
+}
+
+/// The add-bot form: same fields as the editor, blank defaults, the
+/// provider select defaulting to the first provider. Inputs are keyed
+/// on `add_bot_form_gen` so failed submits preserve user input while
+/// successful `BotCreated` resets the form cleanly for the next add.
+fn add_bot_form(state: State, provider_list: List(Provider)) -> Element(Msg) {
+  let gen = int.to_string(state.add_bot_form_gen)
+  let is_open = state.bots_open
+  let name_err =
+    active_field_error(
+      is_open,
+      state.bot_last_error,
+      state.bot_invalid_field,
+      BotNameField,
+    )
+  let model_err =
+    active_field_error(
+      is_open,
+      state.bot_last_error,
+      state.bot_invalid_field,
+      BotModelField,
+    )
+  let cw_err =
+    active_field_error(
+      is_open,
+      state.bot_last_error,
+      state.bot_invalid_field,
+      BotContextWindowField,
+    )
+  let tools_err =
+    active_field_error(
+      is_open,
+      state.bot_last_error,
+      state.bot_invalid_field,
+      BotToolsField,
+    )
+  let ws_mode_err =
+    active_field_error(
+      is_open,
+      state.bot_last_error,
+      state.bot_invalid_field,
+      BotWorkspaceModeField,
+    )
+  let ws_net_err =
+    active_field_error(
+      is_open,
+      state.bot_last_error,
+      state.bot_invalid_field,
+      BotWorkspaceNetField,
+    )
+  let ws_domains_err =
+    active_field_error(
+      is_open,
+      state.bot_last_error,
+      state.bot_invalid_field,
+      BotWorkspaceDomainsField,
+    )
+  let general_err =
+    active_form_error(is_open, state.bot_last_error, state.bot_invalid_field)
+  keyed.element(
+    "form",
+    [
+      attr.id("add-bot-form"),
+      attr.class("provider-form"),
+      attr.action("#"),
+      attr.hidden(!is_open),
+      bot_submitted(),
+    ],
+    [
+      #("h", html.h3([], [html.text("Add bot")])),
+      #(
+        "name-" <> gen,
+        html.input([
+          attr.type_("text"),
+          attr.name("name"),
+          attr.placeholder("Name (e.g. research assistant)"),
+          attr.aria("label", "New bot name"),
+          ..invalid_attrs(option.is_some(name_err))
+        ]),
+      ),
+      #("name-err", field_error(name_err)),
+      #(
+        "desc-" <> gen,
+        html.input([
+          attr.type_("text"),
+          attr.name("description"),
+          attr.placeholder("Description (optional)"),
+          attr.aria("label", "New bot description"),
+        ]),
+      ),
+      #(
+        "prov-lbl",
+        html.label([attr.for("add-bot-provider")], [html.text("Provider")]),
+      ),
+      #(
+        "prov-" <> gen,
+        html.select(
+          [
+            attr.id("add-bot-provider"),
+            attr.name("provider"),
+            attr.aria("label", "Provider"),
+            bot_add_provider_change(),
+          ],
+          case provider_list {
+            [] -> [html.option([attr.value("")], "no providers")]
+            [first, ..] as providers ->
+              list.map(providers, fn(p) {
+                html.option(
+                  [attr.value(p.id), attr.selected(p.id == first.id)],
+                  p.name,
+                )
+              })
+          },
+        ),
+      ),
+      #(
+        "model-" <> gen,
+        html.div([attr.class("combo-wrap")], [
+          html.input([
+            attr.type_("text"),
+            attr.name("model"),
+            // Combobox, same rule as the edit form: live suggestions over
+            // free entry, chevron + autocomplete=off marking the field as
+            // ours — no native datalist, so no popup over the form.
+            attr.class("combo"),
+            attr.attribute("autocomplete", "off"),
+            attr.placeholder("Model alias"),
+            attr.aria("label", "New bot model alias"),
+            bot_model_changed(),
+            ..invalid_attrs(option.is_some(model_err))
+          ]),
+          bot_model_suggestions(state, is_open),
+        ]),
+      ),
+      #("model-err", field_error(model_err)),
+      #(
+        "model-opts",
+        bot_model_options(
+          state,
+          is_open,
+          combobox_provider_name(provider_list, state.bot_alias_provider),
+        ),
+      ),
+      #(
+        "cw-lbl",
+        html.label([attr.for("add-bot-context-window")], [
+          html.text("Context window (tokens, optional)"),
+        ]),
+      ),
+      #(
+        "cw-" <> gen,
+        html.input([
+          attr.id("add-bot-context-window"),
+          attr.type_("number"),
+          attr.name("context_window"),
+          attr.attribute("min", int.to_string(bot.min_context_window)),
+          attr.attribute("max", int.to_string(bot.max_context_window)),
+          attr.attribute("step", "1"),
+          attr.placeholder("e.g. 131072 (blank = server default)"),
+          attr.aria("label", "New bot context window in tokens"),
+          ..invalid_attrs(option.is_some(cw_err))
+        ]),
+      ),
+      #("cw-err", field_error(cw_err)),
+      #(
+        "cw-hint",
+        bot_context_window_hint(state, is_open, state.bot_add_model_draft),
+      ),
+      #(
+        "prompt-" <> gen,
+        html.textarea(
+          [
+            attr.name("system_prompt"),
+            attr.rows(3),
+            attr.placeholder("System prompt (blank = default)"),
+            attr.aria("label", "New bot system prompt"),
+          ],
+          "",
+        ),
       ),
       // The tool picker (issue #121), same as the editor's: a fresh
       // form starts switch-OFF — the default set.
-      bot_tools_picker(state),
-      bot_workspace_fields(
-        "add-bot-ws",
-        "new bot",
-        bot.WorkspaceThread,
-        bot.NetNone,
-        [],
-      ),
-      html.div([attr.class("provider-form-buttons")], [
-        html.button([attr.type_("submit")], [html.text("Add bot")]),
-        html.button(
-          [attr.type_("button"), event.on_click(BotAddToggled(None))],
-          [
-            html.text("Cancel"),
-          ],
+      #("tools", bot_tools_picker(state, tools_err)),
+      #("tools-err", field_error(tools_err)),
+      #(
+        "ws-" <> gen,
+        bot_workspace_fields(
+          "add-bot-ws",
+          "new bot",
+          bot.WorkspaceThread,
+          bot.NetNone,
+          [],
+          ws_mode_err,
+          ws_net_err,
+          ws_domains_err,
         ),
-      ]),
+      ),
+      #("form-err", form_error("bot operation failed: ", general_err)),
+      #(
+        "btns",
+        html.div([attr.class("provider-form-buttons")], [
+          html.button([attr.type_("submit")], [html.text("Add bot")]),
+          html.button(
+            [attr.type_("button"), event.on_click(BotAddToggled(None))],
+            [
+              html.text("Cancel"),
+            ],
+          ),
+        ]),
+      ),
     ],
   )
 }
@@ -1540,7 +1877,7 @@ fn add_bot_form(state: State, provider_list: List(Provider)) -> Element(Msg) {
 /// ticks render over a muted loading note. No box carries a `name`:
 /// the picker is controlled state — only the degraded field rides the
 /// submit's form data (as `tools`).
-fn bot_tools_picker(state: State) -> Element(Msg) {
+fn bot_tools_picker(state: State, tools_err: Option(String)) -> Element(Msg) {
   // The Custom switch folds the picker (issue #121, toggle edition).
   // OFF the bot saves as the DEFAULT set — every tool that works in
   // this deployment, including ones added later — and only the switch
@@ -1551,7 +1888,7 @@ fn bot_tools_picker(state: State) -> Element(Msg) {
   // graceful-degradation rule). The switch is a Pico `role=switch` —
   // the vendored theme styles it as a toggle, no custom CSS.
   html.fieldset(
-    [attr.class("tool-picker")],
+    [attr.class("tool-picker"), ..invalid_attrs(option.is_some(tools_err))],
     list.append(
       [
         html.legend([], [html.text("Tools")]),
@@ -1587,6 +1924,7 @@ fn bot_tools_picker(state: State) -> Element(Msg) {
                     "Tools, comma-separated (blank = none, chat only)",
                   ),
                   attr.aria("label", "Bot tools"),
+                  ..invalid_attrs(option.is_some(tools_err))
                 ]),
                 html.span([attr.class("muted")], [
                   html.text(
@@ -1707,14 +2045,43 @@ fn tool_checkbox(name: String, checked: Bool, note: String) -> Element(Msg) {
 
 /// The add-provider form. The key input is a password field with
 /// autocomplete off — it never carries a value and never echoes one
-/// back; the registry is the only place plaintext exists.
+/// back; the registry is the only place plaintext exists. Inputs are
+/// keyed on `add_provider_form_gen` so failed submits keep the user's
+/// typed values intact while successful `Created` resets the form
+/// cleanly for the next add.
 fn add_provider_form(state: State) -> Element(Msg) {
-  html.form(
+  let gen = int.to_string(state.add_provider_form_gen)
+  let is_open = state.open
+  let name_err =
+    active_field_error(
+      is_open,
+      state.last_error,
+      state.provider_invalid_field,
+      ProviderNameField,
+    )
+  let url_err =
+    active_field_error(
+      is_open,
+      state.last_error,
+      state.provider_invalid_field,
+      ProviderBaseUrlField,
+    )
+  let key_err =
+    active_field_error(
+      is_open,
+      state.last_error,
+      state.provider_invalid_field,
+      ProviderApiKeyField,
+    )
+  let general_err =
+    active_form_error(is_open, state.last_error, state.provider_invalid_field)
+  keyed.element(
+    "form",
     [
       attr.id("add-provider-form"),
       attr.class("provider-form"),
       attr.action("#"),
-      attr.hidden(!state.open),
+      attr.hidden(!is_open),
       provider_submitted(),
     ],
     [
@@ -1722,32 +2089,51 @@ fn add_provider_form(state: State) -> Element(Msg) {
       // heading is what makes it read as a form rather than three bare
       // stacked inputs. Present even while hidden — the form's visibility
       // is the `hidden` attribute, not existence.
-      html.h3([], [html.text("Add provider")]),
-      html.input([
-        attr.type_("text"),
-        attr.name("name"),
-        attr.placeholder("Name (e.g. bifrost)"),
-        attr.aria("label", "New provider name"),
-      ]),
-      html.input([
-        attr.type_("text"),
-        attr.name("base_url"),
-        attr.placeholder("Base URL (https://…/v1)"),
-        attr.aria("label", "New provider base URL"),
-      ]),
-      html.input([
-        attr.type_("password"),
-        attr.name("api_key"),
-        attr.placeholder("API key (optional)"),
-        attr.aria("label", "New provider API key"),
-        attr.autocomplete("off"),
-      ]),
-      html.div([attr.class("provider-form-buttons")], [
-        html.button([attr.type_("submit")], [html.text("Add provider")]),
-        html.button([attr.type_("button"), event.on_click(AddToggled)], [
-          html.text("Cancel"),
+      #("h", html.h3([], [html.text("Add provider")])),
+      #(
+        "name-" <> gen,
+        html.input([
+          attr.type_("text"),
+          attr.name("name"),
+          attr.placeholder("Name (e.g. bifrost)"),
+          attr.aria("label", "New provider name"),
+          ..invalid_attrs(option.is_some(name_err))
         ]),
-      ]),
+      ),
+      #("name-err", field_error(name_err)),
+      #(
+        "url-" <> gen,
+        html.input([
+          attr.type_("text"),
+          attr.name("base_url"),
+          attr.placeholder("Base URL (https://…/v1)"),
+          attr.aria("label", "New provider base URL"),
+          ..invalid_attrs(option.is_some(url_err))
+        ]),
+      ),
+      #("url-err", field_error(url_err)),
+      #(
+        "key-" <> gen,
+        html.input([
+          attr.type_("password"),
+          attr.name("api_key"),
+          attr.placeholder("API key (optional)"),
+          attr.aria("label", "New provider API key"),
+          attr.autocomplete("off"),
+          ..invalid_attrs(option.is_some(key_err))
+        ]),
+      ),
+      #("key-err", field_error(key_err)),
+      #("form-err", form_error("provider operation failed: ", general_err)),
+      #(
+        "btns",
+        html.div([attr.class("provider-form-buttons")], [
+          html.button([attr.type_("submit")], [html.text("Add provider")]),
+          html.button([attr.type_("button"), event.on_click(AddToggled)], [
+            html.text("Cancel"),
+          ]),
+        ]),
+      ),
     ],
   )
 }
@@ -1758,6 +2144,31 @@ fn add_provider_form(state: State) -> Element(Msg) {
 /// connection-test result. Mirrors the thread rows.
 fn provider_row(state: State, p: Provider) -> Element(Msg) {
   let id = p.id
+  let is_edit = state.edit == Some(id)
+  let name_err =
+    active_field_error(
+      is_edit,
+      state.last_error,
+      state.provider_invalid_field,
+      ProviderNameField,
+    )
+  let url_err =
+    active_field_error(
+      is_edit,
+      state.last_error,
+      state.provider_invalid_field,
+      ProviderBaseUrlField,
+    )
+  let key_err =
+    active_field_error(
+      is_edit,
+      state.last_error,
+      state.provider_invalid_field,
+      ProviderApiKeyField,
+    )
+  let general_err =
+    active_form_error(is_edit, state.last_error, state.provider_invalid_field)
+  let key_gen = int.to_string(state.edit_provider_form_gen)
   html.div([attr.class("provider-row"), attr.data("provider-id", id)], [
     html.div([attr.class("provider-main")], [
       // The row head: name and badges on one line, base URL under it —
@@ -1810,44 +2221,65 @@ fn provider_row(state: State, p: Provider) -> Element(Msg) {
     // Inline editor: name and base URL start from the stored values;
     // the key field is blank by construction — blank keeps the stored
     // envelope, so the stored key can be replaced but never read.
-    html.form(
+    keyed.element(
+      "form",
       [
         attr.class("provider-form"),
         attr.action("#"),
-        attr.hidden(state.edit != Some(id)),
+        attr.hidden(!is_edit),
         provider_edit_submitted(id),
       ],
       [
         // Card heading, same treatment as the add form — the editor opens
         // INSIDE its row's card, so the heading marks where the form is.
-        html.h3([], [html.text("Edit provider")]),
-        html.input([
-          attr.type_("text"),
-          attr.name("name"),
-          attr.value(p.name),
-          attr.placeholder("Name"),
-          attr.aria("label", "Name for " <> p.name),
-        ]),
-        html.input([
-          attr.type_("text"),
-          attr.name("base_url"),
-          attr.value(p.base_url),
-          attr.placeholder("Base URL (https://…/v1)"),
-          attr.aria("label", "Base URL for " <> p.name),
-        ]),
-        html.input([
-          attr.type_("password"),
-          attr.name("api_key"),
-          attr.placeholder("API key (blank keeps existing)"),
-          attr.aria("label", "Replacement API key for " <> p.name),
-          attr.autocomplete("off"),
-        ]),
-        html.div([attr.class("provider-form-buttons")], [
-          html.button([attr.type_("submit")], [html.text("Save")]),
-          html.button([attr.type_("button"), event.on_click(EditToggled(id))], [
-            html.text("Cancel"),
+        #("h", html.h3([], [html.text("Edit provider")])),
+        #(
+          "name",
+          html.input([
+            attr.type_("text"),
+            attr.name("name"),
+            attr.value(p.name),
+            attr.placeholder("Name"),
+            attr.aria("label", "Name for " <> p.name),
+            ..invalid_attrs(option.is_some(name_err))
           ]),
-        ]),
+        ),
+        #("name-err", field_error(name_err)),
+        #(
+          "url",
+          html.input([
+            attr.type_("text"),
+            attr.name("base_url"),
+            attr.value(p.base_url),
+            attr.placeholder("Base URL (https://…/v1)"),
+            attr.aria("label", "Base URL for " <> p.name),
+            ..invalid_attrs(option.is_some(url_err))
+          ]),
+        ),
+        #("url-err", field_error(url_err)),
+        #(
+          "key-" <> key_gen,
+          html.input([
+            attr.type_("password"),
+            attr.name("api_key"),
+            attr.placeholder("API key (blank keeps existing)"),
+            attr.aria("label", "Replacement API key for " <> p.name),
+            attr.autocomplete("off"),
+            ..invalid_attrs(option.is_some(key_err))
+          ]),
+        ),
+        #("key-err", field_error(key_err)),
+        #("form-err", form_error("provider operation failed: ", general_err)),
+        #(
+          "btns",
+          html.div([attr.class("provider-form-buttons")], [
+            html.button([attr.type_("submit")], [html.text("Save")]),
+            html.button(
+              [attr.type_("button"), event.on_click(EditToggled(id))],
+              [html.text("Cancel")],
+            ),
+          ]),
+        ),
       ],
     ),
     // Two-step delete confirmation. The registry still refuses while
@@ -1944,43 +2376,34 @@ fn create_provider_effect(
   effect.from(fn(dispatch) {
     case provider_registry.create(providers, params) {
       Ok(created) -> dispatch(Created(created))
-      Error(error) -> dispatch(MutateFailed(provider_registry.describe(error)))
+      Error(error) ->
+        dispatch(MutateFailed(
+          provider_registry.describe(error),
+          provider_error_field(error),
+        ))
     }
   })
 }
 
 /// Submit the edit form as a PATCH: blank fields keep the stored values,
 /// and a blank key keeps the stored envelope (there is deliberately no
-/// "remove the key" path — §11). An all-blank form is a plain no-op.
+/// "remove the key" path — §11). All-blank no-ops are short-circuited
+/// in `update` before this effect runs.
 fn update_provider_effect(
   providers: Subject(provider_registry.Msg),
   id: String,
-  name: String,
-  base_url: String,
-  api_key: String,
+  patch: provider.ProviderUpdate,
 ) -> Effect(Msg) {
-  let patch =
-    provider.ProviderUpdate(
-      name: keep_blank(name),
-      base_url: keep_blank(base_url),
-      api_key: blank_as_none(api_key),
-      enabled: None,
-    )
-  case
-    option.is_none(patch.name)
-    && option.is_none(patch.base_url)
-    && option.is_none(patch.api_key)
-  {
-    True -> effect.none()
-    False ->
-      effect.from(fn(dispatch) {
-        case provider_registry.update(providers, id, patch) {
-          Ok(_) -> dispatch(Mutated)
-          Error(error) ->
-            dispatch(MutateFailed(provider_registry.describe(error)))
-        }
-      })
-  }
+  effect.from(fn(dispatch) {
+    case provider_registry.update(providers, id, patch) {
+      Ok(_) -> dispatch(Mutated)
+      Error(error) ->
+        dispatch(MutateFailed(
+          provider_registry.describe(error),
+          provider_error_field(error),
+        ))
+    }
+  })
 }
 
 /// Flip the reversible off-switch from a row control; the parent's
@@ -1994,7 +2417,8 @@ fn set_provider_enabled_effect(
   effect.from(fn(dispatch) {
     case provider_registry.set_enabled(providers, id, enabled) {
       Ok(_) -> dispatch(Mutated)
-      Error(error) -> dispatch(MutateFailed(provider_registry.describe(error)))
+      Error(error) ->
+        dispatch(MutateFailed(provider_registry.describe(error), None))
     }
   })
 }
@@ -2008,9 +2432,22 @@ fn delete_provider_effect(
   effect.from(fn(dispatch) {
     case provider_registry.delete(providers, id) {
       Ok(_) -> dispatch(Mutated)
-      Error(error) -> dispatch(MutateFailed(provider_registry.describe(error)))
+      Error(error) ->
+        dispatch(MutateFailed(provider_registry.describe(error), None))
     }
   })
+}
+
+fn provider_error_field(
+  error: provider_registry.RegistryError,
+) -> Option(ProviderField) {
+  case error {
+    provider_registry.InvalidName | provider_registry.DuplicateName ->
+      Some(ProviderNameField)
+    provider_registry.InvalidBaseUrl -> Some(ProviderBaseUrlField)
+    provider_registry.KeyOperationFailed -> Some(ProviderApiKeyField)
+    _ -> None
+  }
 }
 
 /// The Test control's fetch: the registry's live model list. Lustre
@@ -2181,7 +2618,11 @@ fn create_bot_effect(
   effect.from(fn(dispatch) {
     case bot_registry.create_bot(bots, params) {
       Ok(created) -> dispatch(BotCreated(created))
-      Error(error) -> dispatch(BotMutateFailed(bot_registry.describe(error)))
+      Error(error) ->
+        dispatch(BotMutateFailed(
+          bot_registry.describe(error),
+          bot_error_field(error),
+        ))
     }
   })
 }
@@ -2230,7 +2671,11 @@ fn update_bot_effect(
   effect.from(fn(dispatch) {
     case bot_registry.update_bot(bots, id, patch) {
       Ok(_) -> dispatch(BotMutated)
-      Error(error) -> dispatch(BotMutateFailed(bot_registry.describe(error)))
+      Error(error) ->
+        dispatch(BotMutateFailed(
+          bot_registry.describe(error),
+          bot_error_field(error),
+        ))
     }
   })
 }
@@ -2260,9 +2705,23 @@ fn set_bot_inbound_effect(
   effect.from(fn(dispatch) {
     case bot_registry.update_bot(bots, id, patch) {
       Ok(_) -> dispatch(BotMutated)
-      Error(error) -> dispatch(BotMutateFailed(bot_registry.describe(error)))
+      Error(error) ->
+        dispatch(BotMutateFailed(bot_registry.describe(error), None))
     }
   })
+}
+
+fn bot_error_field(error: bot_registry.RegistryError) -> Option(BotField) {
+  case error {
+    bot_registry.InvalidName
+    | bot_registry.ReservedName
+    | bot_registry.DuplicateName -> Some(BotNameField)
+    bot_registry.InvalidModel -> Some(BotModelField)
+    bot_registry.InvalidTools(_) -> Some(BotToolsField)
+    bot_registry.InvalidContextWindow -> Some(BotContextWindowField)
+    bot_registry.InvalidWorkspaceDomains(_) -> Some(BotWorkspaceDomainsField)
+    bot_registry.Unknown | bot_registry.StoreFailed(_) -> None
+  }
 }
 
 fn bot_workspace_summary(b: Bot) -> Element(Msg) {
@@ -2294,6 +2753,9 @@ fn bot_workspace_fields(
   mode: bot.WorkspaceMode,
   net: bot.WorkspaceNet,
   domains: List(String),
+  mode_err: Option(String),
+  net_err: Option(String),
+  domains_err: Option(String),
 ) -> Element(Msg) {
   html.fieldset([], [
     html.label([attr.for(prefix <> "-mode")], [html.text("Workspace mode")]),
@@ -2302,6 +2764,7 @@ fn bot_workspace_fields(
         attr.id(prefix <> "-mode"),
         attr.name("workspace_mode"),
         attr.aria("label", "Workspace mode for " <> label_subject),
+        ..invalid_attrs(option.is_some(mode_err))
       ],
       [
         html.option(
@@ -2314,12 +2777,14 @@ fn bot_workspace_fields(
         ),
       ],
     ),
+    field_error(mode_err),
     html.label([attr.for(prefix <> "-net")], [html.text("Workspace network")]),
     html.select(
       [
         attr.id(prefix <> "-net"),
         attr.name("workspace_net"),
         attr.aria("label", "Workspace network for " <> label_subject),
+        ..invalid_attrs(option.is_some(net_err))
       ],
       [
         html.option(
@@ -2336,6 +2801,7 @@ fn bot_workspace_fields(
         ),
       ],
     ),
+    field_error(net_err),
     html.label([attr.for(prefix <> "-domains")], [
       html.text("Allowed domains (proxy mode, optional)"),
     ]),
@@ -2348,9 +2814,11 @@ fn bot_workspace_fields(
           "One domain per line, e.g. api.github.com or *.pypi.org (blank = public internet)",
         ),
         attr.aria("label", "Allowed domains for " <> label_subject),
+        ..invalid_attrs(option.is_some(domains_err))
       ],
       string.join(domains, "\n"),
     ),
+    field_error(domains_err),
   ])
 }
 
@@ -2363,24 +2831,29 @@ fn parse_bot_workspace_fields(
   workspace_domains_raw: String,
 ) -> Result(
   #(Option(Int), bot.WorkspaceMode, bot.WorkspaceNet, List(String)),
-  String,
+  #(String, BotField),
 ) {
-  use context_window <- result.try(parse_context_window_field(
-    context_window_raw,
-  ))
+  use context_window <- result.try(
+    parse_context_window_field(context_window_raw)
+    |> result.map_error(fn(reason) { #(reason, BotContextWindowField) }),
+  )
   use workspace_mode <- result.try(case string.trim(workspace_mode_raw) {
     "" -> Ok(bot.WorkspaceThread)
     raw ->
       bot.workspace_mode_from_string(raw)
-      |> result.replace_error("workspace mode must be 'thread' or 'bot'")
+      |> result.replace_error(#(
+        "workspace mode must be 'thread' or 'bot'",
+        BotWorkspaceModeField,
+      ))
   })
   use workspace_net <- result.try(case string.trim(workspace_net_raw) {
     "" -> Ok(bot.NetNone)
     raw ->
       bot.workspace_net_from_string(raw)
-      |> result.replace_error(
+      |> result.replace_error(#(
         "workspace network must be 'none', 'proxy', or 'host'",
-      )
+        BotWorkspaceNetField,
+      ))
   })
   let domains = parse_workspace_domains_field(workspace_domains_raw)
   Ok(#(context_window, workspace_mode, workspace_net, domains))
@@ -2515,7 +2988,8 @@ fn delete_bot_effect(
       // The id rides the reply: the parent scrubs the thread registry's
       // provenance mirror for exactly this bot (BotRemoved).
       Ok(_) -> dispatch(BotDeletedOk(id))
-      Error(error) -> dispatch(BotMutateFailed(bot_registry.describe(error)))
+      Error(error) ->
+        dispatch(BotMutateFailed(bot_registry.describe(error), None))
     }
   })
 }
@@ -2523,6 +2997,65 @@ fn delete_bot_effect(
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/// Attribute list marking a form control invalid (`aria-invalid="true"`).
+/// Omitted when valid — Pico styles `aria-invalid="false"` as a green
+/// checkmark, so only invalid fields carry the attribute.
+fn invalid_attrs(invalid: Bool) -> List(attr.Attribute(Msg)) {
+  case invalid {
+    True -> [attr.aria("invalid", "true")]
+    False -> []
+  }
+}
+
+/// Fixed-slot inline field error. Always returns a VDOM node (or
+/// `element.none()`, a `Text("")` node) so sibling uncontrolled inputs
+/// never shift positions during VDOM diffing.
+fn field_error(reason: Option(String)) -> Element(Msg) {
+  case reason {
+    Some(text) ->
+      html.small(
+        [attr.class("settings-error field-error"), attr.role("alert")],
+        [html.text(text)],
+      )
+    None -> element.none()
+  }
+}
+
+/// Fixed-slot form-level error for failures that do not map to a single
+/// field (e.g. a store error while a form is open).
+fn form_error(prefix: String, reason: Option(String)) -> Element(Msg) {
+  case reason {
+    Some(text) ->
+      html.p([attr.class("settings-error"), attr.role("alert")], [
+        html.text(prefix <> text),
+      ])
+    None -> element.none()
+  }
+}
+
+fn active_field_error(
+  is_open: Bool,
+  last_error: Option(String),
+  invalid_field: Option(a),
+  field: a,
+) -> Option(String) {
+  case is_open, last_error, invalid_field {
+    True, Some(reason), Some(f) if f == field -> Some(reason)
+    _, _, _ -> None
+  }
+}
+
+fn active_form_error(
+  is_open: Bool,
+  last_error: Option(String),
+  invalid_field: Option(a),
+) -> Option(String) {
+  case is_open, last_error, invalid_field {
+    True, Some(reason), None -> Some(reason)
+    _, _, _ -> None
+  }
+}
 
 /// Toggle a per-row editor open-state: clicking the same row closes
 /// it. Shared with the parent's thread rows (ui.gleam imports this

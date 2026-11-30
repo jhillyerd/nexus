@@ -985,6 +985,14 @@ pub fn m3_settings_page_restyle_css_test() {
     css,
     ".provider-form[hidden] { display: none; }",
   ))
+  should.be_true(string.contains(
+    css,
+    "#app .provider-form small.field-error { color: var(--pico-del-color); }",
+  ))
+  should.be_true(string.contains(
+    css,
+    "#app .tool-picker[aria-invalid='true'] { border: 1px solid var(--pico-form-element-invalid-border-color); }",
+  ))
 }
 
 /// Bot message chip formatting contract: `details.turn.bot` stands

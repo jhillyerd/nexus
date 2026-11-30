@@ -2040,7 +2040,10 @@ pub fn provider_op_failure_notes_the_log_test() {
   let model =
     new_model()
     |> step(
-      ui.Settings(ui_settings.MutateFailed("provider name already exists")),
+      ui.Settings(ui_settings.MutateFailed(
+        "provider name already exists",
+        Some(ui_settings.ProviderNameField),
+      )),
     )
   model.log
   |> should.equal([
@@ -2440,7 +2443,10 @@ pub fn provider_mutation_failure_shows_in_settings_test() {
     new_model()
     |> step(ui.SettingsToggled)
     |> step(
-      ui.Settings(ui_settings.MutateFailed("provider name already exists")),
+      ui.Settings(ui_settings.MutateFailed(
+        "provider name already exists",
+        Some(ui_settings.ProviderNameField),
+      )),
     )
   model.settings.last_error
   |> should.equal(Some("provider name already exists"))
@@ -7177,4 +7183,297 @@ pub fn bot_settings_workspace_policy_fields_summary_and_validation_test() {
   invalid_mode.settings.bots_open |> should.be_true
   invalid_mode.settings.bot_last_error
   |> should.equal(Some("workspace mode must be 'thread' or 'bot'"))
+  invalid_mode.settings.bot_invalid_field
+  |> should.equal(Some(ui_settings.BotWorkspaceModeField))
+}
+
+pub fn provider_add_and_edit_forms_stay_open_and_highlight_invalid_field_test() {
+  // Issue #194: submitting an add-provider form must NOT close it before
+  // `Created` lands; on validation failure, the form stays open with the
+  // offending input marked `aria-invalid="true"` and inline error text.
+  let base =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.AddToggled))
+  base.settings.open |> should.be_true
+  base.settings.add_provider_form_gen |> should.equal(0)
+
+  let submitted =
+    step(
+      base,
+      ui.Settings(ui_settings.Submitted(
+        "ollama",
+        "http://127.0.0.1:11434",
+        "secret",
+      )),
+    )
+  // Still open while mutation is in flight; generation untouched so inputs
+  // keep their DOM values.
+  submitted.settings.open |> should.be_true
+  submitted.settings.add_provider_form_gen |> should.equal(0)
+
+  let failed =
+    step(
+      submitted,
+      ui.Settings(ui_settings.MutateFailed(
+        "provider base URL should be the OpenAI-compatible base ending in /v1",
+        Some(ui_settings.ProviderBaseUrlField),
+      )),
+    )
+  failed.settings.open |> should.be_true
+  failed.settings.add_provider_form_gen |> should.equal(0)
+  failed.settings.provider_invalid_field
+  |> should.equal(Some(ui_settings.ProviderBaseUrlField))
+
+  let failed_html = view_string(failed)
+  // Add form stays visible (no `hidden` attribute on #add-provider-form).
+  should_not_contain(failed_html, "hidden id=\"add-provider-form\"")
+  // Base URL input carries aria-invalid="true" (Lustre sorts attributes
+  // alphabetically, so aria-invalid precedes aria-label).
+  should_contain(
+    failed_html,
+    "aria-invalid=\"true\" aria-label=\"New provider base URL\"",
+  )
+  // Unrelated inputs are NOT marked invalid.
+  should_not_contain(
+    failed_html,
+    "aria-invalid=\"true\" aria-label=\"New provider name\"",
+  )
+  should_not_contain(
+    failed_html,
+    "aria-invalid=\"true\" aria-label=\"New provider API key\"",
+  )
+  // Inline error text renders inside the form without duplicating the
+  // section-level `<p class="settings-error">` banner (the chat-log
+  // `.note.err` still records the OpFailed transcript copy).
+  should_contain(
+    failed_html,
+    "class=\"settings-error field-error\" role=\"alert\">provider base URL should be the OpenAI-compatible base ending in /v1</small>",
+  )
+  should_not_contain(failed_html, "<p class=\"settings-error\"")
+
+  // Successful create closes the form, clears the error/highlight, and bumps
+  // the input key generation so the next open starts blank.
+  let created =
+    step(
+      failed,
+      ui.Settings(ui_settings.Created(prov("p2", "ollama", True, True))),
+    )
+  created.settings.open |> should.be_false
+  created.settings.last_error |> should.be_none
+  created.settings.provider_invalid_field |> should.be_none
+  created.settings.add_provider_form_gen |> should.equal(1)
+
+  // Provider inline edit follows the same rule: stays open on failure and
+  // highlights the offending field on THAT row's editor only.
+  let editing =
+    step(base, ui.Settings(ui_settings.EditToggled("p1")))
+    |> step(
+      ui.Settings(ui_settings.EditSubmitted(
+        "p1",
+        "bifrost",
+        "http://bad-url",
+        "",
+      )),
+    )
+  editing.settings.edit |> should.equal(Some("p1"))
+
+  let edit_failed =
+    step(
+      editing,
+      ui.Settings(ui_settings.MutateFailed(
+        "provider base URL should be the OpenAI-compatible base ending in /v1",
+        Some(ui_settings.ProviderBaseUrlField),
+      )),
+    )
+  edit_failed.settings.edit |> should.equal(Some("p1"))
+  let edit_html = view_string(edit_failed)
+  should_contain(
+    edit_html,
+    "aria-invalid=\"true\" aria-label=\"Base URL for bifrost\"",
+  )
+  should_not_contain(
+    edit_html,
+    "aria-invalid=\"true\" aria-label=\"New provider base URL\"",
+  )
+
+  // Successful edit (`Mutated`) closes the editor and clears the error.
+  let edit_ok = step(edit_failed, ui.Settings(ui_settings.Mutated))
+  edit_ok.settings.edit |> should.be_none
+  edit_ok.settings.last_error |> should.be_none
+  edit_ok.settings.provider_invalid_field |> should.be_none
+
+  // An all-blank PATCH is a no-op with no registry call, so it closes the
+  // editor immediately.
+  let blank_edit =
+    step(base, ui.Settings(ui_settings.EditToggled("p1")))
+    |> step(ui.Settings(ui_settings.EditSubmitted("p1", "  ", "", "")))
+  blank_edit.settings.edit |> should.be_none
+}
+
+pub fn provider_add_runtime_validation_error_keeps_form_open_test() {
+  // End-to-end offline runtime test for issue #194: submitting an add-provider
+  // form with a base URL missing `/v1` hits the real provider_registry, keeps
+  // the form open with `aria-invalid="true"` on the base URL field, and then
+  // succeeds and closes the form once corrected.
+  let #(registry, providers, bots) =
+    start_offline_registries_with_resolver(
+      fn(_) { Ok(Nil) },
+      fn(_endpoint) { Error(openai.Transport("offline test")) },
+      dead_resolver(),
+    )
+
+  let #(runtime, client) = boot_create_runtime(registry, providers, bots)
+  let _ = collect_until_quiet(client, 10, 10, "")
+
+  lustre.send(to: runtime, message: lustre.dispatch(ui.SettingsToggled))
+  lustre.send(
+    to: runtime,
+    message: lustre.dispatch(ui.Settings(ui_settings.AddToggled)),
+  )
+  let _ = collect_until_quiet(client, 10, 10, "")
+
+  // Submit missing `/v1`: must stay open and highlight `base_url`.
+  lustre.send(
+    to: runtime,
+    message: lustre.dispatch(
+      ui.Settings(ui_settings.Submitted(
+        "bad-url-prov",
+        "http://127.0.0.1:11434",
+        "",
+      )),
+    ),
+  )
+  let err_patch =
+    wait_for_patch(
+      client,
+      "provider base URL should be the OpenAI-compatible base ending in /v1",
+      40,
+    )
+  should_contain(err_patch, "aria-invalid")
+
+  // Provider was NOT created.
+  let assert Ok(after_fail) = provider_registry.list_providers(providers)
+  list.any(after_fail, fn(p) { p.name == "bad-url-prov" }) |> should.be_false
+
+  // Correct the URL and re-submit: creates the provider and closes the form.
+  lustre.send(
+    to: runtime,
+    message: lustre.dispatch(
+      ui.Settings(ui_settings.Submitted(
+        "bad-url-prov",
+        "http://127.0.0.1:11434/v1",
+        "",
+      )),
+    ),
+  )
+  let _ = wait_for_patch(client, "bad-url-prov", 40)
+  let assert Ok(after_ok) = provider_registry.list_providers(providers)
+  list.any(after_ok, fn(p) { p.name == "bad-url-prov" }) |> should.be_true
+}
+
+pub fn bot_forms_stay_open_and_highlight_invalid_field_test() {
+  let model =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_row("b1", "Helper", "", None)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
+    |> step(ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
+
+  // Submitting add-bot keeps it open until BotCreated lands.
+  let submitted =
+    step(
+      model,
+      ui.Settings(ui_settings.BotSubmitted(
+        "",
+        "",
+        "p1",
+        "smart",
+        "",
+        "",
+        "",
+        "thread",
+        "none",
+        "",
+      )),
+    )
+  submitted.settings.bots_open |> should.be_true
+
+  let failed =
+    step(
+      submitted,
+      ui.Settings(ui_settings.BotMutateFailed(
+        "bot name must be non-empty after trimming",
+        Some(ui_settings.BotNameField),
+      )),
+    )
+  failed.settings.bots_open |> should.be_true
+  failed.settings.bot_invalid_field
+  |> should.equal(Some(ui_settings.BotNameField))
+  let failed_html = view_string(failed)
+  should_not_contain(failed_html, "hidden id=\"add-bot-form\"")
+  should_contain(
+    failed_html,
+    "aria-invalid=\"true\" aria-label=\"New bot name\"",
+  )
+  should_contain(
+    failed_html,
+    "class=\"settings-error field-error\" role=\"alert\">bot name must be non-empty after trimming</small>",
+  )
+
+  // BotCreated closes the form, clears error, and bumps add_bot_form_gen.
+  let created =
+    step(
+      failed,
+      ui.Settings(ui_settings.BotCreated(bot_row("b2", "NewBot", "", None))),
+    )
+  created.settings.bots_open |> should.be_false
+  created.settings.bot_last_error |> should.be_none
+  created.settings.bot_invalid_field |> should.be_none
+  created.settings.add_bot_form_gen |> should.equal(1)
+
+  // Bot inline edit stays open on registry failure and highlights the field.
+  let editing =
+    step(
+      model,
+      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)),
+    )
+    |> step(
+      ui.Settings(ui_settings.BotEditSubmitted(
+        "b1",
+        "Helper",
+        "",
+        "p1",
+        "smart",
+        "",
+        "",
+        "100",
+        "thread",
+        "none",
+        "",
+      )),
+    )
+  editing.settings.bot_edit |> should.equal(Some("b1"))
+
+  let edit_failed =
+    step(
+      editing,
+      ui.Settings(ui_settings.BotMutateFailed(
+        "context window must be at least 4096 tokens",
+        Some(ui_settings.BotContextWindowField),
+      )),
+    )
+  edit_failed.settings.bot_edit |> should.equal(Some("b1"))
+  let edit_html = view_string(edit_failed)
+  should_contain(
+    edit_html,
+    "aria-invalid=\"true\" aria-label=\"Context window in tokens for Helper\"",
+  )
+
+  let edit_ok = step(edit_failed, ui.Settings(ui_settings.BotMutated))
+  edit_ok.settings.bot_edit |> should.be_none
+  edit_ok.settings.bot_last_error |> should.be_none
+  edit_ok.settings.bot_invalid_field |> should.be_none
 }
