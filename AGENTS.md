@@ -689,11 +689,11 @@ log.info("store", "boot sweep deleted idle nodes", [
   `log.warn`, `log.error` with a short `component`, short `msg`, and
   typed fields via `log.str`, `log.int`, `log.float`, `log.bool`) —
   never `io.println` in server modules. Keep `io.println` only for
-  deliberate stdout output in standalone CLI tools (`tui`, `migrate`,
+  deliberate stdout output in standalone CLI tools (`migrate`,
   `dev_seed`, `audit/ttft`).
 - **Configured once at boot** (`log.configure` / `log.set_level` in
   `src/nexus/boot.gleam`, driven by `NEXUS_LOG_LEVEL`, default `info`).
-  Because `mist`, `glisten`, `stratus`, and OTP supervisors all log
+  Because `mist`, `glisten`, and OTP supervisors all log
   through `:logger`, their output and crash reports share the same level
   filter and single-line `logfmt` formatter.
 - **`nexus/log` is a leaf module** (imports `gleam_stdlib` only) so any

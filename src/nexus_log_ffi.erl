@@ -49,7 +49,7 @@ report_cb(Other, _Config) ->
     fallback_term(Other).
 
 %% Erlang :logger formatter callback. Converts both nexus/log reports and
-%% external OTP / mist / glisten / stratus logs into single-line logfmt.
+%% external OTP / mist / glisten logs into single-line logfmt.
 format(#{level := Level, msg := Msg, meta := Meta}, _Config) ->
     TimeUs = maps:get(time, Meta, erlang:system_time(microsecond)),
     TsBin = to_binary(

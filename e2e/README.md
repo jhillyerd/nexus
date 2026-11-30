@@ -107,7 +107,7 @@ vLLM aliases), real SearxNG. Same preconditions as the browser suite
 (Postgres up; the suite truncates and seeds the gateway as a provider row
 itself). Needs network and ~10 minutes — a live-checkpoint activity, never
 CI (PR CI runs the deterministic $0 suites `browser.spec.mjs`,
-`node.spec.mjs`, `tui.spec.mjs`, and `nexus/env/verify` only).
+`node.spec.mjs`, and `nexus/env/verify` only).
 
 ```sh
 node e2e/integration.spec.mjs

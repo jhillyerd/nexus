@@ -138,8 +138,6 @@ jobs:
         run: node e2e/browser.spec.mjs
       - name: Deterministic node-protocol E2E suite
         run: node e2e/node.spec.mjs
-      - name: Deterministic TUI E2E suite
-        run: node e2e/tui.spec.mjs
       - name: Linux sandbox escape probes (bwrap)
         env:
           NEXUS_VERIFY_SANDBOX: bwrap
@@ -153,5 +151,4 @@ jobs:
           path: |
             e2e/report.json
             e2e/node-report.json
-            e2e/tui-report.json
             e2e/failure-*.png
