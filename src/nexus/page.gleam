@@ -1333,7 +1333,11 @@ aside h2 { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; 
    hint keeps Pico's width:100% block). */
 #app .provider-form button { margin: 0; }
 #app .provider-form .combo-wrap + small,
-#app .provider-form small.context-window-hint { display: block; margin: 0; }
+#app .provider-form small.context-window-hint,
+#app .provider-form small.field-error,
+#app .provider-form small.muted { display: block; margin: 0; }
+#app .provider-form small.field-error { color: var(--pico-del-color); }
+#app .provider-form p.settings-error { margin: 0; }
 .provider-form-buttons { display: flex; gap: .3rem; }
 #app .provider-form-buttons button { font-size: .75rem; padding: .25rem .6rem; }
 /* The bot forms' tool picker (issue #121): a Pico fieldset holding a
@@ -1346,6 +1350,7 @@ aside h2 { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; 
    catalog cannot stretch the form card. */
 .tool-picker { display: flex; flex-direction: column; gap: .35rem; margin: 0;
   padding: .45rem .55rem; border-radius: 10px; }
+#app .tool-picker[aria-invalid='true'] { border: 1px solid var(--pico-form-element-invalid-border-color); }
 .tool-picker legend { font-size: .7rem; font-weight: 600; text-transform: uppercase;
   letter-spacing: .07em; opacity: .55; padding: 0 .25rem; }
 .tool-picker-controls { display: flex; align-items: center; gap: .3rem; flex-wrap: wrap; }

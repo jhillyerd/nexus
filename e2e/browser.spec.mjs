@@ -2100,15 +2100,47 @@ async function main() {
         { timeout: 15_000, message: "test button lists model aliases" },
       );
 
-      // Add a second keyless provider through the UI form.
+      // Add a second keyless provider through the UI form. First submit a
+      // bad base URL (missing /v1) to pin issue #194: the form stays open,
+      // preserves the user's typed inputs, marks the offending input
+      // `aria-invalid="true"`, and renders the inline field error.
       await page.click("#add-provider");
       await page.fill('#add-provider-form input[name="name"]', "ui-made");
+      await page.fill('#add-provider-form input[name="base_url"]', "http://127.0.0.1:9999");
+      await page.locator('#add-provider-form button[type="submit"]').click();
+      await poll(
+        async () =>
+          (await page.locator('#add-provider-form input[name="base_url"]').getAttribute("aria-invalid")) === "true",
+        { timeout: 15_000, message: "invalid base_url highlighted with aria-invalid" },
+      );
+      assert(await page.locator("#add-provider-form").isVisible(), "add-provider form stays open on error");
+      eq(
+        await page.locator('#add-provider-form input[name="name"]').inputValue(),
+        "ui-made",
+        "name input preserved after failed submit",
+      );
+      eq(
+        await page.locator('#add-provider-form input[name="base_url"]').inputValue(),
+        "http://127.0.0.1:9999",
+        "base_url input preserved after failed submit",
+      );
+      assert(
+        (await page.locator("#add-provider-form small.field-error").textContent())
+          ?.includes("ending in /v1"),
+        "inline field error explains /v1 requirement",
+      );
+
+      // Fix the base URL and re-submit: creates the provider and closes the form.
       await page.fill('#add-provider-form input[name="base_url"]', fakeUrl);
       await page.locator('#add-provider-form button[type="submit"]').click();
       const madeRow = page.locator('.provider-row[data-provider-id]', { hasText: "ui-made" }).first();
       await poll(async () => await madeRow.isVisible(), {
         timeout: 15_000,
         message: "created provider row appears",
+      });
+      await poll(async () => !(await page.locator("#add-provider-form").isVisible()), {
+        timeout: 10_000,
+        message: "add-provider form closes after success",
       });
       const madeId = await madeRow.getAttribute("data-provider-id");
       // The API agrees: masked metadata, keyless, never a key.

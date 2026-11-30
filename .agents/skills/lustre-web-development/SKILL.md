@@ -205,6 +205,73 @@ Notes:
   single-line inputs do) — see [Enter-to-send](#enter-to-send-textarea) below.
 - `at.action("#")` documents that no navigation is intended.
 
+### Form Dialogs, Validation Errors, and Field Highlighting
+
+Never close a form or dialog optimistically in the `Submitted` arm before the
+mutation succeeds. In Lustre, an `Effect` does not infer or emit success/failure
+on its own — the `effect.from` callback must explicitly `dispatch` the outcome
+(`Created`/`Saved` or `SaveFailed(reason, field)`):
+
+```gleam
+// BAD: closes the form before validation runs — on failure the user loses
+// the open dialog and has to re-open it to fix the bad field.
+Submitted(name, url) -> #(
+  State(..state, open: False),
+  save_effect(actor, name, url),
+)
+
+// GOOD: keep the form open until the effect dispatches the success reply.
+Submitted(name, url) -> #(
+  State(..state, error: None, invalid_field: None),
+  save_effect(actor, name, url),
+)
+
+Saved -> #(
+  State(
+    ..state,
+    open: False,
+    error: None,
+    invalid_field: None,
+    // Rotate keyed inputs ONLY on success so the next open starts blank,
+    // while failed submits preserve everything the user typed.
+    form_gen: state.form_gen + 1,
+  ),
+  effect.none(),
+)
+
+SaveFailed(reason, field) -> #(
+  // Form stays open; uncontrolled DOM inputs keep their typed values.
+  State(..state, error: Some(reason), invalid_field: field),
+  effect.none(),
+)
+
+fn save_effect(actor, name, url) -> effect.Effect(Msg) {
+  effect.from(fn(dispatch) {
+    case save_record(actor, name, url) {
+      Ok(_) -> dispatch(Saved)
+      Error(err) -> dispatch(SaveFailed(describe(err), error_field(err)))
+    }
+  })
+}
+```
+
+Rules for inline validation feedback inside uncontrolled forms:
+
+- **Highlight the offending field with `aria-invalid="true"`** (and omit
+  `aria-invalid` when valid — Pico CSS turns `aria-invalid="false"` green).
+  Map typed backend/registry errors to a closed `Field` sum type at the
+  effect boundary rather than string-matching error text.
+- **Keep optional error elements in fixed VDOM slots** — always render
+  `element.none()` when clear, or use `keyed.element("form", ...)`. Splicing
+  a conditional `<small>` into an unkeyed `<form>` shifts every subsequent
+  child index during positional diffing, which wipes uncontrolled inputs or
+  even shifts a `type="password"` field's DOM value onto a sibling text input.
+- **Handle explicit no-op submits** (e.g. an all-blank PATCH that returns
+  `effect.none()`): close the form in that branch since no reply message will
+  arrive.
+- **Clear stale field highlights** when closing, cancelling, or switching
+  between forms/tabs so a freshly opened form never inherits an old error.
+
 ### Custom Events with Data
 
 For events that need to pass data:
@@ -618,6 +685,18 @@ the selector callback). With the single-client shared runtime, also check
 **Error**: Using wrong attribute functions
 
 **Fix**: Import `lustre/attribute as at` and use `at.class()`, `at.value()`, etc.
+
+### 8. Closing Forms Optimistically Before Effect Replies
+
+**Error**: Setting `open: False` (or `edit: None`) in the `Submitted` update
+arm before the persistence/validation effect completes — any validation error
+leaves the form closed while the user is trying to fix a bad field.
+
+**Fix**: Keep the form open in `Submitted` and close it only in the success
+reply (`Created`/`Saved`, plus explicit no-op branches that emit no effect).
+On failure, keep the form open, mark the offending field with
+`aria-invalid="true"`, and render an inline error in a fixed/keyed VDOM slot
+(see [Form Dialogs, Validation Errors, and Field Highlighting](#form-dialogs-validation-errors-and-field-highlighting)).
 
 ## CSS Integration
 
