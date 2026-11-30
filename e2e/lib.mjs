@@ -1,11 +1,11 @@
 //// Shared Postgres harness helpers for the deterministic e2e suites
-//// (browser.spec.mjs, node.spec.mjs, tui.spec.mjs — validation only).
+//// (browser.spec.mjs, node.spec.mjs — validation only).
 
 import { spawn } from "node:child_process";
 
 /// Canonical table truncation list covering every mutable schema table across
 /// `0001_initial.sql` and `0002_workspace_sandbox.sql`. Kept in one place so
-/// the three e2e suites cannot drift when new tables are added.
+/// the e2e suites cannot drift when new tables are added.
 export const E2E_TRUNCATE_SQL =
   "truncate thread_message, workspace, node_grant, node, thread, bot, provider cascade;";
 

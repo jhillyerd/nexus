@@ -92,21 +92,16 @@ the server itself reads `NEXUS_PG_*`.
 
 ## Node TUI
 
-`bin/nexus-tui` is a bundled REPL client that dials out to nexus over
-`/node/ws`, streams thread events, sends input, and optionally exposes
-the host as a remote workspace environment.
+The terminal client lives in its own repository:
+[nexus-tui](https://github.com/jhillyerd/nexus-tui). It dials out to
+nexus over `/node/ws`, streams thread events, sends input, and
+optionally exposes the host as a remote workspace environment.
 
 Mint a pairing URL from a thread's info pane (**Environments → Pair a
-TUI…**), then run:
-
-```sh
-bin/nexus-tui http://127.0.0.1:8080/pair/<code>   # first launch on a host
-bin/nexus-tui                                     # relaunch with stored credential
-bin/nexus-tui --reset                             # forget stored credential(s)
-```
-
-See [docs/node-tui.md](docs/node-tui.md) for environment overrides,
-re-pairing behavior, and manual API pairing.
+TUI…**) and follow the setup instructions in
+[nexus-tui](https://github.com/jhillyerd/nexus-tui). See
+[docs/node-tui.md](docs/node-tui.md) for server-side pairing details and
+manual `/nodes` API pairing.
 
 ## NixOS deployment
 
@@ -153,7 +148,7 @@ systemd cgroup delegation when sandboxing is active. See
 
 - [docs/configuration.md](docs/configuration.md) — full environment variable reference
 - [docs/api.md](docs/api.md) — HTTP/WebSocket API and `dev_seed` CLI
-- [docs/node-tui.md](docs/node-tui.md) — remote node TUI pairing and options
+- [docs/node-tui.md](docs/node-tui.md) — remote node TUI pairing and `/nodes` API
 - [docs/audit.md](docs/audit.md) — warm/cold TTFT prefix-cache audit tool
 - [ARCHITECTURE.md](ARCHITECTURE.md) — OTP process model, supervision tree, and message flow
 - [AGENTS.md](AGENTS.md) — schema, UI, and agent-loop invariants

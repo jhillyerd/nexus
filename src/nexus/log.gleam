@@ -8,7 +8,7 @@
 ////
 //// Calling `configure(level)` at boot installs `nexus_log_ffi` as the
 //// formatter on Erlang `:logger`'s `default` handler and sets the primary
-//// log level. Because `mist`, `glisten`, `stratus`, and OTP supervisors all
+//// log level. Because `mist`, `glisten`, and OTP supervisors all
 //// log through `:logger`, their output and crash reports share the same
 //// level filter and single-line `logfmt` format.
 ////

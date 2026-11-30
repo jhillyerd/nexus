@@ -163,7 +163,7 @@ pub fn erl_formatter_handles_nexus_and_otp_events_test() {
     <> " msg=\"boot sweep\" deleted=3\n",
   )
 
-  // External string log (e.g. mist / glisten / stratus via lpil/logging).
+  // External string log (e.g. mist / glisten via lpil/logging).
   let str_line = format_string_event(fixed_time_us, log.Error, "socket closed")
   str_line
   |> should.equal(

@@ -695,12 +695,13 @@ plane). It also caught the graceful-close lifecycle hole: see the
 on_close delta under 2b-3.
 
 **2b-5 — the TUI itself — IMPLEMENTED as the Gleam REPL proof of
-concept.** The language question is decided (a Gleam TUI shares the
-codec for free), and the SHAPE is decided too: a line-oriented REPL
-now, the high-fidelity client later as a separate initiative (survey
-existing coding-agent TUIs and modify one — do not grow this PoC
-into it). Ships when the protocol is proven by the fake node — it
-was. What landed:
+concept (later removed in favor of
+<https://github.com/jhillyerd/nexus-tui>).** The bundled Gleam client
+(`nexus/tui`, `nexus/tui/*`, `bin/nexus-tui`, `env.serve_node_call`,
+`e2e/tui.spec.mjs`, and the `stratus` dependency) was removed once the
+standalone `nexus-tui` client took over; the bidirectional
+`node_protocol` codec and its round-trip tests remain. Original PoC
+notes:
 
 - **The codec is now bidirectional.** `node_protocol` gained the
   client half: `ServerFrame` + `decode_server_frame` (every event
