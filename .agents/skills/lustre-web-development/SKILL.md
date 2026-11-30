@@ -208,21 +208,22 @@ Notes:
 ### Form Dialogs, Validation Errors, and Field Highlighting
 
 Never close a form or dialog optimistically in the `Submitted` arm before the
-mutation succeeds. In Lustre, mutations run as effects whose success/failure
-returns as a later message (`Created`/`Saved` vs `SaveFailed(reason, field)`):
+mutation succeeds. In Lustre, an `Effect` does not infer or emit success/failure
+on its own — the `effect.from` callback must explicitly `dispatch` the outcome
+(`Created`/`Saved` or `SaveFailed(reason, field)`):
 
 ```gleam
 // BAD: closes the form before validation runs — on failure the user loses
 // the open dialog and has to re-open it to fix the bad field.
 Submitted(name, url) -> #(
   State(..state, open: False),
-  save_effect(name, url),
+  save_effect(actor, name, url),
 )
 
-// GOOD: keep the form open until the success reply lands.
+// GOOD: keep the form open until the effect dispatches the success reply.
 Submitted(name, url) -> #(
   State(..state, error: None, invalid_field: None),
-  save_effect(name, url),
+  save_effect(actor, name, url),
 )
 
 Saved -> #(
@@ -243,6 +244,15 @@ SaveFailed(reason, field) -> #(
   State(..state, error: Some(reason), invalid_field: field),
   effect.none(),
 )
+
+fn save_effect(actor, name, url) -> effect.Effect(Msg) {
+  effect.from(fn(dispatch) {
+    case save_record(actor, name, url) {
+      Ok(_) -> dispatch(Saved)
+      Error(err) -> dispatch(SaveFailed(describe(err), error_field(err)))
+    }
+  })
+}
 ```
 
 Rules for inline validation feedback inside uncontrolled forms:

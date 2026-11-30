@@ -7298,8 +7298,17 @@ pub fn provider_add_and_edit_forms_stay_open_and_highlight_invalid_field_test() 
     "aria-invalid=\"true\" aria-label=\"New provider base URL\"",
   )
 
-  // Successful edit (`Mutated`) closes the editor and clears the error.
-  let edit_ok = step(edit_failed, ui.Settings(ui_settings.Mutated))
+  // Unrelated row-level mutations (`Mutated`, or `ProviderEdited` for a
+  // different id) must NOT close the currently open editor.
+  let unrelated = step(edit_failed, ui.Settings(ui_settings.Mutated))
+  unrelated.settings.edit |> should.equal(Some("p1"))
+  let other_id =
+    step(edit_failed, ui.Settings(ui_settings.ProviderEdited("p2")))
+  other_id.settings.edit |> should.equal(Some("p1"))
+
+  // Successful edit (`ProviderEdited("p1")`) closes the editor and clears
+  // the error.
+  let edit_ok = step(edit_failed, ui.Settings(ui_settings.ProviderEdited("p1")))
   edit_ok.settings.edit |> should.be_none
   edit_ok.settings.last_error |> should.be_none
   edit_ok.settings.provider_invalid_field |> should.be_none
@@ -7357,7 +7366,8 @@ pub fn provider_add_runtime_validation_error_keeps_form_open_test() {
   let assert Ok(after_fail) = provider_registry.list_providers(providers)
   list.any(after_fail, fn(p) { p.name == "bad-url-prov" }) |> should.be_false
 
-  // Correct the URL and re-submit: creates the provider and closes the form.
+  // Correct the URL and re-submit: creates the provider, hides the form,
+  // and rotates the keyed inputs (`name-1`) so the next open starts blank.
   lustre.send(
     to: runtime,
     message: lustre.dispatch(
@@ -7368,6 +7378,8 @@ pub fn provider_add_runtime_validation_error_keeps_form_open_test() {
       )),
     ),
   )
+  let closed_patch = wait_for_patch(client, "\"hidden\"", 40)
+  should_contain(closed_patch, "name-1")
   let _ = wait_for_patch(client, "bad-url-prov", 40)
   let assert Ok(after_ok) = provider_registry.list_providers(providers)
   list.any(after_ok, fn(p) { p.name == "bad-url-prov" }) |> should.be_true
@@ -7472,7 +7484,14 @@ pub fn bot_forms_stay_open_and_highlight_invalid_field_test() {
     "aria-invalid=\"true\" aria-label=\"Context window in tokens for Helper\"",
   )
 
-  let edit_ok = step(edit_failed, ui.Settings(ui_settings.BotMutated))
+  // Unrelated row-level bot mutations (`BotMutated`, or `BotEdited` for
+  // another id) must NOT close the currently open bot editor.
+  let unrelated_bot = step(edit_failed, ui.Settings(ui_settings.BotMutated))
+  unrelated_bot.settings.bot_edit |> should.equal(Some("b1"))
+  let other_bot = step(edit_failed, ui.Settings(ui_settings.BotEdited("b2")))
+  other_bot.settings.bot_edit |> should.equal(Some("b1"))
+
+  let edit_ok = step(edit_failed, ui.Settings(ui_settings.BotEdited("b1")))
   edit_ok.settings.bot_edit |> should.be_none
   edit_ok.settings.bot_last_error |> should.be_none
   edit_ok.settings.bot_invalid_field |> should.be_none

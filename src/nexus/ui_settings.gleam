@@ -219,7 +219,11 @@ pub type Msg {
   // ---- Registry replies (dispatched by this module's effects) ----
   /// A provider was created (the parent reloads the provider list).
   Created(provider: Provider)
-  /// An update/enable/delete landed (the parent reloads the list).
+  /// An inline provider edit landed for `id` (closes `edit` only if it
+  /// still targets `id`, and asks the parent to reload the list).
+  ProviderEdited(id: String)
+  /// An enable/disable/delete landed (the parent reloads the list; does
+  /// not disturb an unrelated open inline editor).
   Mutated
   /// Any provider mutation failed; `reason` is the registry's fixed
   /// text (e.g. the delete 409 guard) and `field` identifies the
@@ -300,7 +304,11 @@ pub type Msg {
   // ---- Bot registry replies ----
   /// A bot was created (the parent reloads the bot list).
   BotCreated(bot: Bot)
-  /// A bot update landed (the parent reloads the bot list).
+  /// An inline bot edit landed for `id` (closes `bot_edit` only if it
+  /// still targets `id`, and asks the parent to reload the list).
+  BotEdited(id: String)
+  /// A row-level bot mutation (e.g. inbound toggle) landed (the parent
+  /// reloads the list; does not disturb an unrelated open inline editor).
   BotMutated
   /// A bot DELETED (the parent reloads the bot list AND scrubs the
   /// thread registry's provenance mirror — deletion is the one mutation
@@ -608,18 +616,40 @@ pub fn update(
       [],
     )
 
+    ProviderEdited(id) -> {
+      let closing = state.edit == Some(id)
+      #(
+        State(
+          ..state,
+          edit: case closing {
+            True -> None
+            False -> state.edit
+          },
+          last_error: case closing {
+            True -> None
+            False -> state.last_error
+          },
+          provider_invalid_field: case closing {
+            True -> None
+            False -> state.provider_invalid_field
+          },
+          edit_provider_form_gen: state.edit_provider_form_gen + 1,
+          bot_aliases: dict.new(),
+          bot_alias_provider: None,
+        ),
+        effect.none(),
+        [ProvidersChanged],
+      )
+    }
+
     Mutated -> #(
-      // A provider mutation (edit, enable/disable, delete) landed through
-      // this same connection: close any open edit form, drop the bot
-      // forms' alias cache so a re-selected provider refetches instead of
-      // showing the pre-edit list. The cache is connection-lifetime, not
-      // mutation-proof.
+      // A row-level provider mutation (enable/disable, delete) landed
+      // through this same connection: drop the bot forms' alias cache so
+      // a re-selected provider refetches instead of showing the pre-edit
+      // list. Leave any unrelated open inline editor untouched.
       State(
         ..state,
-        edit: None,
         last_error: None,
-        provider_invalid_field: None,
-        edit_provider_form_gen: state.edit_provider_form_gen + 1,
         bot_aliases: dict.new(),
         bot_alias_provider: None,
       ),
@@ -982,19 +1012,42 @@ pub fn update(
       [],
     )
 
+    BotEdited(id) -> {
+      let closing = state.bot_edit == Some(id)
+      #(
+        State(
+          ..state,
+          bot_edit: case closing {
+            True -> None
+            False -> state.bot_edit
+          },
+          bot_edit_sync_pending: case closing {
+            True -> False
+            False -> state.bot_edit_sync_pending
+          },
+          bot_alias_provider: case closing {
+            True -> None
+            False -> state.bot_alias_provider
+          },
+          bot_last_error: case closing {
+            True -> None
+            False -> state.bot_last_error
+          },
+          bot_invalid_field: case closing {
+            True -> None
+            False -> state.bot_invalid_field
+          },
+          bot_edit_model_drafts: dict.delete(state.bot_edit_model_drafts, id),
+        ),
+        effect.none(),
+        [BotsChanged],
+      )
+    }
+
     BotMutated -> #(
-      State(
-        ..state,
-        bot_edit: None,
-        bot_edit_sync_pending: False,
-        bot_alias_provider: None,
-        bot_last_error: None,
-        bot_invalid_field: None,
-        bot_edit_model_drafts: case state.bot_edit {
-          Some(id) -> dict.delete(state.bot_edit_model_drafts, id)
-          None -> state.bot_edit_model_drafts
-        },
-      ),
+      // A row-level bot mutation (e.g. inbound toggle) landed: leave any
+      // unrelated open inline editor untouched.
+      State(..state, bot_last_error: None),
       effect.none(),
       [BotsChanged],
     )
@@ -2396,7 +2449,7 @@ fn update_provider_effect(
 ) -> Effect(Msg) {
   effect.from(fn(dispatch) {
     case provider_registry.update(providers, id, patch) {
-      Ok(_) -> dispatch(Mutated)
+      Ok(_) -> dispatch(ProviderEdited(id))
       Error(error) ->
         dispatch(MutateFailed(
           provider_registry.describe(error),
@@ -2670,7 +2723,7 @@ fn update_bot_effect(
     )
   effect.from(fn(dispatch) {
     case bot_registry.update_bot(bots, id, patch) {
-      Ok(_) -> dispatch(BotMutated)
+      Ok(_) -> dispatch(BotEdited(id))
       Error(error) ->
         dispatch(BotMutateFailed(
           bot_registry.describe(error),
