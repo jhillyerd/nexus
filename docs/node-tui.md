@@ -39,5 +39,9 @@ TOKEN=$(curl -s -X POST -H "$UI" -H 'content-type: application/json' \
   http://127.0.0.1:8080/nodes | jq -r .token)
 ```
 
+Use `$TOKEN` as the node credential when connecting a `/node/ws` client
+(via the `token` query parameter or `Authorization: Bearer` header) or
+when configuring [nexus-tui](https://github.com/jhillyerd/nexus-tui).
+
 See [docs/api.md](api.md#remote-nodes--pairing) for the full `/nodes`,
 `/nodes/pair`, and `/node/ws` protocol reference.
