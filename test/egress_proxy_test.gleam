@@ -20,6 +20,9 @@ import simplifile
 @external(erlang, "egress_proxy_test_ffi", "start_http_target")
 fn start_http_target() -> Result(#(Pid, Int), String)
 
+@external(erlang, "egress_proxy_test_ffi", "start_inspect_http_target")
+fn start_inspect_http_target() -> Result(#(Pid, Int), String)
+
 @external(erlang, "egress_proxy_test_ffi", "start_echo_target")
 fn start_echo_target() -> Result(#(Pid, Int), String)
 
@@ -409,6 +412,80 @@ pub fn tcp_proxy_rejects_oversized_headers_with_431_test() {
   let assert Ok(resp) = tcp_exchange("127.0.0.1", proxy_port, oversized)
   string.contains(resp, "431 Request Header Fields Too Large") |> should.be_true
   egress_proxy.stop(handle)
+}
+
+pub fn http_proxy_regenerates_host_and_enforces_request_framing_test() {
+  let assert Ok(#(inspect_pid, inspect_port)) = start_inspect_http_target()
+  let assert Ok(egress_proxy.TcpProxy(_, proxy_port, tok) as handle) =
+    egress_proxy.start_tcp_with_policy(
+      domains: ["localhost"],
+      allow_private: True,
+    )
+  let expected_host = "Host: localhost:" <> int.to_string(inspect_port)
+
+  // 1. Mismatched client Host header is replaced by the authorized URI's
+  //    authority, and pipelined trailing bytes after a bodyless GET are never
+  //    forwarded to upstream.
+  let spoof_and_pipeline =
+    "GET http://localhost:"
+    <> int.to_string(inspect_port)
+    <> "/check HTTP/1.1\r\nHost: evil.example\r\n"
+    <> basic_auth_header(tok)
+    <> "\r\nGET /smuggled HTTP/1.1\r\nHost: evil.example\r\n\r\n"
+  let assert Ok(resp1) =
+    tcp_exchange("127.0.0.1", proxy_port, spoof_and_pipeline)
+  string.contains(resp1, "200 OK") |> should.be_true
+  string.contains(resp1, expected_host) |> should.be_true
+  string.contains(resp1, "evil.example") |> should.be_false
+  string.contains(resp1, "/smuggled") |> should.be_false
+
+  // 2. Content-Length POST forwards exact body bytes and drops trailing bytes.
+  let fixed_post =
+    "POST http://localhost:"
+    <> int.to_string(inspect_port)
+    <> "/submit HTTP/1.1\r\nHost: spoofed.example\r\nContent-Length: 5\r\n"
+    <> basic_auth_header(tok)
+    <> "\r\nhelloEXTRA_SMUGGLED"
+  let assert Ok(resp2) = tcp_exchange("127.0.0.1", proxy_port, fixed_post)
+  string.contains(resp2, "200 OK") |> should.be_true
+  string.contains(resp2, expected_host) |> should.be_true
+  string.contains(resp2, "hello") |> should.be_true
+  string.contains(resp2, "EXTRA_SMUGGLED") |> should.be_false
+
+  // 3. Chunked POST forwards the exact chunked body and stops at 0\r\n\r\n.
+  let chunked_post =
+    "POST http://localhost:"
+    <> int.to_string(inspect_port)
+    <> "/chunked HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n"
+    <> basic_auth_header(tok)
+    <> "\r\n5\r\nhello\r\n0\r\n\r\nGET /after-chunk HTTP/1.1\r\n\r\n"
+  let assert Ok(resp3) = tcp_exchange("127.0.0.1", proxy_port, chunked_post)
+  string.contains(resp3, "200 OK") |> should.be_true
+  string.contains(resp3, "5\r\nhello\r\n0\r\n\r\n") |> should.be_true
+  string.contains(resp3, "/after-chunk") |> should.be_false
+
+  // 4. Ambiguous TE + CL and conflicting Content-Length headers are rejected
+  //    with 400 Bad Request before dialing upstream.
+  let ambiguous_req =
+    "POST http://localhost:"
+    <> int.to_string(inspect_port)
+    <> "/ambig HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n"
+    <> basic_auth_header(tok)
+    <> "\r\n0\r\n\r\n"
+  let assert Ok(resp4) = tcp_exchange("127.0.0.1", proxy_port, ambiguous_req)
+  string.contains(resp4, "400 Bad Request") |> should.be_true
+
+  let conflicting_cl =
+    "POST http://localhost:"
+    <> int.to_string(inspect_port)
+    <> "/cl HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\nContent-Length: 9\r\n"
+    <> basic_auth_header(tok)
+    <> "\r\nhello"
+  let assert Ok(resp5) = tcp_exchange("127.0.0.1", proxy_port, conflicting_cl)
+  string.contains(resp5, "400 Bad Request") |> should.be_true
+
+  egress_proxy.stop(handle)
+  stop_target(inspect_pid)
 }
 
 // ---------------------------------------------------------------------------

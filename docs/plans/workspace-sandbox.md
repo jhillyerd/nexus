@@ -497,7 +497,8 @@ to keep threads self-contained even after bot edits/deletes, freeze
     single-threaded `selectors` Python forwarder (1 PID in the cgroup). Under
     `nono`, runs over an ephemeral loopback TCP port with a per-invocation
     constant-time Basic `Proxy-Authorization` token (`--block-net
-    --allow-connect-port <port>`).
+    --allow-connect-port <port>`; note Linux Landlock TCP rules match port
+    only, so `bwrap` is the strict destination-confined Linux `proxy` backend).
   - `host`: omits `--unshare-net` and ro-binds `/etc/resolv.conf`, `/etc/hosts`,
     `/etc/nsswitch.conf`, `/etc/services` on `bwrap`; omits `--block-net` on
     `nono`; filesystem, PID, env-scrub, and cgroup/prlimit caps stay enforced.

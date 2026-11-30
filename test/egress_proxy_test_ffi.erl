@@ -2,6 +2,7 @@
 
 -export([
     start_http_target/0,
+    start_inspect_http_target/0,
     start_echo_target/0,
     stop_target/1,
     tcp_exchange/3,
@@ -22,6 +23,22 @@ start_http_target() ->
     {ok, Port} = inet:port(LSock),
     Pid = spawn(fun() ->
         target_guard(Caller, LSock, fun http_handle/1)
+    end),
+    ok = gen_tcp:controlling_process(LSock, Pid),
+    Pid ! go,
+    {ok, {Pid, Port}}.
+
+%% Start a local loopback HTTP server that echoes back every byte it received
+%% from the proxy (draining with a brief 100ms idle window after headers so any
+%% smuggled/pipelined trailing bytes would show up in the response body).
+start_inspect_http_target() ->
+    Caller = self(),
+    {ok, LSock} = gen_tcp:listen(0, [
+        binary, {ip, {127, 0, 0, 1}}, {active, false}, {packet, raw}, {reuseaddr, true}
+    ]),
+    {ok, Port} = inet:port(LSock),
+    Pid = spawn(fun() ->
+        target_guard(Caller, LSock, fun inspect_http_handle/1)
     end),
     ok = gen_tcp:controlling_process(LSock, Pid),
     Pid ! go,
@@ -93,6 +110,27 @@ http_handle(Sock) ->
             gen_tcp:close(Sock);
         {error, _} ->
             gen_tcp:close(Sock)
+    end.
+
+inspect_http_handle(Sock) ->
+    Data = recv_until_idle(Sock, <<>>),
+    Resp = [
+        <<"HTTP/1.1 200 OK\r\nContent-Length: ">>,
+        integer_to_binary(byte_size(Data)),
+        <<"\r\nConnection: close\r\n\r\n">>,
+        Data
+    ],
+    _ = gen_tcp:send(Sock, Resp),
+    gen_tcp:close(Sock).
+
+recv_until_idle(Sock, Acc) ->
+    Timeout = case byte_size(Acc) of
+        0 -> 5000;
+        _ -> 80
+    end,
+    case gen_tcp:recv(Sock, 0, Timeout) of
+        {ok, Chunk} -> recv_until_idle(Sock, <<Acc/binary, Chunk/binary>>);
+        {error, _} -> Acc
     end.
 
 echo_handle(Sock) ->

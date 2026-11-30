@@ -177,8 +177,12 @@ accept_loop(Manager, LSock) ->
         {ok, CSock} ->
             case gen_tcp:controlling_process(CSock, Manager) of
                 ok ->
-                    Manager ! {accepted, CSock},
-                    accept_loop(Manager, LSock);
+                    Ref = make_ref(),
+                    Manager ! {accepted, Ref, CSock},
+                    receive
+                        {ack, Ref} ->
+                            accept_loop(Manager, LSock)
+                    end;
                 {error, _} ->
                     catch gen_tcp:close(CSock),
                     accept_loop(Manager, LSock)
@@ -191,11 +195,12 @@ accept_loop(Manager, LSock) ->
 
 manager_loop(CallerMon, LSock, AcceptPid, UnixPaths, Domains, AllowPrivate, ExpectedAuth, Handlers) ->
     receive
-        {accepted, CSock} ->
+        {accepted, Ref, CSock} ->
             case maps:size(Handlers) >= ?MAX_CONCURRENT_CONNS of
                 true ->
                     send_error(CSock, 503, <<"Service Unavailable">>, <<"proxy connection limit reached\n">>),
                     catch gen_tcp:close(CSock),
+                    AcceptPid ! {ack, Ref},
                     manager_loop(
                         CallerMon, LSock, AcceptPid, UnixPaths, Domains, AllowPrivate, ExpectedAuth, Handlers
                     );
@@ -210,6 +215,7 @@ manager_loop(CallerMon, LSock, AcceptPid, UnixPaths, Domains, AllowPrivate, Expe
                         ok ->
                             Mon = erlang:monitor(process, Handler),
                             Handler ! go,
+                            AcceptPid ! {ack, Ref},
                             manager_loop(
                                 CallerMon,
                                 LSock,
@@ -223,6 +229,7 @@ manager_loop(CallerMon, LSock, AcceptPid, UnixPaths, Domains, AllowPrivate, Expe
                         {error, _} ->
                             catch gen_tcp:close(CSock),
                             exit(Handler, kill),
+                            AcceptPid ! {ack, Ref},
                             manager_loop(
                                 CallerMon, LSock, AcceptPid, UnixPaths, Domains, AllowPrivate, ExpectedAuth, Handlers
                             )
@@ -389,34 +396,248 @@ handle_http(CSock, Method, Target, Headers, Rest, Domains, AllowPrivate) ->
                 false ->
                     send_error(CSock, 403, <<"Forbidden">>, <<"domain not in allowlist\n">>);
                 true ->
-                    case connect_validated(Host, Port, AllowPrivate) of
-                        {ok, UpSock} ->
-                            try
-                                ForwardHeaders = build_forward_headers(Headers, Host, Port),
-                                Req = [
-                                    Method, <<" ">>, OriginTarget, <<" HTTP/1.1\r\n">>,
-                                    ForwardHeaders,
-                                    <<"Connection: close\r\n\r\n">>
-                                ],
-                                ok = gen_tcp:send(UpSock, Req),
-                                case Rest of
-                                    <<>> -> ok;
-                                    _ -> ok = gen_tcp:send(UpSock, Rest)
-                                end,
-                                relay(CSock, UpSock)
-                            after
-                                catch gen_tcp:close(UpSock)
-                            end;
-                        {error, private_address} ->
-                            send_error(CSock, 403, <<"Forbidden">>, <<"blocked private or loopback address\n">>);
-                        {error, resolve_failed} ->
-                            send_error(CSock, 502, <<"Bad Gateway">>, <<"could not resolve target host\n">>);
-                        {error, connect_failed} ->
-                            send_error(CSock, 502, <<"Bad Gateway">>, <<"could not connect to target host\n">>)
+                    case parse_body_framing(Headers) of
+                        {error, ReasonMsg} ->
+                            send_error(CSock, 400, <<"Bad Request">>, ReasonMsg);
+                        {ok, Framing} ->
+                            case connect_validated(Host, Port, AllowPrivate) of
+                                {ok, UpSock} ->
+                                    try
+                                        ForwardHeaders = build_forward_headers(Headers, Host, Port),
+                                        Req = [
+                                            Method, <<" ">>, OriginTarget, <<" HTTP/1.1\r\n">>,
+                                            ForwardHeaders,
+                                            <<"Connection: close\r\n\r\n">>
+                                        ],
+                                        ok = gen_tcp:send(UpSock, Req),
+                                        case forward_request_body(CSock, UpSock, Framing, Rest) of
+                                            ok ->
+                                                relay_response(UpSock, CSock);
+                                            {error, bad_framing} ->
+                                                send_error(CSock, 400, <<"Bad Request">>, <<"malformed chunked request body\n">>);
+                                            {error, _} ->
+                                                ok
+                                        end
+                                    after
+                                        catch gen_tcp:close(UpSock)
+                                    end;
+                                {error, private_address} ->
+                                    send_error(CSock, 403, <<"Forbidden">>, <<"blocked private or loopback address\n">>);
+                                {error, resolve_failed} ->
+                                    send_error(CSock, 502, <<"Bad Gateway">>, <<"could not resolve target host\n">>);
+                                {error, connect_failed} ->
+                                    send_error(CSock, 502, <<"Bad Gateway">>, <<"could not connect to target host\n">>)
+                            end
                     end
             end;
         error ->
             send_error(CSock, 400, <<"Bad Request">>, <<"proxy requires an http:// absolute URL without userinfo\n">>)
+    end.
+
+%% Parse HTTP/1.1 request framing (RFC 9112 §6.3) so only the single authorized
+%% request body is forwarded to upstream; reject ambiguous TE+CL or malformed
+%% Content-Length / unsupported Transfer-Encoding up front.
+parse_body_framing(Headers) ->
+    TEs = [
+        string:lowercase(string:trim(Val))
+        || {Name, Val} <- Headers, string:lowercase(Name) =:= <<"transfer-encoding">>
+    ],
+    CLs = [
+        string:trim(Val)
+        || {Name, Val} <- Headers, string:lowercase(Name) =:= <<"content-length">>
+    ],
+    case {TEs, CLs} of
+        {[_ | _], [_ | _]} ->
+            {error, <<"ambiguous Transfer-Encoding and Content-Length headers\n">>};
+        {[_ | _], []} ->
+            case TEs of
+                [<<"chunked">>] -> {ok, chunked};
+                _ -> {error, <<"unsupported Transfer-Encoding (only chunked is supported)\n">>}
+            end;
+        {[], [_ | _]} ->
+            parse_content_lengths(CLs, undefined);
+        {[], []} ->
+            {ok, {fixed, 0}}
+    end.
+
+parse_content_lengths([], undefined) ->
+    {ok, {fixed, 0}};
+parse_content_lengths([], N) ->
+    {ok, {fixed, N}};
+parse_content_lengths([Raw | Rest], Acc) ->
+    case parse_non_neg_int(Raw) of
+        {ok, N} when Acc =:= undefined; Acc =:= N ->
+            parse_content_lengths(Rest, N);
+        {ok, _} ->
+            {error, <<"conflicting Content-Length headers\n">>};
+        error ->
+            {error, <<"invalid Content-Length header\n">>}
+    end.
+
+parse_non_neg_int(<<>>) ->
+    error;
+parse_non_neg_int(Bin) ->
+    case all_ascii_digits(Bin) of
+        true ->
+            try binary_to_integer(Bin) of
+                N when N >= 0 -> {ok, N};
+                _ -> error
+            catch
+                _:_ -> error
+            end;
+        false ->
+            error
+    end.
+
+all_ascii_digits(<<>>) ->
+    true;
+all_ascii_digits(<<C, Rest/binary>>) when C >= $0, C =< $9 ->
+    all_ascii_digits(Rest);
+all_ascii_digits(_) ->
+    false.
+
+forward_request_body(_CSock, _UpSock, {fixed, 0}, _Rest) ->
+    ok;
+forward_request_body(CSock, UpSock, {fixed, Remaining}, Rest) when byte_size(Rest) > 0 ->
+    Take = min(Remaining, byte_size(Rest)),
+    Slice = binary:part(Rest, 0, Take),
+    case gen_tcp:send(UpSock, Slice) of
+        ok ->
+            forward_request_body(CSock, UpSock, {fixed, Remaining - Take}, <<>>);
+        {error, Reason} ->
+            {error, Reason}
+    end;
+forward_request_body(CSock, UpSock, {fixed, Remaining}, <<>>) ->
+    case gen_tcp:recv(CSock, 0, ?HEADER_TIMEOUT_MS) of
+        {ok, Chunk} ->
+            forward_request_body(CSock, UpSock, {fixed, Remaining}, Chunk);
+        {error, Reason} ->
+            {error, Reason}
+    end;
+forward_request_body(CSock, UpSock, chunked, Rest) ->
+    forward_chunks(CSock, UpSock, Rest).
+
+forward_chunks(CSock, UpSock, Buf) ->
+    case read_crlf_line(CSock, Buf) of
+        {ok, SizeLine, AfterLine} ->
+            case parse_chunk_size(SizeLine) of
+                {ok, 0} ->
+                    case gen_tcp:send(UpSock, [SizeLine, <<"\r\n">>]) of
+                        ok -> forward_chunk_trailers(CSock, UpSock, AfterLine);
+                        {error, Reason} -> {error, Reason}
+                    end;
+                {ok, Size} ->
+                    case gen_tcp:send(UpSock, [SizeLine, <<"\r\n">>]) of
+                        ok ->
+                            case forward_exact_bytes(CSock, UpSock, Size, AfterLine) of
+                                {ok, AfterData} ->
+                                    case consume_crlf(CSock, AfterData) of
+                                        {ok, NextBuf} ->
+                                            case gen_tcp:send(UpSock, <<"\r\n">>) of
+                                                ok -> forward_chunks(CSock, UpSock, NextBuf);
+                                                {error, Reason} -> {error, Reason}
+                                            end;
+                                        {error, Reason} ->
+                                            {error, Reason}
+                                    end;
+                                {error, Reason} ->
+                                    {error, Reason}
+                            end;
+                        {error, Reason} ->
+                            {error, Reason}
+                    end;
+                error ->
+                    {error, bad_framing}
+            end;
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+forward_chunk_trailers(CSock, UpSock, Buf) ->
+    case read_crlf_line(CSock, Buf) of
+        {ok, <<>>, _After} ->
+            gen_tcp:send(UpSock, <<"\r\n">>);
+        {ok, Line, After} ->
+            case gen_tcp:send(UpSock, [Line, <<"\r\n">>]) of
+                ok -> forward_chunk_trailers(CSock, UpSock, After);
+                {error, Reason} -> {error, Reason}
+            end;
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+read_crlf_line(Sock, Buf) ->
+    case binary:match(Buf, <<"\r\n">>) of
+        {Pos, 2} when Pos > ?MAX_HEADER_BYTES ->
+            {error, bad_framing};
+        {Pos, 2} ->
+            Line = binary:part(Buf, 0, Pos),
+            Rest = binary:part(Buf, Pos + 2, byte_size(Buf) - Pos - 2),
+            {ok, Line, Rest};
+        nomatch when byte_size(Buf) >= ?MAX_HEADER_BYTES ->
+            {error, bad_framing};
+        nomatch ->
+            case gen_tcp:recv(Sock, 0, ?HEADER_TIMEOUT_MS) of
+                {ok, Chunk} -> read_crlf_line(Sock, <<Buf/binary, Chunk/binary>>);
+                {error, Reason} -> {error, Reason}
+            end
+    end.
+
+parse_chunk_size(Line) ->
+    SizePart = case binary:split(Line, <<";">>) of
+        [Hex | _] -> string:trim(Hex);
+        _ -> <<>>
+    end,
+    case SizePart of
+        <<>> ->
+            error;
+        _ ->
+            try binary_to_integer(SizePart, 16) of
+                N when N >= 0 -> {ok, N};
+                _ -> error
+            catch
+                _:_ -> error
+            end
+    end.
+
+forward_exact_bytes(_CSock, _UpSock, 0, Buf) ->
+    {ok, Buf};
+forward_exact_bytes(CSock, UpSock, Remaining, Buf) when byte_size(Buf) > 0 ->
+    Take = min(Remaining, byte_size(Buf)),
+    Slice = binary:part(Buf, 0, Take),
+    Tail = binary:part(Buf, Take, byte_size(Buf) - Take),
+    case gen_tcp:send(UpSock, Slice) of
+        ok -> forward_exact_bytes(CSock, UpSock, Remaining - Take, Tail);
+        {error, Reason} -> {error, Reason}
+    end;
+forward_exact_bytes(CSock, UpSock, Remaining, <<>>) ->
+    case gen_tcp:recv(CSock, 0, ?HEADER_TIMEOUT_MS) of
+        {ok, Chunk} -> forward_exact_bytes(CSock, UpSock, Remaining, Chunk);
+        {error, Reason} -> {error, Reason}
+    end.
+
+consume_crlf(_CSock, <<"\r\n", Rest/binary>>) ->
+    {ok, Rest};
+consume_crlf(_CSock, Buf) when byte_size(Buf) >= 2 ->
+    {error, bad_framing};
+consume_crlf(CSock, Buf) ->
+    case gen_tcp:recv(CSock, 0, ?HEADER_TIMEOUT_MS) of
+        {ok, Chunk} -> consume_crlf(CSock, <<Buf/binary, Chunk/binary>>);
+        {error, Reason} -> {error, Reason}
+    end.
+
+%% One-way upstream -> client response relay for plain HTTP requests once the
+%% authorized request body has been forwarded (no further client bytes reach
+%% upstream).
+relay_response(UpSock, CSock) ->
+    case gen_tcp:recv(UpSock, 0) of
+        {ok, Data} ->
+            case gen_tcp:send(CSock, Data) of
+                ok -> relay_response(UpSock, CSock);
+                {error, _} -> ok
+            end;
+        {error, _} ->
+            ok
     end.
 
 %% Single-process bidirectional relay using `{active, once}` on both sockets
@@ -713,24 +934,21 @@ build_forward_headers(Headers, Host, Port) ->
                 <<"proxy-connection">> -> false;
                 <<"connection">> -> false;
                 <<"keep-alive">> -> false;
+                <<"host">> -> false;
                 _ -> true
             end
         end,
         Headers
     ),
-    HasHost = lists:any(
-        fun({Name, _}) -> string:lowercase(Name) =:= <<"host">> end,
-        Filtered
-    ),
-    WithHost = case HasHost of
-        true -> Filtered;
-        false ->
-            HostHeader = case Port of
-                80 -> Host;
-                _ -> <<Host/binary, ":", (integer_to_binary(Port))/binary>>
-            end,
-            [{<<"Host">>, HostHeader} | Filtered]
+    FormattedHost = case binary:match(Host, <<":">>) of
+        nomatch -> Host;
+        _ -> <<"[", Host/binary, "]">>
     end,
+    HostHeader = case Port of
+        80 -> FormattedHost;
+        _ -> <<FormattedHost/binary, ":", (integer_to_binary(Port))/binary>>
+    end,
+    WithHost = [{<<"Host">>, HostHeader} | Filtered],
     [[Name, <<": ">>, Val, <<"\r\n">>] || {Name, Val} <- WithHost].
 
 strip_brackets(Bin) ->

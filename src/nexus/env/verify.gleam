@@ -653,6 +653,46 @@ fn probe_proxy_networking(
     string.contains(deny_out, "deny_status=403"),
     "proxy tier refuses disallowed domain with 403",
   )
+
+  // 3. Half-close resilience: sending a request over HTTP_PROXY and
+  //    immediately calling SHUT_WR must still return the proxy's reply
+  //    (verifies bwrap's in-namespace Python TCP<->UDS bridge keeps the pair
+  //    open for replies after client write EOF).
+  let half_close_cmd =
+    "python3 -c \"import base64,os,socket,urllib.parse\n"
+    <> "u=urllib.parse.urlparse(os.environ['HTTP_PROXY'])\n"
+    <> "auth=''\n"
+    <> "if u.username is not None:\n"
+    <> " tok=base64.b64encode((u.username+':'+(u.password or '')).encode()).decode()\n"
+    <> " auth='Proxy-Authorization: Basic '+tok+'\\r\\n'\n"
+    <> "s=socket.create_connection((u.hostname,u.port),timeout=5)\n"
+    <> "s.sendall(('GET http://blocked.example/ HTTP/1.1\\r\\nHost: blocked.example\\r\\n'+auth+'\\r\\n').encode())\n"
+    <> "s.shutdown(socket.SHUT_WR)\n"
+    <> "chunks=[]\n"
+    <> "while True:\n"
+    <> " d=s.recv(4096)\n"
+    <> " if not d: break\n"
+    <> " chunks.append(d)\n"
+    <> "s.close()\n"
+    <> "print(b''.join(chunks).decode('utf-8','replace').splitlines()[0])\n"
+    <> "\""
+  let assert Ok(hc_out) =
+    env.bash_with_proxy_policy(
+      timeout_ms: 10_000,
+      max_output_bytes: 65_536,
+      sandbox: sandbox,
+      environment: allow_handle,
+      cancel: process.new_subject(),
+      arguments: json_args([
+        #("target", "workspace"),
+        #("command", half_close_cmd),
+      ]),
+      allow_private_proxy: True,
+    )
+  assert_true(
+    string.contains(hc_out, "403 Forbidden"),
+    "proxy tier returns reply after client SHUT_WR half-close: " <> hc_out,
+  )
 }
 
 fn probe_timeout_reap(
