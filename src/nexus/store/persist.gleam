@@ -1305,9 +1305,11 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
     }
 
     EnsureBotWorkspace(bot_id, root, rel_path, created_at, reply) -> {
-      // Two sequential READ COMMITTED statements: ON CONFLICT DO NOTHING on
-      // `workspace_bot_live`, then re-select in a fresh snapshot so the loser
-      // of a concurrent thread create always sees the winner's committed row.
+      // Two sequential READ COMMITTED statements: unscoped ON CONFLICT DO
+      // NOTHING (suppressing workspace_pkey, workspace_path, and
+      // workspace_bot_live conflicts), then re-select the live row in a fresh
+      // snapshot so the loser of a concurrent thread create always sees the
+      // winner's committed row and fails closed if tombstoned.
       let ws_id = "ws-bot-" <> bot_id
       let result = case
         sql.insert_bot_workspace(

@@ -1179,11 +1179,12 @@ values ($1, $2, $3, $4, $5, nullif($6, ''), case when $8::boolean then null else
 }
 
 /// Idempotently insert the single live shared workspace row for a bot
-/// (workspace-sandbox plan Phase 3, Option B). Conflicts on the partial
-/// unique index `workspace_bot_live` (bot_id where kind = 'bot' and
-/// deleted_at is null) are ignored; the caller immediately re-selects via
-/// `get_bot_workspace.sql` in a fresh READ COMMITTED statement so concurrent
-/// thread creates share the winner's row race-free.
+/// (workspace-sandbox plan Phase 3, Option B). Unscoped `on conflict do
+/// nothing` suppresses conflicts across `workspace_pkey`, `workspace_path`,
+/// and `workspace_bot_live`; the caller immediately re-selects the live row
+/// via `get_bot_workspace.sql` in a fresh READ COMMITTED statement so
+/// concurrent thread creates share the winner's row race-free and fail
+/// closed if no live row exists.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -1199,14 +1200,15 @@ pub fn insert_bot_workspace(
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
   "-- Idempotently insert the single live shared workspace row for a bot
--- (workspace-sandbox plan Phase 3, Option B). Conflicts on the partial
--- unique index `workspace_bot_live` (bot_id where kind = 'bot' and
--- deleted_at is null) are ignored; the caller immediately re-selects via
--- `get_bot_workspace.sql` in a fresh READ COMMITTED statement so concurrent
--- thread creates share the winner's row race-free.
+-- (workspace-sandbox plan Phase 3, Option B). Unscoped `on conflict do
+-- nothing` suppresses conflicts across `workspace_pkey`, `workspace_path`,
+-- and `workspace_bot_live`; the caller immediately re-selects the live row
+-- via `get_bot_workspace.sql` in a fresh READ COMMITTED statement so
+-- concurrent thread creates share the winner's row race-free and fail
+-- closed if no live row exists.
 insert into workspace (id, kind, root, rel_path, thread_id, bot_id, created_at)
 values ($1, 'bot', $2, $3, null, $4, to_timestamp($5))
-on conflict (bot_id) where kind = 'bot' and deleted_at is null do nothing
+on conflict do nothing
 "
   |> pog.query
   |> pog.parameter(pog.text(arg_1))

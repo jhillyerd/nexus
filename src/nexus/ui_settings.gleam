@@ -2772,7 +2772,10 @@ fn bot_submitted() -> attr.Attribute(Msg) {
       form_field(entries, "model"),
       form_field(entries, "system_prompt"),
       form_field(entries, "tools"),
-      form_field(entries, "context_window")
+      form_field(entries, "context_window"),
+      form_field(entries, "workspace_mode"),
+      form_field(entries, "workspace_net"),
+      form_field(entries, "workspace_domains")
     {
       Ok(name),
         description,
@@ -2780,7 +2783,10 @@ fn bot_submitted() -> attr.Attribute(Msg) {
         Ok(model),
         prompt,
         tools,
-        context_window
+        context_window,
+        Ok(workspace_mode),
+        Ok(workspace_net),
+        Ok(workspace_domains)
       ->
         BotSubmitted(
           name,
@@ -2790,11 +2796,11 @@ fn bot_submitted() -> attr.Attribute(Msg) {
           result.unwrap(prompt, ""),
           result.unwrap(tools, ""),
           result.unwrap(context_window, ""),
-          result.unwrap(form_field(entries, "workspace_mode"), "thread"),
-          result.unwrap(form_field(entries, "workspace_net"), "none"),
-          result.unwrap(form_field(entries, "workspace_domains"), ""),
+          workspace_mode,
+          workspace_net,
+          workspace_domains,
         )
-      _, _, _, _, _, _, _ -> Ignored
+      _, _, _, _, _, _, _, _, _, _ -> Ignored
     }
   })
   |> server_component.include(["detail.formData"])
@@ -2802,6 +2808,9 @@ fn bot_submitted() -> attr.Attribute(Msg) {
 
 /// The edit form: blank name/model/provider keep the stored values; a
 /// blank system prompt CLEARS back to the default (a real change).
+/// Missing workspace policy inputs drop the submission (`Ignored`, matching
+/// missing name/model) so a stale or partial form can never silently reset
+/// a bot's workspace sharing or network tier.
 fn bot_edit_submitted(id: String) -> attr.Attribute(Msg) {
   event.on_submit(fn(entries) {
     case
@@ -2811,7 +2820,10 @@ fn bot_edit_submitted(id: String) -> attr.Attribute(Msg) {
       form_field(entries, "model"),
       form_field(entries, "system_prompt"),
       form_field(entries, "tools"),
-      form_field(entries, "context_window")
+      form_field(entries, "context_window"),
+      form_field(entries, "workspace_mode"),
+      form_field(entries, "workspace_net"),
+      form_field(entries, "workspace_domains")
     {
       Ok(name),
         description,
@@ -2819,7 +2831,10 @@ fn bot_edit_submitted(id: String) -> attr.Attribute(Msg) {
         Ok(model),
         prompt,
         tools,
-        context_window
+        context_window,
+        Ok(workspace_mode),
+        Ok(workspace_net),
+        Ok(workspace_domains)
       ->
         BotEditSubmitted(
           id,
@@ -2830,11 +2845,11 @@ fn bot_edit_submitted(id: String) -> attr.Attribute(Msg) {
           result.unwrap(prompt, ""),
           result.unwrap(tools, ""),
           result.unwrap(context_window, ""),
-          result.unwrap(form_field(entries, "workspace_mode"), "thread"),
-          result.unwrap(form_field(entries, "workspace_net"), "none"),
-          result.unwrap(form_field(entries, "workspace_domains"), ""),
+          workspace_mode,
+          workspace_net,
+          workspace_domains,
         )
-      _, _, _, _, _, _, _ -> Ignored
+      _, _, _, _, _, _, _, _, _, _ -> Ignored
     }
   })
   |> server_component.include(["detail.formData"])

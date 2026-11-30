@@ -127,6 +127,12 @@ pub fn is_private_ip_classification_test() {
     "172.16.0.1",
     "172.31.255.254",
     "192.168.1.1",
+    "192.0.0.1",
+    "192.0.2.1",
+    "198.18.0.1",
+    "198.19.255.254",
+    "198.51.100.1",
+    "203.0.113.1",
     "169.254.169.254",
     "100.64.0.1",
     "100.100.100.100",
@@ -139,6 +145,7 @@ pub fn is_private_ip_classification_test() {
     "fc00::1",
     "fd12:3456::1",
     "ff02::1",
+    "2001:db8::1",
     "::ffff:127.0.0.1",
     "::ffff:10.0.0.1",
     "::ffff:169.254.169.254",
@@ -333,6 +340,53 @@ pub fn unix_proxy_enforces_ssrf_relays_and_cleans_up_socket_test() {
   simplifile.file_info(sock2) |> should.be_error
   stop_target(http_pid)
   stop_target(echo_pid)
+}
+
+pub fn unix_proxy_cleans_up_socket_on_caller_crash_test() {
+  let reply = process.new_subject()
+  let worker =
+    process.spawn_unlinked(fn() {
+      let assert Ok(egress_proxy.UnixProxy(_, sock_path)) =
+        egress_proxy.start_unix(domains: [], allow_private: False)
+      process.send(reply, sock_path)
+      process.sleep(60_000)
+    })
+  let assert Ok(sock_path) = process.receive(reply, 5000)
+  simplifile.file_info(sock_path) |> should.be_ok
+  process.kill(worker)
+  // Wait briefly for the proxy manager's `'DOWN'` monitor to remove the socket.
+  wait_socket_gone(sock_path, 40)
+}
+
+fn wait_socket_gone(path: String, attempts: Int) -> Nil {
+  case simplifile.file_info(path), attempts {
+    Error(_), _ -> Nil
+    Ok(_), 0 ->
+      panic as { "unix proxy socket leaked after caller crash: " <> path }
+    Ok(_), n -> {
+      process.sleep(25)
+      wait_socket_gone(path, n - 1)
+    }
+  }
+}
+
+pub fn tcp_proxy_returns_502_on_unreachable_target_test() {
+  // Bind and immediately stop a target to get an unused loopback port.
+  let assert Ok(#(tmp_pid, dead_port)) = start_echo_target()
+  stop_target(tmp_pid)
+  process.sleep(20)
+
+  let assert Ok(egress_proxy.TcpProxy(_, proxy_port, tok) as handle) =
+    egress_proxy.start_tcp(domains: ["localhost"], allow_private: True)
+  let req =
+    "GET http://localhost:"
+    <> int.to_string(dead_port)
+    <> "/ HTTP/1.1\r\nHost: localhost\r\n"
+    <> basic_auth_header(tok)
+    <> "\r\n"
+  let assert Ok(resp) = tcp_exchange("127.0.0.1", proxy_port, req)
+  string.contains(resp, "502 Bad Gateway") |> should.be_true
+  egress_proxy.stop(handle)
 }
 
 // ---------------------------------------------------------------------------

@@ -7156,4 +7156,25 @@ pub fn bot_settings_workspace_policy_fields_summary_and_validation_test() {
   invalid.settings.bots_open |> should.be_true
   invalid.settings.bot_last_error
   |> should.equal(Some("workspace network must be 'none', 'proxy', or 'host'"))
+
+  // Invalid workspace_mode keeps form open and surfaces clear error.
+  let invalid_mode =
+    step(
+      model,
+      ui.Settings(ui_settings.BotSubmitted(
+        "BadModeBot",
+        "",
+        "p1",
+        "smart",
+        "",
+        "",
+        "",
+        "bogus",
+        "none",
+        "",
+      )),
+    )
+  invalid_mode.settings.bots_open |> should.be_true
+  invalid_mode.settings.bot_last_error
+  |> should.equal(Some("workspace mode must be 'thread' or 'bot'"))
 }

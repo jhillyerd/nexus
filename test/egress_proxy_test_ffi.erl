@@ -12,20 +12,60 @@
 
 %% Start a local loopback HTTP server that replies 200 OK with body `pong`
 %% (or `leaked_proxy_auth` if the upstream saw a Proxy-Authorization header).
+%% Monitors the calling test process so mid-test assertion aborts never leak
+%% the listen socket or acceptor.
 start_http_target() ->
+    Caller = self(),
     {ok, LSock} = gen_tcp:listen(0, [
         binary, {ip, {127, 0, 0, 1}}, {active, false}, {packet, raw}, {reuseaddr, true}
     ]),
     {ok, Port} = inet:port(LSock),
-    Pid = spawn(fun() -> http_accept(LSock) end),
+    Pid = spawn(fun() ->
+        target_guard(Caller, LSock, fun http_handle/1)
+    end),
     ok = gen_tcp:controlling_process(LSock, Pid),
+    Pid ! go,
     {ok, {Pid, Port}}.
 
-http_accept(LSock) ->
+%% Start a local loopback TCP echo server for testing CONNECT tunnels.
+%% Monitors the calling test process so mid-test assertion aborts never leak
+%% the listen socket or acceptor.
+start_echo_target() ->
+    Caller = self(),
+    {ok, LSock} = gen_tcp:listen(0, [
+        binary, {ip, {127, 0, 0, 1}}, {active, false}, {packet, raw}, {reuseaddr, true}
+    ]),
+    {ok, Port} = inet:port(LSock),
+    Pid = spawn(fun() ->
+        target_guard(Caller, LSock, fun echo_handle/1)
+    end),
+    ok = gen_tcp:controlling_process(LSock, Pid),
+    Pid ! go,
+    {ok, {Pid, Port}}.
+
+target_guard(Caller, LSock, HandleFun) ->
+    Mon = erlang:monitor(process, Caller),
+    receive
+        go ->
+            AcceptPid = spawn_link(fun() -> target_accept(LSock, HandleFun) end),
+            receive
+                {'DOWN', Mon, process, _, _} ->
+                    catch gen_tcp:close(LSock),
+                    exit(AcceptPid, kill);
+                stop ->
+                    erlang:demonitor(Mon, [flush]),
+                    catch gen_tcp:close(LSock),
+                    exit(AcceptPid, kill)
+            end;
+        {'DOWN', Mon, process, _, _} ->
+            catch gen_tcp:close(LSock)
+    end.
+
+target_accept(LSock, HandleFun) ->
     case gen_tcp:accept(LSock) of
         {ok, Sock} ->
-            spawn(fun() -> http_handle(Sock) end),
-            http_accept(LSock);
+            spawn(fun() -> HandleFun(Sock) end),
+            target_accept(LSock, HandleFun);
         {error, _} ->
             ok
     end.
@@ -50,25 +90,6 @@ http_handle(Sock) ->
             gen_tcp:close(Sock)
     end.
 
-%% Start a local loopback TCP echo server for testing CONNECT tunnels.
-start_echo_target() ->
-    {ok, LSock} = gen_tcp:listen(0, [
-        binary, {ip, {127, 0, 0, 1}}, {active, false}, {packet, raw}, {reuseaddr, true}
-    ]),
-    {ok, Port} = inet:port(LSock),
-    Pid = spawn(fun() -> echo_accept(LSock) end),
-    ok = gen_tcp:controlling_process(LSock, Pid),
-    {ok, {Pid, Port}}.
-
-echo_accept(LSock) ->
-    case gen_tcp:accept(LSock) of
-        {ok, Sock} ->
-            spawn(fun() -> echo_handle(Sock) end),
-            echo_accept(LSock);
-        {error, _} ->
-            ok
-    end.
-
 echo_handle(Sock) ->
     case gen_tcp:recv(Sock, 0, 5000) of
         {ok, Data} ->
@@ -79,7 +100,7 @@ echo_handle(Sock) ->
     end.
 
 stop_target(Pid) when is_pid(Pid) ->
-    exit(Pid, kill),
+    Pid ! stop,
     nil.
 
 tcp_exchange(Host, Port, Payload) ->

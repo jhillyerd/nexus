@@ -1224,13 +1224,13 @@ fn start_new_thread_bot(
                   )
                   Error(case requested.parent_thread_id {
                     Some(_) -> ChannelPersistFailed
-                    None -> StartFailed("bot workspace unavailable: " <> error)
+                    None -> StartFailed("bot workspace unavailable")
                   })
                 }
               }
           }
           case workspace_setup {
-            Error(err) -> #(state, Error(err))
+            Error(err) -> #(State(..state, counter: counter), Error(err))
             Ok(#(workspace_root, workspaces)) ->
               finish_start_new_thread(
                 state,
@@ -1337,8 +1337,14 @@ fn finish_start_new_thread(
         // no env tools).
         workspace_root: workspace_root,
         workspaces: workspaces,
-        workspace_net: requested.workspace_net,
-        workspace_domains: requested.workspace_domains,
+        workspace_net: case workspace_root {
+          Some(_) -> requested.workspace_net
+          None -> bot.NetNone
+        },
+        workspace_domains: case workspace_root {
+          Some(_) -> requested.workspace_domains
+          None -> []
+        },
         // The roster row rides the INSERT (persisted
         // atomically — see StoredSummary.roster) so the
         // write-behind watermark matches the stored rows.

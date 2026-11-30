@@ -4,7 +4,9 @@
     start_tcp/2,
     start_unix/2,
     stop/1,
-    is_private_ip_string/1
+    stop_unix/2,
+    is_private_ip_string/1,
+    domain_allowed/2
 ]).
 
 -define(MAX_HEADER_BYTES, 65536).
@@ -94,7 +96,10 @@ start_unix(Domains, AllowPrivate) ->
 
 %% Synchronously stop a running proxy, closing its listener, terminating active
 %% handlers, and removing any Unix socket file/directory.
-stop(Pid) when is_pid(Pid) ->
+stop(Pid) ->
+    stop_unix(Pid, <<>>).
+
+stop_unix(Pid, SockPath) when is_pid(Pid) ->
     Mon = erlang:monitor(process, Pid),
     Ref = make_ref(),
     Pid ! {stop, Ref, self()},
@@ -107,14 +112,26 @@ stop(Pid) when is_pid(Pid) ->
     after 2000 ->
         exit(Pid, kill),
         receive
-            {'DOWN', Mon, process, Pid, _} -> nil
+            {'DOWN', Mon, process, Pid, _} -> ok
         after 500 ->
             erlang:demonitor(Mon, [flush]),
-            nil
-        end
+            ok
+        end,
+        cleanup_unix_path(SockPath),
+        nil
     end;
-stop(_) ->
+stop_unix(_, SockPath) ->
+    cleanup_unix_path(SockPath),
     nil.
+
+cleanup_unix_path(<<>>) ->
+    ok;
+cleanup_unix_path(SockPath) when is_binary(SockPath) ->
+    SockList = binary_to_list(SockPath),
+    DirList = filename:dirname(SockList),
+    cleanup_unix({DirList, SockList});
+cleanup_unix_path(_) ->
+    ok.
 
 %% Pure helper exported for Gleam unit tests to verify the FFI's exact IP
 %% classification logic (IPv4, IPv6, IPv4-mapped, NAT64, multicast, CGNAT).
@@ -228,7 +245,9 @@ manager_loop(CallerMon, LSock, AcceptPid, UnixPaths, Domains, AllowPrivate, Expe
             teardown(LSock, AcceptPid, UnixPaths, Handlers),
             From ! {stopped, Ref};
         {'EXIT', AcceptPid, _} ->
-            %% Listener died unexpectedly; keep managing existing handlers until stop/caller exit.
+            %% Acceptor gone: close the listener so new connects fail fast
+            %% instead of black-holing in the kernel backlog.
+            catch gen_tcp:close(LSock),
             manager_loop(
                 CallerMon, LSock, undefined, UnixPaths, Domains, AllowPrivate, ExpectedAuth, Handlers
             );
@@ -456,11 +475,11 @@ resolve_validated_ips(Host, AllowPrivate) ->
                 false -> {error, private_address}
             end;
         {error, _} ->
-            V4 = case inet:getaddrs(HostStr, inet) of
+            V4 = case inet:getaddrs(HostStr, inet, ?CONNECT_TIMEOUT_MS) of
                 {ok, Addrs4} -> Addrs4;
                 {error, _} -> []
             end,
-            V6 = case inet:getaddrs(HostStr, inet6) of
+            V6 = case inet:getaddrs(HostStr, inet6, ?CONNECT_TIMEOUT_MS) of
                 {ok, Addrs6} -> Addrs6;
                 {error, _} -> []
             end,
@@ -489,13 +508,17 @@ connect_any([Ip | Rest], Port) ->
         {error, _} -> connect_any(Rest, Port)
     end.
 
-is_private_ip({A, B, _C, _D}) ->
+is_private_ip({A, B, C, _D}) ->
     A =:= 0 orelse
     A =:= 10 orelse
     A =:= 127 orelse
     (A =:= 169 andalso B =:= 254) orelse
     (A =:= 172 andalso B >= 16 andalso B =< 31) orelse
+    (A =:= 192 andalso B =:= 0 andalso (C =:= 0 orelse C =:= 2)) orelse
     (A =:= 192 andalso B =:= 168) orelse
+    (A =:= 198 andalso B >= 18 andalso B =< 19) orelse
+    (A =:= 198 andalso B =:= 51 andalso C =:= 100) orelse
+    (A =:= 203 andalso B =:= 0 andalso C =:= 113) orelse
     (A =:= 100 andalso B >= 64 andalso B =< 127) orelse
     A >= 224;
 is_private_ip({0, 0, 0, 0, 0, 0, 0, 0}) ->
@@ -508,6 +531,8 @@ is_private_ip({0, 0, 0, 0, 0, 0, Hi, Lo}) ->
     is_private_ip({Hi bsr 8, Hi band 255, Lo bsr 8, Lo band 255});
 is_private_ip({16#0064, 16#ff9b, 0, 0, 0, 0, Hi, Lo}) ->
     is_private_ip({Hi bsr 8, Hi band 255, Lo bsr 8, Lo band 255});
+is_private_ip({16#2001, 16#0db8, _, _, _, _, _, _}) ->
+    true;
 is_private_ip({W1, _W2, _W3, _W4, _W5, _W6, _W7, _W8}) ->
     ((W1 band 16#ffc0) =:= 16#fe80) orelse
     ((W1 band 16#fe00) =:= 16#fc00) orelse
@@ -526,7 +551,7 @@ domain_allowed(Host, Patterns) ->
     lists:any(fun(Pat) -> match_domain(Norm, Pat) end, Patterns).
 
 normalize_host(Host) ->
-    Lower = string:lowercase(strip_brackets(Host)),
+    Lower = string:lowercase(strip_brackets(string:trim(Host))),
     case Lower of
         <<>> -> <<>>;
         _ ->

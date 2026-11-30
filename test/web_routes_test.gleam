@@ -1823,4 +1823,29 @@ pub fn bot_workspace_policy_routes_and_validation_test() {
   should.be_true(string.contains(upd_body, "\"workspace_mode\":\"thread\""))
   should.be_true(string.contains(upd_body, "\"workspace_net\":\"host\""))
   should.be_true(string.contains(upd_body, "\"workspace_domains\":[]"))
+
+  // workspace_domains under workspace_net="none" is validated syntactically
+  // and persisted intact (inert outside "proxy").
+  let #(inert_bad_status, _) =
+    send_authorized(req(
+      port,
+      Post,
+      "/bots",
+      "{\"name\":\"InertBadDom\",\"provider\":\"p-test\",\"model\":\"alias-a\",\"workspace_net\":\"none\",\"workspace_domains\":[\"bad host\"]}",
+    ))
+  should.equal(inert_bad_status, 400)
+
+  let #(inert_ok_status, inert_ok_body) =
+    send_authorized(req(
+      port,
+      Post,
+      "/bots",
+      "{\"name\":\"InertDomBot\",\"provider\":\"p-test\",\"model\":\"alias-a\",\"workspace_net\":\"none\",\"workspace_domains\":[\"Docs.RS\"]}",
+    ))
+  should.equal(inert_ok_status, 201)
+  should.be_true(string.contains(inert_ok_body, "\"workspace_net\":\"none\""))
+  should.be_true(string.contains(
+    inert_ok_body,
+    "\"workspace_domains\":[\"docs.rs\"]",
+  ))
 }

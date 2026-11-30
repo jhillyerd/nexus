@@ -52,10 +52,24 @@ fn ffi_start_unix(
 @external(erlang, "nexus_egress_proxy_ffi", "stop")
 fn ffi_stop(pid: Pid) -> Nil
 
+@external(erlang, "nexus_egress_proxy_ffi", "stop_unix")
+fn ffi_stop_unix(pid: Pid, socket_path: String) -> Nil
+
 /// Exposed for offline unit tests to pin the FFI's exact IP classification
 /// (IPv4, IPv6, IPv4-mapped, NAT64, multicast, CGNAT, loopback, RFC1918).
 @external(erlang, "nexus_egress_proxy_ffi", "is_private_ip_string")
 pub fn is_private_ip_string(address: String) -> Bool
+
+/// Single source of truth for domain allowlist matching (delegates directly
+/// to the Erlang FFI enforcement function so validation/tests and runtime
+/// proxy enforcement can never drift):
+/// - Empty allowlist → `True` (public internet allowed; SSRF still applies).
+/// - Exact `"example.com"` matches `"example.com"` (case-insensitive, trailing
+///   dot stripped).
+/// - Wildcard `"*.example.com"` matches any subdomain (`"a.example.com"`,
+///   `"a.b.example.com"`), not `"example.com"` itself.
+@external(erlang, "nexus_egress_proxy_ffi", "domain_allowed")
+pub fn domain_allowed(host: String, allowlist: List(String)) -> Bool
 
 /// Start a loopback TCP egress proxy with a fresh per-invocation auth token.
 pub fn start_tcp(
@@ -79,7 +93,7 @@ pub fn start_unix(
 pub fn stop(handle: ProxyHandle) -> Nil {
   case handle {
     TcpProxy(pid: pid, ..) -> ffi_stop(pid)
-    UnixProxy(pid: pid, ..) -> ffi_stop(pid)
+    UnixProxy(pid: pid, socket_path: path) -> ffi_stop_unix(pid, path)
   }
 }
 
@@ -166,47 +180,6 @@ pub fn validate_domain(raw: String) -> Result(String, String) {
 pub fn validate_domains(domains: List(String)) -> Result(List(String), String) {
   use normalized <- result.try(list.try_map(domains, validate_domain))
   Ok(list.unique(normalized))
-}
-
-/// Pure domain allowlist matcher mirroring `nexus_egress_proxy_ffi`:
-/// - Empty allowlist → `True` (public internet allowed; SSRF still applies).
-/// - Exact `"example.com"` matches `"example.com"` (case-insensitive, trailing
-///   dot stripped).
-/// - Wildcard `"*.example.com"` matches any subdomain (`"a.example.com"`,
-///   `"a.b.example.com"`), not `"example.com"` itself.
-pub fn domain_allowed(host: String, allowlist: List(String)) -> Bool {
-  case allowlist {
-    [] -> True
-    patterns -> {
-      let norm = normalize_host(host)
-      list.any(patterns, fn(pat) { match_pattern(norm, pat) })
-    }
-  }
-}
-
-fn normalize_host(host: String) -> String {
-  let trimmed = string.trim(host) |> string.lowercase
-  let unbracketed = case
-    string.starts_with(trimmed, "[") && string.ends_with(trimmed, "]")
-  {
-    True -> trimmed |> string.drop_start(1) |> string.drop_end(1)
-    False -> trimmed
-  }
-  case string.ends_with(unbracketed, ".") {
-    True -> string.drop_end(unbracketed, 1)
-    False -> unbracketed
-  }
-}
-
-fn match_pattern(host: String, pattern: String) -> Bool {
-  case string.starts_with(pattern, "*.") {
-    True -> {
-      let suffix = string.drop_start(pattern, 1)
-      string.length(host) > string.length(suffix)
-      && string.ends_with(host, suffix)
-    }
-    False -> host == pattern
-  }
 }
 
 fn valid_dns_label(label: String) -> Bool {

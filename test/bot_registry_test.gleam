@@ -1132,4 +1132,27 @@ pub fn workspace_policy_create_update_and_domain_validation_test() {
   updated.workspace_mode |> should.equal(bot.WorkspaceThread)
   updated.workspace_net |> should.equal(bot.NetHost)
   updated.workspace_domains |> should.equal([])
+
+  // workspace_domains with NetNone is still syntactically validated and
+  // preserved (inert outside proxy so toggling proxy off/on keeps the list).
+  let assert Error(bot_registry.InvalidWorkspaceDomains(_)) =
+    bot_registry.create_bot(
+      registry,
+      bot.BotParams(
+        ..params("inert-bad-dom"),
+        workspace_net: bot.NetNone,
+        workspace_domains: ["not a host"],
+      ),
+    )
+  let assert Ok(inert_kept) =
+    bot_registry.create_bot(
+      registry,
+      bot.BotParams(
+        ..params("inert-good-dom"),
+        workspace_net: bot.NetNone,
+        workspace_domains: ["API.GitHub.com"],
+      ),
+    )
+  inert_kept.workspace_net |> should.equal(bot.NetNone)
+  inert_kept.workspace_domains |> should.equal(["api.github.com"])
 }

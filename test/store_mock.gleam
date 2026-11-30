@@ -1344,57 +1344,52 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
           actor.continue(state)
         }
         True -> {
-          let existing =
-            state.workspaces
+          // Mirror `insert_bot_workspace.sql` + `get_bot_workspace.sql`:
+          // attempt the checked insert first (suppressing unique conflicts via
+          // ON CONFLICT DO NOTHING semantics), then re-select the live row.
+          let id = "ws-bot-" <> bot_id
+          let ws =
+            store.StoredWorkspace(
+              id: id,
+              kind: store.BotWorkspace,
+              root: root,
+              rel_path: rel_path,
+              thread_id: None,
+              bot_id: Some(bot_id),
+              created_at: created_at,
+              last_used_at: None,
+              deleted_at: None,
+            )
+          let workspaces = case insert_workspace_checked(state.workspaces, ws) {
+            Ok(updated) -> updated
+            Error(_) -> state.workspaces
+          }
+          let live =
+            workspaces
             |> dict.values
-            |> list.find(fn(ws) {
-              ws.kind == store.BotWorkspace
-              && ws.bot_id == Some(bot_id)
-              && ws.deleted_at == None
+            |> list.find(fn(row) {
+              row.kind == store.BotWorkspace
+              && row.bot_id == Some(bot_id)
+              && row.deleted_at == None
             })
-          case existing {
-            Ok(ws) -> {
+          case live {
+            Ok(row) -> {
               process.send(
                 reply,
                 Ok(store.BotWorkspaceRef(
-                  id: ws.id,
-                  root: ws.root,
-                  rel_path: ws.rel_path,
+                  id: row.id,
+                  root: row.root,
+                  rel_path: row.rel_path,
                 )),
               )
-              actor.continue(state)
+              actor.continue(State(..state, workspaces: workspaces))
             }
             Error(_) -> {
-              let id = "ws-bot-" <> bot_id
-              let ws =
-                store.StoredWorkspace(
-                  id: id,
-                  kind: store.BotWorkspace,
-                  root: root,
-                  rel_path: rel_path,
-                  thread_id: None,
-                  bot_id: Some(bot_id),
-                  created_at: created_at,
-                  last_used_at: None,
-                  deleted_at: None,
-                )
-              case insert_workspace_checked(state.workspaces, ws) {
-                Error(err) -> {
-                  process.send(reply, Error(err))
-                  actor.continue(state)
-                }
-                Ok(workspaces) -> {
-                  process.send(
-                    reply,
-                    Ok(store.BotWorkspaceRef(
-                      id: id,
-                      root: root,
-                      rel_path: rel_path,
-                    )),
-                  )
-                  actor.continue(State(..state, workspaces: workspaces))
-                }
-              }
+              process.send(
+                reply,
+                Error("bot workspace missing after insert for " <> bot_id),
+              )
+              actor.continue(State(..state, workspaces: workspaces))
             }
           }
         }

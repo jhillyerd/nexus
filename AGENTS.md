@@ -398,8 +398,8 @@ deltas; the rules that bite silently:
   `thread` at creation (execution metadata only — never request bytes or
   tool schema changes). `WorkspaceBot` shares one `bots/<bot_id>` row via
   `store.ensure_bot_workspace` (two sequential READ COMMITTED statements:
-  `insert_bot_workspace` ON CONFLICT DO NOTHING on `workspace_bot_live`
-  followed by `get_bot_workspace`) while giving every thread its own
+  unscoped `insert_bot_workspace` ON CONFLICT DO NOTHING followed by
+  `get_bot_workspace`) while giving every thread its own
   ephemeral `tmp/<thread_id>`. `NetProxy` runs an in-BEAM SSRF-guarded
   HTTP/CONNECT egress proxy (`src/nexus/egress_proxy.gleam` +
   `src/nexus_egress_proxy_ffi.erl`) that resolves all A/AAAA records,
