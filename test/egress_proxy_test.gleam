@@ -484,6 +484,17 @@ pub fn http_proxy_regenerates_host_and_enforces_request_framing_test() {
   let assert Ok(resp5) = tcp_exchange("127.0.0.1", proxy_port, conflicting_cl)
   string.contains(resp5, "400 Bad Request") |> should.be_true
 
+  // 5. Chunked line containing a bare LF inside a chunk extension is rejected
+  //    with 400 Bad Request instead of forwarding smuggled bytes.
+  let bare_lf_chunk =
+    "POST http://localhost:"
+    <> int.to_string(inspect_port)
+    <> "/bare-lf HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n"
+    <> basic_auth_header(tok)
+    <> "\r\n0;x\n\r\nGET /smuggled HTTP/1.1\r\n\r\n"
+  let assert Ok(resp6) = tcp_exchange("127.0.0.1", proxy_port, bare_lf_chunk)
+  string.contains(resp6, "400 Bad Request") |> should.be_true
+
   egress_proxy.stop(handle)
   stop_target(inspect_pid)
 }

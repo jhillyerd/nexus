@@ -522,12 +522,13 @@ forward_chunks(CSock, UpSock, Buf) ->
         {ok, SizeLine, AfterLine} ->
             case parse_chunk_size(SizeLine) of
                 {ok, 0} ->
-                    case gen_tcp:send(UpSock, [SizeLine, <<"\r\n">>]) of
+                    case gen_tcp:send(UpSock, <<"0\r\n">>) of
                         ok -> forward_chunk_trailers(CSock, UpSock, AfterLine);
                         {error, Reason} -> {error, Reason}
                     end;
                 {ok, Size} ->
-                    case gen_tcp:send(UpSock, [SizeLine, <<"\r\n">>]) of
+                    SizeOut = [integer_to_binary(Size, 16), <<"\r\n">>],
+                    case gen_tcp:send(UpSock, SizeOut) of
                         ok ->
                             case forward_exact_bytes(CSock, UpSock, Size, AfterLine) of
                                 {ok, AfterData} ->
@@ -572,8 +573,13 @@ read_crlf_line(Sock, Buf) ->
             {error, bad_framing};
         {Pos, 2} ->
             Line = binary:part(Buf, 0, Pos),
-            Rest = binary:part(Buf, Pos + 2, byte_size(Buf) - Pos - 2),
-            {ok, Line, Rest};
+            case binary:match(Line, [<<"\r">>, <<"\n">>]) of
+                nomatch ->
+                    Rest = binary:part(Buf, Pos + 2, byte_size(Buf) - Pos - 2),
+                    {ok, Line, Rest};
+                _ ->
+                    {error, bad_framing}
+            end;
         nomatch when byte_size(Buf) >= ?MAX_HEADER_BYTES ->
             {error, bad_framing};
         nomatch ->
@@ -940,9 +946,10 @@ build_forward_headers(Headers, Host, Port) ->
         end,
         Headers
     ),
-    FormattedHost = case binary:match(Host, <<":">>) of
-        nomatch -> Host;
-        _ -> <<"[", Host/binary, "]">>
+    BareHost = strip_brackets(Host),
+    FormattedHost = case binary:match(BareHost, <<":">>) of
+        nomatch -> BareHost;
+        _ -> <<"[", BareHost/binary, "]">>
     end,
     HostHeader = case Port of
         80 -> FormattedHost;
