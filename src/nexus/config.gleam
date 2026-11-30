@@ -13,9 +13,9 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
-import nexus/crypto
-import nexus/log
-import nexus/tool_provider
+import nexus/support/crypto
+import nexus/support/log
+import nexus/tools/tool_provider
 
 /// Default system prompt (NEXUS_SYSTEM_PROMPT unset).
 const default_system_prompt =

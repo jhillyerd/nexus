@@ -20,9 +20,9 @@ import nexus/node
 import nexus/store.{
   type Store, type StoredBot, type StoredProvider, type StoredSummary,
 }
+import nexus/support/timing
 import nexus/thread
-import nexus/timing
-import nexus/transcript.{type Transcript}
+import nexus/thread/transcript.{type Transcript}
 
 /// Recorded seam calls, oldest first — for write-behind ordering and
 /// metadata write-through assertions.

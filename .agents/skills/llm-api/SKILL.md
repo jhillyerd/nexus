@@ -1,6 +1,6 @@
 ---
 name: llm-api
-description: OpenAI-compatible LLM serving facts for nexus — prefix caching mechanics on vLLM, llama.cpp, Ollama, SGLang, and hosted OpenAI; request-shape rules that keep KV-cache prefixes reusable; and the metrics that prove cache hits. Use when changing the request-encoding path (nexus/transcript), adding background or side model calls, varying request parameters, or debugging cache hit rates.
+description: OpenAI-compatible LLM serving facts for nexus — prefix caching mechanics on vLLM, llama.cpp, Ollama, SGLang, and hosted OpenAI; request-shape rules that keep KV-cache prefixes reusable; and the metrics that prove cache hits. Use when changing the request-encoding path (nexus/thread/transcript), adding background or side model calls, varying request parameters, or debugging cache hit rates.
 ---
 
 # LLM API serving facts
@@ -92,10 +92,10 @@ Sources:
 
 ## 4. Where nexus encodes these rules
 
-- `src/nexus/transcript.gleam` — the **single** request-encoding path;
+- `src/nexus/thread/transcript.gleam` — the **single** request-encoding path;
   `request_body` is byte-stable by construction; `Options` carries the
   frozen envelope.
-- `src/nexus/loop.gleam` (~L146) — the per-turn `Options` are built
+- `src/nexus/thread/loop.gleam` (~L146) — the per-turn `Options` are built
   once at boot from global config (stream true, frozen tool schemas,
   `tool_choice: auto`); one session, one endpoint, never swapped.
 - `test/m3_prefix_test.gleam` — offline golden: replaying the captured

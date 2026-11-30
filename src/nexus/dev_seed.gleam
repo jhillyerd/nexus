@@ -32,10 +32,10 @@ import gleam/io
 import gleam/list
 import gleam/result
 import gleam/string
-import nexus/crypto
-import nexus/provider
+import nexus/llm/provider
 import nexus/store/sql
-import nexus/timing
+import nexus/support/crypto
+import nexus/support/timing
 import pog
 
 @external(erlang, "nexus_store_ffi", "database_url")

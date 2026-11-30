@@ -32,7 +32,7 @@ import gleam/crypto
 import gleam/option.{type Option}
 import gleam/result
 import gleam/string
-import nexus/env
+import nexus/workspace
 
 /// A stored node row — the whole entity (no secrets: the token HASH is
 /// public by nature, the plaintext token never rests). `thread_id`
@@ -62,7 +62,7 @@ pub fn valid_name(name: String) -> Result(String, String) {
   case string.trim(name) {
     "" -> Error("node name must not be empty")
     trimmed -> {
-      use Nil <- result.try(env.valid_target_name(trimmed))
+      use Nil <- result.try(workspace.valid_target_name(trimmed))
       Ok(trimmed)
     }
   }

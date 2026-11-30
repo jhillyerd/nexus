@@ -37,11 +37,11 @@ import gleam/otp/actor
 import gleam/result
 import gleam/string
 import nexus/config.{type Config}
-import nexus/crypto
-import nexus/openai
-import nexus/provider.{type Provider}
+import nexus/llm/openai
+import nexus/llm/provider.{type Provider}
 import nexus/store.{type Store, type StoredProvider, StoredProvider}
-import nexus/timing
+import nexus/support/crypto
+import nexus/support/timing
 
 /// Runtime identity of one provider: the metadata callers need for
 /// display plus the decrypted transport endpoint. Holds the PLAINTEXT

@@ -54,20 +54,20 @@ import glopenai/chat
 import nexus/bot
 import nexus/bot_registry
 import nexus/config.{type Config}
-import nexus/delivery
-import nexus/env
-import nexus/log
-import nexus/openai
-import nexus/rescue
+import nexus/llm/openai
 import nexus/store.{type Store, type StoredSummary}
+import nexus/support/log
+import nexus/support/rescue
+import nexus/support/timing
 import nexus/thread
-import nexus/timing
-import nexus/tool_provider
+import nexus/thread/delivery
+import nexus/thread/transcript.{type Transcript}
+import nexus/thread/utility
 import nexus/tools
-import nexus/transcript.{type Transcript}
-import nexus/utility
-import nexus/web_fetch_cache
-import nexus/workspace_gc
+import nexus/tools/tool_provider
+import nexus/tools/web_fetch_cache
+import nexus/workspace
+import nexus/workspace/gc as workspace_gc
 
 /// The factory's child-start argument: everything needed to (re)start one
 /// thread actor identically.
@@ -952,7 +952,7 @@ fn freeze_entries(
         // to run). The frozen root rides the thread row, so HYDRATION
         // is gate-free (the freeze overrides the gate there, exactly
         // like every other compiled name).
-        case env.is_env_name(name), state.cfg.workspace_root {
+        case workspace.is_env_name(name), state.cfg.workspace_root {
           True, None ->
             Error(
               name
@@ -1174,7 +1174,7 @@ fn start_new_thread_bot(
           // the env tools error at run time, like bot_message on a
           // plain thread).
           let has_env_tools =
-            list.any(entries, fn(entry) { env.is_env_name(entry.name) })
+            list.any(entries, fn(entry) { workspace.is_env_name(entry.name) })
           let configured_root = case has_env_tools {
             True -> state.cfg.workspace_root
             False -> None
@@ -1282,9 +1282,9 @@ fn finish_start_new_thread(
   let transcript = case workspace_root {
     Some(_) ->
       transcript
-      |> transcript.append_user(env.roster_attach_text(
+      |> transcript.append_user(workspace.roster_attach_text(
         "workspace",
-        env.attached_targets(),
+        workspace.attached_targets(),
       ))
       |> transcript.mark_origin(Some("system"), 0)
       |> transcript.stamp(created_at)
@@ -1351,7 +1351,10 @@ fn finish_start_new_thread(
         roster: case workspace_root {
           Some(_) ->
             Some(#(
-              env.roster_attach_text("workspace", env.attached_targets()),
+              workspace.roster_attach_text(
+                "workspace",
+                workspace.attached_targets(),
+              ),
               created_at,
             ))
           None -> None
@@ -1416,7 +1419,7 @@ fn finish_start_new_thread(
       // so an unpersisted create with no durable workspace row never
       // presents or runs local env tools against an untracked dir.
       roster: case workspace_root, persisted {
-        Some(_), True -> env.attached_targets()
+        Some(_), True -> workspace.attached_targets()
         _, _ -> []
       },
       utility_apply: utility_apply_for(state.self, id),
@@ -1593,12 +1596,12 @@ fn handle_rest(state: State, msg: Msg) -> actor.Next(State, Msg) {
       // from its STORED summary's manifest (the persisted frozen
       // toolset) WITHOUT waking the actor; an unknown id is False.
       let capable = case dict.get(state.threads, id) {
-        Ok(record) -> list.any(record.spec.toolset.names, env.is_env_name)
+        Ok(record) -> list.any(record.spec.toolset.names, workspace.is_env_name)
         Error(_) ->
           case dict.get(state.dormant, id) {
             Ok(summary) ->
               list.any(summary.toolset, fn(entry) {
-                env.is_env_name(entry.name)
+                workspace.is_env_name(entry.name)
               })
             Error(_) -> False
           }
@@ -2531,7 +2534,7 @@ fn rebuild_transcript(
     // constant. This is the one place the fallback is provably exact.
     option.None ->
       case stored.summary.workspace_root {
-        option.Some(_) -> env.attached_targets()
+        option.Some(_) -> workspace.attached_targets()
         option.None -> []
       }
   }
@@ -2553,8 +2556,8 @@ fn roster_from_rows(rows: List(store.MessageRow)) -> Option(List(String)) {
   |> list.fold(option.None, fn(acc, row) {
     case row {
       store.UserRow(content: content, author: Some("system"), ..) ->
-        case string.starts_with(content, env.roster_prefix) {
-          True -> env.roster_parse(content)
+        case string.starts_with(content, workspace.roster_prefix) {
+          True -> workspace.roster_parse(content)
           False -> acc
         }
       _ -> acc
@@ -3801,9 +3804,9 @@ fn env_toolset(
   let workspace_rel_path = option.map(workspaces, fn(ws) { ws.rel_path })
   let tmp_rel_path = option.then(workspaces, fn(ws) { ws.tmp_rel_path })
   let env_net = case workspace_net {
-    bot.NetNone -> env.NetNone
-    bot.NetProxy -> env.NetProxy
-    bot.NetHost -> env.NetHost
+    bot.NetNone -> workspace.NetNone
+    bot.NetProxy -> workspace.NetProxy
+    bot.NetHost -> workspace.NetHost
   }
   let base = toolset.runner
   // Bind only the needed scalars outside `router` so the full `Config`
@@ -3811,7 +3814,7 @@ fn env_toolset(
   // closures or copied into codemode engine processes.
   let timeout_ms = cfg.env_timeout_ms
   let max_output_bytes = cfg.env_max_output_bytes
-  let router: env.RemoteRouter = fn(target, tool, arguments, cancel) {
+  let router: workspace.RemoteRouter = fn(target, tool, arguments, cancel) {
     case route_env_ask(registry, thread_id, target, cancel) {
       Ok(exec) ->
         tool_provider.run_remote(
@@ -3834,14 +3837,14 @@ fn env_toolset(
         tr,
         cancel,
         delivery,
-        Some(env.Environment(
+        Some(workspace.Environment(
           workspace_root: workspace_root,
           thread_id: thread_id,
           workspace_rel_path: workspace_rel_path,
           tmp_rel_path: tmp_rel_path,
           workspace_net: env_net,
           workspace_domains: workspace_domains,
-          roster: env.attached_targets(),
+          roster: workspace.attached_targets(),
           remote: Some(router),
         )),
         on_event,

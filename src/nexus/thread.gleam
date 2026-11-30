@@ -40,18 +40,18 @@ import gleam/result
 import gleam/string
 import glopenai/chat
 import glopenai/shared.{type CompletionUsage}
-import nexus/compaction
 import nexus/config.{type Config}
-import nexus/delivery
-import nexus/env.{type Environment}
-import nexus/log
-import nexus/loop
-import nexus/openai
-import nexus/timing
-import nexus/tool_provider
+import nexus/llm/openai
+import nexus/support/log
+import nexus/support/timing
+import nexus/thread/compaction
+import nexus/thread/delivery
+import nexus/thread/loop
+import nexus/thread/transcript.{type Transcript}
+import nexus/thread/utility
 import nexus/tools
-import nexus/transcript.{type Transcript}
-import nexus/utility
+import nexus/tools/tool_provider
+import nexus/workspace.{type Environment}
 
 /// One attached remote environment's EXECUTION plane (environments plan
 /// Phase 2b-2): the node adapter's provider-protocol subject and the
@@ -2557,7 +2557,7 @@ fn compute_roster(
 ) -> Result(List(String), String) {
   case change {
     RosterAttach(name) -> {
-      use Nil <- result.try(env.valid_target_name(name))
+      use Nil <- result.try(workspace.valid_target_name(name))
       case list.contains(roster, name) {
         True -> Error("target \"" <> name <> "\" is already attached")
         False -> Ok(list.append(roster, [name]))
@@ -2588,8 +2588,8 @@ fn apply_roster_change(
 ) -> State {
   let stamped = timing.wall_now_s()
   let text = case change {
-    RosterAttach(_) -> env.roster_attach_text("", new_roster)
-    RosterDetach(_) -> env.roster_detach_text("", new_roster)
+    RosterAttach(_) -> workspace.roster_attach_text("", new_roster)
+    RosterDetach(_) -> workspace.roster_detach_text("", new_roster)
   }
   let tr =
     state.transcript
@@ -3564,7 +3564,7 @@ fn finish_compaction(
       let roster_snapshot = case
         state.roster != [] && !has_roster_from(state.transcript, cutoff_index)
       {
-        True -> Some(env.roster_attach_text("", state.roster))
+        True -> Some(workspace.roster_attach_text("", state.roster))
         False -> None
       }
       let now_s = timing.wall_now_s()
@@ -3771,7 +3771,7 @@ fn has_roster_from(tr: Transcript, cutoff_index: Int) -> Bool {
         case msg, transcript.origin_at(tr, cutoff_index + offset) {
           chat.UserMessage(content: chat.UserTextContent(text), ..),
             Some(transcript.Origin("system", _))
-          -> string.starts_with(text, env.roster_prefix)
+          -> string.starts_with(text, workspace.roster_prefix)
           _, _ -> False
         }
     }

@@ -17,15 +17,15 @@ import gleeunit/should
 import nexus/bot
 import nexus/bot_registry
 import nexus/config
-import nexus/log
-import nexus/loop
-import nexus/openai
+import nexus/llm/openai
 import nexus/store
+import nexus/support/log
+import nexus/support/timing
 import nexus/thread
-import nexus/thread_registry
-import nexus/timing
+import nexus/thread/loop
+import nexus/thread/thread_registry
+import nexus/thread/transcript.{type Options, type Transcript}
 import nexus/tools
-import nexus/transcript.{type Options, type Transcript}
 import store_mock
 
 fn test_config() -> config.Config {

@@ -39,11 +39,11 @@ import lustre/event
 import lustre/server_component
 import nexus/bot.{type Bot}
 import nexus/bot_registry
-import nexus/openai
-import nexus/provider.{type Provider}
-import nexus/provider_registry
-import nexus/rescue
-import nexus/utility
+import nexus/llm/openai
+import nexus/llm/provider.{type Provider}
+import nexus/llm/provider_registry
+import nexus/support/rescue
+import nexus/thread/utility
 
 /// Which settings category the page's tab rail shows. Providers is the
 /// default: it is the page's original category and the first-run flow's

@@ -44,11 +44,11 @@ check_config(_Config) ->
 %% `gleam test`), so OTP's default formatter prints a readable one-liner
 %% instead of a raw Erlang map dump.
 report_cb(#{nexus_log := true, component := Component, msg := Msg, fields := Fields}, _Config) ->
-    nexus@log:format_body(Component, Msg, Fields);
+    nexus@support@log:format_body(Component, Msg, Fields);
 report_cb(Other, _Config) ->
     fallback_term(Other).
 
-%% Erlang :logger formatter callback. Converts both nexus/log reports and
+%% Erlang :logger formatter callback. Converts both nexus/support/log reports and
 %% external OTP / mist / glisten logs into single-line logfmt.
 format(#{level := Level, msg := Msg, meta := Meta}, _Config) ->
     TimeUs = maps:get(time, Meta, erlang:system_time(microsecond)),
@@ -60,7 +60,7 @@ format(#{level := Level, msg := Msg, meta := Meta}, _Config) ->
     ),
     LevelBin = level_to_bin(Level),
     {Component, MsgBin, Fields} = extract(Msg, Meta),
-    Line = nexus@log:format_line(TsBin, LevelBin, Component, MsgBin, Fields),
+    Line = nexus@support@log:format_line(TsBin, LevelBin, Component, MsgBin, Fields),
     [Line, $\n].
 
 extract({report, #{nexus_log := true, component := Component, msg := Text, fields := Fields}}, _Meta) ->

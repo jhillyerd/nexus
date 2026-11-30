@@ -24,8 +24,8 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import glopenai/chat
-import nexus/openai
-import nexus/transcript.{type Options, type Transcript}
+import nexus/llm/openai
+import nexus/thread/transcript.{type Options, type Transcript}
 
 /// Slash command parsed from the composer input.
 pub type Command {

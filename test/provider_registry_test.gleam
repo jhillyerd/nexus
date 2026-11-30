@@ -13,12 +13,12 @@ import gleam/otp/actor
 import gleeunit/should
 import nexus/bot
 import nexus/config
-import nexus/crypto
-import nexus/log
-import nexus/openai
-import nexus/provider
-import nexus/provider_registry
+import nexus/llm/openai
+import nexus/llm/provider
+import nexus/llm/provider_registry
 import nexus/store
+import nexus/support/crypto
+import nexus/support/log
 import nexus/thread
 import store_mock
 

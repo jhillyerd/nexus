@@ -64,13 +64,13 @@ import gleam/result
 import gleam/string
 import mist
 import nexus/config.{type Config}
-import nexus/env
 import nexus/node
-import nexus/node_protocol
+import nexus/node/protocol as node_protocol
 import nexus/store.{type Store}
 import nexus/thread
-import nexus/thread_registry
-import nexus/tool_provider.{type ToolReply}
+import nexus/thread/thread_registry
+import nexus/tools/tool_provider.{type ToolReply}
+import nexus/workspace
 
 /// The connection's role, from the route's `role` query parameter.
 /// `EnvRole` (the default — the TUI is a full client) attaches with the
@@ -667,7 +667,7 @@ fn handle_client_frame(
           // which environment "this machine" refers to; ViewerRole has no
           // execution plane, so its sends stay untagged.
           let payload = case state.role {
-            EnvRole -> env.target_message_text(state.name, trimmed)
+            EnvRole -> workspace.target_message_text(state.name, trimmed)
             ViewerRole -> trimmed
           }
           // The same path the web UI and POST /threads/<id>/send use.

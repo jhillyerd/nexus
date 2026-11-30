@@ -33,9 +33,9 @@ import lustre/component
 import lustre/server_component.{type ClientMessage}
 import mist
 import nexus/bot_registry
-import nexus/provider_registry
+import nexus/llm/provider_registry
 import nexus/store
-import nexus/thread_registry
+import nexus/thread/thread_registry
 import nexus/ui
 
 pub type Flags =

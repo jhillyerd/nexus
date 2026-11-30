@@ -12,7 +12,7 @@ import gleam/string
 import gleeunit/should
 import glopenai/chat
 import glopenai/shared.{type FunctionObject, FunctionObject}
-import nexus/transcript
+import nexus/thread/transcript
 
 fn system_prompt() -> String {
   "You are nexus, a precise local assistant. Reason carefully and answer concisely."

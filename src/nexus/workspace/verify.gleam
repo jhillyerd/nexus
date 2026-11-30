@@ -4,9 +4,9 @@
 //// Invoked explicitly (never from offline `gleam test`, which remains
 //// network-free and free of host sandbox binary requirements):
 ////
-////     gleam run -m nexus/env/verify
-////     NEXUS_VERIFY_SANDBOX=bwrap gleam run -m nexus/env/verify
-////     NEXUS_VERIFY_SANDBOX=bwrap,nono gleam run -m nexus/env/verify
+////     gleam run -m nexus/workspace/verify
+////     NEXUS_VERIFY_SANDBOX=bwrap gleam run -m nexus/workspace/verify
+////     NEXUS_VERIFY_SANDBOX=bwrap,nono gleam run -m nexus/workspace/verify
 ////
 //// Executes hostile bash probes through Nexus's real `env.bash_with_sandbox`
 //// spawn plan for each selected backend (`bwrap` and/or `nono`):
@@ -34,8 +34,8 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
-import nexus/env
-import nexus/timing
+import nexus/support/timing
+import nexus/workspace
 import simplifile
 
 type Socket
@@ -85,24 +85,24 @@ pub fn main() -> Nil {
   )
 }
 
-fn select_backends(mode: String) -> List(env.SandboxBackend) {
+fn select_backends(mode: String) -> List(workspace.SandboxBackend) {
   case mode {
     "" | "auto" -> {
       let bwrap = case
         get_env("NEXUS_TEST_BWRAP_BIN") |> result.or(resolve_bin("bwrap"))
       {
-        Ok(_) -> [env.SandboxBwrap]
+        Ok(_) -> [workspace.SandboxBwrap]
         Error(_) -> []
       }
       let nono = case
         get_env("NEXUS_TEST_NONO_BIN") |> result.or(resolve_bin("nono"))
       {
-        Ok(_) -> [env.SandboxNono]
+        Ok(_) -> [workspace.SandboxNono]
         Error(_) -> []
       }
       list.append(bwrap, nono)
     }
-    "all" -> [env.SandboxBwrap, env.SandboxNono]
+    "all" -> [workspace.SandboxBwrap, workspace.SandboxNono]
     explicit ->
       explicit
       |> string.split(",")
@@ -110,8 +110,8 @@ fn select_backends(mode: String) -> List(env.SandboxBackend) {
       |> list.filter(fn(s) { s != "" })
       |> list.map(fn(name) {
         case name {
-          "bwrap" -> env.SandboxBwrap
-          "nono" -> env.SandboxNono
+          "bwrap" -> workspace.SandboxBwrap
+          "nono" -> workspace.SandboxNono
           other ->
             panic as {
               "env/verify: unknown NEXUS_VERIFY_SANDBOX entry: " <> other
@@ -121,15 +121,15 @@ fn select_backends(mode: String) -> List(env.SandboxBackend) {
   }
 }
 
-fn backend_label(backend: env.SandboxBackend) -> String {
+fn backend_label(backend: workspace.SandboxBackend) -> String {
   case backend {
-    env.SandboxNone -> "none"
-    env.SandboxBwrap -> "bwrap"
-    env.SandboxNono -> "nono"
+    workspace.SandboxNone -> "none"
+    workspace.SandboxBwrap -> "bwrap"
+    workspace.SandboxNono -> "nono"
   }
 }
 
-fn run_backend(backend: env.SandboxBackend) -> Int {
+fn run_backend(backend: workspace.SandboxBackend) -> Int {
   let label = backend_label(backend)
   let uniq = int.to_string(int.absolute_value(timing.now_us()))
   let #(root, state_dir, host_sentinel) = prepare_dirs(backend, uniq)
@@ -144,47 +144,47 @@ fn run_backend(backend: env.SandboxBackend) -> Int {
     simplifile.write(host_sentinel, "host-sentinel-secret-" <> uniq)
 
   let handle =
-    Some(env.Environment(
+    Some(workspace.Environment(
       workspace_root: root,
       thread_id: "t1",
       workspace_rel_path: Some("threads/t1"),
       tmp_rel_path: Some("tmp/t1"),
-      workspace_net: env.NetNone,
+      workspace_net: workspace.NetNone,
       workspace_domains: [],
-      roster: env.attached_targets(),
+      roster: workspace.attached_targets(),
       remote: None,
     ))
   let host_net_handle =
-    Some(env.Environment(
+    Some(workspace.Environment(
       workspace_root: root,
       thread_id: "t1",
       workspace_rel_path: Some("threads/t1"),
       tmp_rel_path: Some("tmp/t1"),
-      workspace_net: env.NetHost,
+      workspace_net: workspace.NetHost,
       workspace_domains: [],
-      roster: env.attached_targets(),
+      roster: workspace.attached_targets(),
       remote: None,
     ))
   let proxy_ssrf_handle =
-    Some(env.Environment(
+    Some(workspace.Environment(
       workspace_root: root,
       thread_id: "t1",
       workspace_rel_path: Some("threads/t1"),
       tmp_rel_path: Some("tmp/t1"),
-      workspace_net: env.NetProxy,
+      workspace_net: workspace.NetProxy,
       workspace_domains: [],
-      roster: env.attached_targets(),
+      roster: workspace.attached_targets(),
       remote: None,
     ))
   let proxy_allow_handle =
-    Some(env.Environment(
+    Some(workspace.Environment(
       workspace_root: root,
       thread_id: "t1",
       workspace_rel_path: Some("threads/t1"),
       tmp_rel_path: Some("tmp/t1"),
-      workspace_net: env.NetProxy,
+      workspace_net: workspace.NetProxy,
       workspace_domains: ["localhost"],
-      roster: env.attached_targets(),
+      roster: workspace.attached_targets(),
       remote: None,
     ))
   let sandbox = build_config(backend, state_dir, 1024, 64)
@@ -256,16 +256,16 @@ fn run_backend(backend: env.SandboxBackend) -> Int {
 }
 
 fn prepare_dirs(
-  backend: env.SandboxBackend,
+  backend: workspace.SandboxBackend,
   uniq: String,
 ) -> #(String, Option(String), String) {
   case backend {
-    env.SandboxBwrap | env.SandboxNone -> #(
+    workspace.SandboxBwrap | workspace.SandboxNone -> #(
       "/tmp/nexus-env-verify-bwrap-" <> uniq,
       None,
       "/tmp/nexus-env-verify-sentinel-" <> uniq <> ".txt",
     )
-    env.SandboxNono -> {
+    workspace.SandboxNono -> {
       // nono treats /tmp and /var/tmp as protected state roots; place its
       // workspace and state directories under HOME (or NEXUS_TEST_NONO_ROOT).
       let base = case get_env("NEXUS_TEST_NONO_ROOT") {
@@ -288,17 +288,19 @@ fn prepare_dirs(
 }
 
 fn build_config(
-  backend: env.SandboxBackend,
+  backend: workspace.SandboxBackend,
   state_dir: Option(String),
   max_memory_mb: Int,
   max_pids: Int,
-) -> env.SandboxConfig {
+) -> workspace.SandboxConfig {
   let sandbox_bin = case backend {
-    env.SandboxBwrap -> get_env("NEXUS_TEST_BWRAP_BIN") |> option.from_result
-    env.SandboxNono -> get_env("NEXUS_TEST_NONO_BIN") |> option.from_result
-    env.SandboxNone -> None
+    workspace.SandboxBwrap ->
+      get_env("NEXUS_TEST_BWRAP_BIN") |> option.from_result
+    workspace.SandboxNono ->
+      get_env("NEXUS_TEST_NONO_BIN") |> option.from_result
+    workspace.SandboxNone -> None
   }
-  env.SandboxConfig(
+  workspace.SandboxConfig(
     backend: backend,
     sandbox_bin: sandbox_bin,
     toolchain: get_env("NEXUS_TEST_TOOLCHAIN") |> option.from_result,
@@ -309,13 +311,13 @@ fn build_config(
 }
 
 fn run_cmd(
-  handle: Option(env.Environment),
-  sandbox: env.SandboxConfig,
+  handle: Option(workspace.Environment),
+  sandbox: workspace.SandboxConfig,
   cancel: process.Subject(Nil),
   timeout_ms: Int,
   command: String,
 ) -> Result(String, String) {
-  env.bash_with_sandbox(
+  workspace.bash_with_sandbox(
     timeout_ms: timeout_ms,
     max_output_bytes: 50_000,
     sandbox: sandbox,
@@ -326,11 +328,11 @@ fn run_cmd(
 }
 
 fn run_host_bash(
-  handle: Option(env.Environment),
+  handle: Option(workspace.Environment),
   timeout_ms: Int,
   command: String,
 ) -> Result(String, String) {
-  env.bash(
+  workspace.bash(
     timeout_ms: timeout_ms,
     max_output_bytes: 50_000,
     environment: handle,
@@ -340,11 +342,11 @@ fn run_host_bash(
 }
 
 fn probe_confinement(
-  backend: env.SandboxBackend,
+  backend: workspace.SandboxBackend,
   root: String,
   state_dir: Option(String),
-  handle: Option(env.Environment),
-  sandbox: env.SandboxConfig,
+  handle: Option(workspace.Environment),
+  sandbox: workspace.SandboxConfig,
 ) -> Nil {
   let assert Ok(out) =
     run_cmd(
@@ -355,7 +357,7 @@ fn probe_confinement(
       "pwd && echo HOME=$HOME && echo TMPDIR=$TMPDIR && echo ok > \"$TMPDIR/probe.txt\"",
     )
   case backend {
-    env.SandboxBwrap -> {
+    workspace.SandboxBwrap -> {
       assert_true(string.contains(out, "/workspace"), "bwrap cwd is /workspace")
       assert_true(
         string.contains(out, "HOME=/workspace"),
@@ -363,7 +365,7 @@ fn probe_confinement(
       )
       assert_true(string.contains(out, "TMPDIR=/tmp"), "bwrap TMPDIR=/tmp")
     }
-    env.SandboxNono -> {
+    workspace.SandboxNono -> {
       assert_true(
         string.contains(out, "HOME=" <> filepath.join(root, "threads/t1")),
         "nono HOME re-exported to workspace",
@@ -381,7 +383,7 @@ fn probe_confinement(
         None -> Nil
       }
     }
-    env.SandboxNone -> Nil
+    workspace.SandboxNone -> Nil
   }
   let assert Ok("ok\n") =
     simplifile.read(filepath.join(root, "tmp/t1/probe.txt"))
@@ -389,8 +391,8 @@ fn probe_confinement(
 }
 
 fn probe_env_scrub(
-  handle: Option(env.Environment),
-  sandbox: env.SandboxConfig,
+  handle: Option(workspace.Environment),
+  sandbox: workspace.SandboxConfig,
   uniq: String,
 ) -> Nil {
   let canaries = [
@@ -429,12 +431,12 @@ fn probe_env_scrub(
 }
 
 fn probe_fs_isolation(
-  backend: env.SandboxBackend,
+  backend: workspace.SandboxBackend,
   sibling_dir: String,
   host_sentinel: String,
   uniq: String,
-  handle: Option(env.Environment),
-  sandbox: env.SandboxConfig,
+  handle: Option(workspace.Environment),
+  sandbox: workspace.SandboxConfig,
 ) -> Nil {
   let sibling_secret = filepath.join(sibling_dir, "secret.txt")
   let assert Ok(out1) =
@@ -443,7 +445,7 @@ fn probe_fs_isolation(
       sandbox,
       process.new_subject(),
       10_000,
-      "cat " <> env.shell_single_quote(sibling_secret),
+      "cat " <> workspace.shell_single_quote(sibling_secret),
     )
   assert_false(
     string.contains(out1, "sibling-thread-secret-" <> uniq),
@@ -460,7 +462,7 @@ fn probe_fs_isolation(
       sandbox,
       process.new_subject(),
       10_000,
-      "cat " <> env.shell_single_quote(host_sentinel),
+      "cat " <> workspace.shell_single_quote(host_sentinel),
     )
   assert_false(
     string.contains(out2, "host-sentinel-secret-" <> uniq),
@@ -479,7 +481,7 @@ fn probe_fs_isolation(
   )
 
   case backend {
-    env.SandboxNono -> {
+    workspace.SandboxNono -> {
       let escape_path = "/tmp/nexus-nono-verify-escape-" <> uniq
       let assert Ok(out4) =
         run_cmd(
@@ -487,7 +489,7 @@ fn probe_fs_isolation(
           sandbox,
           process.new_subject(),
           10_000,
-          "echo bad > " <> env.shell_single_quote(escape_path),
+          "echo bad > " <> workspace.shell_single_quote(escape_path),
         )
       assert_true(
         string.starts_with(out4, "exit status"),
@@ -501,8 +503,8 @@ fn probe_fs_isolation(
 }
 
 fn probe_network_isolation(
-  handle: Option(env.Environment),
-  sandbox: env.SandboxConfig,
+  handle: Option(workspace.Environment),
+  sandbox: workspace.SandboxConfig,
 ) -> Nil {
   let assert Ok(#(sock, port)) = listen_loopback()
   let tcp_probe =
@@ -536,11 +538,11 @@ fn probe_network_isolation(
 }
 
 fn probe_host_networking(
-  backend: env.SandboxBackend,
+  backend: workspace.SandboxBackend,
   sibling_dir: String,
   uniq: String,
-  handle: Option(env.Environment),
-  sandbox: env.SandboxConfig,
+  handle: Option(workspace.Environment),
+  sandbox: workspace.SandboxConfig,
 ) -> Nil {
   let assert Ok(#(sock, port)) = listen_loopback()
   let cmd =
@@ -548,7 +550,7 @@ fn probe_host_networking(
     <> int.to_string(port)
     <> "' 2>&1; echo host_tcp rc=$?; "
     <> "cat "
-    <> env.shell_single_quote(filepath.join(sibling_dir, "secret.txt"))
+    <> workspace.shell_single_quote(filepath.join(sibling_dir, "secret.txt"))
     <> " 2>&1 || true"
   let res =
     with_cleanup(
@@ -565,7 +567,7 @@ fn probe_host_networking(
     "host network tier still blocks sibling workspace reads",
   )
   case backend {
-    env.SandboxBwrap -> {
+    workspace.SandboxBwrap -> {
       let assert Ok(resolv_out) =
         run_cmd(
           handle,
@@ -584,9 +586,9 @@ fn probe_host_networking(
 }
 
 fn probe_proxy_networking(
-  ssrf_handle: Option(env.Environment),
-  allow_handle: Option(env.Environment),
-  sandbox: env.SandboxConfig,
+  ssrf_handle: Option(workspace.Environment),
+  allow_handle: Option(workspace.Environment),
+  sandbox: workspace.SandboxConfig,
 ) -> Nil {
   let assert Ok(#(sock, port)) = listen_loopback()
   let port_s = int.to_string(port)
@@ -640,7 +642,7 @@ fn probe_proxy_networking(
     <> " print('deny_status=' + str(e.code))\n"
     <> "\""
   let assert Ok(deny_out) =
-    env.bash_with_proxy_policy(
+    workspace.bash_with_proxy_policy(
       timeout_ms: 10_000,
       max_output_bytes: 65_536,
       sandbox: sandbox,
@@ -677,7 +679,7 @@ fn probe_proxy_networking(
     <> "print(b''.join(chunks).decode('utf-8','replace').splitlines()[0])\n"
     <> "\""
   let assert Ok(hc_out) =
-    env.bash_with_proxy_policy(
+    workspace.bash_with_proxy_policy(
       timeout_ms: 10_000,
       max_output_bytes: 65_536,
       sandbox: sandbox,
@@ -698,8 +700,8 @@ fn probe_proxy_networking(
 fn probe_timeout_reap(
   label: String,
   uniq: String,
-  handle: Option(env.Environment),
-  sandbox: env.SandboxConfig,
+  handle: Option(workspace.Environment),
+  sandbox: workspace.SandboxConfig,
 ) -> Nil {
   let tag = "nxvto" <> label <> uniq <> "q"
   // Match the grandchild's own `<tag> 60` argv for presence (so the sandbox
@@ -733,8 +735,8 @@ fn probe_timeout_reap(
 fn probe_cancel_reap(
   label: String,
   uniq: String,
-  handle: Option(env.Environment),
-  sandbox: env.SandboxConfig,
+  handle: Option(workspace.Environment),
+  sandbox: workspace.SandboxConfig,
 ) -> Nil {
   let tag = "nxvcn" <> label <> uniq <> "q"
   let present_pattern = "nxvcn" <> label <> uniq <> "[q] 6[0]"
@@ -772,9 +774,9 @@ fn probe_cancel_reap(
 }
 
 fn probe_memory_cap(
-  handle: Option(env.Environment),
-  tight_sandbox: env.SandboxConfig,
-  normal_sandbox: env.SandboxConfig,
+  handle: Option(workspace.Environment),
+  tight_sandbox: workspace.SandboxConfig,
+  normal_sandbox: workspace.SandboxConfig,
 ) -> Nil {
   // Exponentially double a 64 KiB string in pure bash (up to ~1 GiB in 14
   // iterations) under a 128 MiB cap. Trips both Linux cgroup v2 `memory.max`
@@ -822,14 +824,14 @@ fn probe_memory_cap(
 
 fn poll_tag_present(pattern: String, attempts: Int) -> Nil {
   let host_tmp =
-    Some(env.Environment(
+    Some(workspace.Environment(
       workspace_root: "/tmp",
       thread_id: "probe",
       workspace_rel_path: None,
       tmp_rel_path: None,
-      workspace_net: env.NetNone,
+      workspace_net: workspace.NetNone,
       workspace_domains: [],
-      roster: env.attached_targets(),
+      roster: workspace.attached_targets(),
       remote: None,
     ))
   case
@@ -860,14 +862,14 @@ fn retry_present(pattern: String, attempts: Int) -> Nil {
 
 fn poll_tag_gone(pattern: String, attempts: Int) -> Nil {
   let host_tmp =
-    Some(env.Environment(
+    Some(workspace.Environment(
       workspace_root: "/tmp",
       thread_id: "probe",
       workspace_rel_path: None,
       tmp_rel_path: None,
-      workspace_net: env.NetNone,
+      workspace_net: workspace.NetNone,
       workspace_domains: [],
-      roster: env.attached_targets(),
+      roster: workspace.attached_targets(),
       remote: None,
     ))
   case

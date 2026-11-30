@@ -12,15 +12,15 @@ import gleam/string
 import gleeunit/should
 import nexus/bot
 import nexus/config
-import nexus/env
-import nexus/log
-import nexus/openai
+import nexus/llm/openai
 import nexus/store
 import nexus/store/persist
+import nexus/support/log
+import nexus/support/timing
 import nexus/thread
-import nexus/thread_registry
-import nexus/timing
-import nexus/workspace_gc
+import nexus/thread/thread_registry
+import nexus/workspace
+import nexus/workspace/gc as workspace_gc
 import simplifile
 import store_mock
 
@@ -122,7 +122,7 @@ fn env_summary(
       tmp_rel_path: Some("tmp/" <> id),
     )),
     roster: Some(#(
-      env.roster_attach_text("workspace", env.attached_targets()),
+      workspace.roster_attach_text("workspace", workspace.attached_targets()),
       last_active_at,
     )),
     last_active_at: last_active_at,
@@ -524,32 +524,32 @@ fn await_no_workspaces(
 
 pub fn env_workspace_dir_uses_rel_path_when_present_test() {
   let new_env =
-    env.Environment(
+    workspace.Environment(
       workspace_root: "/srv/ws",
       thread_id: "s5",
       workspace_rel_path: Some("threads/s5"),
       tmp_rel_path: Some("tmp/s5"),
-      workspace_net: env.NetNone,
+      workspace_net: workspace.NetNone,
       workspace_domains: [],
-      roster: env.attached_targets(),
+      roster: workspace.attached_targets(),
       remote: None,
     )
-  env.workspace_dir(new_env) |> should.equal("/srv/ws/threads/s5")
-  env.tmp_dir(new_env) |> should.equal(Some("/srv/ws/tmp/s5"))
+  workspace.workspace_dir(new_env) |> should.equal("/srv/ws/threads/s5")
+  workspace.tmp_dir(new_env) |> should.equal(Some("/srv/ws/tmp/s5"))
 
   let legacy_env =
-    env.Environment(
+    workspace.Environment(
       workspace_root: "/srv/ws",
       thread_id: "s5",
       workspace_rel_path: Some("s5"),
       tmp_rel_path: None,
-      workspace_net: env.NetNone,
+      workspace_net: workspace.NetNone,
       workspace_domains: [],
-      roster: env.attached_targets(),
+      roster: workspace.attached_targets(),
       remote: None,
     )
-  env.workspace_dir(legacy_env) |> should.equal("/srv/ws/s5")
-  env.tmp_dir(legacy_env) |> should.equal(None)
+  workspace.workspace_dir(legacy_env) |> should.equal("/srv/ws/s5")
+  workspace.tmp_dir(legacy_env) |> should.equal(None)
 
   // Malformed rel_paths (traversal, absolute, blank, '.') fall back safely
   // to `<root>/<thread_id>` instead of escaping workspace_root (and None for
@@ -558,18 +558,18 @@ pub fn env_workspace_dir_uses_rel_path_when_present_test() {
     ["../etc", "threads/../../etc", "/etc/passwd", "", ".", "./."],
     fn(bad) {
       let bad_env =
-        env.Environment(
+        workspace.Environment(
           workspace_root: "/srv/ws",
           thread_id: "s5",
           workspace_rel_path: Some(bad),
           tmp_rel_path: Some(bad),
-          workspace_net: env.NetNone,
+          workspace_net: workspace.NetNone,
           workspace_domains: [],
-          roster: env.attached_targets(),
+          roster: workspace.attached_targets(),
           remote: None,
         )
-      env.workspace_dir(bad_env) |> should.equal("/srv/ws/s5")
-      env.tmp_dir(bad_env) |> should.equal(None)
+      workspace.workspace_dir(bad_env) |> should.equal("/srv/ws/s5")
+      workspace.tmp_dir(bad_env) |> should.equal(None)
     },
   )
 }

@@ -62,8 +62,8 @@ import gleam/result
 import gleam/string
 import glopenai/chat
 import glopenai/shared.{FunctionObject}
-import nexus/egress_proxy
-import nexus/timing
+import nexus/support/timing
+import nexus/workspace/egress_proxy
 import simplifile
 
 // ---------------------------------------------------------------------------

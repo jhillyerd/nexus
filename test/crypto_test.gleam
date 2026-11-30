@@ -1,7 +1,7 @@
 import gleam/bit_array
 import gleam/int
 import gleeunit/should
-import nexus/crypto
+import nexus/support/crypto
 
 /// Fixed 32-byte test key. Public test material — the real master key only
 /// ever exists in `NEXUS_ENCRYPTION_KEY`.

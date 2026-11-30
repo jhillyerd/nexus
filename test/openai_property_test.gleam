@@ -28,8 +28,8 @@ import gleam/option.{type Option, None, Some}
 import gleam/string
 import gleeunit/should
 import glopenai/shared
-import nexus/openai
-import nexus/transcript
+import nexus/llm/openai
+import nexus/thread/transcript
 import prop
 import simplifile
 

@@ -21,19 +21,19 @@ import mist
 import nexus/bot
 import nexus/bot_registry
 import nexus/config.{type Config}
-import nexus/hackney
-import nexus/log
-import nexus/loop
+import nexus/llm/hackney
+import nexus/llm/openai
+import nexus/llm/provider
+import nexus/llm/provider_registry
 import nexus/node
-import nexus/openai
-import nexus/provider
-import nexus/provider_registry
 import nexus/store
+import nexus/support/log
+import nexus/support/timing
 import nexus/thread
-import nexus/thread_registry
-import nexus/timing
+import nexus/thread/loop
+import nexus/thread/thread_registry
+import nexus/thread/transcript
 import nexus/tools
-import nexus/transcript
 import nexus/web
 import store_mock
 

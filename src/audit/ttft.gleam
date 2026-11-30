@@ -19,9 +19,9 @@ import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
 import glopenai/shared.{type CompletionUsage}
-import nexus/openai
-import nexus/timing
-import nexus/transcript
+import nexus/llm/openai
+import nexus/support/timing
+import nexus/thread/transcript
 
 const stream_attempts = 3
 

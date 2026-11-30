@@ -12,7 +12,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/string
 import gleeunit/should
 import mist
-import nexus/web_search
+import nexus/tools/web_search
 
 const port = 18_051
 

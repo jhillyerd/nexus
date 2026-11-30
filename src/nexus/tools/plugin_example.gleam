@@ -14,7 +14,7 @@
 import gleam/dynamic/decode
 import gleam/json
 import gleam/option.{None}
-import nexus/tool_provider
+import nexus/tools/tool_provider
 
 pub fn plugin() -> tool_provider.Plugin {
   tool_provider.Plugin(

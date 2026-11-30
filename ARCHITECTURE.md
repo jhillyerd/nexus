@@ -68,16 +68,16 @@ a live registry.
 
 ```mermaid
 flowchart TB
-    PSUP["plugin_sup (OneForOne, linked to boot)<br/>nexus/plugin — only when NEXUS_PLUGINS is set"]
-    MSUP["mcp_sup (OneForOne, linked to boot)<br/>nexus/mcp_adapter — only when NEXUS_MCP_SERVERS_JSON is set"]
+    PSUP["plugin_sup (OneForOne, linked to boot)<br/>nexus/tools/plugin — only when NEXUS_PLUGINS is set"]
+    MSUP["mcp_sup (OneForOne, linked to boot)<br/>nexus/tools/mcp_adapter — only when NEXUS_MCP_SERVERS_JSON is set"]
     ROOT["root supervisor (OneForAll)<br/>nexus/boot"]
     PSUP -.->|"boot runs plugin.boot: starts the tree, then<br/>the bounded ListTools snapshot whose table<br/>feeds the root's consumers"| ROOT
     MSUP -.->|"boot runs mcp_adapter.boot: starts the tree, then<br/>the bounded ListTools ask per server — a server that<br/>will not answer DEGRADES (loud log, absent from the<br/>foreign map; the honest 400 at create), never fails boot"| ROOT
     ROOT -->|"1 — persistence is mandatory;<br/>unreachable DB fails boot"| STORE["store actor<br/>nexus/store/persist"]
-    ROOT -->|"2 — loads + decrypt-validates<br/>every provider row"| PROV["provider registry<br/>nexus/provider_registry"]
+    ROOT -->|"2 — loads + decrypt-validates<br/>every provider row"| PROV["provider registry<br/>nexus/llm/provider_registry"]
     ROOT -->|"3 — loads every bot row"| BOT["bot registry<br/>nexus/bot_registry"]
     ROOT -->|"4"| FACT["thread factory supervisor<br/>(temporary children)"]
-    ROOT -->|"5 — hydrates dormant threads,<br/>then starts serving"| REG["thread registry<br/>nexus/thread_registry"]
+    ROOT -->|"5 — hydrates dormant threads,<br/>then starts serving"| REG["thread registry<br/>nexus/thread/thread_registry"]
     ROOT -->|"6 — no shared UI child:<br/>runtimes are per-connection"| MIST["mist HTTP + WS server<br/>nexus/web"]
     FACT -.->|"starts on demand"| SA["thread actors<br/>nexus/thread"]
     REG -.->|"monitors; restarts a dead<br/>actor via the factory,<br/>rehydrating from the store"| SA
@@ -131,21 +131,21 @@ what is tied to what**.
 | Process | Actor? | Count | Lifetime | Scope / tied to |
 |---|---|---|---|---|
 | store actor (`nexus/store/persist`) | y | 1 per VM | boot → shutdown | shared by everything; owns the Postgres pool |
-| plugin_sup (`nexus/plugin`) | y (supervisor) | 0..1 per VM — only when `NEXUS_PLUGINS` is set | boot → shutdown | separate OneForOne tree **linked to boot main** (not a root child): one crash-looping plugin exhausts it and takes boot down |
-| plugin provider actor (`nexus/plugin` SDK) | y | one per configured plugin | boot → shutdown (supervised) | one plugin's tools; registered under `nexus_plugin_<name>`, addressed by name; restart re-registers |
-| plugin tool worker (`nexus/plugin`) | n | 0..N per provider | one tool call | one tool call; **unlinked** + monitored by the provider actor (crash answers `plugin tool crashed`) |
-| mcp_sup (`nexus/mcp_adapter`) | y (supervisor) | 0..1 per VM — only when `NEXUS_MCP_SERVERS_JSON` is set | boot → shutdown | separate OneForOne tree **linked to boot main**; adapters never crash — a server that will not spawn/answer DEGRADES (loud log; hydration of its frozen threads still works, creates re-ask live) |
-| MCP adapter actor (`nexus/mcp_adapter`) | y | one per configured server | boot → shutdown (supervised) | one stdio server's tools; registered under `nexus_plugin_<name>`, addressed by name; owns the server's BEAM port; `Down` phase on child exit, retry = nexus restart |
-| provider registry (`nexus/provider_registry`) | y | 1 per VM | boot → shutdown | shared; owns provider rows + plaintext keys |
+| plugin_sup (`nexus/tools/plugin`) | y (supervisor) | 0..1 per VM — only when `NEXUS_PLUGINS` is set | boot → shutdown | separate OneForOne tree **linked to boot main** (not a root child): one crash-looping plugin exhausts it and takes boot down |
+| plugin provider actor (`nexus/tools/plugin` SDK) | y | one per configured plugin | boot → shutdown (supervised) | one plugin's tools; registered under `nexus_plugin_<name>`, addressed by name; restart re-registers |
+| plugin tool worker (`nexus/tools/plugin`) | n | 0..N per provider | one tool call | one tool call; **unlinked** + monitored by the provider actor (crash answers `plugin tool crashed`) |
+| mcp_sup (`nexus/tools/mcp_adapter`) | y (supervisor) | 0..1 per VM — only when `NEXUS_MCP_SERVERS_JSON` is set | boot → shutdown | separate OneForOne tree **linked to boot main**; adapters never crash — a server that will not spawn/answer DEGRADES (loud log; hydration of its frozen threads still works, creates re-ask live) |
+| MCP adapter actor (`nexus/tools/mcp_adapter`) | y | one per configured server | boot → shutdown (supervised) | one stdio server's tools; registered under `nexus_plugin_<name>`, addressed by name; owns the server's BEAM port; `Down` phase on child exit, retry = nexus restart |
+| provider registry (`nexus/llm/provider_registry`) | y | 1 per VM | boot → shutdown | shared; owns provider rows + plaintext keys |
 | bot registry (`nexus/bot_registry`) | y | 1 per VM | boot → shutdown | shared; owns bot rows (no secrets — the stored row is the public shape) |
-| thread registry (`nexus/thread_registry`) | y | 1 per VM | boot → shutdown | shared; owns thread IDs → live subjects |
+| thread registry (`nexus/thread/thread_registry`) | y | 1 per VM | boot → shutdown | shared; owns thread IDs → live subjects |
 | mist server (`nexus/web`) | y (listener) | 1 listener per VM | boot → shutdown | shared; spawns one bare handler process per HTTP request / WS connection |
-| UI component runtime (`nexus/ui_runtime` → `nexus/ui`) | y | 1 per WebSocket | **linked to the socket handler** — the pair dies together | browser connection |
+| UI component runtime (`nexus/ui/runtime` → `nexus/ui`) | y | 1 per WebSocket | **linked to the socket handler** — the pair dies together | browser connection |
 | thread actor (`nexus/thread`) | y | 0..N | created on demand; replaced by the registry on crash | one thread (server-global, not per client) |
-| turn worker (runs `nexus/loop`) | n | ≤ 1 per thread at a time | one turn | one turn; unlinked + monitored by its thread actor |
-| codemode engine child (`nexus/codemode`) | n | 0..1 per turn worker | one codemode tool call | one tool call; **linked to the turn worker** |
-| codemode task children (`nexus/codemode`) | n | one per started tool call | ≤ script deadline (killed at engine exit if unawaited) | one tool call; **linked to the codemode engine** |
-| utility worker (runs `nexus/utility`) | n | ≤ 1 per thread | one title/tags attempt | one thread, background; unlinked + monitored |
+| turn worker (runs `nexus/thread/loop`) | n | ≤ 1 per thread at a time | one turn | one turn; unlinked + monitored by its thread actor |
+| codemode engine child (`nexus/tools/codemode`) | n | 0..1 per turn worker | one codemode tool call | one tool call; **linked to the turn worker** |
+| codemode task children (`nexus/tools/codemode`) | n | one per started tool call | ≤ script deadline (killed at engine exit if unawaited) | one tool call; **linked to the codemode engine** |
+| utility worker (runs `nexus/thread/utility`) | n | ≤ 1 per thread | one title/tags attempt | one thread, background; unlinked + monitored |
 | provider `ListModels` fetch | n | 1 per request | one HTTP call | one-off inside the provider registry; unlinked |
 
 **What "Actor?" means:** a `gleam_otp` actor — a mailbox-driven state
@@ -218,7 +218,7 @@ flowchart TB
     uw -->|"UpgradeAutoTitle ask<br/>(guarded apply)"| reg
     tw -->|"bot_message: Deliver ask<br/>(routing + guards + send)"| reg
     tw -->|"bot_message: sender name Get<br/>(ask-at-send)"| bots
-    tw -->|"SSE stream<br/>(nexus/openai over net)"| llm
+    tw -->|"SSE stream<br/>(nexus/llm/openai over net)"| llm
     tw -->|"tool exec"| eng
     tw -->|"tool exec"| web
     tw -->|"tool exec"| searx
@@ -269,7 +269,7 @@ flowchart TB
   half of `POST /threads`; `/healthz` is the one open route).
 - **No registry-to-registry edges.** The bot registry, provider registry,
   and thread registry are mutually ignorant; orchestration lives with the
-  callers (web and the UI runtime, through `nexus/thread_create` — the
+  callers (web and the UI runtime, through `nexus/thread/thread_create` — the
   one creation path both surfaces share):
   - `POST`/`PATCH /bots` validate `provider_id` against the
     provider-registry subject the web layer already holds (friendly
@@ -327,7 +327,7 @@ sequenceDiagram
     S-->>B: TurnDone / TurnStopped / TurnFailed
 ```
 
-- **Turn worker** — runs the bounded agent loop (`nexus/loop`): stream →
+- **Turn worker** — runs the bounded agent loop (`nexus/thread/loop`): stream →
   assemble tool calls → execute → append → stream again, until done, guard,
   user `Stop`, or transport failure. It holds its *own* working transcript;
   the thread actor's committed transcript advances at TWO points: at
@@ -352,7 +352,7 @@ sequenceDiagram
   engine exit whether awaited or not.
   The links are deliberate: teardown should cascade inward, while the
   worker itself stays unlinked from the actor above it.
-- **Utility worker** — background title/tags branch (`nexus/utility`),
+- **Utility worker** — background title/tags branch (`nexus/thread/utility`),
   spawned once per eligible thread after a committed exchange (debounced,
   once-per-thread, `PASS` re-arms). It piggybacks on the committed
   transcript's cached prefix with the thread's frozen envelope plus a
@@ -473,7 +473,7 @@ utility-attempt bookkeeping.
 | Tool schemas + `tool_choice` envelope | per thread (the creation-time `thread_toolset` manifest, resolved into bundles cached per entry tuple; the default snapshot shares the boot-built bundle) | the envelope never varies mid-thread, so prefixes stay cacheable; threads of one toolset still share their tools head |
 | `openai.Endpoint` (base URL, key, timeouts) + model | per thread, pinned at create/hydration | a thread only ever exists with its (provider, model) pin in place |
 | System prompt | per thread (refrozen from `thread.system_prompt` on hydration) | part of the immutable prefix |
-| Request bytes | per prefix — immutable forever (`nexus/transcript.to_request` is the only encode path) | the KV-cache contract |
+| Request bytes | per prefix — immutable forever (`nexus/thread/transcript.to_request` is the only encode path) | the KV-cache contract |
 | UI runtime + per-client model | per browser connection | tabs never mirror each other; a UI crash costs one socket |
 
 ---
@@ -514,9 +514,9 @@ utility-attempt bookkeeping.
    registry-to-registry edges at all — caller-side validation and
    cross-entity guards go through the store or the orchestrating caller
    (`thread_create`), never actor-to-actor calls.
-4. **`nexus/codemode` is a leaf** — it must not import `nexus/tools`, or the
+4. **`nexus/tools/codemode` is a leaf** — it must not import `nexus/tools`, or the
    codemode tool could invoke itself.
-5. **`nexus/transcript` is the single request-encoding path.** No volatile
+5. **`nexus/thread/transcript` is the single request-encoding path.** No volatile
    metadata (thread IDs, metrics, timestamps, reasoning) may enter it;
    sidecars live on the transcript, never in `messages`.
 6. **One UI runtime per socket, no shared UI state.** Static assets are
@@ -529,7 +529,7 @@ utility-attempt bookkeeping.
 | System | Used by | Notes |
 |---|---|---|
 | Postgres | store actor | mandatory; sequential migrations in `sql/migrations/` applied by `nexus/store/migrate` |
-| OpenAI-compatible provider(s) | turn + utility workers, provider registry (`ListModels`) | N rows in the provider table; streaming SSE with cancel + timeouts (`nexus/openai`) |
+| OpenAI-compatible provider(s) | turn + utility workers, provider registry (`ListModels`) | N rows in the provider table; streaming SSE with cancel + timeouts (`nexus/llm/openai`) |
 | SearxNG | `web_search` tool (turn worker) | optional; tool absent from the schema when unconfigured |
 | Any web host | `http_fetch` tool (turn worker) | SSRF-guarded, size- and time-bounded |
 | Browser | UI runtime via `/ws`; scripting API via JSON | client scripts served self-hosted from `priv/` |

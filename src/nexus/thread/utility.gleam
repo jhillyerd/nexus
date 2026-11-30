@@ -62,8 +62,8 @@ import gleam/int
 import gleam/list
 import gleam/option.{Some}
 import gleam/string
-import nexus/openai
-import nexus/transcript.{type Options, type Transcript}
+import nexus/llm/openai
+import nexus/thread/transcript.{type Options, type Transcript}
 
 /// Reply length cap — the same rule as the heuristic first-message title
 /// (`thread_registry.title_from_first_message`): collapse whitespace,

@@ -10,15 +10,15 @@ import gleeunit/should
 import glopenai/chat
 import glopenai/shared
 import nexus/config
-import nexus/log
-import nexus/loop
-import nexus/openai
+import nexus/llm/openai
+import nexus/support/log
+import nexus/support/timing
 import nexus/thread
-import nexus/timing
-import nexus/tool_provider
+import nexus/thread/loop
+import nexus/thread/transcript
+import nexus/thread/utility
 import nexus/tools
-import nexus/transcript
-import nexus/utility
+import nexus/tools/tool_provider
 
 /// Every thread actor in this file starts with this id; `scoped` stamps
 /// it onto expected events (each fan-out delivery carries the emitting

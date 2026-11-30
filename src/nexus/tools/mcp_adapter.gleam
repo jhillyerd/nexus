@@ -46,10 +46,10 @@ import gleam/otp/static_supervisor as supervisor
 import gleam/otp/supervision
 import gleam/result
 import nexus/config.{type Config}
-import nexus/log
-import nexus/mcp
-import nexus/tool_provider.{type ToolDef, type ToolReply}
+import nexus/support/log
 import nexus/tools
+import nexus/tools/mcp
+import nexus/tools/tool_provider.{type ToolDef, type ToolReply}
 
 /// The boot-time `ListTools` budget per server. A bit over the plugin
 /// ask's: a stdio server may be a slow first-run `npx` download, and

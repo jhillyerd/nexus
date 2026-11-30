@@ -33,13 +33,13 @@ import gleam/option.{type Option, None, Some}
 import gleam/string
 import glopenai/chat
 import glopenai/shared
-import nexus/delivery
-import nexus/env.{type Environment}
-import nexus/openai
-import nexus/timing
-import nexus/tool_calls.{type Accumulator}
+import nexus/llm/openai
+import nexus/support/timing
+import nexus/thread/delivery
+import nexus/thread/tool_calls.{type Accumulator}
+import nexus/thread/transcript.{type Options, type Transcript}
 import nexus/tools.{type ToolSpec}
-import nexus/transcript.{type Options, type Transcript}
+import nexus/workspace.{type Environment}
 
 @external(erlang, "nexus_loop_ffi", "cell_init")
 fn cell_init() -> Nil
@@ -398,7 +398,7 @@ fn execute_all(
   specs: List(ToolSpec),
   cancel: Subject(Nil),
   delivery: Option(delivery.Delivery),
-  environment: Option(env.Environment),
+  environment: Option(workspace.Environment),
   assembled: List(tool_calls.ToolCall),
   flushed_at: Int,
   on_event: fn(LoopEvent) -> Nil,

@@ -13,8 +13,8 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
 import gleeunit/should
-import nexus/egress_proxy
-import nexus/env
+import nexus/workspace
+import nexus/workspace/egress_proxy
 import simplifile
 
 @external(erlang, "egress_proxy_test_ffi", "start_http_target")
@@ -503,8 +503,8 @@ pub fn http_proxy_regenerates_host_and_enforces_request_framing_test() {
 // Pure `env.build_spawn_plan_with_network` tests across backends
 // ---------------------------------------------------------------------------
 
-fn fhs_host_probe(with_python3: Bool) -> env.HostProbe {
-  env.HostProbe(
+fn fhs_host_probe(with_python3: Bool) -> workspace.HostProbe {
+  workspace.HostProbe(
     resolve: fn(bin) {
       case bin {
         "bwrap" -> Ok("/usr/bin/bwrap")
@@ -544,8 +544,8 @@ fn fhs_host_probe(with_python3: Bool) -> env.HostProbe {
 
 pub fn bwrap_spawn_plan_network_tiers_test() {
   let bwrap_cfg =
-    env.SandboxConfig(
-      backend: env.SandboxBwrap,
+    workspace.SandboxConfig(
+      backend: workspace.SandboxBwrap,
       sandbox_bin: None,
       toolchain: None,
       state_dir: None,
@@ -556,12 +556,12 @@ pub fn bwrap_spawn_plan_network_tiers_test() {
 
   // Offline: --unshare-net, no /etc/resolv.conf, no HTTP_PROXY.
   let assert Ok(offline) =
-    env.build_spawn_plan_with_network(
+    workspace.build_spawn_plan_with_network(
       sandbox: bwrap_cfg,
       host: host,
       workspace_dir: "/srv/ws/threads/s1",
       tmp_dir: Some("/srv/ws/tmp/s1"),
-      network: env.NetworkOffline,
+      network: workspace.NetworkOffline,
       command: "echo ok",
     )
   list.contains(offline.argv, "--unshare-net") |> should.be_true
@@ -571,12 +571,12 @@ pub fn bwrap_spawn_plan_network_tiers_test() {
   // Host: omits --unshare-net, mounts /etc/resolv.conf & /etc/hosts ro, keeps
   // --unshare-pid & --tmpfs /.
   let assert Ok(host_net) =
-    env.build_spawn_plan_with_network(
+    workspace.build_spawn_plan_with_network(
       sandbox: bwrap_cfg,
       host: host,
       workspace_dir: "/srv/ws/threads/s1",
       tmp_dir: Some("/srv/ws/tmp/s1"),
-      network: env.NetworkHost,
+      network: workspace.NetworkHost,
       command: "echo ok",
     )
   list.contains(host_net.argv, "--unshare-net") |> should.be_false
@@ -588,12 +588,12 @@ pub fn bwrap_spawn_plan_network_tiers_test() {
   // Proxy (Unix socket): keeps --unshare-net, bind-mounts socket at
   // /run/nexus-proxy.sock, sets HTTP_PROXY/HTTPS_PROXY to 127.0.0.1:3128.
   let assert Ok(proxy_net) =
-    env.build_spawn_plan_with_network(
+    workspace.build_spawn_plan_with_network(
       sandbox: bwrap_cfg,
       host: host,
       workspace_dir: "/srv/ws/threads/s1",
       tmp_dir: Some("/srv/ws/tmp/s1"),
-      network: env.NetworkProxyUnix("/tmp/nxp-1/p.sock"),
+      network: workspace.NetworkProxyUnix("/tmp/nxp-1/p.sock"),
       command: "echo ok",
     )
   list.contains(proxy_net.argv, "--unshare-net") |> should.be_true
@@ -607,12 +607,12 @@ pub fn bwrap_spawn_plan_network_tiers_test() {
 
   // Missing python3 in bwrap proxy mode fails closed with honest error.
   let assert Error(no_py_err) =
-    env.build_spawn_plan_with_network(
+    workspace.build_spawn_plan_with_network(
       sandbox: bwrap_cfg,
       host: fhs_host_probe(False),
       workspace_dir: "/srv/ws/threads/s1",
       tmp_dir: Some("/srv/ws/tmp/s1"),
-      network: env.NetworkProxyUnix("/tmp/nxp-1/p.sock"),
+      network: workspace.NetworkProxyUnix("/tmp/nxp-1/p.sock"),
       command: "echo ok",
     )
   string.contains(no_py_err, "python3") |> should.be_true
@@ -620,8 +620,8 @@ pub fn bwrap_spawn_plan_network_tiers_test() {
 
 pub fn nono_spawn_plan_network_tiers_test() {
   let nono_cfg =
-    env.SandboxConfig(
-      backend: env.SandboxNono,
+    workspace.SandboxConfig(
+      backend: workspace.SandboxNono,
       sandbox_bin: None,
       toolchain: None,
       state_dir: Some("/var/lib/nexus/nono"),
@@ -632,12 +632,12 @@ pub fn nono_spawn_plan_network_tiers_test() {
 
   // Offline: --block-net, no --allow-connect-port.
   let assert Ok(offline) =
-    env.build_spawn_plan_with_network(
+    workspace.build_spawn_plan_with_network(
       sandbox: nono_cfg,
       host: host,
       workspace_dir: "/srv/ws/threads/s1",
       tmp_dir: Some("/srv/ws/tmp/s1"),
-      network: env.NetworkOffline,
+      network: workspace.NetworkOffline,
       command: "echo ok",
     )
   list.contains(offline.argv, "--block-net") |> should.be_true
@@ -645,24 +645,24 @@ pub fn nono_spawn_plan_network_tiers_test() {
 
   // Host: omits --block-net.
   let assert Ok(host_net) =
-    env.build_spawn_plan_with_network(
+    workspace.build_spawn_plan_with_network(
       sandbox: nono_cfg,
       host: host,
       workspace_dir: "/srv/ws/threads/s1",
       tmp_dir: Some("/srv/ws/tmp/s1"),
-      network: env.NetworkHost,
+      network: workspace.NetworkHost,
       command: "echo ok",
     )
   list.contains(host_net.argv, "--block-net") |> should.be_false
 
   // Proxy (TCP loopback): --block-net + --allow-connect-port + auth HTTP_PROXY.
   let assert Ok(proxy_net) =
-    env.build_spawn_plan_with_network(
+    workspace.build_spawn_plan_with_network(
       sandbox: nono_cfg,
       host: host,
       workspace_dir: "/srv/ws/threads/s1",
       tmp_dir: Some("/srv/ws/tmp/s1"),
-      network: env.NetworkProxyTcp(43_210, "tok123"),
+      network: workspace.NetworkProxyTcp(43_210, "tok123"),
       command: "echo ok",
     )
   list.contains(proxy_net.argv, "--block-net") |> should.be_true
@@ -677,8 +677,8 @@ pub fn nono_spawn_plan_network_tiers_test() {
 
 pub fn none_spawn_plan_network_tiers_test() {
   let none_cfg =
-    env.SandboxConfig(
-      backend: env.SandboxNone,
+    workspace.SandboxConfig(
+      backend: workspace.SandboxNone,
       sandbox_bin: None,
       toolchain: None,
       state_dir: None,
@@ -689,24 +689,24 @@ pub fn none_spawn_plan_network_tiers_test() {
 
   // Offline and Host plans succeed without proxy env vars.
   let assert Ok(offline) =
-    env.build_spawn_plan_with_network(
+    workspace.build_spawn_plan_with_network(
       sandbox: none_cfg,
       host: host,
       workspace_dir: "/srv/ws/threads/s1",
       tmp_dir: Some("/srv/ws/tmp/s1"),
-      network: env.NetworkOffline,
+      network: workspace.NetworkOffline,
       command: "echo ok",
     )
   list.any(offline.allow_env, fn(kv) { kv.0 == "HTTP_PROXY" })
   |> should.be_false
 
   let assert Ok(host_net) =
-    env.build_spawn_plan_with_network(
+    workspace.build_spawn_plan_with_network(
       sandbox: none_cfg,
       host: host,
       workspace_dir: "/srv/ws/threads/s1",
       tmp_dir: Some("/srv/ws/tmp/s1"),
-      network: env.NetworkHost,
+      network: workspace.NetworkHost,
       command: "echo ok",
     )
   list.any(host_net.allow_env, fn(kv) { kv.0 == "HTTP_PROXY" })
@@ -714,12 +714,12 @@ pub fn none_spawn_plan_network_tiers_test() {
 
   // TCP proxy exports authenticated HTTP_PROXY/HTTPS_PROXY env vars.
   let assert Ok(proxy_net) =
-    env.build_spawn_plan_with_network(
+    workspace.build_spawn_plan_with_network(
       sandbox: none_cfg,
       host: host,
       workspace_dir: "/srv/ws/threads/s1",
       tmp_dir: Some("/srv/ws/tmp/s1"),
-      network: env.NetworkProxyTcp(43_210, "tok123"),
+      network: workspace.NetworkProxyTcp(43_210, "tok123"),
       command: "echo ok",
     )
   list.contains(proxy_net.allow_env, #(
@@ -735,12 +735,12 @@ pub fn none_spawn_plan_network_tiers_test() {
 
   // Unix-socket proxy is rejected on SandboxNone.
   let assert Error(_) =
-    env.build_spawn_plan_with_network(
+    workspace.build_spawn_plan_with_network(
       sandbox: none_cfg,
       host: host,
       workspace_dir: "/srv/ws/threads/s1",
       tmp_dir: Some("/srv/ws/tmp/s1"),
-      network: env.NetworkProxyUnix("/tmp/nxp-1/p.sock"),
+      network: workspace.NetworkProxyUnix("/tmp/nxp-1/p.sock"),
       command: "echo ok",
     )
 }

@@ -11,13 +11,13 @@ import gleam/option.{None, Some}
 import gleam/string
 import gleeunit/should
 import glopenai/chat
-import nexus/page as nexus_page
-import nexus/provider
-import nexus/provider_registry
+import nexus/llm/provider
+import nexus/llm/provider_registry
 import nexus/thread
-import nexus/thread_registry
-import nexus/transcript
-import nexus/ui_runtime
+import nexus/thread/thread_registry
+import nexus/thread/transcript
+import nexus/ui/page as nexus_page
+import nexus/ui/runtime as ui_runtime
 import nexus/web
 
 fn req_with_token_query() -> request.Request(String) {

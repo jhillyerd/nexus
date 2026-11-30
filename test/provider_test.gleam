@@ -5,9 +5,9 @@
 
 import gleam/option.{None, Some}
 import gleeunit/should
-import nexus/crypto
-import nexus/provider
+import nexus/llm/provider
 import nexus/store
+import nexus/support/crypto
 
 fn row(envelope: option.Option(BitArray)) -> store.StoredProvider {
   store.StoredProvider(

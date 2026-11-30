@@ -47,8 +47,8 @@ import glopenai/chat.{type ChatMessage}
 import nexus/bot
 import nexus/node
 import nexus/thread
+import nexus/thread/transcript.{type Transcript}
 import nexus/tools.{type ToolsetEntry, ToolsetEntry}
-import nexus/transcript.{type Transcript}
 
 /// Managed workspace kind (`workspace.kind`, workspace-sandbox plan Phase 1).
 pub type WorkspaceKind {

@@ -13,7 +13,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import htmgrrrl.{type Attribute, type SaxEvent}
-import nexus/net
+import nexus/tools/net
 
 /// Result of converting an HTML document.
 pub type Converted {

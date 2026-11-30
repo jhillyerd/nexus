@@ -36,7 +36,7 @@ import gleam/json
 import gleam/list
 import gleam/option.{type Option}
 import gleam/string
-import nexus/rescue
+import nexus/support/rescue
 
 /// The byte bound on a ToolDef's `parameters_json`: schemas are small;
 /// anything bigger is refused at the boundary before it can enter the

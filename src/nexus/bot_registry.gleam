@@ -37,8 +37,8 @@ import gleam/result
 import gleam/string
 import nexus/bot
 import nexus/store.{type Store, type StoredBot}
-import nexus/timing
-import nexus/workspace_gc
+import nexus/support/timing
+import nexus/workspace/gc as workspace_gc
 
 /// The tool-catalog seam (bots plan P2): a submitted name list → the
 /// normalized list, or a reason string when some name is not in the

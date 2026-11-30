@@ -56,9 +56,9 @@ import gleam/otp/static_supervisor as supervisor
 import gleam/otp/supervision
 import gleam/result
 import nexus/config.{type Config}
-import nexus/plugins/example
-import nexus/tool_provider.{type Plugin, type ToolDef, type ToolReply}
 import nexus/tools
+import nexus/tools/plugin_example
+import nexus/tools/tool_provider.{type Plugin, type ToolDef, type ToolReply}
 
 /// The boot-time `ListTools` budget: short and fixed so nothing can
 /// hang boot — an MCP adapter that will not answer (Phase 2) degrades
@@ -266,7 +266,7 @@ fn handle(state: SdkState, msg: SdkMsg) -> actor.Next(SdkState, SdkMsg) {
 /// boot, no silent skip.
 pub fn by_config_name(name: String) -> Result(Plugin, String) {
   case name {
-    "example" -> Ok(example.plugin())
+    "example" -> Ok(plugin_example.plugin())
     other -> Error("unknown plugin '" <> other <> "' in NEXUS_PLUGINS")
   }
 }

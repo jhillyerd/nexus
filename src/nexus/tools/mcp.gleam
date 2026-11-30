@@ -45,7 +45,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
-import nexus/tool_provider.{type ToolDef, ToolDef, ToolErr, ToolOk}
+import nexus/tools/tool_provider.{type ToolDef, ToolDef, ToolErr, ToolOk}
 
 /// The protocol version nexus requests. The server replies with the
 /// version it selected (the spec's negotiation: same, or any version

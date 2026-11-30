@@ -1,6 +1,6 @@
 import gleam/list
 import gleeunit/should
-import nexus/timing
+import nexus/support/timing
 
 pub fn elapsed_ms_basic_test() {
   timing.elapsed_ms(1_000_000, 1_250_000) |> should.equal(250)

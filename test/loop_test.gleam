@@ -9,10 +9,10 @@ import gleam/string
 import gleeunit/should
 import glopenai/chat
 import glopenai/shared
-import nexus/loop
-import nexus/openai
+import nexus/llm/openai
+import nexus/thread/loop
+import nexus/thread/transcript.{type Transcript}
 import nexus/tools.{type ToolSpec}
-import nexus/transcript.{type Transcript}
 
 fn stats() -> openai.StreamStats {
   openai.StreamStats(

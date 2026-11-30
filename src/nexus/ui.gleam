@@ -43,20 +43,20 @@ import lustre/event
 import lustre/server_component
 import nexus/bot.{type Bot}
 import nexus/bot_registry
-import nexus/compaction
-import nexus/env
+import nexus/llm/provider.{type Provider}
+import nexus/llm/provider_registry
 import nexus/node
-import nexus/provider.{type Provider}
-import nexus/provider_registry
-import nexus/rescue
 import nexus/store
+import nexus/support/rescue
+import nexus/support/timing
 import nexus/thread.{type ThreadEvent}
-import nexus/thread_create
-import nexus/thread_registry
-import nexus/timing
-import nexus/transcript
+import nexus/thread/compaction
+import nexus/thread/thread_create
+import nexus/thread/thread_registry
+import nexus/thread/transcript
 import nexus/ui/markdown
-import nexus/ui_settings
+import nexus/ui/settings as ui_settings
+import nexus/workspace
 
 /// Everything the component needs to talk to the rest of the app. The
 /// registry subjects are resolved from their names at boot and stay
@@ -3627,7 +3627,7 @@ fn env_roster(model: Model) -> Option(List(String)) {
   |> list.find_map(fn(line) {
     case line {
       UserLine(text, Some("system"), _) ->
-        case env.roster_parse(text) {
+        case workspace.roster_parse(text) {
           Some(targets) -> Ok(targets)
           None -> Error(Nil)
         }

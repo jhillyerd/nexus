@@ -15,7 +15,7 @@ import gleam/result
 import gleam/string
 import glopenai/chat
 import glopenai/shared.{FunctionObject}
-import nexus/net
+import nexus/tools/net
 
 const description =
   "Fetch a public http(s) URL and return status, response headers, and the "

@@ -27,10 +27,10 @@ import gleam/int
 import gleam/list
 import gleam/result
 import gleam/string
-import nexus/env
-import nexus/log
 import nexus/store
-import nexus/timing
+import nexus/support/log
+import nexus/support/timing
+import nexus/workspace
 import simplifile
 
 /// Validate `(root, rel_path)` and return the normalized target path
@@ -69,12 +69,15 @@ pub fn safe_target_path(
                             <> rel_path,
                           )
                         False -> {
-                          let norm_root = env.normalize(root)
+                          let norm_root = workspace.normalize(root)
                           case norm_root == "/" {
                             True -> Error("workspace root cannot be '/'")
                             False -> {
                               let target =
-                                env.normalize(filepath.join(norm_root, rel_path))
+                                workspace.normalize(filepath.join(
+                                  norm_root,
+                                  rel_path,
+                                ))
                               case
                                 target != norm_root
                                 && string.starts_with(target, norm_root <> "/")

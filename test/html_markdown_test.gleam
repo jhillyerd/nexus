@@ -3,7 +3,7 @@
 import gleam/option.{None, Some}
 import gleam/string
 import gleeunit/should
-import nexus/html_markdown
+import nexus/tools/html_markdown
 
 pub fn headings_and_paragraphs_test() {
   let html =

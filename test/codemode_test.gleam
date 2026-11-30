@@ -11,13 +11,13 @@ import gleam/option.{None, Some}
 import gleam/string
 import gleeunit/should
 import glopenai/chat
-import nexus/codemode
 import nexus/config
-import nexus/loop
-import nexus/openai
-import nexus/timing
+import nexus/llm/openai
+import nexus/support/timing
+import nexus/thread/loop
+import nexus/thread/transcript
 import nexus/tools
-import nexus/transcript
+import nexus/tools/codemode
 
 const default_timeout_ms = 5000
 

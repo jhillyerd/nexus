@@ -62,7 +62,7 @@ import gleam/string
 import glopenai/chat
 import glopenai/shared.{FunctionObject}
 import glua
-import nexus/timing
+import nexus/support/timing
 
 /// Per-script tool-call budget: exceeding it fails the script. Bounds
 /// retained host results at budget x per-tool truncation size.

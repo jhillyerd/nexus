@@ -11,9 +11,9 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import gleeunit/should
-import nexus/net.{FetchResponse}
-import nexus/web_fetch
-import nexus/web_fetch_cache
+import nexus/tools/net.{FetchResponse}
+import nexus/tools/web_fetch
+import nexus/tools/web_fetch_cache
 
 @external(erlang, "net_test_ffi", "gzip")
 fn gzip(body: String) -> String

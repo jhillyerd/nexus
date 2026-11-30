@@ -31,18 +31,18 @@ import mist
 import nexus/bot
 import nexus/bot_registry
 import nexus/config.{type Config}
+import nexus/llm/provider
+import nexus/llm/provider_registry
 import nexus/node
-import nexus/node_adapter
-import nexus/page
-import nexus/provider
-import nexus/provider_registry
+import nexus/node/adapter as node_adapter
 import nexus/store
+import nexus/support/timing
 import nexus/thread
-import nexus/thread_create
-import nexus/thread_registry
-import nexus/timing
-import nexus/transcript
-import nexus/ui_runtime
+import nexus/thread/thread_create
+import nexus/thread/thread_registry
+import nexus/thread/transcript
+import nexus/ui/page
+import nexus/ui/runtime as ui_runtime
 
 /// Registry-backed handler. Threads are resolved by ID at request time so
 /// HTTP traffic reaches the live actor after a registry-owned restart.

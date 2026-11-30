@@ -141,7 +141,7 @@ jobs:
       - name: Linux sandbox escape probes (bwrap)
         env:
           NEXUS_VERIFY_SANDBOX: bwrap
-        run: gleam run -m nexus/env/verify
+        run: gleam run -m nexus/workspace/verify
       - name: Upload E2E reports and screenshots on failure
         if: failure()
         uses: actions/upload-artifact@v4

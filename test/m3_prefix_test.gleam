@@ -34,14 +34,14 @@ import gleeunit/should
 import glopenai/chat
 import glopenai/config as oai_config
 import nexus/bot
-import nexus/compaction
 import nexus/config.{type Config}
-import nexus/loop
-import nexus/openai
+import nexus/llm/openai
 import nexus/thread
-import nexus/thread_registry
+import nexus/thread/compaction
+import nexus/thread/loop
+import nexus/thread/thread_registry
+import nexus/thread/transcript.{type Options, type Transcript}
 import nexus/tools
-import nexus/transcript.{type Options, type Transcript}
 import store_mock
 
 @external(erlang, "nexus_loop_test_ffi", "read_file")

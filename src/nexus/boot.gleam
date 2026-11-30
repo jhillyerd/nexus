@@ -42,17 +42,17 @@ import gleam/string
 import mist
 import nexus/bot_registry
 import nexus/config
-import nexus/env
-import nexus/log
-import nexus/mcp_adapter
-import nexus/plugin
-import nexus/provider_registry
+import nexus/llm/provider_registry
 import nexus/store/persist
-import nexus/thread_registry
-import nexus/tool_provider
+import nexus/support/log
+import nexus/thread/thread_registry
 import nexus/tools
+import nexus/tools/mcp_adapter
+import nexus/tools/plugin
+import nexus/tools/tool_provider
+import nexus/tools/web_fetch_cache
 import nexus/web
-import nexus/web_fetch_cache
+import nexus/workspace
 
 @external(erlang, "nexus_boot_ffi", "halt")
 fn halt(code: Int) -> a
@@ -85,7 +85,7 @@ pub fn bot_validate_tools(
       })
     // Environments plan Phase 1: a bot template may pin env tools only
     // while a workspace root exists to freeze.
-    case list.any(names, env.is_env_name), cfg.workspace_root {
+    case list.any(names, workspace.is_env_name), cfg.workspace_root {
       True, option.None ->
         Error("workspace tools require NEXUS_WORKSPACE_ROOT to be set")
       _, _ ->

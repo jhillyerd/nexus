@@ -39,7 +39,7 @@ Closes # <!-- issue number, or delete the line; GitHub closes it on merge -->
 <!-- Don't restate what the green checks prove — CI already runs gleam test,
      squirrel check, nexus/store/verify, gleam format --check, deterministic
      e2e suites (browser, node, tui), and bwrap sandbox probes
-     (nexus/env/verify). Report the two things CI can't: what coverage changed,
+     (nexus/workspace/verify). Report the two things CI can't: what coverage changed,
      and what you verified outside the regular suites. -->
 
 **Coverage** — `<base>` → `<head>` tests. What the new tests pin, by behaviour,

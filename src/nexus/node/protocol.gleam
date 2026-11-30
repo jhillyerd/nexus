@@ -39,7 +39,7 @@ import gleam/json.{type Json}
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
-import nexus/openai
+import nexus/llm/openai
 import nexus/thread
 
 pub const version = 1

@@ -19,7 +19,7 @@ import gleam/list
 import gleam/otp/actor
 import gleam/string
 import gleeunit/should
-import nexus/tool_provider.{
+import nexus/tools/tool_provider.{
   type ToolDef, type ToolReply, Call, Cancelled, ListTools, ToolDef,
 }
 

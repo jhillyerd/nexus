@@ -19,7 +19,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import nexus/config
-import nexus/egress_proxy
+import nexus/workspace/egress_proxy
 
 /// Workspace lifecycle mode for threads created from a bot
 /// (docs/plans/workspace-sandbox.md, Phase 3).

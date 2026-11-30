@@ -15,7 +15,7 @@ import gleam/string
 import gleam/uri
 import glopenai/chat
 import glopenai/shared.{FunctionObject}
-import nexus/net
+import nexus/tools/net
 
 const description =
   "Search the web and return the top results (title, "

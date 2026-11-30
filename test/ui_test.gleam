@@ -20,22 +20,22 @@ import lustre/server_component
 import nexus/bot
 import nexus/bot_registry
 import nexus/config
-import nexus/env
-import nexus/log
-import nexus/loop
+import nexus/llm/openai
+import nexus/llm/provider
+import nexus/llm/provider_registry
 import nexus/node
-import nexus/openai
-import nexus/provider
-import nexus/provider_registry
 import nexus/store
+import nexus/support/log
+import nexus/support/timing
 import nexus/thread
-import nexus/thread_registry
-import nexus/timing
+import nexus/thread/loop
+import nexus/thread/thread_registry
+import nexus/thread/transcript
 import nexus/tools
-import nexus/transcript
 import nexus/ui
-import nexus/ui_runtime
-import nexus/ui_settings
+import nexus/ui/runtime as ui_runtime
+import nexus/ui/settings as ui_settings
+import nexus/workspace
 import store_mock
 
 fn new_model() -> ui.Model {
@@ -5688,7 +5688,7 @@ fn env_grant(thread_id: String, use_count: Int, expires_in: Int) -> node.Grant {
 pub fn env_section_renders_roster_test() {
   let now = timing.wall_now_s()
   let roster_text =
-    env.roster_attach_text("proxmox-2", ["workspace", "proxmox-2"])
+    workspace.roster_attach_text("proxmox-2", ["workspace", "proxmox-2"])
   let model =
     new_model()
     |> step(ui.ThreadsLoaded([summary("s1", False)]))
@@ -5724,7 +5724,7 @@ pub fn env_section_unpaired_and_never_connected_test() {
     |> step(ui.ThreadsLoaded([summary("s1", False)]))
     |> step(ui.Select("s1"))
     |> step(ui.UserEcho(
-      env.roster_attach_text("ghost", ["workspace", "ghost", "fresh"]),
+      workspace.roster_attach_text("ghost", ["workspace", "ghost", "fresh"]),
       Some(now),
       Some("system"),
     ))
@@ -5751,7 +5751,7 @@ pub fn env_section_unattached_ghost_rows_test() {
     |> step(ui.ThreadsLoaded([summary("s1", False)]))
     |> step(ui.Select("s1"))
     |> step(ui.UserEcho(
-      env.roster_attach_text("proxmox-2", ["workspace", "proxmox-2"]),
+      workspace.roster_attach_text("proxmox-2", ["workspace", "proxmox-2"]),
       Some(now),
       Some("system"),
     ))
@@ -5814,7 +5814,7 @@ pub fn env_plain_thread_has_no_mint_test() {
 /// the grant list renders the new row's state line.
 pub fn env_mint_shows_url_once_test() {
   let roster_text =
-    env.roster_attach_text("proxmox-2", ["workspace", "proxmox-2"])
+    workspace.roster_attach_text("proxmox-2", ["workspace", "proxmox-2"])
   let model =
     new_model()
     |> step(ui.ThreadsLoaded([summary("s1", False)]))
@@ -5848,7 +5848,7 @@ pub fn env_mint_shows_url_once_test() {
 /// still lands (the write-through succeeded), the plaintext does not.
 pub fn env_mint_url_retired_when_pane_closes_test() {
   let roster_text =
-    env.roster_attach_text("proxmox-2", ["workspace", "proxmox-2"])
+    workspace.roster_attach_text("proxmox-2", ["workspace", "proxmox-2"])
   let minted =
     new_model()
     |> step(ui.ThreadsLoaded([summary("s1", False)]))
@@ -5901,7 +5901,7 @@ pub fn env_mint_stamps_to_selection_test() {
   // user moved to s2 — the display must be dropped (stamped with the
   // minting thread, not applied to whoever is selected now).
   let roster_text =
-    env.roster_attach_text("proxmox-2", ["workspace", "proxmox-2"])
+    workspace.roster_attach_text("proxmox-2", ["workspace", "proxmox-2"])
   let model =
     new_model()
     |> step(ui.ThreadsLoaded([summary("s1", False), summary("s2", False)]))
@@ -5922,7 +5922,7 @@ pub fn env_mint_stamps_to_selection_test() {
 /// The grants list filters to the SELECTED thread's rows; expired-
 /// but-unswept rows stay listed, labelled.
 pub fn env_grants_filter_and_expire_label_test() {
-  let roster_text = env.roster_attach_text("proxmox-2", ["workspace"])
+  let roster_text = workspace.roster_attach_text("proxmox-2", ["workspace"])
   let now = timing.wall_now_s()
   let model =
     new_model()
@@ -5958,7 +5958,7 @@ pub fn env_grants_filter_and_expire_label_test() {
 /// row is gone from the list, and the one-time display drops when ITS
 /// grant is the one revoked.
 pub fn env_revoke_reply_clears_display_test() {
-  let roster_text = env.roster_attach_text("proxmox-2", ["workspace"])
+  let roster_text = workspace.roster_attach_text("proxmox-2", ["workspace"])
   let grant = env_grant("s1", 0, 3540)
   let model =
     new_model()
@@ -5983,7 +5983,7 @@ pub fn env_revoke_reply_clears_display_test() {
 /// Selection change clears the section's per-selection state (the pane
 /// rule the channel rows already follow).
 pub fn env_state_is_per_selection_test() {
-  let roster_text = env.roster_attach_text("proxmox-2", ["workspace"])
+  let roster_text = workspace.roster_attach_text("proxmox-2", ["workspace"])
   let now = timing.wall_now_s()
   let model =
     new_model()
@@ -6006,7 +6006,8 @@ pub fn env_state_is_per_selection_test() {
 /// payload can ride a persisted roster line) renders inert; the parsed
 /// "target" is a text node like any other.
 pub fn env_roster_row_is_hostile_text_test() {
-  let payload = env.roster_prefix <> "workspace, <script>alert(1)</script>img."
+  let payload =
+    workspace.roster_prefix <> "workspace, <script>alert(1)</script>img."
   let now = timing.wall_now_s()
   let model =
     new_model()

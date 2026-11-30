@@ -13,9 +13,9 @@ import gleam/result
 import gleam/string
 import glopenai/chat
 import glopenai/shared.{FunctionObject}
-import nexus/html_markdown
-import nexus/net
-import nexus/web_fetch_cache.{type CachedDoc, CachedDoc}
+import nexus/tools/html_markdown
+import nexus/tools/net
+import nexus/tools/web_fetch_cache.{type CachedDoc, CachedDoc}
 
 const description =
   "Fetch a public http(s) URL, convert HTML to compact Markdown (passing "

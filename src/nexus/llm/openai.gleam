@@ -36,9 +36,9 @@ import glopenai/chat
 import glopenai/config.{type Config as OpenAiConfig} as oai_config
 import glopenai/model
 import glopenai/shared.{type CompletionUsage}
-import nexus/hackney
-import nexus/timing
-import nexus/transcript.{type Options, type Transcript}
+import nexus/llm/hackney
+import nexus/support/timing
+import nexus/thread/transcript.{type Options, type Transcript}
 
 @external(erlang, "nexus_boot_ffi", "ensure_hackney_started")
 fn ensure_hackney_started() -> Result(Nil, String)

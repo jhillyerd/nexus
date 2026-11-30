@@ -256,7 +256,7 @@ Pinned by the e2e browser suite (`docs/plans/completed/m3-verification.md`);
   A snapshot naming a tool absent from the compiled code fails
   hydration loudly — no silent skip.
 - **The shadow root stays open** (`open_shadow_root(True)` in
-  `src/nexus/ui_runtime.gleam`), pierceable by the browser suite and
+  `src/nexus/ui/runtime.gleam`), pierceable by the browser suite and
   devtools. A closed root broke the whole browser suite once
   (m3-verification §1, bug 2).
 - **One Lustre runtime per `/ws` connection.** `ui_runtime.init_socket`
@@ -401,7 +401,7 @@ deltas; the rules that bite silently:
   unscoped `insert_bot_workspace` ON CONFLICT DO NOTHING followed by
   `get_bot_workspace`) while giving every thread its own
   ephemeral `tmp/<thread_id>`. `NetProxy` runs an in-BEAM SSRF-guarded
-  HTTP/CONNECT egress proxy (`src/nexus/egress_proxy.gleam` +
+  HTTP/CONNECT egress proxy (`src/nexus/workspace/egress_proxy.gleam` +
   `src/nexus_egress_proxy_ffi.erl`) that resolves all A/AAAA records,
   refuses any private/loopback/link-local/RFC1918/CGNAT/ULA/multicast/
   IPv4-mapped-private address, connects directly to the validated IP tuple
@@ -427,7 +427,7 @@ deltas; the rules that bite silently:
   resolved — v1 is hygiene, not a security boundary (the recorded
   accepted risk; the escalation is Phase 3's container workspace).
 - **Offline tests**: `gleam test` runs real `bash` in temp dirs — no
-  network. The env module is a LEAF (`nexus/env` imports no nexus
+  network. The env module is a LEAF (`nexus/workspace` imports no nexus
   actor module; the `nexus/tools` bridge builds the ToolSpecs — the
   codemode cycle rule).
 
@@ -543,9 +543,9 @@ the rules that bite silently:
   nexus's.
 - **Whitespace preservation in HTML parsing:** `htmgrrrl` invokes `htmerl`
   with `{preserve_ws, true}` so `<pre>` indentation/blank lines and inline
-  tag boundary spaces survive; `nexus/html_markdown` normalizes whitespace
+  tag boundary spaces survive; `nexus/tools/html_markdown` normalizes whitespace
   only outside `<pre>`.
-- **Fault-isolated in-memory cache:** `nexus/web_fetch_cache` runs in its
+- **Fault-isolated in-memory cache:** `nexus/tools/web_fetch_cache` runs in its
   own standalone `OneForOne` supervisor started at boot (outside the
   `OneForAll` root), accessed through `named_seam` (`process.named` +
   `rescue.rescue` + 250 ms call timeout), so a cache crash or timeout
@@ -613,7 +613,7 @@ rules that bite silently:
 
 `test/m3_prefix_test.gleam` is the offline golden: it replays the archived
 real thread in `test/fixtures/m3_cache_thread.json` turn-by-turn through
-`nexus/transcript` (the single encode path) and asserts, per turn
+`nexus/thread/transcript` (the single encode path) and asserts, per turn
 boundary, byte-deterministic re-encoding and suffix-only request growth
 with an unchanged envelope (`model`, `stream`, `tools`, `tool_choice`).
 
@@ -669,7 +669,7 @@ browser revision into the shared cache. Postgres/migrate preconditions:
 
 ## Logging
 
-Server logging lives in `src/nexus/log.gleam` + `src/nexus_log_ffi.erl`
+Server logging lives in `src/nexus/support/log.gleam` + `src/nexus_log_ffi.erl`
 and emits single-line `logfmt` through Erlang's built-in `:logger`
 (human-readable in terminal / container logs and directly parseable by
 Grafana Loki's `| logfmt` stage):
@@ -677,7 +677,7 @@ Grafana Loki's `| logfmt` stage):
 ```gleam
 import gleam/list
 import gleam/string
-import nexus/log
+import nexus/support/log
 
 log.info("store", "boot sweep deleted idle nodes", [
   log.int("count", list.length(names)),
@@ -685,7 +685,7 @@ log.info("store", "boot sweep deleted idle nodes", [
 ])
 ```
 
-- **Use `nexus/log` for all server logging** (`log.debug`, `log.info`,
+- **Use `nexus/support/log` for all server logging** (`log.debug`, `log.info`,
   `log.warn`, `log.error` with a short `component`, short `msg`, and
   typed fields via `log.str`, `log.int`, `log.float`, `log.bool`) —
   never `io.println` in server modules. Keep `io.println` only for
@@ -696,7 +696,7 @@ log.info("store", "boot sweep deleted idle nodes", [
   Because `mist`, `glisten`, and OTP supervisors all log
   through `:logger`, their output and crash reports share the same level
   filter and single-line `logfmt` formatter.
-- **`nexus/log` is a leaf module** (imports `gleam_stdlib` only) so any
+- **`nexus/support/log` is a leaf module** (imports `gleam_stdlib` only) so any
   module, including `nexus/config`, can import it without cycles.
 - **Never log secrets** — `NEXUS_ENCRYPTION_KEY`, provider API keys,
   `NEXUS_UI_TOKEN`, `NEXUS_SEARXNG_TOKEN`, `NEXUS_PG_PASSWORD`, node
@@ -716,11 +716,11 @@ pinned gleam_stdlib is 1.0.5 (`manifest.toml`) — confirm API existence in
   prints the value with file:line to stderr. Because it is a KEYWORD,
   `echo` cannot be a function or variable name either (a helper named
   `echo` fails at its CALL SITE with "This parenthesis cannot be
-  understood here" — misleading; rename it). Use `nexus/log` for server
+  understood here" — misleading; rename it). Use `nexus/support/log` for server
   logging and `io.println` only for deliberate CLI stdout output.
 - **`string.find` does not exist.** Use `string.contains` (Bool) or
   `string.split_once` instead. (The `string.find` text in
-  `src/nexus/codemode.gleam` is Lua inside generated codemode scripts,
+  `src/nexus/tools/codemode.gleam` is Lua inside generated codemode scripts,
   not Gleam.) Broader lesson: before using a less-common stdlib function,
   check it exists under `build/packages/gleam_stdlib/src/gleam/…` first.
 - **`process.receive(subject, timeout)` only works on a Subject owned by

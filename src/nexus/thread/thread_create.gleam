@@ -28,10 +28,10 @@ import gleam/option
 import gleam/result
 import nexus/bot_registry
 import nexus/config.{type Config}
-import nexus/provider.{type Provider}
-import nexus/provider_registry
+import nexus/llm/provider.{type Provider}
+import nexus/llm/provider_registry
 import nexus/thread
-import nexus/thread_registry
+import nexus/thread/thread_registry
 
 /// The live model-list budget: the endpoint's first-response timeout plus
 /// round-trip headroom. ONE rule for every `list_models` call in the app

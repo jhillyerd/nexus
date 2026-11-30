@@ -20,9 +20,9 @@ import gleam/otp/static_supervisor as supervisor
 import gleam/otp/supervision
 import gleam/string
 import gleam/uri
-import nexus/log
-import nexus/rescue
-import nexus/timing
+import nexus/support/log
+import nexus/support/rescue
+import nexus/support/timing
 
 /// Default maximum cached entries before LRU eviction.
 pub const default_max_entries = 64
