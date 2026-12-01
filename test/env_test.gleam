@@ -1156,6 +1156,18 @@ pub fn internal_symlinks_and_symlinked_root_test() {
     )
   let assert Ok(Nil) =
     simplifile.create_symlink("future.txt", filepath.join(ws, "dangling_in"))
+  // Absolute internal symlink with a harmless `.` inside the root prefix.
+  let assert Ok(Nil) =
+    simplifile.create_symlink(
+      real_root <> "/./t1/sub/data.txt",
+      filepath.join(ws, "abs_dot_prefix"),
+    )
+  // Dangling symlink ending in `/.` requires a directory, not a regular file.
+  let assert Ok(Nil) =
+    simplifile.create_symlink(
+      "missing_dot/.",
+      filepath.join(ws, "dot_dir_link"),
+    )
   // Escape symlink inside the symlinked workspace root.
   let assert Ok(Nil) =
     simplifile.create_symlink("/etc/passwd", filepath.join(ws, "escape"))
@@ -1194,6 +1206,20 @@ pub fn internal_symlinks_and_symlinked_root_test() {
       environment: e,
       arguments: "{\"target\":\"workspace\",\"path\":\"future.txt\"}",
     )
+  let assert Ok("hello") =
+    workspace.read_file(
+      max_output_bytes: 1000,
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"abs_dot_prefix\"}",
+    )
+  let assert Error("write_file: not a directory") =
+    workspace.write_file(
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"dot_dir_link\",\"content\":\"no\"}",
+    )
+  let assert Ok(False) = simplifile.is_file(filepath.join(ws, "missing_dot"))
   let assert Ok(listing) =
     workspace.list_dir(
       cancel: process.new_subject(),

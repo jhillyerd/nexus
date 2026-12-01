@@ -735,21 +735,22 @@ list_dir_verified(RealWs, LexWs, ResolvedPath, Dev, Inode, Cap) ->
     end.
 
 raw_entry_to_utf8(Raw) when is_binary(Raw) ->
-    to_text_lossy(Raw);
+    <<(to_text_lossy(Raw))/binary, " [non-utf8]">>;
 raw_entry_to_utf8(Raw) when is_list(Raw) ->
     case unicode:characters_to_binary(Raw, utf8) of
         Bin when is_binary(Bin) -> Bin;
-        _ -> to_text_lossy(list_to_binary(Raw))
+        _ -> <<(to_text_lossy(list_to_binary(Raw)))/binary, " [non-utf8]">>
     end.
 
+is_confined_child_dir(_RealWs, _LexWs, _DirPath, RawEntry) when is_binary(RawEntry) ->
+    %% Non-UTF-8 raw-binary entries are labeled `[non-utf8]` and not suffixed `/`.
+    false;
 is_confined_child_dir(RealWs, LexWs, DirPath, RawEntry) ->
     Child = filename:join(DirPath, RawEntry),
     case file:read_link_info(Child) of
         {ok, #file_info{type = directory}} ->
             true;
-        %% Non-UTF-8 raw-binary symlink names intentionally stay conservative
-        %% (no `/` suffix) rather than entering the charlist symlink walker.
-        {ok, #file_info{type = symlink}} when is_list(RawEntry) ->
+        {ok, #file_info{type = symlink}} ->
             case walk_confined(RealWs, LexWs, DirPath, [RawEntry], ?MAX_SYMLINK_HOPS) of
                 {ok, {existing, _Path, #file_info{type = directory}, _R, _L}} -> true;
                 _ -> false
@@ -890,12 +891,11 @@ walk_confined(RealWs, LexWs, Cur, [Seg | Rest], Hops) ->
 expand_symlink(RealWs, LexWs, Cur, Target, Rest, Hops) ->
     case Target of
         [$/ | _] ->
-            Collapsed = collapse_slashes(Target),
-            case strip_prefix(Collapsed, RealWs) of
+            case strip_prefix_with_dots(Target, RealWs) of
                 {ok, TargetSegs} ->
                     walk_confined(RealWs, LexWs, RealWs, TargetSegs ++ Rest, Hops);
                 error ->
-                    case strip_prefix(Collapsed, LexWs) of
+                    case strip_prefix_with_dots(Target, LexWs) of
                         {ok, TargetSegs} ->
                             walk_confined(RealWs, LexWs, RealWs, TargetSegs ++ Rest, Hops);
                         error ->
@@ -906,6 +906,31 @@ expand_symlink(RealWs, LexWs, Cur, Target, Rest, Hops) ->
             TargetSegs = string:split(Target, "/", all),
             walk_confined(RealWs, LexWs, Cur, TargetSegs ++ Rest, Hops)
     end.
+
+%% Match a trusted workspace root prefix against an absolute symlink target,
+%% skipping harmless repeated slashes and `.` segments inside the prefix while
+%% leaving every trailing segment (including `..`, trailing `/`, and trailing `.`)
+%% intact for `walk_confined`.
+strip_prefix_with_dots([$/ | Tail], Prefix) ->
+    TargetSegs = string:split(Tail, "/", all),
+    PrefixSegs = case Prefix of
+                     "/" -> [];
+                     [$/ | P] -> [S || S <- string:split(P, "/", all), S =/= "", S =/= "."]
+                 end,
+    match_prefix_segs(TargetSegs, PrefixSegs);
+strip_prefix_with_dots(_, _) ->
+    error.
+
+match_prefix_segs(Rest, []) ->
+    {ok, Rest};
+match_prefix_segs(["" | Rest], PrefixSegs) ->
+    match_prefix_segs(Rest, PrefixSegs);
+match_prefix_segs(["." | Rest], PrefixSegs) ->
+    match_prefix_segs(Rest, PrefixSegs);
+match_prefix_segs([Seg | Rest], [Seg | MorePrefix]) ->
+    match_prefix_segs(Rest, MorePrefix);
+match_prefix_segs(_, _) ->
+    error.
 
 %% Handle a non-existent segment during traversal (either a normal missing
 %% path for `write_file` or the target of a dangling symlink). If `Rest`
@@ -924,6 +949,9 @@ resolve_missing_tail(RealWs, LexWs, Cur, Seg, Rest) ->
                 "" ->
                     %% Trailing slash on a missing path (e.g. symlink to `missing_dir/`)
                     %% requires a directory, not a regular file.
+                    {error, not_directory};
+                "." ->
+                    %% Terminal `/.` likewise requires a directory, not a regular file.
                     {error, not_directory};
                 _ ->
                     Clean = [S || S <- All, S =/= "", S =/= "."],
@@ -1031,22 +1059,15 @@ atomic_write_in_dir(RealWs, Parent, FileName, ContentBin, ModeOpt) ->
                 {error, Reason} ->
                     {error, {io, reason_text(Reason)}};
                 {ok, Fd} ->
-                    case write_tmp_fd(Fd, RealWs, Parent, Dev, Inode, TmpPath, ContentBin) of
+                    case write_and_close_tmp_fd(Fd, RealWs, Parent, Dev, Inode,
+                                                TmpPath, ContentBin, ModeOpt) of
                         {ok, {TmpDev, TmpInode}} ->
-                            case apply_preserved_mode(RealWs, Parent, Dev, Inode,
-                                                      TmpPath, TmpDev, TmpInode, ModeOpt) of
-                                ok ->
-                                    finalize_rename(RealWs, Parent, Dev, Inode,
-                                                    TmpPath, TmpDev, TmpInode, FinalPath);
-                                {error, ModeErr} ->
-                                    cleanup_tmp_in_dir(RealWs, Parent, Dev, Inode,
-                                                       TmpPath, TmpDev, TmpInode),
-                                    {error, ModeErr}
-                            end;
-                        {error, {write_failed, TmpDev, TmpInode, WriteReason}} ->
+                            finalize_rename(RealWs, Parent, Dev, Inode,
+                                            TmpPath, TmpDev, TmpInode, FinalPath);
+                        {error, {cleanup, TmpDev, TmpInode, Err}} ->
                             cleanup_tmp_in_dir(RealWs, Parent, Dev, Inode,
                                                TmpPath, TmpDev, TmpInode),
-                            {error, {io, reason_text(WriteReason)}};
+                            {error, Err};
                         {error, dir_changed} ->
                             {error, {io, <<"directory changed while writing">>}};
                         {error, tmp_changed} ->
@@ -1063,36 +1084,61 @@ atomic_write_in_dir(RealWs, Parent, FileName, ContentBin, ModeOpt) ->
             end
     end.
 
-write_tmp_fd(Fd, RealWs, Parent, Dev, Inode, TmpPath, ContentBin) ->
+%% Verify Parent + open fd identity, tighten preserved permissions BEFORE
+%% writing any bytes (so replacement content for e.g. a 0600 file is never
+%% written to a 0644 temp file), write ContentBin, and require file:close/1
+%% to succeed before allowing publication.
+write_and_close_tmp_fd(Fd, RealWs, Parent, Dev, Inode, TmpPath, ContentBin, ModeOpt) ->
     try
         case {verify_confined_dir(RealWs, Parent), file:read_file_info(Fd)} of
             {{ok, {Dev, Inode}},
              {ok, #file_info{type = regular,
                              major_device = TmpDev,
                              inode = TmpInode}}} ->
-                %% Confirm the open fd's (device, inode) matches lstat(TmpPath)
-                %% inside the verified Parent before writing any bytes, catching
-                %% an ABA parent swap between open and write.
                 case verify_tmp_identity(TmpPath, TmpDev, TmpInode) of
                     ok ->
-                        case file:write(Fd, ContentBin) of
-                            ok -> {ok, {TmpDev, TmpInode}};
-                            {error, Reason} -> {error, {write_failed, TmpDev, TmpInode, Reason}}
+                        case apply_preserved_mode(RealWs, Parent, Dev, Inode,
+                                                  TmpPath, TmpDev, TmpInode, ModeOpt) of
+                            ok ->
+                                case file:write(Fd, ContentBin) of
+                                    ok ->
+                                        case file:close(Fd) of
+                                            ok ->
+                                                {ok, {TmpDev, TmpInode}};
+                                            {error, CloseReason} ->
+                                                {error, {cleanup, TmpDev, TmpInode,
+                                                         {io, reason_text(CloseReason)}}}
+                                        end;
+                                    {error, WriteReason} ->
+                                        _ = file:close(Fd),
+                                        {error, {cleanup, TmpDev, TmpInode,
+                                                 {io, reason_text(WriteReason)}}}
+                                end;
+                            {error, ModeErr} ->
+                                _ = file:close(Fd),
+                                {error, {cleanup, TmpDev, TmpInode, ModeErr}}
                         end;
                     {error, _} ->
+                        _ = file:close(Fd),
                         {error, tmp_changed}
                 end;
             {{ok, {Dev, Inode}}, {ok, _}} ->
+                _ = file:close(Fd),
                 {error, tmp_changed};
             {{ok, {Dev, Inode}}, {error, Reason}} ->
+                _ = file:close(Fd),
                 {error, Reason};
             {{ok, _Changed}, _} ->
+                _ = file:close(Fd),
                 {error, dir_changed};
             {{error, Err}, _} ->
+                _ = file:close(Fd),
                 {error, Err}
         end
-    after
-        file:close(Fd)
+    catch
+        Class:CatchReason:Stack ->
+            _ = file:close(Fd),
+            erlang:raise(Class, CatchReason, Stack)
     end.
 
 apply_preserved_mode(_RealWs, _Parent, _Dev, _Inode,
