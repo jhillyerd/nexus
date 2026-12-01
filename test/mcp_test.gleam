@@ -755,7 +755,7 @@ pub fn stdio_configured_env_overrides_passthrough_test() {
   let assert Ok(out) = spawn_env_output([#("PATH", "/custom/mcp/bin")])
   should.be_true(string.contains(out, "PATH=/custom/mcp/bin\n"))
   case host_path {
-    Ok(path) -> should.be_false(string.contains(out, "PATH=" <> path))
+    Ok(path) -> should.be_false(string.contains(out, "PATH=" <> path <> "\n"))
     Error(Nil) -> Nil
   }
 }

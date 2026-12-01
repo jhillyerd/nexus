@@ -35,12 +35,14 @@
 %%
 %% open_port/3 and send_line/2 are exception-guarded: a dead port (child
 %% exited) must degrade to a result the adapter can turn into an honest
-%% tool error, never crash its caller. take_lines/1 and child_env/1 are
-%% pure functions over well-typed input and crash loudly on anything
-%% else — a caller bug, not a runtime condition — and child_env/1 runs
-%% inside open_port/3's guard in production. Never give child_env/1 an
-%% empty-list "fallback": {env, []} MERGES, i.e. inherits everything, and
-%% would reintroduce the very leak it exists to close.
+%% tool error, never crash its caller. take_lines/1 and child_env/1 have
+%% no runtime failure modes — they crash only on a malformed argument, a
+%% caller bug — and child_env/1 runs inside open_port/3's guard in
+%% production anyway. child_env/1 is NOT pure: it snapshots the inherited
+%% environment (os:getenv/0, os:getenv/1) at call time, so the same Env
+%% yields a different list as the BEAM's environment changes. Never give
+%% child_env/1 an empty-list "fallback": {env, []} MERGES, i.e. inherits
+%% everything, and would reintroduce the very leak it exists to close.
 -module(nexus_mcp_ffi).
 
 -define(DEFAULT_PATH, "/usr/local/bin:/usr/bin:/bin").
