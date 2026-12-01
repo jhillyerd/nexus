@@ -1031,7 +1031,7 @@ atomic_write_in_dir(RealWs, Parent, FileName, ContentBin, ModeOpt) ->
                 {error, Reason} ->
                     {error, {io, reason_text(Reason)}};
                 {ok, Fd} ->
-                    case write_tmp_fd(Fd, RealWs, Parent, Dev, Inode, ContentBin) of
+                    case write_tmp_fd(Fd, RealWs, Parent, Dev, Inode, TmpPath, ContentBin) of
                         {ok, {TmpDev, TmpInode}} ->
                             case apply_preserved_mode(RealWs, Parent, Dev, Inode,
                                                       TmpPath, TmpDev, TmpInode, ModeOpt) of
@@ -1039,40 +1039,48 @@ atomic_write_in_dir(RealWs, Parent, FileName, ContentBin, ModeOpt) ->
                                     finalize_rename(RealWs, Parent, Dev, Inode,
                                                     TmpPath, TmpDev, TmpInode, FinalPath);
                                 {error, ModeErr} ->
-                                    cleanup_tmp_if_same(TmpPath, TmpDev, TmpInode),
+                                    cleanup_tmp_in_dir(RealWs, Parent, Dev, Inode,
+                                                       TmpPath, TmpDev, TmpInode),
                                     {error, ModeErr}
                             end;
+                        {error, {write_failed, TmpDev, TmpInode, WriteReason}} ->
+                            cleanup_tmp_in_dir(RealWs, Parent, Dev, Inode,
+                                               TmpPath, TmpDev, TmpInode),
+                            {error, {io, reason_text(WriteReason)}};
                         {error, dir_changed} ->
-                            _ = file:delete(TmpPath),
                             {error, {io, <<"directory changed while writing">>}};
                         {error, tmp_changed} ->
                             {error, {io, <<"temp file changed while writing">>}};
                         {error, escape} ->
-                            _ = file:delete(TmpPath),
                             {error, escape};
                         {error, not_directory} ->
-                            _ = file:delete(TmpPath),
                             {error, {io, <<"not a directory">>}};
                         {error, {io, Msg}} ->
-                            _ = file:delete(TmpPath),
                             {error, {io, Msg}};
                         {error, WriteReason} ->
-                            _ = file:delete(TmpPath),
                             {error, {io, reason_text(WriteReason)}}
                     end
             end
     end.
 
-write_tmp_fd(Fd, RealWs, Parent, Dev, Inode, ContentBin) ->
+write_tmp_fd(Fd, RealWs, Parent, Dev, Inode, TmpPath, ContentBin) ->
     try
         case {verify_confined_dir(RealWs, Parent), file:read_file_info(Fd)} of
             {{ok, {Dev, Inode}},
              {ok, #file_info{type = regular,
                              major_device = TmpDev,
                              inode = TmpInode}}} ->
-                case file:write(Fd, ContentBin) of
-                    ok -> {ok, {TmpDev, TmpInode}};
-                    {error, Reason} -> {error, Reason}
+                %% Confirm the open fd's (device, inode) matches lstat(TmpPath)
+                %% inside the verified Parent before writing any bytes, catching
+                %% an ABA parent swap between open and write.
+                case verify_tmp_identity(TmpPath, TmpDev, TmpInode) of
+                    ok ->
+                        case file:write(Fd, ContentBin) of
+                            ok -> {ok, {TmpDev, TmpInode}};
+                            {error, Reason} -> {error, {write_failed, TmpDev, TmpInode, Reason}}
+                        end;
+                    {error, _} ->
+                        {error, tmp_changed}
                 end;
             {{ok, {Dev, Inode}}, {ok, _}} ->
                 {error, tmp_changed};
@@ -1119,9 +1127,10 @@ verify_tmp_identity(TmpPath, TmpDev, TmpInode) ->
             {error, {io, reason_text(Reason)}}
     end.
 
-cleanup_tmp_if_same(TmpPath, TmpDev, TmpInode) ->
-    case verify_tmp_identity(TmpPath, TmpDev, TmpInode) of
-        ok -> _ = file:delete(TmpPath), ok;
+cleanup_tmp_in_dir(RealWs, Parent, Dev, Inode, TmpPath, TmpDev, TmpInode) ->
+    case {verify_confined_dir(RealWs, Parent),
+          verify_tmp_identity(TmpPath, TmpDev, TmpInode)} of
+        {{ok, {Dev, Inode}}, ok} -> _ = file:delete(TmpPath), ok;
         _ -> ok
     end.
 
@@ -1131,38 +1140,35 @@ finalize_rename(RealWs, Parent, Dev, Inode, TmpPath, TmpDev, TmpInode, FinalPath
         {{ok, {Dev, Inode}}, ok} ->
             case file:read_link_info(FinalPath) of
                 {error, enoent} ->
-                    do_rename(TmpPath, TmpDev, TmpInode, FinalPath);
+                    do_rename(RealWs, Parent, Dev, Inode, TmpPath, TmpDev, TmpInode, FinalPath);
                 {ok, #file_info{type = regular}} ->
-                    do_rename(TmpPath, TmpDev, TmpInode, FinalPath);
+                    do_rename(RealWs, Parent, Dev, Inode, TmpPath, TmpDev, TmpInode, FinalPath);
                 {ok, #file_info{type = symlink}} ->
-                    cleanup_tmp_if_same(TmpPath, TmpDev, TmpInode),
+                    cleanup_tmp_in_dir(RealWs, Parent, Dev, Inode, TmpPath, TmpDev, TmpInode),
                     {error, escape};
                 {ok, _Other} ->
-                    cleanup_tmp_if_same(TmpPath, TmpDev, TmpInode),
+                    cleanup_tmp_in_dir(RealWs, Parent, Dev, Inode, TmpPath, TmpDev, TmpInode),
                     {error, not_regular};
                 {error, Reason} ->
-                    cleanup_tmp_if_same(TmpPath, TmpDev, TmpInode),
+                    cleanup_tmp_in_dir(RealWs, Parent, Dev, Inode, TmpPath, TmpDev, TmpInode),
                     {error, {io, reason_text(Reason)}}
             end;
         {{ok, {Dev, Inode}}, {error, Err}} ->
             {error, Err};
         {{ok, _Changed}, _} ->
-            cleanup_tmp_if_same(TmpPath, TmpDev, TmpInode),
             {error, {io, <<"directory changed while writing">>}};
         {{error, not_directory}, _} ->
-            cleanup_tmp_if_same(TmpPath, TmpDev, TmpInode),
             {error, {io, <<"not a directory">>}};
         {{error, Err}, _} ->
-            cleanup_tmp_if_same(TmpPath, TmpDev, TmpInode),
             {error, Err}
     end.
 
-do_rename(TmpPath, TmpDev, TmpInode, FinalPath) ->
+do_rename(RealWs, Parent, Dev, Inode, TmpPath, TmpDev, TmpInode, FinalPath) ->
     case file:rename(TmpPath, FinalPath) of
         ok ->
             {ok, nil};
         {error, Reason} ->
-            cleanup_tmp_if_same(TmpPath, TmpDev, TmpInode),
+            cleanup_tmp_in_dir(RealWs, Parent, Dev, Inode, TmpPath, TmpDev, TmpInode),
             {error, {io, reason_text(Reason)}}
     end.
 

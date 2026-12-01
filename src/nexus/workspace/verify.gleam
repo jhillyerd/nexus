@@ -578,6 +578,63 @@ fn probe_fs_isolation(
   )
   let assert Ok(False) = simplifile.is_file(symlink_write_escape)
 
+  let assert Error(err_write_sib) =
+    workspace.write_file(
+      environment: handle,
+      cancel: process.new_subject(),
+      arguments: json_args([
+        #("target", "workspace"),
+        #("path", "sym_sib"),
+        #("content", "pwn"),
+      ]),
+    )
+  assert_true(
+    string.contains(err_write_sib, "escapes the workspace"),
+    "write_file refuses overwriting existing sibling file through symlink",
+  )
+  let assert Ok(sib_after) = simplifile.read(sibling_secret)
+  assert_true(
+    string.contains(sib_after, "sibling-thread-secret-" <> uniq),
+    "sibling secret content unchanged after refused symlink overwrite",
+  )
+
+  let assert Error(err_write_host) =
+    workspace.write_file(
+      environment: handle,
+      cancel: process.new_subject(),
+      arguments: json_args([
+        #("target", "workspace"),
+        #("path", "sym_host"),
+        #("content", "pwn"),
+      ]),
+    )
+  assert_true(
+    string.contains(err_write_host, "escapes the workspace"),
+    "write_file refuses overwriting host sentinel through symlink",
+  )
+  let assert Ok(host_after) = simplifile.read(host_sentinel)
+  assert_true(
+    string.contains(host_after, "host-sentinel-secret-" <> uniq),
+    "host sentinel content unchanged after refused symlink overwrite",
+  )
+
+  let via_dir_escape = filepath.join(sibling_dir, "via-dir-" <> uniq)
+  let assert Error(err_write_dir) =
+    workspace.write_file(
+      environment: handle,
+      cancel: process.new_subject(),
+      arguments: json_args([
+        #("target", "workspace"),
+        #("path", "sym_dir/via-dir-" <> uniq),
+        #("content", "pwn"),
+      ]),
+    )
+  assert_true(
+    string.contains(err_write_dir, "escapes the workspace"),
+    "write_file refuses creating file through escaping directory symlink",
+  )
+  let assert Ok(False) = simplifile.is_file(via_dir_escape)
+
   let assert Error(err_dir) =
     workspace.list_dir(
       environment: handle,
