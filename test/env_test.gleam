@@ -862,6 +862,445 @@ pub fn confinement_normalization_test() {
   let assert Error(_) = workspace.confined(e, "a/../..")
   let assert Ok("/srv/nexus/s12/data/x") = workspace.confined(e, "a/../data/x")
   let assert Error(_) = workspace.confined(e, "a/../../x")
+  let assert Error("path contains a NUL byte and was rejected") =
+    workspace.confined(e, "ok\u{0}evil")
+}
+
+/// #126: `read_file` runs in the unsandboxed host BEAM, so symlinks planted
+/// inside the workspace must never read host files, `/proc/self/environ`, or
+/// sibling thread workspaces — via absolute, relative, chained, or intermediate
+/// directory symlinks — and loops must terminate cleanly.
+pub fn read_file_symlink_escapes_refused_test() {
+  let root = fresh_root()
+  let e = env_for(root)
+  let ws = filepath.join(root, "t1")
+  let sibling = filepath.join(root, "t2")
+  let assert Ok(Nil) = simplifile.create_directory_all(ws)
+  let assert Ok(Nil) = simplifile.create_directory_all(sibling)
+  let sibling_secret = filepath.join(sibling, "secret.txt")
+  let assert Ok(Nil) = simplifile.write(sibling_secret, "sibling-secret")
+
+  // Absolute symlink to BEAM's own /proc/self/environ and to sibling file.
+  let assert Ok(Nil) =
+    simplifile.create_symlink("/proc/self/environ", filepath.join(ws, "env"))
+  let assert Ok(Nil) =
+    simplifile.create_symlink(sibling_secret, filepath.join(ws, "abs_sib"))
+  // Relative symlink escaping workspace.
+  let assert Ok(Nil) =
+    simplifile.create_symlink("../t2/secret.txt", filepath.join(ws, "rel_sib"))
+  // Chained symlink: a -> b -> ../t2/secret.txt.
+  let assert Ok(Nil) =
+    simplifile.create_symlink("../t2/secret.txt", filepath.join(ws, "b"))
+  let assert Ok(Nil) = simplifile.create_symlink("b", filepath.join(ws, "a"))
+  // Intermediate directory symlink pointing to sibling workspace.
+  let assert Ok(Nil) =
+    simplifile.create_symlink(sibling, filepath.join(ws, "dir_link"))
+  // Prefix-collision sibling (`t10` starts with `t1` without `/`).
+  let sibling_prefix = filepath.join(root, "t10")
+  let assert Ok(Nil) = simplifile.create_directory_all(sibling_prefix)
+  let assert Ok(Nil) =
+    simplifile.write(
+      filepath.join(sibling_prefix, "secret.txt"),
+      "prefix-secret",
+    )
+  let assert Ok(Nil) =
+    simplifile.create_symlink(
+      filepath.join(sibling_prefix, "secret.txt"),
+      filepath.join(ws, "prefix_sib"),
+    )
+  // Symlink loop: loop1 -> loop2 -> loop1.
+  let assert Ok(Nil) =
+    simplifile.create_symlink("loop2", filepath.join(ws, "loop1"))
+  let assert Ok(Nil) =
+    simplifile.create_symlink("loop1", filepath.join(ws, "loop2"))
+  // Symlink to a FIFO inside the workspace still hits the non-regular guard.
+  let assert Ok(_) = bash(env_for(root), 5000, "mkfifo pipe")
+  let assert Ok(Nil) =
+    simplifile.create_symlink("pipe", filepath.join(ws, "pipe_link"))
+
+  let assert Error("path escapes the workspace: env") =
+    workspace.read_file(
+      max_output_bytes: 1000,
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"env\"}",
+    )
+  let assert Error("path escapes the workspace: abs_sib") =
+    workspace.read_file(
+      max_output_bytes: 1000,
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"abs_sib\"}",
+    )
+  let assert Error("path escapes the workspace: rel_sib") =
+    workspace.read_file(
+      max_output_bytes: 1000,
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"rel_sib\"}",
+    )
+  let assert Error("path escapes the workspace: a") =
+    workspace.read_file(
+      max_output_bytes: 1000,
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"a\"}",
+    )
+  let assert Error("path escapes the workspace: dir_link/secret.txt") =
+    workspace.read_file(
+      max_output_bytes: 1000,
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"dir_link/secret.txt\"}",
+    )
+  let assert Error("path escapes the workspace: prefix_sib") =
+    workspace.read_file(
+      max_output_bytes: 1000,
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"prefix_sib\"}",
+    )
+  let assert Error("read_file: too many symbolic links") =
+    workspace.read_file(
+      max_output_bytes: 1000,
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"loop1\"}",
+    )
+  let assert Error("read_file: not a regular file: pipe_link") =
+    workspace.read_file(
+      max_output_bytes: 1000,
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"pipe_link\"}",
+    )
+  let _ = simplifile.delete(root)
+}
+
+/// #126: `write_file` must refuse existing, dangling, and intermediate-dir
+/// symlinks pointing outside the workspace without creating or modifying any
+/// external file or directory, and must leave no stray `.nexus-write-*.tmp`
+/// files behind.
+pub fn write_file_symlink_escapes_refused_test() {
+  let root = fresh_root()
+  let e = env_for(root)
+  let ws = filepath.join(root, "t1")
+  let outside = filepath.join(root, "outside")
+  let assert Ok(Nil) = simplifile.create_directory_all(ws)
+  let assert Ok(Nil) = simplifile.create_directory_all(outside)
+  let existing_outside = filepath.join(outside, "keep.txt")
+  let assert Ok(Nil) = simplifile.write(existing_outside, "untouched")
+  let dangling_abs = filepath.join(outside, "created_abs.txt")
+  let dangling_rel = filepath.join(outside, "created_rel.txt")
+  let missing_outside_dir = filepath.join(outside, "missing_dir")
+
+  let assert Ok(Nil) =
+    simplifile.create_symlink(existing_outside, filepath.join(ws, "exist_link"))
+  let assert Ok(Nil) =
+    simplifile.create_symlink(dangling_abs, filepath.join(ws, "dangling_abs"))
+  let assert Ok(Nil) =
+    simplifile.create_symlink(
+      "../outside/created_rel.txt",
+      filepath.join(ws, "dangling_rel"),
+    )
+  let assert Ok(Nil) =
+    simplifile.create_symlink(outside, filepath.join(ws, "dir_link"))
+  let assert Ok(Nil) =
+    simplifile.create_symlink(
+      missing_outside_dir,
+      filepath.join(ws, "missing_dir_link"),
+    )
+  let assert Ok(Nil) =
+    simplifile.create_symlink(
+      "nonexistent/../../outside/via_missing.txt",
+      filepath.join(ws, "dangling_dotdot"),
+    )
+
+  let assert Error("path escapes the workspace: exist_link") =
+    workspace.write_file(
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"exist_link\",\"content\":\"pwn\"}",
+    )
+  let assert Error("path escapes the workspace: dangling_abs") =
+    workspace.write_file(
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"dangling_abs\",\"content\":\"pwn\"}",
+    )
+  let assert Error("path escapes the workspace: dangling_rel") =
+    workspace.write_file(
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"dangling_rel\",\"content\":\"pwn\"}",
+    )
+  let assert Error("path escapes the workspace: dir_link/new.txt") =
+    workspace.write_file(
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"dir_link/new.txt\",\"content\":\"pwn\"}",
+    )
+  let assert Error("path escapes the workspace: missing_dir_link/deep/new.txt") =
+    workspace.write_file(
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"missing_dir_link/deep/new.txt\",\"content\":\"pwn\"}",
+    )
+  let assert Error("path escapes the workspace: dangling_dotdot") =
+    workspace.write_file(
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"dangling_dotdot\",\"content\":\"pwn\"}",
+    )
+
+  // Verify zero external side effects.
+  let assert Ok("untouched") = simplifile.read(existing_outside)
+  let assert Ok(False) = simplifile.is_file(dangling_abs)
+  let assert Ok(False) = simplifile.is_file(dangling_rel)
+  let assert Ok(False) = simplifile.is_file(filepath.join(outside, "new.txt"))
+  let assert Ok(False) = simplifile.is_directory(missing_outside_dir)
+  let assert Ok(False) =
+    simplifile.is_file(filepath.join(outside, "via_missing.txt"))
+
+  // Verify no stray temp files in workspace after writes.
+  let assert Ok(_) =
+    workspace.write_file(
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"clean.txt\",\"content\":\"ok\"}",
+    )
+  let assert Ok(entries) = simplifile.read_directory(ws)
+  let assert False =
+    list.any(entries, fn(name) { string.starts_with(name, ".nexus-write-") })
+  let _ = simplifile.delete(root)
+}
+
+/// #126: `list_dir` must refuse symlinks pointing outside the workspace and
+/// must NOT follow escaping symlinks when deciding `/` suffixes on children
+/// (preventing a host directory-existence oracle).
+pub fn list_dir_symlink_escapes_and_no_oracle_test() {
+  let root = fresh_root()
+  let e = env_for(root)
+  let ws = filepath.join(root, "t1")
+  let outside = filepath.join(root, "outside")
+  let inside_sub = filepath.join(ws, "real_sub")
+  let assert Ok(Nil) = simplifile.create_directory_all(inside_sub)
+  let assert Ok(Nil) = simplifile.create_directory_all(outside)
+
+  let assert Ok(Nil) =
+    simplifile.create_symlink(outside, filepath.join(ws, "escape_dir"))
+  let assert Ok(Nil) =
+    simplifile.create_symlink(
+      filepath.join(root, "does_not_exist"),
+      filepath.join(ws, "escape_missing"),
+    )
+  let assert Ok(Nil) =
+    simplifile.create_symlink("real_sub", filepath.join(ws, "internal_sub"))
+
+  // Direct listing through escaping symlink is refused.
+  let assert Error("path escapes the workspace: escape_dir") =
+    workspace.list_dir(
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"escape_dir\"}",
+    )
+
+  // Listing the workspace root shows `/` for real dirs and internal dir
+  // symlinks, but NEVER `/` for escaping symlinks (indistinguishable from
+  // non-existent targets).
+  let assert Ok(listing) =
+    workspace.list_dir(
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\"}",
+    )
+  let lines = string.split(listing, "\n")
+  let assert True = list.contains(lines, "real_sub/")
+  let assert True = list.contains(lines, "internal_sub/")
+  let assert True = list.contains(lines, "escape_dir")
+  let assert False = list.contains(lines, "escape_dir/")
+  let assert True = list.contains(lines, "escape_missing")
+  let assert False = list.contains(lines, "escape_missing/")
+  let _ = simplifile.delete(root)
+}
+
+/// Internal symlinks that stay inside the workspace remain usable, and a
+/// workspace root located beneath a symlinked parent directory (e.g. macOS
+/// `/tmp -> /private/tmp` or operator-symlinked `NEXUS_WORKSPACE_ROOT`) works
+/// for normal I/O while still rejecting escapes.
+pub fn internal_symlinks_and_symlinked_root_test() {
+  let base = fresh_root()
+  let real_root = filepath.join(base, "real_root")
+  let linked_root = filepath.join(base, "linked_root")
+  let assert Ok(Nil) = simplifile.create_directory_all(real_root)
+  let assert Ok(Nil) = simplifile.create_symlink(real_root, linked_root)
+
+  let e = env_for(linked_root)
+  let ws = filepath.join(real_root, "t1")
+  let assert Ok(_) =
+    workspace.write_file(
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"sub/data.txt\",\"content\":\"hello\"}",
+    )
+
+  // Relative internal symlinks (file, subdir, parent-within-ws, dangling).
+  let assert Ok(Nil) =
+    simplifile.create_symlink("sub/data.txt", filepath.join(ws, "rel_file"))
+  let assert Ok(Nil) =
+    simplifile.create_symlink("sub", filepath.join(ws, "rel_dir"))
+  let assert Ok(Nil) =
+    simplifile.create_symlink(
+      "../rel_file",
+      filepath.join(ws, "sub/back_inside"),
+    )
+  let assert Ok(Nil) =
+    simplifile.create_symlink("future.txt", filepath.join(ws, "dangling_in"))
+  // Absolute internal symlink with a harmless `.` inside the root prefix.
+  let assert Ok(Nil) =
+    simplifile.create_symlink(
+      real_root <> "/./t1/sub/data.txt",
+      filepath.join(ws, "abs_dot_prefix"),
+    )
+  // Dangling symlink ending in `/.` requires a directory, not a regular file.
+  let assert Ok(Nil) =
+    simplifile.create_symlink(
+      "missing_dot/.",
+      filepath.join(ws, "dot_dir_link"),
+    )
+  // Escape symlink inside the symlinked workspace root.
+  let assert Ok(Nil) =
+    simplifile.create_symlink("/etc/passwd", filepath.join(ws, "escape"))
+
+  let assert Ok("hello") =
+    workspace.read_file(
+      max_output_bytes: 1000,
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"rel_file\"}",
+    )
+  let assert Ok("hello") =
+    workspace.read_file(
+      max_output_bytes: 1000,
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"rel_dir/data.txt\"}",
+    )
+  let assert Ok("hello") =
+    workspace.read_file(
+      max_output_bytes: 1000,
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"sub/back_inside\"}",
+    )
+  let assert Ok(_) =
+    workspace.write_file(
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"dangling_in\",\"content\":\"created\"}",
+    )
+  let assert Ok("created") =
+    workspace.read_file(
+      max_output_bytes: 1000,
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"future.txt\"}",
+    )
+  let assert Ok("hello") =
+    workspace.read_file(
+      max_output_bytes: 1000,
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"abs_dot_prefix\"}",
+    )
+  let assert Error("write_file: not a directory") =
+    workspace.write_file(
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"dot_dir_link\",\"content\":\"no\"}",
+    )
+  let assert Ok(False) = simplifile.is_file(filepath.join(ws, "missing_dot"))
+  let assert Ok(listing) =
+    workspace.list_dir(
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"rel_dir\"}",
+    )
+  let assert True = string.contains(listing, "data.txt")
+  let assert Error("path escapes the workspace: escape") =
+    workspace.read_file(
+      max_output_bytes: 1000,
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"escape\"}",
+    )
+  let _ = simplifile.delete(base)
+}
+
+/// Overwriting an existing file via atomic temp + rename preserves its
+/// original POSIX permissions (e.g. `0600` private files and `0750` scripts
+/// never silently loosen to the default umask).
+pub fn write_file_preserves_mode_on_overwrite_test() {
+  let root = fresh_root()
+  let e = env_for(root)
+  let ws = filepath.join(root, "t1")
+  let assert Ok(Nil) = simplifile.create_directory_all(ws)
+  let secret_file = filepath.join(ws, "private.txt")
+  let script_file = filepath.join(ws, "run.sh")
+  let assert Ok(Nil) = simplifile.write(secret_file, "v1")
+  let assert Ok(Nil) = simplifile.set_permissions_octal(secret_file, 0o600)
+  let assert Ok(Nil) = simplifile.write(script_file, "#!/bin/sh\necho 1\n")
+  let assert Ok(Nil) = simplifile.set_permissions_octal(script_file, 0o750)
+
+  let assert Ok(_) =
+    workspace.write_file(
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"private.txt\",\"content\":\"v2\"}",
+    )
+  let assert Ok(_) =
+    workspace.write_file(
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\",\"path\":\"run.sh\",\"content\":\"#!/bin/sh\\necho 2\\n\"}",
+    )
+
+  let assert Ok(secret_info) = simplifile.link_info(secret_file)
+  let assert Ok(script_info) = simplifile.link_info(script_file)
+  int.bitwise_and(secret_info.mode, 0o7777) |> should_equal(0o600)
+  int.bitwise_and(script_info.mode, 0o7777) |> should_equal(0o750)
+  let assert Ok("v2") = simplifile.read(secret_file)
+  let _ = simplifile.delete(root)
+}
+
+/// `list_dir` caps output at 500 sorted entries and appends the exact
+/// omission count when a directory has more entries.
+pub fn list_dir_truncates_at_entry_cap_test() {
+  let root = fresh_root()
+  let e = env_for(root)
+  let ws = filepath.join(root, "t1")
+  let assert Ok(Nil) = simplifile.create_directory_all(ws)
+  int.range(from: 1, to: 506, with: Nil, run: fn(_, i) {
+    let name = "f_" <> string.pad_start(int.to_string(i), to: 4, with: "0")
+    let assert Ok(Nil) = simplifile.write(filepath.join(ws, name), "")
+    Nil
+  })
+
+  let assert Ok(listing) =
+    workspace.list_dir(
+      cancel: process.new_subject(),
+      environment: e,
+      arguments: "{\"target\":\"workspace\"}",
+    )
+  let lines = string.split(listing, "\n")
+  // 500 entry lines + 1 omission notice line.
+  list.length(lines) |> should_equal(501)
+  let assert True = list.contains(lines, "f_0001")
+  let assert True = list.contains(lines, "f_0500")
+  let assert False = list.contains(lines, "f_0501")
+  let assert True =
+    string.ends_with(listing, "\n[... 5 more entries omitted ...]")
+  let _ = simplifile.delete(root)
 }
 
 // ---------------------------------------------------------------------------

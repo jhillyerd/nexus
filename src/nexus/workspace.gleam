@@ -20,26 +20,23 @@
 //// modes are ordinary tool results (tool errors are not loop errors):
 //// the round commits and the model self-corrects.
 ////
-//// v1 floor — hygiene, NOT a security boundary. cwd default +
-//// per-call wall-clock timeout + kill-tree on cancel (setsid + pgid
-//// on Linux; port_close-only fallback elsewhere) + byte caps
-//// enforced WHILE READING (port output and file reads capped at
-//// accumulation — post-hoc truncation does not bound memory) +
-//// LEXICAL canonical-path confinement for the fs tools (symlinks can
-//// still escape) + an ALLOWLIST child environment (PATH passthrough,
-//// HOME rewritten to the workspace, TZ and CA-path vars when set —
-//// the FFI's sandbox_env; `bash` never inherits the BEAM's secrets) (`bash`
-//// can still reach the host filesystem and network as this uid —
-//// the recorded accepted risk of the Pi model on the operator's own
-//// server, #126's remaining work).
+//// Isolation floor (#126): cwd confinement + per-call wall-clock timeout +
+//// kill-tree on cancel (setsid + pgid or port os_pid under PID namespaces) +
+//// byte caps enforced WHILE READING (port output and file reads capped at
+//// accumulation — post-hoc truncation does not bound memory) + lexical AND
+//// on-disk symlink-aware path confinement for the fs tools (with `fstat`
+//// verification on reads, atomic exclusive-temp + rename writes, and
+//// lstat-based directory listings) + an ALLOWLIST child environment
+//// (`sandbox_env/2`; `bash` never inherits the BEAM's secrets) + optional
+//// OS sandboxing (`bwrap` / `nono`) and cgroup/prlimit caps.
 ////
 //// Process model: executors run inside the per-turn worker (the
 //// codemode pattern). `bash` spawns a port owned by the calling
 //// process and blocks in a select over {port data, turn cancel
 //// subject, wall-clock deadline} — cancel kills the tree and
 //// RE-SIGNALS the one-shot cancel subject (the codemode rule the
-//// loop's LAST-call path depends on). The fs tools are direct file
-//// I/O through simplifile + a capped-read FFI.
+//// loop's LAST-call path depends on). The fs tools execute through
+//// symlink-confined FFI operations in `nexus_env_ffi`.
 ////
 //// This module is deliberately a LEAF on the nexus side (stdlib +
 //// filepath + simplifile + the tiny `nexus/support/timing` clock; the
@@ -2252,6 +2249,23 @@ fn parse_bash_args(arguments: String) -> Result(BashArgs, String) {
 // Execution: the fs tools
 // ---------------------------------------------------------------------------
 
+type FsError {
+  Escape
+  NotRegular
+  NotDirectory
+  Io(String)
+}
+
+fn format_fs_error(tool: String, path: String, err: FsError) -> String {
+  case err {
+    // Keep the bare wording identical to `confined/2`'s lexical escape error.
+    Escape -> "path escapes the workspace: " <> path
+    NotRegular -> tool <> ": not a regular file: " <> path
+    NotDirectory -> tool <> ": not a directory: " <> path
+    Io(reason) -> tool <> ": " <> reason
+  }
+}
+
 /// Read a workspace file, capped WHILE READING. Non-UTF-8 bytes are
 /// decoded lossily (never a crash on binary content).
 pub fn read_file(
@@ -2267,39 +2281,32 @@ pub fn read_file(
       use env <- result.try(route(environment, args.target))
       use _ <- result.try(ensure_workspace(env))
       use path <- result.try(confined(env, args.path))
-      read_file_local(max_output_bytes, args, path)
+      read_file_local(max_output_bytes, env, args, path)
     }
   }
 }
 
 fn read_file_local(
   max_output_bytes: Int,
+  env: Environment,
   args: PathArgs,
   path: String,
 ) -> Result(String, String) {
-  case regular_file(path) {
-    // REGULAR FILES ONLY (cubic PR review): a workspace FIFO or device
-    // node would block the turn worker's open/read indefinitely —
-    // `bash` can create either inside the workspace, so the guard is
-    // not hypothetical. Directories keep their honest error.
-    Ok(False) -> Error("read_file: not a regular file: " <> args.path)
-    _ ->
-      case ffi_read_capped(path, max_output_bytes) {
-        Error(reason) -> Error("read_file: " <> reason)
-        Ok(#(bytes, truncated)) -> {
-          let text = ffi_to_text_lossy(bytes)
-          case truncated {
-            True ->
-              Ok(
-                text
-                <> "\n[... truncated at "
-                <> int.to_string(max_output_bytes)
-                <> " bytes ...]",
-              )
-            False -> Ok(text)
-          }
-        }
+  case ffi_read_confined(workspace_dir(env), path, max_output_bytes) {
+    Error(err) -> Error(format_fs_error("read_file", args.path, err))
+    Ok(#(bytes, truncated)) -> {
+      let text = ffi_to_text_lossy(bytes)
+      case truncated {
+        True ->
+          Ok(
+            text
+            <> "\n[... truncated at "
+            <> int.to_string(max_output_bytes)
+            <> " bytes ...]",
+          )
+        False -> Ok(text)
       }
+    }
   }
 }
 
@@ -2319,25 +2326,17 @@ pub fn write_file(
       use env <- result.try(route(environment, args.target))
       use _ <- result.try(ensure_workspace(env))
       use path <- result.try(confined(env, args.path))
-      write_file_local(args, path)
+      write_file_local(env, args, path)
     }
   }
 }
 
-fn write_file_local(args: WriteArgs, path: String) -> Result(String, String) {
-  // An EXISTING non-regular target (a FIFO `bash` made) would block
-  // the write until a reader arrives — refuse it; a not-yet-existing
-  // path is a regular file to be created (cubic PR review). The
-  // same guard read_file carries: special files are never touched.
-  use _ <- result.try(case regular_file(path) {
-    Ok(False) -> Error("write_file: not a regular file: " <> args.path)
-    _ -> Ok(Nil)
-  })
-  use _ <- result.try(
-    simplifile.create_directory_all(filepath.directory_name(path))
-    |> result.map_error(fn(e) { "write_file: " <> simplifile.describe_error(e) }),
-  )
-  case simplifile.write(path, args.content) {
+fn write_file_local(
+  env: Environment,
+  args: WriteArgs,
+  path: String,
+) -> Result(String, String) {
+  case ffi_write_confined(workspace_dir(env), path, args.content) {
     Ok(Nil) ->
       Ok(
         "wrote "
@@ -2345,7 +2344,7 @@ fn write_file_local(args: WriteArgs, path: String) -> Result(String, String) {
         <> " bytes to "
         <> args.path,
       )
-    Error(error) -> Error("write_file: " <> simplifile.describe_error(error))
+    Error(err) -> Error(format_fs_error("write_file", args.path, err))
   }
 }
 
@@ -2365,77 +2364,69 @@ pub fn list_dir(
       use env <- result.try(route(environment, args.target))
       use _ <- result.try(ensure_workspace(env))
       use path <- result.try(confined(env, args.path))
-      list_dir_local(args, path)
+      list_dir_local(env, args, path)
     }
   }
 }
 
-fn list_dir_local(args: PathArgs, path: String) -> Result(String, String) {
-  case simplifile.is_directory(path) {
-    Ok(False) -> Error("list_dir: not a directory: " <> args.path)
-    _ ->
-      case simplifile.read_directory(path) {
-        Error(error) -> Error("list_dir: " <> simplifile.describe_error(error))
-        Ok(entries) -> {
-          let sorted = list.sort(entries, string.compare)
-          let shown = list.take(sorted, list_dir_entry_cap)
-          let lines =
-            list.map(shown, fn(entry) {
-              case simplifile.is_directory(filepath.join(path, entry)) {
-                Ok(True) -> entry <> "/"
-                _ -> entry
-              }
-            })
-          let listing = case lines {
-            [] -> "(empty)"
-            _ -> string.join(lines, "\n")
+fn list_dir_local(
+  env: Environment,
+  args: PathArgs,
+  path: String,
+) -> Result(String, String) {
+  case ffi_list_dir_confined(workspace_dir(env), path, list_dir_entry_cap) {
+    Error(err) -> Error(format_fs_error("list_dir", args.path, err))
+    Ok(#(shown, total)) -> {
+      let lines =
+        list.map(shown, fn(entry) {
+          case entry.1 {
+            True -> entry.0 <> "/"
+            False -> entry.0
           }
-          case list.length(entries) > list_dir_entry_cap {
-            True ->
-              Ok(
-                listing
-                <> "\n[... "
-                <> int.to_string(list.length(entries) - list_dir_entry_cap)
-                <> " more entries omitted ...]",
-              )
-            False -> Ok(listing)
-          }
-        }
+        })
+      let listing = case lines {
+        [] -> "(empty)"
+        _ -> string.join(lines, "\n")
       }
-  }
-}
-
-/// True when the path is a regular file; `Error` when it does not
-/// exist (or is unreadable) — the caller decides which answers are
-/// acceptable. `file_info` FOLLOWS symlinks, so a link to a regular
-/// file passes and a link to a FIFO does not.
-fn regular_file(path: String) -> Result(Bool, Nil) {
-  case simplifile.file_info(path) {
-    Ok(info) -> Ok(simplifile.file_info_type(info) == simplifile.File)
-    Error(_) -> Error(Nil)
+      case total > list_dir_entry_cap {
+        True ->
+          Ok(
+            listing
+            <> "\n[... "
+            <> int.to_string(total - list_dir_entry_cap)
+            <> " more entries omitted ...]",
+          )
+        False -> Ok(listing)
+      }
+    }
   }
 }
 
 // ---------------------------------------------------------------------------
-// Path confinement (lexical)
+// Path confinement (lexical fast-path; on-disk symlink confinement runs in FFI)
 // ---------------------------------------------------------------------------
 
-/// Resolve `user_path` against the workspace directory and refuse
-/// escapes: `..` segments fold LEXICALLY, absolute paths must already
-/// live inside the workspace, and the normalized result must be the
-/// workspace dir or under it. Symlinks are NOT resolved — v1 is
-/// hygiene, not a security boundary (a symlink planted inside the
-/// workspace can still point out; the recorded accepted risk).
+/// Resolve `user_path` against the workspace directory and refuse lexical
+/// escapes: NUL bytes are rejected, `..` segments fold lexically, absolute
+/// paths must already live inside the workspace, and the normalized result
+/// must be the workspace dir or under it. On-disk symlink resolution and
+/// escape rejection run in `nexus_env_ffi` (`read_confined`, `write_confined`,
+/// `list_dir_confined`) before any file I/O touches disk.
 pub fn confined(env: Environment, user_path: String) -> Result(String, String) {
-  let dir = normalize(workspace_dir(env))
-  let joined = case filepath.is_absolute(user_path) {
-    True -> user_path
-    False -> filepath.join(dir, user_path)
-  }
-  let normalized = normalize(joined)
-  case normalized == dir || string.starts_with(normalized, dir <> "/") {
-    True -> Ok(normalized)
-    False -> Error("path escapes the workspace: " <> user_path)
+  case string.contains(user_path, "\u{0}") {
+    True -> Error("path contains a NUL byte and was rejected")
+    False -> {
+      let dir = normalize(workspace_dir(env))
+      let joined = case filepath.is_absolute(user_path) {
+        True -> user_path
+        False -> filepath.join(dir, user_path)
+      }
+      let normalized = normalize(joined)
+      case normalized == dir || string.starts_with(normalized, dir <> "/") {
+        True -> Ok(normalized)
+        False -> Error("path escapes the workspace: " <> user_path)
+      }
+    }
   }
 }
 
@@ -2564,11 +2555,26 @@ fn ffi_kill_tree(port: Port, target: Result(ErlangKillTarget, Nil)) -> Nil
 @external(erlang, "nexus_env_ffi", "to_text_lossy")
 fn ffi_to_text_lossy(bytes: BitArray) -> String
 
-@external(erlang, "nexus_env_ffi", "read_capped")
-fn ffi_read_capped(
-  path: String,
+@external(erlang, "nexus_env_ffi", "read_confined")
+fn ffi_read_confined(
+  ws_dir: String,
+  lex_path: String,
   max_bytes: Int,
-) -> Result(#(BitArray, Bool), String)
+) -> Result(#(BitArray, Bool), FsError)
+
+@external(erlang, "nexus_env_ffi", "write_confined")
+fn ffi_write_confined(
+  ws_dir: String,
+  lex_path: String,
+  content: String,
+) -> Result(Nil, FsError)
+
+@external(erlang, "nexus_env_ffi", "list_dir_confined")
+fn ffi_list_dir_confined(
+  ws_dir: String,
+  lex_path: String,
+  cap: Int,
+) -> Result(#(List(#(String, Bool)), Int), FsError)
 
 @external(erlang, "nexus_env_ffi", "split_line")
 fn ffi_split_line(buf: BitArray) -> Result(#(BitArray, BitArray), Nil)
