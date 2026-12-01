@@ -3,10 +3,11 @@
 Nexus is a Gleam-on-BEAM multi-thread chat server: every live thread is an actor
 (dormant persisted threads are store rows until first use), browser tabs each
 get their own UI runtime, remote node TUIs each get their own node adapter, and
-all model/network I/O happens in short-lived worker processes so a crash can
-never take more than its own turn down. This document maps **which processes
-exist, what each one is scoped to (VM / connection / thread / turn), and who
-talks to whom**.
+model calls and turn-scoped external tool work run in short-lived worker
+processes so a crash can never take more than its own turn down (long-lived
+connection and server actors own their transports). This document maps **which
+processes exist, what each one is scoped to (VM / connection / thread / turn),
+and who talks to whom**.
 
 For configuration and API details see `docs/configuration.md`, `docs/api.md`,
 and `docs/node-tui.md`; for the hard invariants (KV-cache contract, UI rules,
