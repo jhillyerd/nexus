@@ -33,9 +33,17 @@
 %%   is a String. Try strict UTF-8 first; on invalid sequences decode
 %%   latin-1 (every byte becomes a codepoint) so no byte is silently
 %%   dropped and the model still sees the shape of the output.
-%% - read_capped/2: file read capped WHILE READING (the http_fetch
-%%   max-bytes rule: post-hoc truncation does not bound allocation).
-%%   Returns the bytes plus whether the file was cut short.
+%% - read_confined/3, write_confined/3, list_dir_confined/3: symlink-safe
+%%   local workspace file I/O (#126). Every path is resolved component-by-
+%%   component against the canonical workspace directory using lstat
+%%   (`file:read_link_info`) and `file:read_link` without ever stat-ing a
+%%   target outside the workspace root. `read_confined` caps bytes WHILE
+%%   READING and verifies the opened fd via `file:read_file_info(Fd)`
+%%   (`fstat`) against the lstat `(major_device, inode)` to defeat TOCTOU
+%%   swaps; `write_confined` creates missing parent directories one segment
+%%   at a time and writes via an `exclusive` temp file + `file:rename`;
+%%   `list_dir_confined` uses lstat and never follows escaping symlinks
+%%   when deciding `/` directory suffixes.
 %%
 %% Every entry point is exception-guarded: a dead port or an unreadable
 %% path degrades to a result the caller turns into an honest tool
@@ -43,10 +51,12 @@
 -module(nexus_env_ffi).
 
 -define(DEFAULT_PATH, "/usr/local/bin:/usr/bin:/bin").
+-define(MAX_SYMLINK_HOPS, 40).
 
 -export([resolve/1, is_executable/1, inherited_path/0, unique_id/0, open_port/5,
          port_os_pid/1, cgroup_create/2, cgroup_cleanup/1, kill_tree/2,
-         to_text_lossy/1, read_capped/2, split_line/1, kill_group_marker/1,
+         to_text_lossy/1, read_confined/3, write_confined/3,
+         list_dir_confined/3, split_line/1, kill_group_marker/1,
          kill_pid_marker/1]).
 
 -include_lib("kernel/include/file.hrl").
@@ -545,23 +555,685 @@ to_text_lossy(Bin) ->
             unicode:characters_to_binary(unicode:characters_to_list(Bin, latin1), utf8)
     end.
 
-%% Read at most MaxBytes, reporting truncation. Chunked reads bound
-%% accumulation at MaxBytes + one chunk. Reason texts are stable
-%% strings the tool layer surfaces verbatim.
-read_capped(Path, MaxBytes) ->
+%% Symlink-safe capped file read confined to WsDir.
+%%
+%% Resolves every component on disk against the canonical workspace root
+%% (rejecting escaping symlinks and loops without ever touching host paths),
+%% refuses non-regular files (directories, FIFOs, devices), opens in `raw`
+%% mode, and fstat-verifies `(major_device, inode)` + `type = regular` on
+%% the open fd before reading a single byte. Chunked reads bound memory at
+%% MaxBytes + one chunk.
+read_confined(WsDirBin, LexPathBin, MaxBytes) ->
     try
-        case file:open(unicode:characters_to_list(Path), [read, binary, read_ahead]) of
-            {error, Reason} -> {error, reason_text(Reason)};
-            {ok, Device} ->
-                try
-                    read_loop(Device, MaxBytes, <<>>, 65536)
-                after
-                    file:close(Device)
+        case resolve_confined(WsDirBin, LexPathBin) of
+            {error, escape} -> {error, escape};
+            {error, symlink_loop} -> {error, {io, <<"too many symbolic links">>}};
+            {error, not_directory} -> {error, {io, <<"not a directory">>}};
+            {error, Reason} -> {error, {io, reason_text(Reason)}};
+            {ok, {missing, _Parent, _Segs, _RealWs, _LexWs}} ->
+                {error, {io, <<"file not found">>}};
+            {ok, {existing, ResolvedPath,
+                  #file_info{type = Type, major_device = Dev, inode = Inode},
+                  _RealWs, _LexWs}} ->
+                case Type of
+                    regular ->
+                        open_and_read_verified(ResolvedPath, Dev, Inode, MaxBytes);
+                    _ ->
+                        {error, not_regular}
                 end
         end
     catch
-        _:_ -> {error, <<"read failed">>}
+        _:_ -> {error, {io, <<"read failed">>}}
     end.
+
+open_and_read_verified(ResolvedPath, Dev, Inode, MaxBytes) ->
+    case file:open(ResolvedPath, [read, raw, binary, read_ahead]) of
+        {error, Reason} ->
+            {error, {io, reason_text(Reason)}};
+        {ok, Device} ->
+            try
+                case file:read_file_info(Device) of
+                    {ok, #file_info{type = regular,
+                                    major_device = Dev,
+                                    inode = Inode}} ->
+                        case read_loop(Device, MaxBytes, <<>>, 65536) of
+                            {ok, Res} -> {ok, Res};
+                            {error, ReasonText} -> {error, {io, ReasonText}}
+                        end;
+                    {ok, _Changed} ->
+                        {error, {io, <<"file changed while opening">>}};
+                    {error, Reason} ->
+                        {error, {io, reason_text(Reason)}}
+                end
+            after
+                file:close(Device)
+            end
+    end.
+
+%% Symlink-safe atomic file write confined to WsDir.
+%%
+%% Resolves existing components strictly inside the canonical workspace root
+%% (catching dangling symlinks that point outside too), creates missing
+%% parent directories one segment at a time without following symlinks, and
+%% writes via an `exclusive` (O_CREAT | O_EXCL) temp file + `file:rename`
+%% while re-verifying the parent directory's canonical path and inode.
+write_confined(WsDirBin, LexPathBin, ContentBin) ->
+    try
+        case resolve_confined(WsDirBin, LexPathBin) of
+            {error, escape} -> {error, escape};
+            {error, symlink_loop} -> {error, {io, <<"too many symbolic links">>}};
+            {error, not_directory} -> {error, {io, <<"not a directory">>}};
+            {error, Reason} -> {error, {io, reason_text(Reason)}};
+            {ok, {existing, ResolvedPath,
+                  #file_info{type = Type, mode = Mode}, RealWs, _LexWs}} ->
+                case Type of
+                    regular ->
+                        Parent = filename:dirname(ResolvedPath),
+                        FileName = filename:basename(ResolvedPath),
+                        atomic_write_in_dir(RealWs, Parent, FileName, ContentBin, {mode, Mode});
+                    _ ->
+                        {error, not_regular}
+                end;
+            {ok, {missing, ExistingParent, MissingSegs, RealWs, _LexWs}} ->
+                case split_parent_and_leaf(MissingSegs) of
+                    error ->
+                        {error, not_regular};
+                    {ok, MissingDirs, FileName} ->
+                        case verify_confined_dir(RealWs, ExistingParent) of
+                            {ok, {_Dev, _Inode}} ->
+                                case make_dirs_confined(ExistingParent, MissingDirs) of
+                                    {ok, FinalParent} ->
+                                        atomic_write_in_dir(RealWs, FinalParent, FileName,
+                                                            ContentBin, default_mode);
+                                    {error, escape} ->
+                                        {error, escape};
+                                    {error, not_directory} ->
+                                        {error, {io, <<"not a directory">>}};
+                                    {error, Reason} ->
+                                        {error, {io, reason_text(Reason)}}
+                                end;
+                            {error, escape} ->
+                                {error, escape};
+                            {error, not_directory} ->
+                                {error, {io, <<"not a directory">>}};
+                            {error, {io, Msg}} ->
+                                {error, {io, Msg}}
+                        end
+                end
+        end
+    catch
+        _:_ -> {error, {io, <<"write failed">>}}
+    end.
+
+%% Symlink-safe directory listing confined to WsDir.
+%%
+%% Resolves the target directory strictly inside the canonical workspace
+%% root, re-verifies its canonical path and (major_device, inode) immediately
+%% before and after `file:list_dir_all`, sorts entries, caps at Cap, and
+%% decides each child's `/` directory suffix via lstat — following a child
+%% symlink ONLY when its target stays inside the canonical workspace root
+%% (zero host-existence oracle).
+list_dir_confined(WsDirBin, LexPathBin, Cap) ->
+    try
+        case resolve_confined(WsDirBin, LexPathBin) of
+            {error, escape} -> {error, escape};
+            {error, symlink_loop} -> {error, {io, <<"too many symbolic links">>}};
+            {error, not_directory} -> {error, not_directory};
+            {error, enoent} -> {error, not_directory};
+            {error, Reason} -> {error, {io, reason_text(Reason)}};
+            {ok, {missing, _Parent, _Segs, _RealWs, _LexWs}} ->
+                {error, not_directory};
+            {ok, {existing, ResolvedPath,
+                  #file_info{type = directory, major_device = Dev, inode = Inode},
+                  RealWs, LexWs}} ->
+                list_dir_verified(RealWs, LexWs, ResolvedPath, Dev, Inode, Cap);
+            {ok, {existing, _ResolvedPath, _OtherInfo, _RealWs, _LexWs}} ->
+                {error, not_directory}
+        end
+    catch
+        _:_ -> {error, {io, <<"list_dir failed">>}}
+    end.
+
+list_dir_verified(RealWs, LexWs, ResolvedPath, Dev, Inode, Cap) ->
+    case verify_confined_dir(RealWs, ResolvedPath) of
+        {ok, {Dev, Inode}} ->
+            case file:list_dir_all(ResolvedPath) of
+                {error, Reason} ->
+                    {error, {io, reason_text(Reason)}};
+                {ok, RawEntries} ->
+                    case verify_confined_dir(RealWs, ResolvedPath) of
+                        {ok, {Dev, Inode}} ->
+                            Pairs =
+                                lists:sort(
+                                  fun({A, _}, {B, _}) -> A =< B end,
+                                  [{raw_entry_to_utf8(E), E} || E <- RawEntries]),
+                            Total = length(Pairs),
+                            Shown = lists:sublist(Pairs, Cap),
+                            Tagged =
+                                [{Display,
+                                  is_confined_child_dir(RealWs, LexWs, ResolvedPath, Raw)}
+                                 || {Display, Raw} <- Shown],
+                            {ok, {Tagged, Total}};
+                        {ok, _Changed} ->
+                            {error, {io, <<"directory changed while listing">>}};
+                        {error, escape} ->
+                            {error, escape};
+                        {error, not_directory} ->
+                            {error, not_directory};
+                        {error, {io, Msg}} ->
+                            {error, {io, Msg}}
+                    end
+            end;
+        {ok, _Changed} ->
+            {error, {io, <<"directory changed while listing">>}};
+        {error, escape} ->
+            {error, escape};
+        {error, not_directory} ->
+            {error, not_directory};
+        {error, {io, Msg}} ->
+            {error, {io, Msg}}
+    end.
+
+raw_entry_to_utf8(Raw) when is_binary(Raw) ->
+    to_text_lossy(Raw);
+raw_entry_to_utf8(Raw) when is_list(Raw) ->
+    case unicode:characters_to_binary(Raw, utf8) of
+        Bin when is_binary(Bin) -> Bin;
+        _ -> to_text_lossy(list_to_binary(Raw))
+    end.
+
+is_confined_child_dir(RealWs, LexWs, DirPath, RawEntry) ->
+    Child = filename:join(DirPath, RawEntry),
+    case file:read_link_info(Child) of
+        {ok, #file_info{type = directory}} ->
+            true;
+        %% Non-UTF-8 raw-binary symlink names intentionally stay conservative
+        %% (no `/` suffix) rather than entering the charlist symlink walker.
+        {ok, #file_info{type = symlink}} when is_list(RawEntry) ->
+            case walk_confined(RealWs, LexWs, DirPath, [RawEntry], ?MAX_SYMLINK_HOPS) of
+                {ok, {existing, _Path, #file_info{type = directory}, _R, _L}} -> true;
+                _ -> false
+            end;
+        _ ->
+            false
+    end.
+
+%% Resolve LexPath strictly inside WsDir on disk:
+%% 1. Lexically verify LexPath is under WsDir and extract its relative tail.
+%% 2. Canonicalize WsDir itself (so symlinked ancestors like macOS /tmp ->
+%%    /private/tmp or operator-symlinked NEXUS_WORKSPACE_ROOT work cleanly).
+%% 3. Walk the relative segments from RealWs using lstat + read_link,
+%%    refusing any symlink target or `..` that leaves RealWs without ever
+%%    calling lstat on a path outside RealWs.
+resolve_confined(WsDirBin, LexPathBin) ->
+    WsDirStr = normalize_abs(unicode:characters_to_list(WsDirBin)),
+    LexPathStr = normalize_abs(unicode:characters_to_list(LexPathBin)),
+    case has_nul(WsDirStr) orelse has_nul(LexPathStr) of
+        true ->
+            {error, escape};
+        false ->
+            case strip_prefix(LexPathStr, WsDirStr) of
+                error ->
+                    {error, escape};
+                {ok, RelSegs} ->
+                    case canonicalize_dir(WsDirStr) of
+                        {ok, RealWs} ->
+                            walk_confined(RealWs, WsDirStr, RealWs, RelSegs, ?MAX_SYMLINK_HOPS);
+                        {error, Reason} ->
+                            {error, Reason}
+                    end
+            end
+    end.
+
+%% Canonicalize an existing directory (the trusted workspace directory itself)
+%% by resolving any symlinks along its ancestor chain.
+canonicalize_dir(Dir) ->
+    case Dir of
+        [$/ | Rest] ->
+            Segs = case Rest of
+                       "" -> [];
+                       _ -> string:split(Rest, "/", all)
+                   end,
+            canonicalize_walk("/", Segs, ?MAX_SYMLINK_HOPS);
+        _ ->
+            {error, not_directory}
+    end.
+
+canonicalize_walk(Cur, [], _Hops) ->
+    case file:read_link_info(Cur) of
+        {ok, #file_info{type = directory}} -> {ok, Cur};
+        {ok, _} -> {error, not_directory};
+        {error, Reason} -> {error, Reason}
+    end;
+canonicalize_walk(Cur, ["" | Rest], Hops) ->
+    canonicalize_walk(Cur, Rest, Hops);
+canonicalize_walk(Cur, ["." | Rest], Hops) ->
+    canonicalize_walk(Cur, Rest, Hops);
+canonicalize_walk(Cur, [".." | Rest], Hops) ->
+    canonicalize_walk(parent_of(Cur), Rest, Hops);
+canonicalize_walk(Cur, [Seg | Rest], Hops) ->
+    Next = join_path(Cur, Seg),
+    case file:read_link_info(Next) of
+        {ok, #file_info{type = symlink}} ->
+            case Hops =< 0 of
+                true -> {error, symlink_loop};
+                false ->
+                    case file:read_link(Next) of
+                        {ok, [$/ | AbsTail]} ->
+                            TargetSegs = string:split(AbsTail, "/", all),
+                            canonicalize_walk("/", TargetSegs ++ Rest, Hops - 1);
+                        {ok, RelTarget} ->
+                            TargetSegs = string:split(RelTarget, "/", all),
+                            canonicalize_walk(Cur, TargetSegs ++ Rest, Hops - 1);
+                        {error, Reason} ->
+                            {error, Reason}
+                    end
+            end;
+        {ok, #file_info{type = directory}} ->
+            canonicalize_walk(Next, Rest, Hops);
+        {ok, _Other} ->
+            {error, not_directory};
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+walk_confined(RealWs, LexWs, Cur, [], _Hops) ->
+    case file:read_link_info(Cur) of
+        {ok, Info} -> {ok, {existing, Cur, Info, RealWs, LexWs}};
+        {error, Reason} -> {error, Reason}
+    end;
+walk_confined(RealWs, LexWs, Cur, ["" | Rest], Hops) ->
+    walk_confined(RealWs, LexWs, Cur, Rest, Hops);
+walk_confined(RealWs, LexWs, Cur, ["." | Rest], Hops) ->
+    walk_confined(RealWs, LexWs, Cur, Rest, Hops);
+walk_confined(RealWs, LexWs, Cur, [".." | Rest], Hops) ->
+    case Cur =:= RealWs of
+        true -> {error, escape};
+        false ->
+            Parent = parent_of(Cur),
+            case is_within(Parent, RealWs) of
+                true -> walk_confined(RealWs, LexWs, Parent, Rest, Hops);
+                false -> {error, escape}
+            end
+    end;
+walk_confined(RealWs, LexWs, Cur, [Seg | Rest], Hops) ->
+    Next = join_path(Cur, Seg),
+    case file:read_link_info(Next) of
+        {ok, #file_info{type = symlink}} ->
+            case Hops =< 0 of
+                true -> {error, symlink_loop};
+                false ->
+                    case file:read_link(Next) of
+                        {ok, Target} ->
+                            expand_symlink(RealWs, LexWs, Cur, Target, Rest, Hops - 1);
+                        {error, _Reason} ->
+                            %% Never follow an unreadable or non-UTF-8 symlink target.
+                            {error, escape}
+                    end
+            end;
+        {ok, #file_info{type = directory} = Info} ->
+            case Rest of
+                [] -> {ok, {existing, Next, Info, RealWs, LexWs}};
+                _ -> walk_confined(RealWs, LexWs, Next, Rest, Hops)
+            end;
+        {ok, Info} ->
+            case Rest of
+                [] -> {ok, {existing, Next, Info, RealWs, LexWs}};
+                _ -> {error, not_directory}
+            end;
+        {error, enoent} ->
+            resolve_missing_tail(RealWs, LexWs, Cur, Seg, Rest);
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+expand_symlink(RealWs, LexWs, Cur, Target, Rest, Hops) ->
+    case Target of
+        [$/ | _] ->
+            Collapsed = collapse_slashes(Target),
+            case strip_prefix(Collapsed, RealWs) of
+                {ok, TargetSegs} ->
+                    walk_confined(RealWs, LexWs, RealWs, TargetSegs ++ Rest, Hops);
+                error ->
+                    case strip_prefix(Collapsed, LexWs) of
+                        {ok, TargetSegs} ->
+                            walk_confined(RealWs, LexWs, RealWs, TargetSegs ++ Rest, Hops);
+                        error ->
+                            {error, escape}
+                    end
+            end;
+        _ ->
+            TargetSegs = string:split(Target, "/", all),
+            walk_confined(RealWs, LexWs, Cur, TargetSegs ++ Rest, Hops)
+    end.
+
+%% Handle a non-existent segment during traversal (either a normal missing
+%% path for `write_file` or the target of a dangling symlink). If `Rest`
+%% contains `..` (which can only come from a symlink target), verify whether
+%% it would climb out of `RealWs` (escape) vs stay inside (POSIX enoent).
+resolve_missing_tail(RealWs, LexWs, Cur, Seg, Rest) ->
+    case lists:member("..", Rest) of
+        true ->
+            case fold_stays_within(RealWs, Cur, [Seg | Rest]) of
+                true -> {error, enoent};
+                false -> {error, escape}
+            end;
+        false ->
+            All = [Seg | Rest],
+            case lists:last(All) of
+                "" ->
+                    %% Trailing slash on a missing path (e.g. symlink to `missing_dir/`)
+                    %% requires a directory, not a regular file.
+                    {error, not_directory};
+                _ ->
+                    Clean = [S || S <- All, S =/= "", S =/= "."],
+                    {ok, {missing, Cur, Clean, RealWs, LexWs}}
+            end
+    end.
+
+fold_stays_within(_RealWs, _Cur, []) ->
+    true;
+fold_stays_within(RealWs, Cur, ["" | Rest]) ->
+    fold_stays_within(RealWs, Cur, Rest);
+fold_stays_within(RealWs, Cur, ["." | Rest]) ->
+    fold_stays_within(RealWs, Cur, Rest);
+fold_stays_within(RealWs, Cur, [".." | Rest]) ->
+    case Cur =:= RealWs of
+        true -> false;
+        false ->
+            Parent = parent_of(Cur),
+            case is_within(Parent, RealWs) of
+                true -> fold_stays_within(RealWs, Parent, Rest);
+                false -> false
+            end
+    end;
+fold_stays_within(RealWs, Cur, [Seg | Rest]) ->
+    fold_stays_within(RealWs, join_path(Cur, Seg), Rest).
+
+split_parent_and_leaf([]) ->
+    error;
+split_parent_and_leaf(Segs) ->
+    [Leaf | RevDirs] = lists:reverse(Segs),
+    {ok, lists:reverse(RevDirs), Leaf}.
+
+%% Create missing directories one segment at a time beneath an already-verified
+%% real directory, refusing if a concurrent process swapped any segment into a
+%% symlink or non-directory.
+make_dirs_confined(Cur, []) ->
+    {ok, Cur};
+make_dirs_confined(Cur, [Seg | Rest]) ->
+    Next = join_path(Cur, Seg),
+    case file:make_dir(Next) of
+        ok ->
+            case file:read_link_info(Next) of
+                {ok, #file_info{type = directory}} -> make_dirs_confined(Next, Rest);
+                {ok, #file_info{type = symlink}} -> {error, escape};
+                {ok, _} -> {error, not_directory};
+                {error, Reason} -> {error, Reason}
+            end;
+        {error, eexist} ->
+            case file:read_link_info(Next) of
+                {ok, #file_info{type = directory}} -> make_dirs_confined(Next, Rest);
+                {ok, #file_info{type = symlink}} -> {error, escape};
+                {ok, _} -> {error, not_directory};
+                {error, Reason} -> {error, Reason}
+            end;
+        {error, Reason} ->
+            {error, Reason}
+    end.
+
+%% Re-verify every segment of a canonical directory path beneath RealWs is
+%% still a real directory (zero symlinks) and return its `{major_device, inode}`.
+verify_confined_dir(RealWs, DirPath) ->
+    case strip_prefix(DirPath, RealWs) of
+        error ->
+            {error, escape};
+        {ok, Segs} ->
+            verify_dir_walk(RealWs, Segs)
+    end.
+
+verify_dir_walk(Cur, []) ->
+    case file:read_link_info(Cur) of
+        {ok, #file_info{type = directory, major_device = Dev, inode = Inode}} ->
+            {ok, {Dev, Inode}};
+        {ok, #file_info{type = symlink}} ->
+            {error, escape};
+        {ok, _} ->
+            {error, not_directory};
+        {error, Reason} ->
+            {error, {io, reason_text(Reason)}}
+    end;
+verify_dir_walk(Cur, [Seg | Rest]) ->
+    Next = join_path(Cur, Seg),
+    case file:read_link_info(Next) of
+        {ok, #file_info{type = directory}} ->
+            verify_dir_walk(Next, Rest);
+        {ok, #file_info{type = symlink}} ->
+            {error, escape};
+        {ok, _} ->
+            {error, not_directory};
+        {error, Reason} ->
+            {error, {io, reason_text(Reason)}}
+    end.
+
+atomic_write_in_dir(RealWs, Parent, FileName, ContentBin, ModeOpt) ->
+    case verify_confined_dir(RealWs, Parent) of
+        {error, not_directory} ->
+            {error, {io, <<"not a directory">>}};
+        {error, Err} ->
+            {error, Err};
+        {ok, {Dev, Inode}} ->
+            RandHex = binary_to_list(binary:encode_hex(crypto:strong_rand_bytes(12), lowercase)),
+            TmpName = ".nexus-write-" ++ RandHex ++ ".tmp",
+            TmpPath = join_path(Parent, TmpName),
+            FinalPath = join_path(Parent, FileName),
+            case file:open(TmpPath, [write, raw, binary, exclusive]) of
+                {error, Reason} ->
+                    {error, {io, reason_text(Reason)}};
+                {ok, Fd} ->
+                    case write_tmp_fd(Fd, RealWs, Parent, Dev, Inode, ContentBin) of
+                        {ok, {TmpDev, TmpInode}} ->
+                            case apply_preserved_mode(RealWs, Parent, Dev, Inode,
+                                                      TmpPath, TmpDev, TmpInode, ModeOpt) of
+                                ok ->
+                                    finalize_rename(RealWs, Parent, Dev, Inode,
+                                                    TmpPath, TmpDev, TmpInode, FinalPath);
+                                {error, ModeErr} ->
+                                    cleanup_tmp_if_same(TmpPath, TmpDev, TmpInode),
+                                    {error, ModeErr}
+                            end;
+                        {error, dir_changed} ->
+                            _ = file:delete(TmpPath),
+                            {error, {io, <<"directory changed while writing">>}};
+                        {error, tmp_changed} ->
+                            {error, {io, <<"temp file changed while writing">>}};
+                        {error, escape} ->
+                            _ = file:delete(TmpPath),
+                            {error, escape};
+                        {error, not_directory} ->
+                            _ = file:delete(TmpPath),
+                            {error, {io, <<"not a directory">>}};
+                        {error, {io, Msg}} ->
+                            _ = file:delete(TmpPath),
+                            {error, {io, Msg}};
+                        {error, WriteReason} ->
+                            _ = file:delete(TmpPath),
+                            {error, {io, reason_text(WriteReason)}}
+                    end
+            end
+    end.
+
+write_tmp_fd(Fd, RealWs, Parent, Dev, Inode, ContentBin) ->
+    try
+        case {verify_confined_dir(RealWs, Parent), file:read_file_info(Fd)} of
+            {{ok, {Dev, Inode}},
+             {ok, #file_info{type = regular,
+                             major_device = TmpDev,
+                             inode = TmpInode}}} ->
+                case file:write(Fd, ContentBin) of
+                    ok -> {ok, {TmpDev, TmpInode}};
+                    {error, Reason} -> {error, Reason}
+                end;
+            {{ok, {Dev, Inode}}, {ok, _}} ->
+                {error, tmp_changed};
+            {{ok, {Dev, Inode}}, {error, Reason}} ->
+                {error, Reason};
+            {{ok, _Changed}, _} ->
+                {error, dir_changed};
+            {{error, Err}, _} ->
+                {error, Err}
+        end
+    after
+        file:close(Fd)
+    end.
+
+apply_preserved_mode(_RealWs, _Parent, _Dev, _Inode,
+                     _TmpPath, _TmpDev, _TmpInode, default_mode) ->
+    ok;
+apply_preserved_mode(RealWs, Parent, Dev, Inode,
+                     TmpPath, TmpDev, TmpInode, {mode, Mode}) ->
+    case {verify_confined_dir(RealWs, Parent),
+          verify_tmp_identity(TmpPath, TmpDev, TmpInode)} of
+        {{ok, {Dev, Inode}}, ok} ->
+            case file:change_mode(TmpPath, Mode band 8#7777) of
+                ok -> ok;
+                {error, Reason} -> {error, {io, reason_text(Reason)}}
+            end;
+        {{ok, {Dev, Inode}}, {error, Err}} ->
+            {error, Err};
+        {{ok, _Changed}, _} ->
+            {error, {io, <<"directory changed while writing">>}};
+        {{error, not_directory}, _} ->
+            {error, {io, <<"not a directory">>}};
+        {{error, Err}, _} ->
+            {error, Err}
+    end.
+
+verify_tmp_identity(TmpPath, TmpDev, TmpInode) ->
+    case file:read_link_info(TmpPath) of
+        {ok, #file_info{type = regular, major_device = TmpDev, inode = TmpInode}} ->
+            ok;
+        {ok, _Other} ->
+            {error, {io, <<"temp file changed while writing">>}};
+        {error, Reason} ->
+            {error, {io, reason_text(Reason)}}
+    end.
+
+cleanup_tmp_if_same(TmpPath, TmpDev, TmpInode) ->
+    case verify_tmp_identity(TmpPath, TmpDev, TmpInode) of
+        ok -> _ = file:delete(TmpPath), ok;
+        _ -> ok
+    end.
+
+finalize_rename(RealWs, Parent, Dev, Inode, TmpPath, TmpDev, TmpInode, FinalPath) ->
+    case {verify_confined_dir(RealWs, Parent),
+          verify_tmp_identity(TmpPath, TmpDev, TmpInode)} of
+        {{ok, {Dev, Inode}}, ok} ->
+            case file:read_link_info(FinalPath) of
+                {error, enoent} ->
+                    do_rename(TmpPath, TmpDev, TmpInode, FinalPath);
+                {ok, #file_info{type = regular}} ->
+                    do_rename(TmpPath, TmpDev, TmpInode, FinalPath);
+                {ok, #file_info{type = symlink}} ->
+                    cleanup_tmp_if_same(TmpPath, TmpDev, TmpInode),
+                    {error, escape};
+                {ok, _Other} ->
+                    cleanup_tmp_if_same(TmpPath, TmpDev, TmpInode),
+                    {error, not_regular};
+                {error, Reason} ->
+                    cleanup_tmp_if_same(TmpPath, TmpDev, TmpInode),
+                    {error, {io, reason_text(Reason)}}
+            end;
+        {{ok, {Dev, Inode}}, {error, Err}} ->
+            {error, Err};
+        {{ok, _Changed}, _} ->
+            cleanup_tmp_if_same(TmpPath, TmpDev, TmpInode),
+            {error, {io, <<"directory changed while writing">>}};
+        {{error, not_directory}, _} ->
+            cleanup_tmp_if_same(TmpPath, TmpDev, TmpInode),
+            {error, {io, <<"not a directory">>}};
+        {{error, Err}, _} ->
+            cleanup_tmp_if_same(TmpPath, TmpDev, TmpInode),
+            {error, Err}
+    end.
+
+do_rename(TmpPath, TmpDev, TmpInode, FinalPath) ->
+    case file:rename(TmpPath, FinalPath) of
+        ok ->
+            {ok, nil};
+        {error, Reason} ->
+            cleanup_tmp_if_same(TmpPath, TmpDev, TmpInode),
+            {error, {io, reason_text(Reason)}}
+    end.
+
+%% Path string utilities (pure charlist helpers for resolve_confined).
+has_nul(Str) ->
+    lists:member(0, Str).
+
+collapse_slashes([]) -> [];
+collapse_slashes([$/, $/ | Rest]) -> collapse_slashes([$/ | Rest]);
+collapse_slashes([C | Rest]) -> [C | collapse_slashes(Rest)].
+
+normalize_abs(Path) ->
+    Collapsed = collapse_slashes(Path),
+    case Collapsed of
+        "/" -> "/";
+        [$/ | Rest] ->
+            Segs = fold_lex(string:split(Rest, "/", all), []),
+            case Segs of
+                [] -> "/";
+                _ -> "/" ++ string:join(Segs, "/")
+            end;
+        _ ->
+            Segs = fold_lex(string:split(Collapsed, "/", all), []),
+            string:join(Segs, "/")
+    end.
+
+fold_lex([], Acc) ->
+    lists:reverse(Acc);
+fold_lex(["" | Rest], Acc) ->
+    fold_lex(Rest, Acc);
+fold_lex(["." | Rest], Acc) ->
+    fold_lex(Rest, Acc);
+fold_lex([".." | Rest], []) ->
+    fold_lex(Rest, []);
+fold_lex([".." | Rest], [_ | Tail]) ->
+    fold_lex(Rest, Tail);
+fold_lex([Seg | Rest], Acc) ->
+    fold_lex(Rest, [Seg | Acc]).
+
+strip_prefix(Path, Prefix) when Path =:= Prefix ->
+    {ok, []};
+strip_prefix([$/ | Tail], "/") ->
+    {ok, string:split(Tail, "/", all)};
+strip_prefix(Path, Prefix) ->
+    PrefixSlash = Prefix ++ "/",
+    case lists:prefix(PrefixSlash, Path) of
+        true ->
+            Tail = lists:nthtail(length(PrefixSlash), Path),
+            {ok, string:split(Tail, "/", all)};
+        false ->
+            error
+    end.
+
+is_within(Path, Root) ->
+    case strip_prefix(Path, Root) of
+        {ok, _} -> true;
+        error -> false
+    end.
+
+parent_of("/") ->
+    "/";
+parent_of(Path) ->
+    case filename:dirname(Path) of
+        "." -> "/";
+        Dir -> Dir
+    end.
+
+join_path("/", Seg) ->
+    "/" ++ Seg;
+join_path(Base, Seg) ->
+    Base ++ "/" ++ Seg.
 
 read_loop(Device, Max, Acc, Chunk) ->
     %% Read up to one byte PAST Max: truncation is claimed only when a
@@ -589,6 +1261,11 @@ cut(Bin, _Max) ->
 reason_text(enoent) -> <<"file not found">>;
 reason_text(eacces) -> <<"permission denied">>;
 reason_text(eisdir) -> <<"is a directory">>;
+reason_text(enotdir) -> <<"not a directory">>;
+reason_text(eloop) -> <<"too many symbolic links">>;
+reason_text(eexist) -> <<"file exists">>;
+reason_text(enospc) -> <<"no space left on device">>;
+reason_text(erofs) -> <<"read-only file system">>;
 reason_text(Reason) -> unicode:characters_to_binary(io_lib:format("~p", [Reason])).
 %% Split a byte buffer at the first newline: {ok, {Line, Rest}} or
 %% {error, nil} when no newline has arrived yet (the marker-line parse

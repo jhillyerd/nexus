@@ -422,10 +422,25 @@ deltas; the rules that bite silently:
   (`Ok("exit status N\n…")`); only spawn/timeout/cancel are errors —
   timeout and cancel carry their partial output, a spawn failure is
   an immediate error (nothing ran).
-- **fs confinement is LEXICAL**: `..` folds against the workspace
-  dir, absolute paths must already be inside it; symlinks are not
-  resolved — v1 is hygiene, not a security boundary (the recorded
-  accepted risk; the escalation is Phase 3's container workspace).
+- **fs confinement is lexical AND symlink-safe on disk (#126):**
+  `workspace.confined` rejects NUL bytes and lexical `..` / absolute
+  escapes first; `nexus_env_ffi` (`read_confined`, `write_confined`,
+  `list_dir_confined`) then canonicalizes the workspace root and walks
+  every component beneath it with `lstat`/`read_link`, rejecting any
+  symlink (existing, dangling, intermediate, or looping) that leaves the
+  canonical workspace without ever stat-ing host paths outside it.
+  `read_confined` fstat-verifies the open fd's `(major_device, inode)`
+  and `type = regular` before reading; `write_confined` re-verifies the
+  existing parent dir before creating missing dirs one segment at a time,
+  writes to a random-hex `exclusive` temp file, re-verifies both the
+  parent dir's canonical path + inode and the temp file's own inode
+  before `file:change_mode` and `file:rename` (refusing to rename over
+  an existing symlink and aborting on chmod failure); `list_dir_confined`
+  re-verifies the target dir's canonical path + inode before and after
+  `file:list_dir_all` and uses `lstat` so escaping directory symlinks
+  never leak a `/` host-existence oracle. Hard-link confinement rests on
+  the OS sandbox (`bwrap` mount isolation / `nono` Landlock rules,
+  pinned by `nexus/workspace/verify`).
 - **Offline tests**: `gleam test` runs real `bash` in temp dirs — no
   network. The workspace module is a LEAF (`nexus/workspace` imports no nexus
   actor module; the `nexus/tools` bridge builds the ToolSpecs — the

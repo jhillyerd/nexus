@@ -500,6 +500,150 @@ fn probe_fs_isolation(
     }
     _ -> Nil
   }
+
+  // #126: planting symlinks via sandboxed `bash` must not allow host-side
+  // `read_file`, `write_file`, or `list_dir` to escape the workspace.
+  let symlink_write_escape =
+    filepath.join(sibling_dir, "symlink-write-" <> uniq)
+  let plant_cmd =
+    "ln -sf /proc/self/environ sym_env"
+    <> " && ln -sf "
+    <> workspace.shell_single_quote(sibling_secret)
+    <> " sym_sib"
+    <> " && ln -sf "
+    <> workspace.shell_single_quote(host_sentinel)
+    <> " sym_host"
+    <> " && ln -sf "
+    <> workspace.shell_single_quote(sibling_dir)
+    <> " sym_dir"
+    <> " && ln -sf "
+    <> workspace.shell_single_quote(symlink_write_escape)
+    <> " sym_write"
+  let assert Ok(plant_out) =
+    run_cmd(handle, sandbox, process.new_subject(), 10_000, plant_cmd)
+  assert_false(
+    string.starts_with(plant_out, "exit status"),
+    "sandboxed bash can plant workspace symlinks for fs-tool escape probe",
+  )
+
+  let assert Error(err_env) =
+    workspace.read_file(
+      max_output_bytes: 50_000,
+      environment: handle,
+      cancel: process.new_subject(),
+      arguments: json_args([#("target", "workspace"), #("path", "sym_env")]),
+    )
+  assert_true(
+    string.contains(err_env, "escapes the workspace"),
+    "read_file refuses symlink to /proc/self/environ",
+  )
+
+  let assert Error(err_sib) =
+    workspace.read_file(
+      max_output_bytes: 50_000,
+      environment: handle,
+      cancel: process.new_subject(),
+      arguments: json_args([#("target", "workspace"), #("path", "sym_sib")]),
+    )
+  assert_true(
+    string.contains(err_sib, "escapes the workspace"),
+    "read_file refuses symlink to sibling workspace",
+  )
+
+  let assert Error(err_host) =
+    workspace.read_file(
+      max_output_bytes: 50_000,
+      environment: handle,
+      cancel: process.new_subject(),
+      arguments: json_args([#("target", "workspace"), #("path", "sym_host")]),
+    )
+  assert_true(
+    string.contains(err_host, "escapes the workspace"),
+    "read_file refuses symlink to host sentinel",
+  )
+
+  let assert Error(err_write) =
+    workspace.write_file(
+      environment: handle,
+      cancel: process.new_subject(),
+      arguments: json_args([
+        #("target", "workspace"),
+        #("path", "sym_write"),
+        #("content", "pwn"),
+      ]),
+    )
+  assert_true(
+    string.contains(err_write, "escapes the workspace"),
+    "write_file refuses dangling symlink into sibling workspace",
+  )
+  let assert Ok(False) = simplifile.is_file(symlink_write_escape)
+
+  let assert Error(err_dir) =
+    workspace.list_dir(
+      environment: handle,
+      cancel: process.new_subject(),
+      arguments: json_args([#("target", "workspace"), #("path", "sym_dir")]),
+    )
+  assert_true(
+    string.contains(err_dir, "escapes the workspace"),
+    "list_dir refuses symlink to sibling directory",
+  )
+
+  let assert Ok(root_listing) =
+    workspace.list_dir(
+      environment: handle,
+      cancel: process.new_subject(),
+      arguments: json_args([#("target", "workspace")]),
+    )
+  assert_false(
+    list.contains(string.split(root_listing, "\n"), "sym_dir/"),
+    "list_dir does not follow escaping symlink for directory suffix",
+  )
+
+  // Hard-link confinement relies on sandbox mount/Landlock isolation: verify
+  // sandboxed `bash` cannot hard-link sibling or host files into the workspace.
+  let assert Ok(hl_sib) =
+    run_cmd(
+      handle,
+      sandbox,
+      process.new_subject(),
+      10_000,
+      "ln " <> workspace.shell_single_quote(sibling_secret) <> " hardlink_sib",
+    )
+  assert_true(
+    string.starts_with(hl_sib, "exit status"),
+    "sandboxed bash cannot hard-link sibling workspace file",
+  )
+  let assert Ok(hl_host) =
+    run_cmd(
+      handle,
+      sandbox,
+      process.new_subject(),
+      10_000,
+      "ln " <> workspace.shell_single_quote(host_sentinel) <> " hardlink_host",
+    )
+  assert_true(
+    string.starts_with(hl_host, "exit status"),
+    "sandboxed bash cannot hard-link host sentinel file",
+  )
+  let assert Error("read_file: file not found") =
+    workspace.read_file(
+      max_output_bytes: 1000,
+      environment: handle,
+      cancel: process.new_subject(),
+      arguments: json_args([#("target", "workspace"), #("path", "hardlink_sib")]),
+    )
+  let assert Error("read_file: file not found") =
+    workspace.read_file(
+      max_output_bytes: 1000,
+      environment: handle,
+      cancel: process.new_subject(),
+      arguments: json_args([
+        #("target", "workspace"),
+        #("path", "hardlink_host"),
+      ]),
+    )
+  Nil
 }
 
 fn probe_network_isolation(
