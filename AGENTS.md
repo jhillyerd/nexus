@@ -530,6 +530,20 @@ the rules that bite silently:
   still mounts, so frozen threads hydrate without it, and creates
   re-ask live and refuse with the honest reason) because it is an
   external dependency, not part of the release.
+- **MCP server children get an ALLOWLISTED environment, never the
+  BEAM's.** OTP 27's `{env, …}` port option MERGES into the inherited
+  environment (the replace-all string-list form was removed), so
+  `nexus_mcp_ffi.child_env/1` must explicitly UNSET every inherited
+  name (`{Name, false}`) the server was not granted — omitting a name
+  passes it through, which is how every stdio server once received
+  `DATABASE_URL`, `NEXUS_PG_*`, `NEXUS_ENCRYPTION_KEY` and every API key
+  (#126). The grant is `PATH`/`HOME`/`TMPDIR`/`TZ` +
+  `SSL_CERT_FILE`/`SSL_CERT_DIR` (when set; `PATH` defaulted) overridden
+  by the entry's `env` pairs — the same scrub rule as
+  `nexus_env_ffi.sandbox_env/2`. A server needing another host
+  variable names it in its `env`; never widen the passthrough for one
+  server's convenience. `stdio_child_environment_is_allowlisted_test`
+  spawns `env` through the real transport with a planted canary.
 
 ## `web_fetch` invariants (`docs/plans/completed/web-fetch.md`)
 

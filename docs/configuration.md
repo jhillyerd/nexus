@@ -97,7 +97,7 @@ bot template's explicit toolset.
 | `NEXUS_PLUGINS` | unset | Comma-separated compiled-in plugins to start as tool providers (e.g. `example`). |
 | `NEXUS_PLUGIN_TIMEOUT_MS` | `30000` | Per-call wall-clock deadline in ms for plugins (`>= 100`). |
 | `NEXUS_PLUGIN_MAX_OUTPUT_CHARS` | `32768` | Output cap in characters for plugin and MCP tool results/errors (`>= 0`). |
-| `NEXUS_MCP_SERVERS_JSON` | unset | JSON array of stdio MCP servers: `[{"name","command","args"?,"env"?,"timeout_ms"?}]`. Unreachable servers degrade loudly at boot; frozen thread manifests still hydrate without contacting the server. |
+| `NEXUS_MCP_SERVERS_JSON` | unset | JSON array of stdio MCP servers: `[{"name","command","args"?,"env"?,"timeout_ms"?}]`. Unreachable servers degrade loudly at boot; frozen thread manifests still hydrate without contacting the server. A server child receives only `PATH` (defaulted when the host has none), `HOME`, `TMPDIR`, `TZ` and `SSL_CERT_FILE`/`SSL_CERT_DIR` when set in nexus's environment, with its `env` pairs overriding those values — nothing else nexus holds (the rest is explicitly unset), so name anything else a server needs in `env`. |
 
 ## Workspaces & sandboxing
 
