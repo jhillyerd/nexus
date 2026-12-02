@@ -4,6 +4,13 @@ Repo guidance for coding agents working on nexus. The schema rules below
 carry their own rationale; the "why" behind the UI, agent loop, and
 KV-cache verification lives in `docs/plans/completed/m3-verification.md`.
 
+## Issue tracking (beans)
+
+**IMPORTANT:** Before you do anything else, run `beans prime` and heed its
+output. Track tasks, bugs, and multi-step work in `.beans/` (config in
+`.beans.yml`, prefix `nexus-`), and include updated bean files in the same
+commit as the code changes.
+
 ## Database schema naming (decided, follow it)
 
 The persistence layer lives in `sql/migrations/` + `src/nexus/store/sql/`.
