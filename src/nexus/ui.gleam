@@ -927,11 +927,21 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         _, _, _ -> model
       }
       // First run: the connection's FIRST provider load arriving empty
-      // auto-opens the Settings view (the guided path) — unless the user
-      // toggled the view by hand. Later loads never re-open it (a list
-      // that becomes empty mid-thread must not hijack the chat view).
+      // auto-opens the Settings view on the Providers tab (the guided
+      // path: a user must add a provider before bots are usable) —
+      // unless the user toggled the view by hand. Later loads never
+      // re-open it (a list that becomes empty mid-thread must not
+      // hijack the chat view).
       let model = case providers, model.providers_seen, model.settings_manual {
-        [], False, False -> Model(..model, view: SettingsView)
+        [], False, False ->
+          Model(
+            ..model,
+            view: SettingsView,
+            settings: ui_settings.select_tab(
+              model.settings,
+              ui_settings.ProvidersTab,
+            ),
+          )
         _, _, _ -> model
       }
       let model =

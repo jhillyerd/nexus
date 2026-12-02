@@ -452,10 +452,10 @@ async function backToChat(page) {
   });
 }
 
-// Switch the settings page's left tab rail (Providers / Bots). Idempotent:
+// Switch the settings page's left tab rail (Bots / Providers). Idempotent:
 // clicking the already-active tab is harmless (the sections swap
-// visibility; both stay mounted). Providers is the default after any
-// page load, so this only matters for the bots flows.
+// visibility; both stay mounted). Bots is the default after any page
+// load once providers exist, so provider flows switch to Providers.
 async function settingsTab(page, name) {
   await page.click(`#tab-${name}`);
   await poll(
@@ -2045,8 +2045,19 @@ async function main() {
       await connected(page);
       const fakeUrl = `http://127.0.0.1:${services.bifrostPort}/v1`;
 
-      // Provider management lives in the Settings view now — open it.
+      // Provider management lives in the Settings view — open it and
+      // switch to the Providers tab (Bots comes first and is the default
+      // once providers exist).
       await openSettings(page);
+      {
+        const botsTab = await page.locator("#tab-bots").boundingBox();
+        const providersTab = await page.locator("#tab-providers").boundingBox();
+        assert(
+          botsTab.y < providersTab.y,
+          `Bots tab sits above Providers in nav: bots=${botsTab.y}, providers=${providersTab.y}`,
+        );
+      }
+      await settingsTab(page, "providers");
 
       // The page lists the seeded keyless provider.
       await poll(
@@ -2204,6 +2215,7 @@ async function main() {
       // 409 semantics) — the refusal note lands in the chat log, so the
       // row-survival is asserted in Settings and the note back in chat.
       await openSettings(page);
+      await settingsTab(page, "providers");
       await madeRow.getByRole("button", { name: "Delete", exact: true }).click();
       await madeRow.getByRole("button", { name: "Delete forever", exact: true }).click();
       await poll(async () => await madeRow.isVisible(), {
@@ -2231,6 +2243,7 @@ async function main() {
       // allowed (201), while starting a THREAD from that bot is refused
       // (400) until the provider is re-enabled.
       await openSettings(page);
+      await settingsTab(page, "providers");
       await madeRow.getByRole("button", { name: "Disable", exact: true }).click();
       await poll(
         async () => (await madeRow.locator(".badge.off").textContent()) === "disabled",
@@ -2275,11 +2288,14 @@ async function main() {
       await page.goto(`${base}/?token=${TOKEN}`);
       await connected(page);
 
-      // The Bots section is its own tab now; the rail switches to it.
-      // The add form carries the template fields (provider select,
-      // model, optional prompt).
+      // Bots comes first in the settings rail and is the default tab once
+      // providers exist. The add form carries the template fields
+      // (provider select, model, optional prompt).
       await openSettings(page);
-      await settingsTab(page, "bots");
+      await poll(async () => await page.locator("#bots-panel").isVisible(), {
+        timeout: 10_000,
+        message: "bots tab open by default",
+      });
       await page.click("#add-bot");
       await page.fill('#add-bot-form input[name="name"]', "Writer");
       await page.fill('#add-bot-form input[name="description"]', "prose drafts");

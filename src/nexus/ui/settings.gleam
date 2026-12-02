@@ -45,13 +45,14 @@ import nexus/llm/provider_registry
 import nexus/support/rescue
 import nexus/thread/utility
 
-/// Which settings category the page's tab rail shows. Providers is the
-/// default: it is the page's original category and the first-run flow's
-/// target (a fresh database auto-opens the page with an empty provider
-/// list, and the user must add one before bots are usable at all).
+/// Which settings category the page's tab rail shows. Bots comes first
+/// and is the default: once providers are configured, users spend most
+/// of their settings time creating and editing bots. The parent's
+/// first-run auto-open (empty provider list on a fresh database) routes
+/// explicitly to `ProvidersTab` via `select_tab`.
 pub type SettingsTab {
-  ProvidersTab
   BotsTab
+  ProvidersTab
 }
 
 /// On-demand connection-test state for the row Test control: idle,
@@ -385,8 +386,41 @@ pub fn init() -> State {
     bot_tools_picked: [],
     bot_tools_custom: False,
     bot_edit_sync_pending: False,
-    tab: ProvidersTab,
+    tab: BotsTab,
   )
+}
+
+/// Switch the active settings tab, standing down any open forms,
+/// editors, and delete confirmations if the tab actually changed. Used
+/// both by `TabSelected` and by the parent's first-run empty-provider
+/// auto-open (which routes a fresh database directly to `ProvidersTab`).
+pub fn select_tab(state: State, tab: SettingsTab) -> State {
+  case tab == state.tab {
+    True -> state
+    False ->
+      State(
+        ..state,
+        tab: tab,
+        // Switching tabs stands every open form/editor/confirm down —
+        // the generalisation of the old one-form-per-page rule, which
+        // made each section's form stand the other section's down. The
+        // forms stay mounted under their `hidden` attributes, so typed
+        // values survive the stand-down; only the open state closes.
+        open: False,
+        edit: None,
+        confirm: None,
+        provider_invalid_field: None,
+        bots_open: False,
+        bot_edit: None,
+        bot_edit_sync_pending: False,
+        bot_confirm: None,
+        bot_invalid_field: None,
+        // The combobox slot goes with the forms; the per-provider
+        // alias cache and mounted form model drafts survive (still valid
+        // for the next open).
+        bot_alias_provider: None,
+      )
+  }
 }
 
 /// Reconcile an open bot editor's derived state (tool-picker ticks,
@@ -462,28 +496,7 @@ pub fn update(
     TabSelected(tab) if tab == state.tab -> #(state, effect.none(), [])
 
     TabSelected(tab) -> #(
-      State(
-        ..state,
-        tab: tab,
-        // Switching tabs stands every open form/editor/confirm down —
-        // the generalisation of the old one-form-per-page rule, which
-        // made each section's form stand the other section's down. The
-        // forms stay mounted under their `hidden` attributes, so typed
-        // values survive the stand-down; only the open state closes.
-        open: False,
-        edit: None,
-        confirm: None,
-        provider_invalid_field: None,
-        bots_open: False,
-        bot_edit: None,
-        bot_edit_sync_pending: False,
-        bot_confirm: None,
-        bot_invalid_field: None,
-        // The combobox slot goes with the forms; the per-provider
-        // alias cache and mounted form model drafts survive (still valid
-        // for the next open).
-        bot_alias_provider: None,
-      ),
+      select_tab(state, tab),
       effect.none(),
       // Refresh both lists on tab switch so another session's new
       // providers or bots appear without a page reload.
@@ -1194,8 +1207,8 @@ pub fn view(
   html.div([attr.id("settings-page"), attr.class("settings-page")], [
     settings_nav(state.tab),
     html.div([attr.class("settings-body")], [
-      providers_section(state, provider_list),
       bots_section(state, provider_list, bot_list),
+      providers_section(state, provider_list),
     ]),
   ])
 }
@@ -1211,8 +1224,8 @@ fn settings_nav(active: SettingsTab) -> Element(Msg) {
       attr.aria("label", "Settings sections"),
     ],
     [
-      tab_button("providers", "Providers", ProvidersTab, active),
       tab_button("bots", "Bots", BotsTab, active),
+      tab_button("providers", "Providers", ProvidersTab, active),
     ],
   )
 }

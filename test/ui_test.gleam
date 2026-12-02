@@ -2263,28 +2263,47 @@ pub fn settings_header_button_flips_label_test() {
   should.be_true(string.contains(open, "settings-mode"))
 }
 
-pub fn settings_tabs_render_providers_by_default_test() {
-  // The page is a left tab rail (Providers / Bots) beside the category
+pub fn settings_tabs_render_bots_first_by_default_test() {
+  // The page is a left tab rail (Bots / Providers) beside the category
   // sections. BOTH sections stay in the DOM — the inactive one carries
   // `hidden`, mirroring the forms — so uncontrolled inputs keep typed
-  // values across tab switches. Providers is the default tab: the
-  // first-run auto-open lands there with an empty list.
+  // values across tab switches. Bots comes first and is the default tab
+  // once providers exist; first-run empty-provider auto-open routes to
+  // Providers directly.
   let html =
     new_model()
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
     |> step(ui.SettingsToggled)
     |> view_string
   should.be_true(string.contains(html, "id=\"settings-nav\""))
-  should.be_true(string.contains(html, "id=\"tab-providers\""))
   should.be_true(string.contains(html, "id=\"tab-bots\""))
-  // The pressed state and the `.on` class name the same tab, and the
-  // sections' visibility follows it.
+  should.be_true(string.contains(html, "id=\"tab-providers\""))
+  // Bots precedes Providers in the settings nav list.
+  let assert Ok(#(_, after_bots)) = string.split_once(html, "id=\"tab-bots\"")
+  should.be_true(string.contains(after_bots, "id=\"tab-providers\""))
+  // The pressed state and the `.on` class name the default tab (Bots),
+  // and the sections' visibility follows it.
   should.be_true(string.contains(
     html,
+    "class=\"settings-tab on\" id=\"tab-bots\"",
+  ))
+  should.be_false(string.contains(html, "hidden id=\"bots-panel\""))
+  should.be_true(string.contains(html, "hidden id=\"providers-panel\""))
+
+  // First-run auto-open (no providers yet) lands on Providers instead.
+  let first_run = new_model() |> step(ui.ProvidersLoaded([]))
+  first_run.view |> should.equal(ui.SettingsView)
+  first_run.settings.tab |> should.equal(ui_settings.ProvidersTab)
+  let first_run_html = view_string(first_run)
+  should.be_true(string.contains(
+    first_run_html,
     "class=\"settings-tab on\" id=\"tab-providers\"",
   ))
-  should.be_false(string.contains(html, "hidden id=\"providers-panel\""))
-  should.be_true(string.contains(html, "hidden id=\"bots-panel\""))
+  should.be_false(string.contains(
+    first_run_html,
+    "hidden id=\"providers-panel\"",
+  ))
+  should.be_true(string.contains(first_run_html, "hidden id=\"bots-panel\""))
 }
 
 pub fn settings_tab_switch_flips_visibility_test() {
@@ -2292,14 +2311,14 @@ pub fn settings_tab_switch_flips_visibility_test() {
     new_model()
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
     |> step(ui.SettingsToggled)
-    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
     |> view_string
   // The sections swap visibility; both stay mounted.
-  should.be_true(string.contains(html, "hidden id=\"providers-panel\""))
-  should.be_false(string.contains(html, "hidden id=\"bots-panel\""))
+  should.be_true(string.contains(html, "hidden id=\"bots-panel\""))
+  should.be_false(string.contains(html, "hidden id=\"providers-panel\""))
   should.be_true(string.contains(
     html,
-    "class=\"settings-tab on\" id=\"tab-bots\"",
+    "class=\"settings-tab on\" id=\"tab-providers\"",
   ))
 }
 
@@ -2315,24 +2334,24 @@ pub fn settings_tab_switch_stands_forms_down_test() {
     new_model()
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
     |> step(ui.SettingsToggled)
-  let bots = ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab))
+  let providers = ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab))
 
   let with_add = step(base, ui.Settings(ui_settings.AddToggled))
   with_add.settings.open |> should.be_true
-  assert_settings_transients_down(step(with_add, bots))
+  assert_settings_transients_down(step(with_add, providers))
 
   let with_edit = step(base, ui.Settings(ui_settings.EditToggled("p1")))
   with_edit.settings.edit |> should.equal(Some("p1"))
-  assert_settings_transients_down(step(with_edit, bots))
+  assert_settings_transients_down(step(with_edit, providers))
 
   let with_confirm = step(base, ui.Settings(ui_settings.DeleteRequested("p1")))
   with_confirm.settings.confirm |> should.equal(Some("p1"))
-  assert_settings_transients_down(step(with_confirm, bots))
+  assert_settings_transients_down(step(with_confirm, providers))
 
   let with_bot_add =
     step(base, ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
   with_bot_add.settings.bots_open |> should.be_true
-  assert_settings_transients_down(step(with_bot_add, bots))
+  assert_settings_transients_down(step(with_bot_add, providers))
 
   let with_bot_edit =
     step(
@@ -2340,18 +2359,18 @@ pub fn settings_tab_switch_stands_forms_down_test() {
       ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)),
     )
   with_bot_edit.settings.bot_edit |> should.equal(Some("b1"))
-  assert_settings_transients_down(step(with_bot_edit, bots))
+  assert_settings_transients_down(step(with_bot_edit, providers))
 
   let with_bot_confirm =
     step(base, ui.Settings(ui_settings.BotDeleteRequested("b1")))
   with_bot_confirm.settings.bot_confirm |> should.equal(Some("b1"))
-  assert_settings_transients_down(step(with_bot_confirm, bots))
+  assert_settings_transients_down(step(with_bot_confirm, providers))
 }
 
 /// Every settings transient (both sections) is down after a tab
-/// switch, and the tab landed on Bots.
+/// switch, and the tab landed on Providers.
 fn assert_settings_transients_down(m: ui.Model) -> Nil {
-  m.settings.tab |> should.equal(ui_settings.BotsTab)
+  m.settings.tab |> should.equal(ui_settings.ProvidersTab)
   m.settings.open |> should.be_false
   m.settings.edit |> should.be_none
   m.settings.confirm |> should.be_none
@@ -2369,12 +2388,12 @@ pub fn settings_tab_reclick_is_noop_test() {
     new_model()
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
     |> step(ui.SettingsToggled)
-    |> step(ui.Settings(ui_settings.AddToggled))
+    |> step(ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
   let same =
-    step(model, ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
-  same.settings.tab |> should.equal(ui_settings.ProvidersTab)
-  same.settings.open |> should.be_true
-  same.settings.edit |> should.be_none
+    step(model, ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
+  same.settings.tab |> should.equal(ui_settings.BotsTab)
+  same.settings.bots_open |> should.be_true
+  same.settings.bot_edit |> should.be_none
 }
 
 pub fn provider_test_button_state_machine_test() {
@@ -6565,7 +6584,7 @@ pub fn settings_enter_and_tab_switch_sync_other_session_changes_test() {
   lustre.send(to: session_a, message: lustre.dispatch(ui.SettingsToggled))
   let _ = wait_for_patch(client_a, "later-prov", 40)
 
-  // Another session adds a bot while Session A sits on the Providers tab.
+  // Another session adds a bot while Session A sits on the default Bots tab.
   let assert Ok(_) =
     bot_registry.create_bot(
       bots,
@@ -6583,11 +6602,11 @@ pub fn settings_enter_and_tab_switch_sync_other_session_changes_test() {
       ),
     )
 
-  // Switching to the Bots tab must pick up the new bot.
+  // Switching to the Providers tab refreshes both lists, picking up the new bot.
   lustre.send(
     to: session_a,
     message: lustre.dispatch(
-      ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)),
+      ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)),
     ),
   )
   let _ = wait_for_patch(client_a, "TabSwitch Bot", 40)
