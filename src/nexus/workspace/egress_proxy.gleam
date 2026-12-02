@@ -1,5 +1,5 @@
 //// SSRF-guarded HTTP/HTTPS egress proxy for sandboxed local workspaces
-//// (docs/plans/workspace-sandbox.md, Phase 3).
+//// (docs/plans/completed/workspace-sandbox.md, Phase 3).
 ////
 //// Leaf module (imports only stdlib + FFI) so both `nexus/bot` (domain
 //// validation) and `nexus/workspace` (sandboxed `bash` execution) can depend on it

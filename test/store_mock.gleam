@@ -116,7 +116,7 @@ pub type MockMsg {
   /// Mirrors `prune_never_used.sql` (see the seam's docs in
   /// `nexus/store`): bulk boot sweep, replying with the deleted ids.
   PruneNeverUsed(reply: Subject(Result(List(String), String)))
-  // ---- workspace rows (docs/plans/workspace-sandbox.md, Phase 1) ----
+  // ---- workspace rows (docs/plans/completed/workspace-sandbox.md, Phase 1) ----
   ListDeletedWorkspaces(
     reply: Subject(Result(List(store.TombstonedWorkspace), String)),
   )

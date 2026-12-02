@@ -103,7 +103,7 @@ bot template's explicit toolset.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `NEXUS_WORKSPACE_ROOT` | unset | Directory under which each workspace-enabled thread gets `<root>/<thread-id>` (created lazily and frozen per thread). When set, `bash`, `read_file`, `write_file`, and `list_dir` join the default toolset; when unset, saving a bot or creating a thread that requests them fails with `400`. |
+| `NEXUS_WORKSPACE_ROOT` | unset | Directory under which workspace-enabled threads store managed workspaces (`threads/<id>` or bot-shared `bots/<bot-id>`) and, for new rows, per-thread temp dirs (`tmp/<id>`), created lazily; thread workspaces and temp dirs are frozen per thread, while bot-shared workspaces are frozen per bot (legacy rows keep `<root>/<thread-id>` and have no managed temp dir). When set, `bash`, `read_file`, `write_file`, and `list_dir` join the default toolset; when unset, saving a bot or creating a thread that requests them fails with `400`. |
 | `NEXUS_WORKSPACE_SANDBOX` | `none` | OS sandbox backend for local `bash`: `none`, `bwrap` (Linux namespaces, primary), or `nono` (Landlock/Seatbelt). |
 | `NEXUS_WORKSPACE_SANDBOX_BIN` | unset | Optional absolute path to `bwrap` or `nono` (requires sandbox `bwrap` or `nono`; unset searches `PATH`). |
 | `NEXUS_WORKSPACE_TOOLCHAIN` | unset | Optional absolute path to an immutable toolchain directory (e.g. Nix `pkgs.buildEnv` with `bin/` and `etc/ssl`; requires sandbox `bwrap` or `nono`). |

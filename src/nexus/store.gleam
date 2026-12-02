@@ -67,7 +67,7 @@ pub fn workspace_kind_to_string(kind: WorkspaceKind) -> String {
 }
 
 /// A managed workspace directory tracked in `workspace`
-/// (`docs/plans/workspace-sandbox.md`, Phase 1). `deleted_at` is `None` while
+/// (`docs/plans/completed/workspace-sandbox.md`, Phase 1). `deleted_at` is `None` while
 /// live and `Some(epoch_s)` once tombstoned awaiting disk removal.
 pub type StoredWorkspace {
   StoredWorkspace(
@@ -360,7 +360,7 @@ pub type Store {
     /// deadline). Also tombstones pruned threads' workspaces atomically.
     /// Returns the deleted ids; an error leaves the store untouched.
     prune_never_used: fn() -> Result(List(String), StoreError),
-    // ---- workspace rows (docs/plans/workspace-sandbox.md, Phase 1) ----
+    // ---- workspace rows (docs/plans/completed/workspace-sandbox.md, Phase 1) ----
     /// Every tombstoned workspace (`deleted_at IS NOT NULL`), oldest
     /// tombstone first — read by the boot GC sweep.
     list_deleted_workspaces: fn() ->

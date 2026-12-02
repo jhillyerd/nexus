@@ -100,7 +100,7 @@ pub type Msg {
   /// Boot sweep (see `prune_never_used.sql`): bulk delete of stale
   /// never-used threads, replying with the deleted ids.
   PruneNeverUsed(reply: Subject(Result(List(String), String)))
-  // ---- workspace rows (docs/plans/workspace-sandbox.md, Phase 1) ----
+  // ---- workspace rows (docs/plans/completed/workspace-sandbox.md, Phase 1) ----
   ListDeletedWorkspaces(
     reply: Subject(Result(List(store.TombstonedWorkspace), String)),
   )

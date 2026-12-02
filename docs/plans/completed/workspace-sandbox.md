@@ -1,11 +1,25 @@
 ---
 title: Nexus — local workspace sandboxing, lifecycle GC, and shared bot workspaces
-status: in-progress
+status: completed
 tags: [computing, self-hosting, local-llm, agents, gleam, beam, environments, security, nixos]
-updated: 2026-11-22
+updated: 2026-12-02
 ---
 
 # Workspace sandbox: isolate local bash, track and GC directories, support persistent bot workspaces
+
+> **Landed 2026-11-20 through 2026-12-02** (env allowlist [#151](https://github.com/jhillyerd/nexus/pull/151),
+> plan [#153](https://github.com/jhillyerd/nexus/pull/153),
+> Phase 1 workspace GC & per-thread `TMPDIR` [#161](https://github.com/jhillyerd/nexus/pull/161) / [#164](https://github.com/jhillyerd/nexus/pull/164),
+> Phase 2 `bwrap`/`nono` wrappers & cgroup/`prlimit` caps [#166](https://github.com/jhillyerd/nexus/pull/166),
+> live Linux escape probes [#175](https://github.com/jhillyerd/nexus/pull/175),
+> Phase 3 per-bot network tiers & shared workspaces [#204](https://github.com/jhillyerd/nexus/pull/204),
+> Phase 4 NixOS package/module & hardening [#183](https://github.com/jhillyerd/nexus/pull/183) / [#202](https://github.com/jhillyerd/nexus/pull/202) + `docs/nixos.md`,
+> and security follow-ups closing [#126](https://github.com/jhillyerd/nexus/issues/126):
+> symlink-safe fs confinement [#211](https://github.com/jhillyerd/nexus/pull/211) and
+> stdio MCP child env scrubbing [#212](https://github.com/jhillyerd/nexus/pull/212)).
+> Further per-bot sandbox tuning and remote workspaces are tracked in
+> [#167](https://github.com/jhillyerd/nexus/issues/167) and
+> [#205](https://github.com/jhillyerd/nexus/issues/205).
 
 **Thesis.** Phase 1 of the environments plan (`docs/plans/environments.md`)
 deliberately shipped local workspaces as hygiene, not a security boundary.
@@ -506,33 +520,39 @@ to keep threads self-contained even after bot edits/deletes, freeze
   `web_routes_test`, `thread_registry_test`, `ui_test`), Postgres contract
   parity (`nexus/store/verify`), and live sandbox probes (`nexus/env/verify`).
 
-### Phase 4 — NixOS module & packaging
-- Add `packages.<system>.default` and `nixosModules.default` to
-  `flake.nix` (`services.nexus` with `workspace.packages`, sandbox binary,
-  `Delegate=cpu memory pids`, and hardened systemd unit).
-- Document NixOS setup and scheduled-task bot recipes in `docs/`.
+### Phase 4 — NixOS module, packaging & final hardening *(shipped)*
+- `flake.nix`, `nix/package.nix`, and `nix/module.nix` expose
+  `packages.<system>.default` (`nexus` + `nexus-migrate`), `overlays.default`,
+  `nixosModules.default` (`services.nexus-agent` — renamed from the sketched
+  `services.nexus` namespace — with `workspace.packages`, `bwrap`/`nono`
+  selection, `Delegate=cpu memory pids`, automatic PostgreSQL/migration setup,
+  and systemd hardening tuned for `bwrap --proc /proc` in #202), plus Linux
+  flake checks (`nixos-service` VM test and `nixos-module-hardening`).
+- Documented NixOS deployment, workspace toolchain customization, and systemd
+  hardening in `docs/nixos.md` (scheduled-task timer recipes deliberately
+  omitted).
+- Closed the remaining #126 security items outside local `bash`: on-disk
+  symlink-safe confinement for `read_file`, `write_file`, and `list_dir`
+  (`nexus_env_ffi` + live probes in `nexus/workspace/verify`, #211) and
+  allowlisted child environments for stdio MCP servers (`nexus_mcp_ffi`, #212).
 
-## Open questions (to resolve during Phase 0–3)
+## Resolved questions & deferred follow-ups
 
-1. **Mount namespace + `nono` composition:** If `nono`'s proxy + domain
-   allowlist is great but lack of a real `/tmp` mount namespace trips up
-   LLM scripts, can `bwrap` wrap `nono` cleanly (or is `bwrap` + a small
-   dedicated egress proxy cleaner)? Answer in Phase 0.
-2. **Concurrent runs on `workspace_mode = 'bot'`:** If two threads of the
-   same bot run `bash` simultaneously in `bots/<bot_id>`, is "last write
-   wins, use `/tmp` for per-run scratch" sufficient, or do we eventually
-   want a per-bot lock or read-only mode for scheduled runs? Default to
-   per-thread `/tmp` + shared `/workspace` first; revisit only if real
-   scheduled tasks collide.
-3. **Archived thread workspace retention:** Phase 1 cleans up on hard
-   delete and `prune_never_used`. Should archived threads eventually GC
-   their `kind = 'tmp'` (or `'thread'`) dirs after a configurable TTL?
-   Easy additive query on `workspace` later; deferred from Phase 1.
-4. **Proxy credential injection:** If `nono` wins Phase 0, its proxy can
-   inject API secrets without exposing them to `bash`. Keep out of v1
-   scope (avoid expanding the secret-management surface before basic
-   egress filtering is proven), but note it as a natural follow-up for
-   scheduled tasks.
+1. **Mount namespace + `nono` composition *(resolved in Phase 0 / Phase 3)*:**
+   Rejected `bwrap`-around-`nono` nesting. `bwrap` is the primary Linux backend
+   (including `proxy` mode via an in-BEAM SSRF-guarded egress proxy over a
+   bind-mounted Unix socket + in-namespace Python bridge); `nono` stays a
+   pluggable alternate with its own auth-protected loopback proxy path.
+2. **Concurrent runs on `workspace_mode = 'bot'` *(deferred)*:** Defaulted to
+   last-write-wins in shared `/workspace` with isolated per-thread `/tmp`;
+   per-bot locking or read-only modes remain deferred until real contention
+   warrants them (see [#167](https://github.com/jhillyerd/nexus/issues/167)).
+3. **Archived thread workspace retention *(deferred)*:** Hard delete and
+   `prune_never_used` tombstone and GC workspaces; optional TTL-based GC for
+   archived threads remains a future additive query on `workspace`.
+4. **Proxy credential injection *(deferred)*:** Kept out of v1 scope to avoid
+   expanding the secret-management surface before basic egress filtering is
+   proven (follow-up under [#167](https://github.com/jhillyerd/nexus/issues/167)).
 
 ## Non-goals
 
