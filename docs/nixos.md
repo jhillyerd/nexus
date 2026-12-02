@@ -217,7 +217,9 @@ services.nginx = {
   ```sh
   cat /sys/fs/cgroup/system.slice/nexus-agent.service/cgroup.controllers
   # should include: memory pids
+  stat -c %U /sys/fs/cgroup/system.slice/nexus-agent.service/cgroup.subtree_control | grep -qx nexus
   ```
+  (`cgroup.controllers` lists available controllers and systemd chowns `cgroup.subtree_control` to `services.nexus-agent.user` — `nexus` by default — when `Delegate=` is active; Nexus enables `+memory +pids` lazily on the first sandboxed `bash` call.)
 - **Run live Linux sandbox escape probes from a source checkout:**
   ```sh
   NEXUS_VERIFY_SANDBOX=bwrap gleam run -m nexus/workspace/verify

@@ -536,27 +536,23 @@ to keep threads self-contained even after bot edits/deletes, freeze
   (`nexus_env_ffi` + live probes in `nexus/workspace/verify`, #211) and
   allowlisted child environments for stdio MCP servers (`nexus_mcp_ffi`, #212).
 
-## Open questions (to resolve during Phase 0–3)
+## Resolved questions & deferred follow-ups
 
-1. **Mount namespace + `nono` composition:** If `nono`'s proxy + domain
-   allowlist is great but lack of a real `/tmp` mount namespace trips up
-   LLM scripts, can `bwrap` wrap `nono` cleanly (or is `bwrap` + a small
-   dedicated egress proxy cleaner)? Answer in Phase 0.
-2. **Concurrent runs on `workspace_mode = 'bot'`:** If two threads of the
-   same bot run `bash` simultaneously in `bots/<bot_id>`, is "last write
-   wins, use `/tmp` for per-run scratch" sufficient, or do we eventually
-   want a per-bot lock or read-only mode for scheduled runs? Default to
-   per-thread `/tmp` + shared `/workspace` first; revisit only if real
-   scheduled tasks collide.
-3. **Archived thread workspace retention:** Phase 1 cleans up on hard
-   delete and `prune_never_used`. Should archived threads eventually GC
-   their `kind = 'tmp'` (or `'thread'`) dirs after a configurable TTL?
-   Easy additive query on `workspace` later; deferred from Phase 1.
-4. **Proxy credential injection:** If `nono` wins Phase 0, its proxy can
-   inject API secrets without exposing them to `bash`. Keep out of v1
-   scope (avoid expanding the secret-management surface before basic
-   egress filtering is proven), but note it as a natural follow-up for
-   scheduled tasks.
+1. **Mount namespace + `nono` composition *(resolved in Phase 0 / Phase 3)*:**
+   Rejected `bwrap`-around-`nono` nesting. `bwrap` is the primary Linux backend
+   (including `proxy` mode via an in-BEAM SSRF-guarded egress proxy over a
+   bind-mounted Unix socket + in-namespace Python bridge); `nono` stays a
+   pluggable alternate with its own auth-protected loopback proxy path.
+2. **Concurrent runs on `workspace_mode = 'bot'` *(deferred)*:** Defaulted to
+   last-write-wins in shared `/workspace` with isolated per-thread `/tmp`;
+   per-bot locking or read-only modes remain deferred until real contention
+   warrants them (see [#167](https://github.com/jhillyerd/nexus/issues/167)).
+3. **Archived thread workspace retention *(deferred)*:** Hard delete and
+   `prune_never_used` tombstone and GC workspaces; optional TTL-based GC for
+   archived threads remains a future additive query on `workspace`.
+4. **Proxy credential injection *(deferred)*:** Kept out of v1 scope to avoid
+   expanding the secret-management surface before basic egress filtering is
+   proven (follow-up under [#167](https://github.com/jhillyerd/nexus/issues/167)).
 
 ## Non-goals
 
