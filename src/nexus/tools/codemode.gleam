@@ -87,6 +87,11 @@ const batch_deadline_margin_us = 50_000
 // Tool surface
 // ---------------------------------------------------------------------------
 
+/// Concise human-facing title for the bot-configuration UI (issue #162).
+/// Never sent in the LLM request envelope.
+pub const title =
+  "Run sandboxed Lua scripts to call and combine other tools in parallel"
+
 const description =
   "Run a Lua 5.3 script that calls this assistant's other tools and "
   <> "combines their results into one answer, using JavaScript's async "

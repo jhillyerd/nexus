@@ -16,6 +16,7 @@
 import gleam/erlang/process.{type Subject}
 import gleam/erlang/reference
 import gleam/list
+import gleam/option.{None, Some}
 import gleam/otp/actor
 import gleam/string
 import gleeunit/should
@@ -113,7 +114,62 @@ fn run_in_runner(
 const schema = "{\"type\":\"object\",\"properties\":{}}"
 
 fn def(name: String) -> ToolDef {
-  ToolDef(name: name, description: "fake " <> name, parameters_json: schema)
+  ToolDef(
+    name: name,
+    title: None,
+    description: "fake " <> name,
+    parameters_json: schema,
+  )
+}
+
+pub fn resolve_title_uses_explicit_title_and_normalizes_whitespace_test() {
+  tool_provider.resolve_title(
+    Some("  Fetch\r\n  a\nweb\tpage\u{000B}with\u{000C}controls  "),
+    "Long LLM instructions",
+  )
+  |> should.equal("Fetch a web page with controls")
+}
+
+pub fn resolve_title_falls_back_to_description_when_none_or_blank_test() {
+  tool_provider.resolve_title(None, "Short description.")
+  |> should.equal("Short description.")
+  tool_provider.resolve_title(
+    Some("   \r\n\t\u{000B}\u{000C}  "),
+    "Line one\r\n\nLine two",
+  )
+  |> should.equal("Line one Line two")
+  tool_provider.resolve_title(None, "   ")
+  |> should.equal("")
+}
+
+pub fn resolve_title_truncates_long_description_with_ellipsis_test() {
+  // Word-boundary truncation: stays within fallback_title_max_chars and
+  // cuts cleanly between words rather than mid-word.
+  let long_prose =
+    "Run a Lua 5.3 script that calls this assistant's other tools and"
+    <> " combines their results into one answer, using JavaScript's async"
+    <> " idiom."
+  let resolved = tool_provider.resolve_title(None, long_prose)
+  should.equal(
+    resolved,
+    "Run a Lua 5.3 script that calls this assistant's other tools and combines their results into one answer, using…",
+  )
+  should.be_true(
+    string.length(resolved) <= tool_provider.fallback_title_max_chars,
+  )
+
+  // Unbroken token with no spaces: hard-cuts at budget + ellipsis.
+  let unbroken = string.repeat("a", tool_provider.fallback_title_max_chars + 25)
+  let cut = tool_provider.resolve_title(None, unbroken)
+  should.equal(string.length(cut), tool_provider.fallback_title_max_chars)
+  should.be_true(string.ends_with(cut, "…"))
+}
+
+pub fn resolve_title_caps_explicit_title_at_max_title_chars_test() {
+  let huge = string.repeat("w", tool_provider.max_title_chars + 50)
+  let resolved = tool_provider.resolve_title(Some(huge), "ignored")
+  should.equal(string.length(resolved), tool_provider.max_title_chars)
+  should.be_true(string.ends_with(resolved, "…"))
 }
 
 // ---------------------------------------------------------------------------

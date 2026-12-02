@@ -256,8 +256,56 @@ pub fn decode_tools_list_validates_and_canonicalizes_test() {
     )
   let assert Ok(#([def], None)) = mcp.decode_tools_list(result)
   def.name |> should.equal("get_issue")
+  def.title |> should.equal(None)
   // The FROZEN text is canonical (sorted keys): byte-stable forever.
   should.equal(def.parameters_json, "{\"a\":1,\"b\":2,\"type\":\"object\"}")
+}
+
+pub fn decode_tools_list_reads_title_and_annotations_fallback_test() {
+  // Top-level title (MCP 2025-06-18) wins over annotations.title.
+  let assert Ok(result) =
+    json.parse(
+      "{\"tools\":["
+        <> "{\"name\":\"both\",\"title\":\"  Top\\nTitle  \","
+        <> "\"annotations\":{\"title\":\"Annotation Title\"},"
+        <> "\"description\":\"desc\",\"inputSchema\":{\"type\":\"object\"}},"
+        <> "{\"name\":\"ann_only\",\"annotations\":{\"title\":\"From Annotations\"},"
+        <> "\"description\":\"desc\",\"inputSchema\":{\"type\":\"object\"}},"
+        <> "{\"name\":\"blank_top\",\"title\":\"   \","
+        <> "\"annotations\":{\"title\":\"Fallback Title\"},"
+        <> "\"description\":\"desc\",\"inputSchema\":{\"type\":\"object\"}},"
+        <> "{\"name\":\"weird_ann\",\"annotations\":\"not-an-object\","
+        <> "\"description\":\"desc\",\"inputSchema\":{\"type\":\"object\"}},"
+        <> "{\"name\":\"non_string_title\",\"title\":123,"
+        <> "\"annotations\":{\"title\":\"Annotation Fallback\"},"
+        <> "\"description\":\"desc\",\"inputSchema\":{\"type\":\"object\"}}"
+        <> "]}",
+      decode.dynamic,
+    )
+  let assert Ok(#([both, ann_only, blank_top, weird_ann, non_string], None)) =
+    mcp.decode_tools_list(result)
+  both.title |> should.equal(Some("Top Title"))
+  ann_only.title |> should.equal(Some("From Annotations"))
+  blank_top.title |> should.equal(Some("Fallback Title"))
+  weird_ann.title |> should.equal(None)
+  // A non-string top-level `title` degrades cleanly to None (falling back
+  // to annotations.title) instead of failing the server's tools/list page.
+  non_string.title |> should.equal(Some("Annotation Fallback"))
+}
+
+pub fn decode_tools_list_truncates_long_titles_test() {
+  let long = string.repeat("t", mcp.max_title_chars + 40)
+  let assert Ok(result) =
+    json.parse(
+      "{\"tools\":[{\"name\":\"ok\",\"title\":\""
+        <> long
+        <> "\",\"inputSchema\":{\"type\":\"object\"}}]}",
+      decode.dynamic,
+    )
+  let assert Ok(#([def], _)) = mcp.decode_tools_list(result)
+  let assert Some(title) = def.title
+  should.equal(string.length(title), mcp.max_title_chars)
+  should.be_true(string.ends_with(title, "…"))
 }
 
 pub fn decode_tools_list_refuses_hostile_entries_test() {
@@ -1088,6 +1136,32 @@ pub fn decode_tools_list_refuses_nul_bytes_test() {
     )
   let assert Error(reason2) = mcp.decode_tools_list(result2)
   should.be_true(string.contains(reason2, "NUL"))
+}
+
+pub fn decode_tools_list_degrades_nul_title_without_refusing_tool_test() {
+  // Display-only titles must never gate tool availability: a NUL-bearing
+  // top-level title degrades to None (falling back to annotations.title),
+  // and a NUL-bearing unused annotations.title does not refuse a valid
+  // top-level title.
+  let assert Ok(result) =
+    json.parse(
+      "{\"tools\":["
+        <> "{\"name\":\"nul_top\",\"title\":\"a\\u0000b\","
+        <> "\"annotations\":{\"title\":\"Safe Fallback\"},"
+        <> "\"description\":\"ok\",\"inputSchema\":{\"type\":\"object\"}},"
+        <> "{\"name\":\"nul_ann\",\"title\":\"Safe Top\","
+        <> "\"annotations\":{\"title\":\"x\\u0000y\"},"
+        <> "\"description\":\"ok\",\"inputSchema\":{\"type\":\"object\"}},"
+        <> "{\"name\":\"nul_only\",\"title\":\"a\\u0000b\","
+        <> "\"description\":\"ok\",\"inputSchema\":{\"type\":\"object\"}}"
+        <> "]}",
+      decode.dynamic,
+    )
+  let assert Ok(#([nul_top, nul_ann, nul_only], None)) =
+    mcp.decode_tools_list(result)
+  nul_top.title |> should.equal(Some("Safe Fallback"))
+  nul_ann.title |> should.equal(Some("Safe Top"))
+  nul_only.title |> should.equal(None)
 }
 
 pub fn split_refuses_malformed_qualified_names_test() {

@@ -1340,14 +1340,13 @@ aside h2 { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; 
 #app .provider-form p.settings-error { margin: 0; }
 .provider-form-buttons { display: flex; gap: .3rem; }
 #app .provider-form-buttons button { font-size: .75rem; padding: .25rem .6rem; }
-/* The bot forms' tool picker (issue #121): a Pico fieldset holding a
-   controls row (All/None + an optional unavailable note) over a GRID
-   of checkbox labels — equal-width tracks via auto-fill, so the
-   checkboxes align into true columns (a flex-wrap list scatters each
-   row to wherever the longest name lands) and the count adapts to the
-   card's width. Checkboxes, borders, and focus rings are Pico's; only
-   the layout is patched, plus the height cap so a plugin-heavy
-   catalog cannot stretch the form card. */
+/* The bot forms' tool picker (issues #121, #162): a Pico fieldset holding
+   a controls row (All/None + an optional unavailable note) over a stacked
+   scrollable list of tool options — each showing its checkbox, monospace
+   wire name, and concise human title underneath, with optional source
+   group headers when plugins or MCP servers are mounted. Checkboxes,
+   borders, and focus rings are Pico's; only the layout is patched, plus
+   the height cap so a plugin-heavy catalog cannot stretch the form card. */
 .tool-picker { display: flex; flex-direction: column; gap: .35rem; margin: 0;
   padding: .45rem .55rem; border-radius: 10px; }
 #app .tool-picker[aria-invalid='true'] { border: 1px solid var(--pico-form-element-invalid-border-color); }
@@ -1358,14 +1357,20 @@ aside h2 { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; 
 /* The Custom switch's row (fold control, issue #121): flex so the
    Pico switch track and its label sit on one line. */
 .tool-picker-switch { display: flex; align-items: center; gap: .45rem; }
-.tool-picker-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr));
-  gap: .3rem 1rem; max-height: 10rem; overflow-y: auto; }
-/* overflow-wrap: anywhere lets a long qualified MCP/plugin name break
-   inside its track — and because `anywhere` (unlike break-word) also
-   shrinks the min-content size, the unbreakable word cannot blow the
-   equal-width column out of line. */
-.tool-picker-list .checkbox-field { display: flex; align-items: center; gap: .3rem; min-width: 0;
-  overflow-wrap: anywhere; }
+.tool-picker-list { display: flex; flex-direction: column; gap: .35rem;
+  max-height: 15rem; overflow-y: auto; }
+.tool-picker-group-label { font-size: .68rem; font-weight: 600; text-transform: uppercase;
+  letter-spacing: .06em; opacity: .55; margin-top: .35rem; }
+.tool-picker-group-label:first-child { margin-top: 0; }
+/* overflow-wrap: anywhere lets a long qualified MCP/plugin name or title
+   break cleanly inside the list instead of triggering horizontal scroll. */
+.tool-picker-list .checkbox-field.tool-option { display: flex; align-items: flex-start;
+  gap: .45rem; min-width: 0; overflow-wrap: anywhere; }
+#app .tool-picker-list .tool-option input[type='checkbox'] { flex: 0 0 auto; margin-top: .18rem; }
+.tool-option-body { display: flex; flex-direction: column; gap: .08rem; min-width: 0; }
+.tool-option-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .8rem;
+  line-height: 1.3; }
+.tool-option-title { font-size: .75rem; line-height: 1.3; }
 .tool-picker-list .muted, .tool-picker-controls .muted { font-size: .75rem; }
 /* Form visuals (borders, focus rings, filled backgrounds, dark mode) are
    Pico's, driven by the tokens above. Only the layout leftovers are

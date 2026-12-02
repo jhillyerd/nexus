@@ -75,8 +75,15 @@ pub type ToolSpec {
   )
 }
 
+/// One entry in the boot-built provider half of the catalog: the
+/// executable `ToolSpec` paired with its optional human-facing `title`
+/// (issue #162; display-only, never sent in the LLM request envelope).
+pub type ProviderTool {
+  ProviderTool(title: Option(String), spec: ToolSpec)
+}
+
 /// The boot-built provider half of the catalog (plugin-api plan):
-/// qualified wire name (`<provider>__<tool>`) → spec, with the
+/// qualified wire name (`<provider>__<tool>`) → provider tool, with the
 /// executor addressing its provider actor BY NAME. Built once at boot
 /// from each provider's `ListTools` and handed to the surfaces that
 /// resolve names (`thread_registry`, the bot registry's validation
@@ -84,7 +91,7 @@ pub type ToolSpec {
 /// tools are snapshot-pinnable by bots and refuse loudly when stale.
 /// An empty table is exactly the pre-plugin catalog.
 pub type ProviderTable =
-  Dict(String, ToolSpec)
+  Dict(String, ProviderTool)
 
 /// One configured MCP server's mount (plugin-api plan Phase 2): the
 /// minted registered name of its adapter actor — threaded as a VALUE
@@ -254,7 +261,7 @@ pub fn by_names_with_cache(
           Ok([env_spec(cfg, workspace.list_dir_schema(), env_list_run)])
         other ->
           case dict.get(providers, other) {
-            Ok(spec) -> Ok([spec])
+            Ok(ProviderTool(spec: spec, ..)) -> Ok([spec])
             Error(Nil) -> Error(other)
           }
       }
@@ -285,22 +292,46 @@ pub fn default(cfg: Config) -> List(ToolSpec) {
   specs
 }
 
-/// The pinnable catalog (issue #121): every tool name a bot save can
-/// accept, for the bot forms' checkbox list. Compiled names are static;
-/// plugin names are the boot-built provider table's keys (both ONE
+/// Where a pinnable catalog tool originates (issue #162): lets the bot
+/// settings UI group external plugin/MCP tools separately from built-in
+/// tools while keeping canonical wire order sorted by qualified `name`.
+pub type ToolSource {
+  Builtin
+  Plugin(provider: String)
+  Mcp(server: String)
+}
+
+/// One tool in the pinnable catalog (issues #121, #162): its wire name,
+/// its resolved human-facing `title` (explicit `title` when provided,
+/// otherwise the first N characters of `description` with an ellipsis),
+/// its full `description` (for hover/detail inspection), and its source.
+/// `title`, `description`, and `source` are display-only metadata for
+/// bot configuration and never alter the LLM request envelope.
+pub type CatalogTool {
+  CatalogTool(
+    name: String,
+    title: String,
+    description: String,
+    source: ToolSource,
+  )
+}
+
+/// The pinnable catalog (issue #121, #162): every tool a bot save can
+/// accept, for the bot forms' checkbox list. Compiled tools are static;
+/// plugin tools come from the boot-built provider table (both ONE
 /// values shared with the validation closure — the same threading rule);
-/// FOREIGN names come from ONE bounded live `ListTools` ask per distinct
+/// FOREIGN tools come from ONE bounded live `ListTools` ask per distinct
 /// mounted server — the freeze's shape (a wedged server stalls its own
 /// ask at the freeze budget, never the others) — so a server that has
 /// come and gone since boot still shows truthfully here. A server whose
 /// ask fails DEGRADES: its name lands in `unavailable` and its tools are
 /// simply not listed (the save-side gate still passes any
 /// `<server>__<tool>` while the server is mounted, so this is display
-/// honesty, never a refusal). Names come back sorted and deduplicated;
-/// the order is display-only (a picked toolset's envelope order is the
-/// picker's catalog order).
+/// honesty, never a refusal). Entries come back sorted and deduplicated
+/// by `name`; the order is canonical (a picked toolset's envelope order
+/// is the picker's catalog order).
 pub type Catalog {
-  Catalog(names: List(String), unavailable: List(String))
+  Catalog(tools: List(CatalogTool), unavailable: List(String))
 }
 
 pub fn catalog(
@@ -308,10 +339,25 @@ pub fn catalog(
   foreign: Dict(String, ForeignServer),
   collect_deadline_ms: Int,
 ) -> Catalog {
-  let plain =
-    catalog_names()
-    |> list.append(dict.keys(providers))
-    |> list.unique
+  let compiled = list.map(catalog_names(), compiled_catalog_tool)
+  let plugin_tools =
+    providers
+    |> dict.to_list
+    |> list.map(fn(entry) {
+      let #(qualified, ProviderTool(title: title, spec: spec)) = entry
+      let desc = tool_description(spec)
+      let provider = case tool_provider.split(qualified) {
+        Ok(#(p, _)) -> p
+        Error(Nil) -> qualified
+      }
+      CatalogTool(
+        name: qualified,
+        title: tool_provider.resolve_title(title, desc),
+        description: desc,
+        source: Plugin(provider),
+      )
+    })
+  let plain = list.append(compiled, plugin_tools)
   // One bounded live ask per DISTINCT mounted server, asked
   // CONCURRENTLY (the mcp boot probe's shape — one spawned asker per
   // server, one shared reply subject owned by the CALLING process, so
@@ -333,14 +379,69 @@ pub fn catalog(
       ))
     })
   })
-  let #(foreign_names, unavailable) =
+  let #(foreign_tools, unavailable) =
     collect_catalog(reply, dict.keys(foreign), collect_deadline_ms, [], [])
   Catalog(
-    names: list.sort(
-      list.unique(list.append(plain, foreign_names)),
-      string.compare,
-    ),
+    tools: sort_and_dedup_catalog(list.append(plain, foreign_tools)),
     unavailable: list.sort(list.unique(unavailable), string.compare),
+  )
+}
+
+fn sort_and_dedup_catalog(items: List(CatalogTool)) -> List(CatalogTool) {
+  let sorted = list.sort(items, fn(a, b) { string.compare(a.name, b.name) })
+  let #(_seen, deduped) =
+    list.fold(sorted, #(dict.new(), []), fn(acc, item) {
+      let #(seen, kept) = acc
+      case dict.has_key(seen, item.name) {
+        True -> acc
+        False -> #(dict.insert(seen, item.name, Nil), [item, ..kept])
+      }
+    })
+  list.reverse(deduped)
+}
+
+/// Build the display-only `CatalogTool` for one compiled-in tool name.
+fn compiled_catalog_tool(name: String) -> CatalogTool {
+  let #(title, schema) = case name {
+    "http_fetch" -> #(Some(http_fetch.title), Some(http_fetch.schema()))
+    "web_fetch" -> #(Some(web_fetch.title), Some(web_fetch.schema()))
+    "web_search" -> #(Some(web_search.title), Some(web_search.schema()))
+    "bot_message" -> #(
+      Some("Send an async message to another bot"),
+      Some(bot_message_spec().tool),
+    )
+    "list_bots" -> #(
+      Some("List available bots and whether they accept messages"),
+      Some(list_bots_spec().tool),
+    )
+    "codemode" -> #(Some(codemode.title), Some(codemode.schema()))
+    "bash" -> #(Some(workspace.bash_title), Some(workspace.bash_schema()))
+    "read_file" -> #(
+      Some(workspace.read_file_title),
+      Some(workspace.read_file_schema()),
+    )
+    "write_file" -> #(
+      Some(workspace.write_file_title),
+      Some(workspace.write_file_schema()),
+    )
+    "list_dir" -> #(
+      Some(workspace.list_dir_title),
+      Some(workspace.list_dir_schema()),
+    )
+    // Every name in `catalog_names` must have a case line here (title +
+    // schema), or this fallback blanks the picker's title/description for
+    // it — keep both lists in lockstep when adding a compiled tool.
+    _ -> #(None, None)
+  }
+  let desc = case schema {
+    Some(tool) -> schema_description(tool)
+    None -> ""
+  }
+  CatalogTool(
+    name: name,
+    title: tool_provider.resolve_title(title, desc),
+    description: desc,
+    source: Builtin,
   )
 }
 
@@ -356,23 +457,28 @@ pub fn collect_catalog(
   reply: Subject(#(String, Result(List(tool_provider.ToolDef), String))),
   pending: List(String),
   deadline_ms: Int,
-  names: List(String),
+  collected: List(CatalogTool),
   unavailable: List(String),
-) -> #(List(String), List(String)) {
+) -> #(List(CatalogTool), List(String)) {
   case pending {
-    [] -> #(names, unavailable)
+    [] -> #(collected, unavailable)
     _ ->
       case process.receive(reply, deadline_ms) {
-        Error(Nil) -> #(names, list.append(unavailable, pending))
+        Error(Nil) -> #(collected, list.append(unavailable, pending))
         Ok(#(server, Ok(defs))) ->
           collect_catalog(
             reply,
             list.filter(pending, fn(p) { p != server }),
             deadline_ms,
             list.append(
-              names,
+              collected,
               list.map(defs, fn(def) {
-                tool_provider.qualified(server, def.name)
+                CatalogTool(
+                  name: tool_provider.qualified(server, def.name),
+                  title: tool_provider.resolve_title(def.title, def.description),
+                  description: def.description,
+                  source: Mcp(server),
+                )
               }),
             ),
             unavailable,
@@ -382,7 +488,7 @@ pub fn collect_catalog(
             reply,
             list.filter(pending, fn(p) { p != server }),
             deadline_ms,
-            names,
+            collected,
             [server, ..unavailable],
           )
       }
@@ -500,7 +606,7 @@ fn dispatch_entry(
       ])
     ToolsetEntry(name, _, None) ->
       case dict.get(providers, name) {
-        Ok(spec) -> Ok([spec])
+        Ok(ProviderTool(spec: spec, ..)) -> Ok([spec])
         Error(Nil) -> Error(UnknownName(name))
       }
     ToolsetEntry(name, description, Some(schema_json)) ->
@@ -984,6 +1090,15 @@ pub fn execute(
 pub fn tool_name(spec: ToolSpec) -> String {
   let chat.FunctionTool(function: function) = spec.tool
   function.name
+}
+
+pub fn tool_description(spec: ToolSpec) -> String {
+  schema_description(spec.tool)
+}
+
+fn schema_description(tool: ChatCompletionTool) -> String {
+  let chat.FunctionTool(function: function) = tool
+  option.unwrap(function.description, "")
 }
 
 /// Build a function schema from raw JSON parameter-schema text.

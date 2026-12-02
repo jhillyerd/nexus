@@ -1145,8 +1145,12 @@ pub fn update(
       // nothing to tick (the buttons render only over the settled
       // list anyway).
       case state.bot_tools {
-        ToolCatalogOk(bot_registry.ToolCatalog(names, _)) -> #(
-          State(..state, bot_tools_picked: names, bot_edit_sync_pending: False),
+        ToolCatalogOk(bot_registry.ToolCatalog(tools, _)) -> #(
+          State(
+            ..state,
+            bot_tools_picked: list.map(tools, fn(t) { t.name }),
+            bot_edit_sync_pending: False,
+          ),
           effect.none(),
           [],
         )
@@ -1988,23 +1992,13 @@ fn bot_tools_picker(state: State, tools_err: Option(String)) -> Element(Msg) {
             ]
             catalog -> {
               let boxes = case catalog {
-                ToolCatalogOk(bot_registry.ToolCatalog(names, _unavailable)) -> {
+                ToolCatalogOk(bot_registry.ToolCatalog(tools, _unavailable)) -> {
+                  let known_names = list.map(tools, fn(t) { t.name })
                   let unknown =
                     list.filter(state.bot_tools_picked, fn(name) {
-                      !list.contains(names, name)
+                      !list.contains(known_names, name)
                     })
-                  list.append(
-                    list.map(names, fn(name) {
-                      tool_checkbox(
-                        name,
-                        list.contains(state.bot_tools_picked, name),
-                        "",
-                      )
-                    }),
-                    list.map(unknown, fn(name) {
-                      tool_checkbox(name, True, "(not in catalog)")
-                    }),
-                  )
+                  render_catalog_tools(tools, unknown, state.bot_tools_picked)
                 }
                 // Idle/loading: the seeded ticks render alone — a tick
                 // is only "not in catalog" once there is a catalog to
@@ -2012,7 +2006,7 @@ fn bot_tools_picker(state: State, tools_err: Option(String)) -> Element(Msg) {
                 // settles.
                 _ ->
                   list.map(state.bot_tools_picked, fn(name) {
-                    tool_checkbox(name, True, "")
+                    tool_checkbox(name, True, "", "")
                   })
               }
               let controls = case catalog {
@@ -2073,27 +2067,140 @@ fn bot_tools_picker(state: State, tools_err: Option(String)) -> Element(Msg) {
   )
 }
 
-/// One picker checkbox. Hostile-text rule: a tool name (reachable
-/// unvalidated only through a store seed) is a Lustre text node beside
-/// the input, never markup.
-fn tool_checkbox(name: String, checked: Bool, note: String) -> Element(Msg) {
-  html.label(
-    [attr.class("checkbox-field")],
-    list.append(
-      [
-        html.input([
-          attr.type_("checkbox"),
-          attr.checked(checked),
-          event.on_click(BotToolToggled(name)),
-        ]),
-        html.text(name),
-      ],
-      case note {
-        "" -> []
-        _ -> [html.span([attr.class("muted")], [html.text(" " <> note)])]
-      },
-    ),
-  )
+/// Render the settled catalog tools plus any stored-but-unknown picks.
+/// When only built-in tools exist, renders a flat list (zero header
+/// clutter); once any plugin or MCP server contributes tools, groups by
+/// source (`Built-in`, `Plugin: <name>`, `MCP: <server>`) in a single
+/// linear pass so external catalogs stay scannable without rescanning per
+/// provider or altering `order_toolset`'s canonical wire order.
+fn render_catalog_tools(
+  tools: List(bot_registry.CatalogTool),
+  unknown: List(String),
+  picked: List(String),
+) -> List(Element(Msg)) {
+  let picked_set =
+    list.fold(picked, dict.new(), fn(acc, name) { dict.insert(acc, name, Nil) })
+  let has_external = list.any(tools, fn(t) { t.source != bot_registry.Builtin })
+  let unknown_boxes =
+    list.map(unknown, fn(name) {
+      tool_checkbox(name, True, "(not in catalog)", "")
+    })
+  case has_external {
+    False ->
+      list.append(
+        list.map(tools, fn(t) {
+          tool_checkbox(
+            t.name,
+            dict.has_key(picked_set, t.name),
+            t.title,
+            t.description,
+          )
+        }),
+        unknown_boxes,
+      )
+    True -> {
+      // Single pass: bucket tools by source in reverse order, then reverse
+      // each bucket when emitting Built-in → Plugin → MCP sections.
+      let #(builtins_rev, plugin_map, mcp_map) =
+        list.fold(tools, #([], dict.new(), dict.new()), fn(acc, t) {
+          let #(builtins, plugins, mcps) = acc
+          case t.source {
+            bot_registry.Builtin -> #([t, ..builtins], plugins, mcps)
+            bot_registry.Plugin(p) -> {
+              let existing = result.unwrap(dict.get(plugins, p), [])
+              #(builtins, dict.insert(plugins, p, [t, ..existing]), mcps)
+            }
+            bot_registry.Mcp(s) -> {
+              let existing = result.unwrap(dict.get(mcps, s), [])
+              #(builtins, plugins, dict.insert(mcps, s, [t, ..existing]))
+            }
+          }
+        })
+      let render_bucket = fn(items_rev: List(bot_registry.CatalogTool)) {
+        items_rev
+        |> list.reverse
+        |> list.map(fn(t) {
+          tool_checkbox(
+            t.name,
+            dict.has_key(picked_set, t.name),
+            t.title,
+            t.description,
+          )
+        })
+      }
+      let builtin_section = case builtins_rev {
+        [] -> []
+        _ -> [group_heading("Built-in"), ..render_bucket(builtins_rev)]
+      }
+      let plugin_sections =
+        plugin_map
+        |> dict.keys
+        |> list.sort(string.compare)
+        |> list.flat_map(fn(provider) {
+          let items_rev = result.unwrap(dict.get(plugin_map, provider), [])
+          [group_heading("Plugin: " <> provider), ..render_bucket(items_rev)]
+        })
+      let mcp_sections =
+        mcp_map
+        |> dict.keys
+        |> list.sort(string.compare)
+        |> list.flat_map(fn(server) {
+          let items_rev = result.unwrap(dict.get(mcp_map, server), [])
+          [group_heading("MCP: " <> server), ..render_bucket(items_rev)]
+        })
+      let unknown_section = case unknown_boxes {
+        [] -> []
+        _ -> [group_heading("Not in catalog"), ..unknown_boxes]
+      }
+      list.flatten([
+        builtin_section,
+        plugin_sections,
+        mcp_sections,
+        unknown_section,
+      ])
+    }
+  }
+}
+
+fn group_heading(label: String) -> Element(Msg) {
+  html.div([attr.class("tool-picker-group-label")], [html.text(label)])
+}
+
+/// Cap on the hover-tooltip `title=` attribute so full LLM prompts stay
+/// out of the DOM (the picker mounts once per form instance).
+const max_tooltip_chars = 300
+
+/// One picker checkbox (issues #121, #162). Hostile-text rule: tool
+/// names, titles, and full descriptions (from store seeds, plugins, or
+/// external MCP servers) are strictly Lustre text nodes / escaped
+/// attributes, never markup.
+fn tool_checkbox(
+  name: String,
+  checked: Bool,
+  title: String,
+  full_description: String,
+) -> Element(Msg) {
+  let label_attrs = case truncate_preview(full_description, max_tooltip_chars) {
+    "" -> [attr.class("checkbox-field tool-option")]
+    tooltip -> [
+      attr.class("checkbox-field tool-option"),
+      attr.title(tooltip),
+    ]
+  }
+  html.label(label_attrs, [
+    html.input([
+      attr.type_("checkbox"),
+      attr.checked(checked),
+      event.on_click(BotToolToggled(name)),
+    ]),
+    html.span([attr.class("tool-option-body")], case title {
+      "" -> [html.span([attr.class("tool-option-name")], [html.text(name)])]
+      _ -> [
+        html.span([attr.class("tool-option-name")], [html.text(name)]),
+        html.span([attr.class("muted tool-option-title")], [html.text(title)]),
+      ]
+    }),
+  ])
 }
 
 /// The add-provider form. The key input is a password field with
@@ -3021,7 +3128,8 @@ fn order_toolset(
   catalog: ToolCatalogState,
 ) -> List(String) {
   let known = case catalog {
-    ToolCatalogOk(bot_registry.ToolCatalog(names, _)) -> names
+    ToolCatalogOk(bot_registry.ToolCatalog(tools, _)) ->
+      list.map(tools, fn(t) { t.name })
     _ -> []
   }
   list.append(

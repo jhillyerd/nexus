@@ -133,14 +133,26 @@ fn start_registry_with_catalog(
 /// verbatim — the actor adds nothing, drops nothing.
 pub fn tool_catalog_ask_answers_the_closure_test() {
   let mock = store_mock.start()
+  let expected =
+    bot_registry.ToolCatalog(
+      [
+        bot_registry.CatalogTool(
+          name: "http_fetch",
+          title: "Make raw HTTP requests",
+          description: "Fetch a public URL",
+          source: bot_registry.Builtin,
+        ),
+      ],
+      ["mcpsrv"],
+    )
   let registry =
     start_registry_with_catalog(
       store_mock.seam(mock),
       fn(names) { Ok(names) },
-      fn() { bot_registry.ToolCatalog(["http_fetch"], ["mcpsrv"]) },
+      fn() { expected },
     )
   bot_registry.tool_catalog(registry, 5000)
-  |> should.equal(bot_registry.ToolCatalog(["http_fetch"], ["mcpsrv"]))
+  |> should.equal(expected)
 }
 
 /// Boot load: rows seeded straight into the store appear in the

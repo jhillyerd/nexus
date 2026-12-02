@@ -34,9 +34,10 @@ import gleam/erlang/reference.{type Reference}
 import gleam/int
 import gleam/json
 import gleam/list
-import gleam/option.{type Option}
+import gleam/option.{type Option, None, Some}
 import gleam/string
 import nexus/support/rescue
+import nexus/support/text
 
 /// The byte bound on a ToolDef's `parameters_json`: schemas are small;
 /// anything bigger is refused at the boundary before it can enter the
@@ -44,13 +45,32 @@ import nexus/support/rescue
 /// magnitude against every schema in this repo.
 pub const max_parameters_bytes = 16_384
 
+/// The character cap on a ToolDef's explicit human-facing `title`.
+/// Titles are display-only (never sent in the LLM request envelope),
+/// and bounding them keeps untrusted MCP servers from bloating the
+/// settings UI.
+pub const max_title_chars = 200
+
+/// When a tool omits `title` (or provides a blank one), `resolve_title`
+/// derives a UI title from the first N characters of `description`
+/// (with whitespace collapsed) plus an ellipsis when truncated.
+pub const fallback_title_max_chars = 120
+
 /// One tool a provider exposes. `name` is UNQUALIFIED ("fetch"); the
 /// catalog qualifies it to "<provider>__fetch" so wire names stay in
-/// `^[a-zA-Z0-9_-]+$`. `parameters_json` is raw JSON-schema text — the
-/// same convention as `tools.function_tool`, except here it is
-/// UNTRUSTED input and must pass `valid_parameters` before use.
+/// `^[a-zA-Z0-9_-]+$`. `title` is an optional concise human-facing
+/// summary for the bot-configuration UI (matching MCP's `title` field;
+/// never sent in the LLM request envelope). `description` is the
+/// LLM-facing tool description. `parameters_json` is raw JSON-schema
+/// text — the same convention as `tools.function_tool`, except here it
+/// is UNTRUSTED input and must pass `valid_parameters` before use.
 pub type ToolDef {
-  ToolDef(name: String, description: String, parameters_json: String)
+  ToolDef(
+    name: String,
+    title: Option(String),
+    description: String,
+    parameters_json: String,
+  )
 }
 
 /// A provider's reply to one call. Plain text plus an ok/err flag —
@@ -221,6 +241,88 @@ pub fn valid_parameters(parameters_json: String) -> Bool {
   {
     Ok(_) -> True
     Error(_) -> False
+  }
+}
+
+/// Resolve the human-facing UI title for a tool (issue #162):
+///
+/// 1. When `title` is `Some` and non-blank after collapsing whitespace,
+///    use it (capped at `max_title_chars`).
+/// 2. Otherwise fall back to `description` (whitespace-collapsed),
+///    taking at most `fallback_title_max_chars` characters with a
+///    trailing ellipsis (`…`) when truncated (breaking cleanly at a
+///    word boundary when one lies in the second half of the budget).
+/// 3. When both are blank, returns `""`.
+pub fn resolve_title(title: Option(String), description: String) -> String {
+  let explicit = case title {
+    Some(text) -> normalize_inline_whitespace(text)
+    None -> ""
+  }
+  case explicit {
+    "" ->
+      description
+      |> normalize_inline_whitespace
+      |> truncate_inline(fallback_title_max_chars)
+    text -> truncate_inline(text, max_title_chars)
+  }
+}
+
+/// Collapse runs of whitespace (spaces, tabs, newlines, vertical tabs,
+/// form feeds) into single spaces and trim both ends so multi-line
+/// plugin/MCP descriptions render cleanly on one compact summary line.
+/// Shares `nexus/support/text.collapse_whitespace` with `thread/utility`
+/// and `ui/settings`.
+pub fn normalize_inline_whitespace(text: String) -> String {
+  text.collapse_whitespace(text)
+}
+
+/// Truncate normalized text to at most `max_chars` graphemes, appending
+/// `"…"` when cut. Prefers a word boundary in the second half of the
+/// budget so ordinary prose is not sliced mid-word.
+pub fn truncate_inline(text: String, max_chars: Int) -> String {
+  case max_chars <= 0 {
+    True -> ""
+    False ->
+      case string.length(text) <= max_chars {
+        True -> text
+        False -> {
+          let budget = max_chars - 1
+          let prefix = string.slice(text, 0, budget)
+          let next = string.slice(text, budget, 1)
+          let cut = case next == " " {
+            True -> string.trim_end(prefix)
+            False ->
+              case last_space_prefix(prefix) {
+                Some(word_prefix) ->
+                  case string.length(word_prefix) * 2 >= budget {
+                    True -> word_prefix
+                    False -> string.trim_end(prefix)
+                  }
+                None -> string.trim_end(prefix)
+              }
+          }
+          cut <> "…"
+        }
+      }
+  }
+}
+
+fn last_space_prefix(text: String) -> Option(String) {
+  case string.split(text, " ") {
+    [] | [_] -> None
+    parts -> {
+      let without_last =
+        parts
+        |> list.reverse
+        |> list.drop(1)
+        |> list.reverse
+        |> string.join(" ")
+        |> string.trim_end
+      case without_last {
+        "" -> None
+        _ -> Some(without_last)
+      }
+    }
   }
 }
 

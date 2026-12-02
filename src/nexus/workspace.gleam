@@ -396,6 +396,20 @@ fn env_schema(
   ))
 }
 
+/// Concise human-facing titles for the bot-configuration UI (issue #162).
+/// Never sent in the LLM request envelope.
+pub const bash_title =
+  "Run bash commands in the bot's workspace or an attached node"
+
+pub const read_file_title =
+  "Read a text file from the workspace or an attached node"
+
+pub const write_file_title =
+  "Write a text file to the workspace or an attached node"
+
+pub const list_dir_title =
+  "List files and directories in the workspace or an attached node"
+
 /// The `bash` tool's wire schema.
 pub fn bash_schema() -> chat.ChatCompletionTool {
   env_schema(

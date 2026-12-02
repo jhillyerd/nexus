@@ -17,6 +17,10 @@ import glopenai/chat
 import glopenai/shared.{FunctionObject}
 import nexus/tools/net
 
+/// Concise human-facing title for the bot-configuration UI (issue #162).
+/// Never sent in the LLM request envelope.
+pub const title = "Search the web via SearxNG"
+
 const description =
   "Search the web and return the top results (title, "
   <> "url, snippet). Use for current information instead of guessing."

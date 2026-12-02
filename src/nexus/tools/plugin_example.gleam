@@ -13,7 +13,7 @@
 
 import gleam/dynamic/decode
 import gleam/json
-import gleam/option.{None}
+import gleam/option.{None, Some}
 import nexus/tools/tool_provider
 
 pub fn plugin() -> tool_provider.Plugin {
@@ -22,6 +22,7 @@ pub fn plugin() -> tool_provider.Plugin {
     tools: [
       tool_provider.ToolDef(
         name: "echo",
+        title: Some("Echo text back verbatim (example plugin)"),
         description: "Echo the `text` argument back, verbatim. The example"
           <> " plugin's reference tool: it does nothing else, so the"
           <> " plugin-api contract can be exercised end to end.",
