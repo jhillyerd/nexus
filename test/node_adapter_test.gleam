@@ -616,15 +616,23 @@ pub fn adapter_thread_replacement_named_subject_test() {
 
   // The registry analog: the old actor dies, a fresh one registers
   // under the SAME name (the adapter's Join/Attach went to the old
-  // one — the messages cannot transfer).
+  // one — the messages cannot transfer). `process.kill` is asynchronous,
+  // so wait for `first_pid`'s DOWN before starting the replacement —
+  // BEAM unregisters `name` before delivering monitor DOWN messages.
+  let monitor = process.monitor(first_pid)
   process.kill(first_pid)
-  let _second_pid = start_named_fake(name)
+  let assert Ok(_) =
+    process.new_selector()
+    |> process.select_specific_monitor(monitor, fn(down) { down })
+    |> process.selector_receive(2000)
+  let second_pid = start_named_fake(name)
 
   // The monitor's DOWN arrives: the honest error frame, then silence.
   let assert Ok(frame) = process.receive(frames, 2000)
   should.be_true(string.contains(frame, "thread actor exited"))
   process.send(adapter, node_adapter.FrameIn(node_protocol.Ping))
   should.equal(process.receive(frames, 200), Error(Nil))
+  process.kill(second_pid)
 }
 
 /// A minimal NAMED thread fake: registers under `name` (the registry's
