@@ -1,17 +1,17 @@
 ---
 # nexus-y7m6
 title: Main workspace UI refinement (Impeccable critique backlog)
-status: todo
+status: in-progress
 type: epic
 priority: high
 tags:
     - ui
     - impeccable
 created_at: 2026-12-02T22:13:56Z
-updated_at: 2026-12-02T22:13:56Z
+updated_at: 2026-12-02T22:23:51Z
 ---
 
-Structured, zero-rework UI refinement plan for nexus's main workspace, derived from the baseline Impeccable critique snapshot (`.impeccable/critique/2026-12-02T19-57-56Z__src-nexus-ui-gleam.md`: **18/40**, 31 findings `F1`–`F31`).
+Structured, zero-rework UI refinement plan for nexus's main workspace, derived from our baseline Impeccable critique of `src/nexus/ui.gleam` (**18/40**, 31 findings `F1`–`F31`; all findings are captured across the 6 child wave beans below, since Impeccable critique snapshots are gitignored).
 
 ## Sequencing Strategy
 
