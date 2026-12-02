@@ -147,7 +147,7 @@ Sans (`15px`/`1.45`) and mono (`ui-monospace, Menlo, monospace`) on a 6-step ram
 
 ## Layout
 
-`100dvh` `#app` column: header (`0.6rem 1rem`) over `#layout` (`minmax(0, 1fr)`; only `#log`/`aside` scroll). Desktop (`>900px`): `17rem` sidebar + chat (`52rem` `.conversation`, `46rem` turn); Settings uses `8.5rem` rail + `46rem` lane. Mobile (`≤900px`): stacked sidebar (`40dvh` cap); top Settings tabs.
+`100dvh` `#app` column: header (`0.5rem 1rem`, `align-items: center`) over `#layout` (`minmax(0, 1fr)`; only `#log`/`aside` scroll). Desktop (`>900px`): `17rem` sidebar + chat (`52rem` `.conversation`, `46rem` turn); Settings uses `8.5rem` rail + `46rem` lane. Mobile (`≤900px`): two-row responsive header (`Threads` toggle, brand, status, `Settings` on row 1; ellipsized title + `Info`/`usage` on row 2), slide-over sidebar drawer (`min(19rem, 86vw)`) with backdrop so `#chat` keeps full viewport height; top Settings tabs.
 
 ## Elevation & Depth
 

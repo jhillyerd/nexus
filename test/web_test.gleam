@@ -917,25 +917,42 @@ pub fn m3_layout_column_and_mobile_cap_css_test() {
   // `align-self` on `.turn.user`/`.turn.assistant` overrides it per child,
   // so it would look like a fix and change nothing.
   should.be_false(string.contains(css, "#log { align-items: center"))
-  // F3(a): stacked layout caps the sidebar, so the transcript keeps the
-  // rest of the viewport instead of collapsing to a sliver. The mobile
-  // block is asserted as one contiguous fragment (the convention the F2
-  // reveal test uses) — but that alone does not prove CONTAINMENT: the cap
-  // could drift out of the media query and become a desktop-wide height
-  // limit on the sidebar, which is the opposite bug. So split the sheet at
-  // the breakpoint and check each side: no `max-height` anywhere above it,
-  // the cap present inside it.
+  // F7 (Wave 2): below 900px, the sidebar hides behind a slide-over drawer
+  // (`#layout.drawer-open > aside`) instead of eating 40dvh of vertical space,
+  // giving `#chat` full viewport height while reading and composing. Split the
+  // sheet at the breakpoint so mobile-only drawer hiding never drifts onto desktop.
   should.be_true(string.contains(
     css,
     "@media (max-width: 900px) {\n"
-      <> "  #layout { grid-template-columns: 1fr; grid-template-rows: auto minmax(0,1fr); }\n"
-      <> "  #layout.settings-mode { grid-template-rows: minmax(0,1fr); }\n"
-      <> "  aside { border: 0; border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent); }",
+      <> "  header { flex-wrap: wrap; gap: .35rem .5rem; padding: .45rem .65rem; }\n"
+      <> "  #app #drawer-toggle { display: inline-flex; align-items: center; order: 1; }",
   ))
   let assert Ok(#(desktop, mobile)) =
     string.split_once(css, "@media (max-width: 900px) {")
   should.be_false(string.contains(desktop, "max-height: 40dvh"))
-  should.be_true(string.contains(mobile, "aside { max-height: 40dvh; }"))
+  should.be_false(string.contains(mobile, "max-height: 40dvh"))
+  should.be_false(string.contains(desktop, "aside { display: none;"))
+  should.be_true(string.contains(
+    mobile,
+    "aside { display: none; position: absolute;",
+  ))
+  should.be_true(string.contains(
+    mobile,
+    "#layout.drawer-open > aside { display: block; }",
+  ))
+  should.be_true(string.contains(
+    mobile,
+    "#layout { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr); }",
+  ))
+  // F3: centered header alignment and single-line ellipsis truncation on #model/#crumb
+  should.be_true(string.contains(
+    desktop,
+    "header { display: flex; align-items: center;",
+  ))
+  should.be_true(string.contains(
+    desktop,
+    "#model { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }",
+  ))
   // COMPOSE-NEW (the create panel is gone): the bot picker bar sits
   // directly above the entry field — its layout rules are the
   // replacement for the old panel separator pins.

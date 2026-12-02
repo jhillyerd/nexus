@@ -1160,14 +1160,17 @@ html, body { height: 100%; }
 body { margin: 0; display: flex; }
 lustre-server-component { display: contents; }
 #app { min-width: 100%; height: 100dvh; display: flex; flex-direction: column; }
-header { display: flex; align-items: baseline; gap: .75rem; padding: .6rem 1rem;
-  border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent); }
-header h1 { font-size: var(--nexus-text-brand); margin: 0; }
-#app header button { font-size: var(--nexus-text-sm); padding: .28rem .7rem; }
+header { display: flex; align-items: center; gap: .6rem; padding: .5rem 1rem;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent); min-width: 0; }
+header h1 { font-size: var(--nexus-text-brand); margin: 0; flex-shrink: 0; }
+.header-context { display: flex; align-items: center; gap: .5rem; flex: 1 1 auto; min-width: 0; }
+#model { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
+#app header button { font-size: var(--nexus-text-sm); padding: .28rem .7rem; flex-shrink: 0; }
+#app #drawer-toggle, #app #drawer-close, .drawer-backdrop { display: none; }
 .muted { color: var(--pico-muted-color); font-size: var(--nexus-text-sm); }
 /* ui-polish F8: the connection state is one labelled group — dot + text
    twin — pushed right as a unit (the auto margin used to sit on the dot). */
-.conn { margin-left: auto; display: inline-flex; align-items: baseline; gap: .4rem; }
+.conn { margin-left: auto; display: inline-flex; align-items: center; gap: .35rem; flex-shrink: 0; }
 /* Context-usage pill (context-compaction Phase 1): quiet muted pill beside
    the info button, shifting to an amber warning tint at >= 80% of the
    thread's configured context window. */
@@ -1176,7 +1179,7 @@ header h1 { font-size: var(--nexus-text-brand); margin: 0; }
   font-variant-numeric: tabular-nums; color: var(--pico-muted-color);
   border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
   background: color-mix(in srgb, currentColor 5%, transparent);
-  white-space: nowrap; }
+  white-space: nowrap; flex-shrink: 0; }
 #app #context-usage.usage-pill.warn { color: var(--nexus-status-warn);
   border-color: color-mix(in srgb, var(--nexus-status-warn) 55%, transparent);
   background: color-mix(in srgb, var(--nexus-status-warn) 12%, transparent); }
@@ -1184,7 +1187,7 @@ header h1 { font-size: var(--nexus-text-brand); margin: 0; }
 .dot.live { color: var(--nexus-status-ok); }
 .dot.off { color: var(--nexus-status-err); }
 #layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 17rem minmax(0,1fr);
-  grid-template-rows: minmax(0,1fr); }
+  grid-template-rows: minmax(0,1fr); position: relative; }
   /* ^ the explicit row is not cosmetic: without it the single implicit row
      is content-sized, so a long #log grows the row past the viewport and
      the whole page scrolls instead of #log (measured on desktop; the
@@ -1192,11 +1195,13 @@ header h1 { font-size: var(--nexus-text-brand); margin: 0; }
      it). minmax(0,1fr) keeps the row exactly the container height, so
      #chat -> #log-wrap -> #log clamp in sequence and #log scrolls. */
 #layout.settings-mode { grid-template-columns: minmax(0,1fr); }
-#layout.settings-mode > aside, #layout.settings-mode > main { display: none; }
+#layout.settings-mode > aside, #layout.settings-mode > main,
+#layout.settings-mode > .drawer-backdrop { display: none; }
 aside { overflow-y: auto; padding: .8rem; border-right: 1px solid
   color-mix(in srgb, currentColor 15%, transparent); }
 aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-spacing: .06em; margin: 0; }
 .section-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: .6rem; }
+.section-actions { display: inline-flex; align-items: center; gap: .3rem; }
 .filter-row { display: flex; margin-bottom: .45rem; }
 /* The clear × floats INSIDE the input (#107) instead of dangling beside
    it: `.filter-box` is the positioning context, the input reserves the
@@ -1670,9 +1675,10 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
 #app .ch-dot { font-size: var(--nexus-text-label); }
 #app .ch-dot.idle { color: var(--pico-muted-color); }
 #app .ch-dot.run { color: var(--pico-primary); }
-/* The header badge (the mock's .infobtn): dot + word + running count.
-   The dot pulses only while a channel is actually running. */
-#app .infobtn { display: inline-flex; align-items: baseline; gap: .45rem;
+/* The header badge (the mock's .infobtn): dot + word + channel count.
+   The dot pulses and the chip shifts to Signal Blue only while a channel
+   is actually running; idle channels render a quiet muted count chip. */
+#app .infobtn { display: inline-flex; align-items: center; gap: .4rem;
   font-size: var(--nexus-text-sm); padding: .28rem .7rem; }
 #app .infobtn .info-dot { font-size: var(--nexus-text-sm); color: var(--pico-muted-color); }
 #app .infobtn .info-dot.live { color: var(--pico-primary);
@@ -1686,16 +1692,21 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
 }
 #app .infobtn .n { font-size: var(--nexus-text-label); background: var(--pico-primary-background);
   color: #fff; border-radius: 999px; padding: .05rem .45rem; line-height: 1.4; }
+#app .infobtn .n.idle { background: color-mix(in srgb, currentColor 8%, transparent);
+  color: var(--pico-muted-color); border: 1px solid color-mix(in srgb, currentColor 22%, transparent); }
 /* The breadcrumb back to the parent (viewing a channel): reads as a
-   link, not a CTA. */
+   link, not a CTA, and truncates cleanly so long parent titles never
+   wrap 1 word per line or push header controls off-screen. */
 #app .crumb { border: none; background: none; color: var(--pico-primary); padding: .28rem 0;
-  font-size: var(--nexus-text-sm); cursor: pointer; overflow-wrap: anywhere; text-align: left; }
+  font-size: var(--nexus-text-sm); cursor: pointer; text-align: left;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  flex: 0 1 auto; max-width: 14rem; }
 #app .crumb:hover { text-decoration: underline; text-underline-offset: .16em; }
 /* The archived chip beside the header title while any archived thread or
    channel is viewed — the same chip language as the pane's badge. */
 #app .ch-archived-chip { font-size: var(--nexus-text-label); border: 1px solid
   color-mix(in srgb, currentColor 25%, transparent); border-radius: 999px;
-  padding: .1rem .5rem; color: var(--pico-muted-color); }
+  padding: .1rem .5rem; color: var(--pico-muted-color); flex-shrink: 0; }
 /* Inline restore bar shown above the disabled composer when viewing an
    archived thread or channel. */
 #archived-bar { display: flex; align-items: center; justify-content: space-between;
@@ -1804,16 +1815,29 @@ textarea { flex: 1; resize: none; }
   #app .row-controls, #app .tag-chips { gap: .4rem; }
 }
 @media (max-width: 900px) {
-  #layout { grid-template-columns: 1fr; grid-template-rows: auto minmax(0,1fr); }
+  header { flex-wrap: wrap; gap: .35rem .5rem; padding: .45rem .65rem; }
+  #app #drawer-toggle { display: inline-flex; align-items: center; order: 1; }
+  header h1 { order: 1; }
+  header .conn { order: 1; margin-left: auto; }
+  #app #settings { order: 1; }
+  .header-context { order: 2; flex: 1 0 100%; min-width: 0; gap: .4rem; }
+  #app .crumb { max-width: 45%; }
+  #app #info-btn { margin-left: auto; }
+  #layout { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr); }
   #layout.settings-mode { grid-template-rows: minmax(0,1fr); }
-  aside { border: 0; border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent); }
-  /* ui-polish F3(a): stacked, `aside` used to take its natural height, so
-     three threads pushed the transcript into a ~100px sliver clipped under
-     the composer. Capping the list at 40dvh keeps the composer on screen and
-     gives the transcript the rest; the list scrolls inside `aside` (already
-     `overflow-y: auto`). A real collapse toggle/drawer (options b/c) stays
-     parked until this cap proves too tight against a 20+ thread list. */
-  aside { max-height: 40dvh; }
+  /* Wave 2 (F7): hide the sidebar behind a slide-over drawer below 900px
+     so `#chat` gets full viewport height while reading and composing. */
+  aside { display: none; position: absolute; top: 0; bottom: 0; left: 0;
+    width: min(19rem, 86vw); max-width: 100%; z-index: 30;
+    background: var(--pico-background-color); border: 0;
+    border-right: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+    box-shadow: 0 .35rem 1rem rgba(0, 0, 0, .25); }
+  #layout.drawer-open > aside { display: block; }
+  #layout.drawer-open > .drawer-backdrop { display: block; position: absolute;
+    inset: 0; z-index: 25; background: var(--pico-modal-overlay-background-color); }
+  #app #drawer-close { display: inline-flex; align-items: center; justify-content: center;
+    padding: .2rem .55rem; min-width: 2.2rem; font-size: var(--nexus-text-title);
+    line-height: 1; color: var(--pico-muted-color); }
   /* Tab rail stacks above the section on mobile: the tabs become a
      horizontal row of equal-width buttons along the top of the page. */
   .settings-page { padding: .8rem .8rem 2rem; flex-direction: column; gap: .8rem; }

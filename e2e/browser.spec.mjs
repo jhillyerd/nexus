@@ -1709,13 +1709,21 @@ async function main() {
         "fresh context auto-selects like any fresh model",
       );
 
-      // Selection state is per-client: entering compose-new (the bot
-      // picker beside the composer) on mobile must not appear on the
-      // desktop context, whose selection stays put.
+      // Selection state is per-client: open the mobile sidebar drawer and
+      // enter compose-new (auto-closing the drawer). The bot picker beside
+      // the composer on mobile must not appear on the desktop context,
+      // whose selection stays put.
+      await mpage.click("#drawer-toggle");
+      await mpage.waitForSelector("#layout.drawer-open #new-thread", { timeout: 15_000 });
       await mpage.click("#new-thread");
       await poll(
         async () => await mpage.locator("#composer-bot").isVisible(),
         { timeout: 15_000, message: "mobile compose-new picker visible" },
+      );
+      eq(
+        await mpage.locator("#layout.drawer-open").count(),
+        0,
+        "mobile drawer auto-closes on New",
       );
       eq(
         await dpage.locator("#composer-bot").count(),
@@ -1729,34 +1737,41 @@ async function main() {
       }));
       assert(overflow.scrollWidth <= overflow.innerWidth + 1, `overflow: ${JSON.stringify(overflow)}`);
 
-      // ui-polish F3(a): stacked, the sidebar is capped so the transcript
-      // keeps the rest of the viewport — without the cap three threads
-      // pushed #chat into a ~100px sliver clipped under the composer.
+      // Wave 2 (F3 + F7): below 900px the sidebar hides behind the slide-over
+      // drawer at rest so `#chat` gets full viewport height beneath the header
+      // and `#settings` stays cleanly inside the 390px viewport.
       const mobileBox = await mpage.evaluate(() => {
         const sr = document.querySelector("lustre-server-component")?.shadowRoot;
         const rect = (el) => (el ? el.getBoundingClientRect() : null);
-        const aside = rect(sr?.getElementById("sidebar"));
+        const header = rect(sr?.querySelector("header"));
+        const settings = rect(sr?.getElementById("settings"));
+        const aside = sr?.getElementById("sidebar");
         const chat = rect(sr?.getElementById("chat"));
         const composer = rect(sr?.getElementById("composer"));
         return {
-          asideHeight: aside?.height,
-          asideBottom: aside?.bottom,
+          asideDisplay: aside ? getComputedStyle(aside).display : null,
+          headerBottom: header?.bottom,
+          settingsRight: settings?.right,
+          innerWidth: window.innerWidth,
           innerHeight: window.innerHeight,
           chatTop: chat?.top,
-          chatBottom: chat?.bottom,
+          chatHeight: chat?.height,
           composerBottom: composer?.bottom,
         };
       });
-      // The cap is on the aside's HEIGHT, not its bottom: the header sits
-      // above it, so `bottom` runs past 40dvh even when the cap holds.
-      assert(
-        mobileBox.asideHeight <= mobileBox.innerHeight * 0.4 + 1,
-        `sidebar exceeds its 40dvh cap: ${JSON.stringify(mobileBox)}`,
+      eq(
+        mobileBox.asideDisplay,
+        "none",
+        `mobile sidebar is hidden in drawer at rest: ${JSON.stringify(mobileBox)}`,
       );
       assert(
-        mobileBox.chatTop >= mobileBox.asideBottom - 1 &&
+        mobileBox.settingsRight <= mobileBox.innerWidth + 1,
+        `Settings clipped off-screen at 390px: ${JSON.stringify(mobileBox)}`,
+      );
+      assert(
+        mobileBox.chatTop <= mobileBox.headerBottom + 2 &&
           mobileBox.composerBottom <= mobileBox.innerHeight + 1,
-        `transcript is crushed or the composer is off-screen: ${JSON.stringify(mobileBox)}`,
+        `chat does not fill viewport or composer is off-screen: ${JSON.stringify(mobileBox)}`,
       );
 
       // ui-polish F4's successor: the compose picker rides the composer
@@ -1863,6 +1878,8 @@ async function main() {
       const divergeBotId = await createBot("smart", "diverge-bot");
       await mpage.reload();
       await connected(mpage);
+      await mpage.click("#drawer-toggle");
+      await mpage.waitForSelector("#layout.drawer-open #new-thread", { timeout: 15_000 });
       await mpage.click("#new-thread");
       await poll(
         async () => (await mpage.locator("#bot-picker option").count()) >= 1,
@@ -1931,7 +1948,8 @@ async function main() {
       track(tpage);
       await tpage.goto(`${base}/?token=${TOKEN}`);
       await connected(tpage);
-      await tpage.waitForSelector(".thread-row", { timeout: 15_000 });
+      await tpage.locator("#drawer-toggle").tap();
+      await tpage.waitForSelector("#layout.drawer-open .thread-row", { timeout: 15_000 });
       const touchState = await tpage.evaluate(() => {
         const sr = document
           .querySelector("lustre-server-component")
@@ -1960,19 +1978,25 @@ async function main() {
         !touchState.rows.some((r) => !r.selected && r.shown),
         "an unselected row keeps its controls hidden on touch",
       );
-      // And a tap selects: the row you are in is the row you can act on.
+      // And a tap selects (auto-closing the drawer); reopening the drawer
+      // reveals the newly selected row's controls on touch.
       const untapped = tpage
         .locator(".thread-row:not(.selected) .thread-main")
         .first();
       if (await untapped.count()) {
         await untapped.tap();
         await poll(
+          async () => (await tpage.locator("#layout.drawer-open").count()) === 0,
+          { timeout: 10_000, message: "tap selects and auto-closes drawer" },
+        );
+        await tpage.locator("#drawer-toggle").tap();
+        await poll(
           async () =>
             await tpage
               .locator(".thread-row.selected .row-controls")
               .first()
               .isVisible(),
-          { timeout: 10_000, message: "tap selects and reveals the controls" },
+          { timeout: 10_000, message: "reopening drawer shows selected controls" },
         );
       }
       await touch.close();
@@ -2608,11 +2632,17 @@ async function main() {
           .click();
         const badge = page.locator("#info-btn");
         await badge.waitFor({ timeout: 15_000 });
-        // The discoverability hint rides the same data.
+        // Wave 2 (F24): parent threads surface idle channel count quietly on
+        // `#info-btn` instead of a permanent `#hint-parent` footer strip.
         eq(
           await page.locator("#hint-parent").count(),
-          1,
-          "pane hint points at the badge",
+          0,
+          "permanent parent composer boilerplate removed",
+        );
+        eq(
+          await badge.locator(".n.idle").textContent(),
+          "1",
+          "idle channel count surfaces on Info button",
         );
 
         // Open the pane: one row, Beta's channel, ↳ label + age + chevron.
