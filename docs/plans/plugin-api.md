@@ -443,8 +443,20 @@ mechanics discovered mid-build):
   boundary.
 - **`spawn_executable` does NOT search PATH** — a bare `npx` fails —
   so the FFI resolves slash-free commands against the inherited PATH
-  (first hit wins) before spawning. Env pairs override/add to the
-  inherited environment (verified live).
+  (first hit wins) before spawning. Env pairs override/add to an
+  ALLOWLISTED child environment, never the inherited one (as-built,
+  #126): OTP 27's `{env, …}` port option MERGES into the BEAM's
+  environment — the replace-all string-list form was removed; verified
+  live on 27.3 — so the first cut handed every stdio server
+  `DATABASE_URL`, `NEXUS_PG_*`, `NEXUS_ENCRYPTION_KEY`, every API key.
+  The child now gets EXACTLY `PATH`/`HOME`/`TMPDIR`/`TZ`/
+  `SSL_CERT_FILE`/`SSL_CERT_DIR` from the host (when set; `PATH`
+  defaulted — each name's rationale is in `nexus_mcp_ffi`)
+  overridden by its configured pairs, with every other inherited name
+  explicitly unset (`{Name, false}`) — the `nexus_env_ffi` scrub rule.
+  A server needing any other host variable names it in `env`.
+  `stdio_child_environment_is_allowlisted_test` spawns `env` through
+  the real transport with a planted canary.
 - **Boot asks run CONCURRENTLY and every configured server is
   mounted.** The bounded probes run as spawned askers over one shared
   reply subject (N unreachable servers cost one budget, not N). A

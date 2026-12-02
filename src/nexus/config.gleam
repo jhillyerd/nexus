@@ -235,9 +235,13 @@ pub type WorkspaceSandbox {
 /// process speaking newline-delimited JSON-RPC on stdin/stdout, adapted
 /// into the provider protocol by `nexus/tools/mcp`. `name` is the provider
 /// half of the qualified wire name (`<name>__<tool>`) — same rules as
-/// a plugin name. `env` entries OVERRIDE/ADD to nexus's inherited
-/// environment; `timeout_ms` overrides the per-call deadline the same
-/// way a plugin's does (same floor).
+/// a plugin name. `env` entries override/add to the server child's
+/// ALLOWLISTED environment: the child receives `PATH`, `HOME`, `TMPDIR`,
+/// `TZ` and the CA paths from the host plus these pairs, and NOTHING else
+/// the BEAM holds (`DATABASE_URL`, API keys… are explicitly unset — see
+/// `nexus_mcp_ffi:child_env/1`; a server needing another host variable
+/// must name it here). `timeout_ms` overrides the per-call deadline the
+/// same way a plugin's does (same floor).
 pub type McpServer {
   McpServer(
     name: String,

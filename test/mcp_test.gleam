@@ -622,6 +622,144 @@ pub fn tools_list_pagination_follows_cursor_test() {
   |> should.equal(["p1", "p2"])
 }
 
+// ---------------------------------------------------------------------------
+// The REAL stdio transport: the server child's environment (#126)
+// ---------------------------------------------------------------------------
+// Above, the transport is always a fake. These two spawn a real child
+// through the production path (`mcp.stdio` -> `nexus_mcp_ffi:open_port/3`),
+// because the property under test lives in the one place a fake cannot
+// reach: the environment OTP hands the spawned process.
+
+/// Plant/restore canaries in the EMULATOR's own environment — the
+/// `nexus_env_verify_ffi` triple `env_test.gleam` uses for the workspace
+/// bash scrub, guarding the MCP server-child scrub here.
+@external(erlang, "nexus_env_verify_ffi", "put_env")
+fn put_env(name: String, value: String) -> Nil
+
+@external(erlang, "nexus_env_verify_ffi", "unset_env")
+fn unset_env(name: String) -> Nil
+
+@external(erlang, "nexus_env_verify_ffi", "get_env")
+fn get_env(name: String) -> Result(String, Nil)
+
+/// Restore a stomped variable to its ORIGINAL value — unset only when it
+/// was absent before the plant (the env_test rule: a host may well have
+/// TZ, TMPDIR or the CA paths set, and an unconditional unset would
+/// destroy that for the rest of the run).
+fn restore(name: String, original: Result(String, Nil)) -> Nil {
+  case original {
+    Ok(value) -> put_env(name, value)
+    Error(Nil) -> unset_env(name)
+  }
+}
+
+/// Spawn `env` through the real transport with the given configured pairs
+/// and return the child's whole environment as it printed it. The caller
+/// owns the port (it called `mcp.stdio`), so the transport's own `arm`
+/// delivers the port records straight to it — the fake-free counterpart
+/// of the adapter's loop: accumulate `Chunk`s until `Exited`. Every
+/// failure is a `Result`, never a panic: the caller must be able to run
+/// its env cleanup unconditionally BEFORE asserting (Gleam has no
+/// try/finally, and the emulator environment is node-global).
+fn spawn_env_output(env: List(#(String, String))) -> Result(String, String) {
+  case mcp.stdio(command: "env", args: [], env: env) {
+    Error(reason) -> Error(reason)
+    Ok(transport) -> {
+      let selector =
+        transport.arm(process.new_subject(), process.new_selector(), fn(event) {
+          event
+        })
+      collect_env_output(selector, [])
+    }
+  }
+}
+
+fn collect_env_output(
+  selector: process.Selector(mcp.TransportEvent),
+  acc: List(BitArray),
+) -> Result(String, String) {
+  case process.selector_receive(selector, 5000) {
+    Ok(mcp.Chunk(bytes)) -> collect_env_output(selector, [bytes, ..acc])
+    Ok(mcp.Exited(_)) ->
+      case bit_array.concat(list.reverse(acc)) |> bit_array.to_string {
+        Ok(out) -> Ok(out)
+        Error(Nil) -> Error("child printed non-UTF-8 output")
+      }
+    Error(Nil) -> Error("mcp stdio child `env` did not exit within 5s")
+  }
+}
+
+pub fn stdio_child_environment_is_allowlisted_test() {
+  // OTP 27's {env, …} port option MERGES into the inherited BEAM
+  // environment, so a plain {env, ConfiguredPairs} spawn handed every
+  // stdio MCP server the emulator's whole environment — DATABASE_URL,
+  // NEXUS_PG_*, NEXUS_ENCRYPTION_KEY, every API key. Plant a canary in
+  // the emulator's own environment, spawn through the real transport,
+  // and read back what the child actually got.
+  let assert Ok(host_path) = get_env("PATH")
+  let host_home = get_env("HOME")
+  // Plant every OTHER passthrough name with a distinctive value too:
+  // the allowlist is a constant, and a name silently dropped from it
+  // must fail HERE — the CA paths are load-bearing for the registry
+  // TLS npx/uvx perform on NixOS/distroless, and a host TMPDIR is
+  // operator intent. Save the originals first: a host may have them set.
+  let orig_tz = get_env("TZ")
+  let orig_cert = get_env("SSL_CERT_FILE")
+  let orig_cadir = get_env("SSL_CERT_DIR")
+  let orig_tmp = get_env("TMPDIR")
+  put_env("TZ", "Pacific/Kiritimati")
+  put_env("SSL_CERT_FILE", "/nexus-test-ca.pem")
+  put_env("SSL_CERT_DIR", "/nexus-test-ca-dir")
+  put_env("TMPDIR", "/nexus-test-tmpdir")
+  put_env("NEXUS_TEST_SECRET_CANARY", "hunter2-database-url")
+  let out_result = spawn_env_output([#("MCP_CONFIGURED", "yes")])
+  // Unconditional cleanup BEFORE any assertion (no try/finally in
+  // Gleam): the emulator environment is node-global, so a leaked plant
+  // would ride into every later test — env_test.gleam's own canary
+  // save/restore would faithfully re-arm it.
+  unset_env("NEXUS_TEST_SECRET_CANARY")
+  restore("TZ", orig_tz)
+  restore("SSL_CERT_FILE", orig_cert)
+  restore("SSL_CERT_DIR", orig_cadir)
+  restore("TMPDIR", orig_tmp)
+  let assert Ok(out) = out_result
+  // Scrubbed: the BEAM's secret is absent from the child, by value and
+  // by name alike.
+  should.be_false(string.contains(out, "hunter2-database-url"))
+  should.be_false(string.contains(out, "NEXUS_TEST_SECRET_CANARY"))
+  // …while the passthrough allowlist keeps a real server (npx, uvx)
+  // working: PATH rides UNCHANGED (exact line, nothing appended) so its
+  // subprocesses resolve names exactly as the FFI resolved the server
+  // itself; HOME rides for the package-manager caches — a host without
+  // HOME sees none, only SET variables pass through…
+  should.be_true(string.contains(out, "PATH=" <> host_path <> "\n"))
+  case host_home {
+    Ok(home) -> should.be_true(string.contains(out, "HOME=" <> home <> "\n"))
+    Error(Nil) -> should.be_false(string.contains(out, "HOME="))
+  }
+  // …and each remaining allowlist name rides as planted.
+  should.be_true(string.contains(out, "TZ=Pacific/Kiritimati\n"))
+  should.be_true(string.contains(out, "SSL_CERT_FILE=/nexus-test-ca.pem\n"))
+  should.be_true(string.contains(out, "SSL_CERT_DIR=/nexus-test-ca-dir\n"))
+  should.be_true(string.contains(out, "TMPDIR=/nexus-test-tmpdir\n"))
+  // The configured pairs ride — the whole point of the `env` field.
+  should.be_true(string.contains(out, "MCP_CONFIGURED=yes\n"))
+}
+
+pub fn stdio_configured_env_overrides_passthrough_test() {
+  // A configured pair WINS over the passthrough: the operator's escape
+  // hatch for a server needing its own PATH (a node version manager's
+  // bin first, say). The host PATH must then be gone from the child.
+  // Nothing is planted here, so a plain assert on the Result is safe.
+  let host_path = get_env("PATH")
+  let assert Ok(out) = spawn_env_output([#("PATH", "/custom/mcp/bin")])
+  should.be_true(string.contains(out, "PATH=/custom/mcp/bin\n"))
+  case host_path {
+    Ok(path) -> should.be_false(string.contains(out, "PATH=" <> path <> "\n"))
+    Error(Nil) -> Nil
+  }
+}
+
 pub fn boot_collision_with_plugin_name_refuses_test() {
   // Config-level check, no tree started: a server named like a plugin
   // is refused loudly at boot (both are user config, deterministic —
