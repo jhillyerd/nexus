@@ -2,23 +2,26 @@
 name: nexus
 description: Calm, flat, self-hosted personal assistant and agent workspace built Pico-first on Lustre.
 colors:
-  signal-blue: "#3b82f6"
-  signal-blue-deep: "#2563eb"
+  signal-blue: "#2563eb"
+  signal-blue-hover: "#1d4ed8"
   signal-blue-soft: "#60a5fa"
   signal-blue-bright: "#93c5fd"
-  pine-live: "#2e9e5b"
-  ochre-running: "#b8860b"
-  crimson-alert: "#c0392b"
+  pine-live: "#1b7a43"
+  pine-live-dark: "#4cc37b"
+  ochre-running: "#8a6200"
+  ochre-running-dark: "#e0a82e"
+  crimson-alert: "#b82d20"
+  crimson-alert-dark: "#f06a5e"
   canvas-light: "#ffffff"
   surface-field-light: "#fbfbfc"
   ink-light: "#373c44"
-  muted-light: "#646b79"
+  muted-light: "#555c6a"
   border-light: "#cfd5e2"
   canvas-dark: "#13171f"
   surface-card-dark: "#181c25"
   surface-field-dark: "#1c212c"
   ink-dark: "#c2c7d0"
-  muted-dark: "#7b8495"
+  muted-dark: "#959fb1"
   border-dark: "#2a3140"
 typography:
   title:
@@ -36,17 +39,22 @@ typography:
     fontSize: "15px"
     fontWeight: 400
     lineHeight: 1.45
+  ui-sm:
+    fontFamily: "system-ui, sans-serif"
+    fontSize: "0.8rem"
+    fontWeight: 400
+    lineHeight: 1.4
+  mono-meta:
+    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace"
+    fontSize: "0.72rem"
+    fontWeight: 400
+    lineHeight: 1.35
   label:
     fontFamily: "system-ui, sans-serif"
     fontSize: "0.7rem"
     fontWeight: 600
     lineHeight: 1.3
     letterSpacing: "0.07em"
-  mono-meta:
-    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace"
-    fontSize: "0.72rem"
-    fontWeight: 400
-    lineHeight: 1.35
 rounded:
   nested: "7px"
   control: "8px"
@@ -66,7 +74,7 @@ components:
     rounded: "{rounded.control}"
     padding: "0.42rem 0.8rem"
   button-primary-hover:
-    backgroundColor: "{colors.signal-blue-deep}"
+    backgroundColor: "{colors.signal-blue-hover}"
     textColor: "{colors.canvas-light}"
   button-chrome:
     backgroundColor: "transparent"
@@ -122,10 +130,9 @@ Calm, flat workspace on Pico CSS v2.1.1 (light/dark) that recedes behind reading
 
 ## Colors
 
-- **Primary:** **Signal Blue** (`signal-blue` light / `signal-blue-soft` dark) for Send, selected border + 12% tint, active toggles/tabs, breadcrumbs, user bubble 18% tint, live dots; **Deep Focus Blue** (`signal-blue-deep`, ~5.2:1 w/ white) for light hover / dark primary; **Bright Focus Blue** (`signal-blue-bright`) for dark hover text.
-- **Neutral:** Pico light/dark slate tokens + `color-mix` (15% borders, 3–8% fills, 10% hover, 22–24% dashed).
-- **Status:** **Pine Live** (`pine-live`, connected/done), **Ochre Running** (`ochre-running`, running/reasoning/disabled/≥80% usage), **Crimson Alert** (`crimson-alert`, offline/failed/guard/errors/danger).
-- **Light-mode contrast debt:** Shipped `page.gleam` tokens have three gaps for a future polish pass: white on resting `signal-blue` (~3.7:1), small `pine-live`/`ochre-running` text on white, and the 35%-alpha focus ring.
+- **Primary:** **Signal Blue** (`signal-blue` `#2563eb` light, 5.17:1 on/with white / `signal-blue-soft` `#60a5fa` dark, 7.09:1 on `#13171f`) for Send, selected border + 12% tint, active toggles/tabs, breadcrumbs, user bubble 16% tint, live dots; **Deep Focus Blue** (`signal-blue-hover` `#1d4ed8`, 6.70:1 with white) for primary hover; **Bright Focus Blue** (`signal-blue-bright` `#93c5fd`) for dark hover text.
+- **Neutral:** Pico light/dark slate tokens with AA-calibrated muted ink (`muted-light` `#555c6a` / `muted-dark` `#959fb1`, ≥5.0:1 across canvas, card, and tinted bubble surfaces) + `color-mix` (15% borders, 3–8% fills, 10% hover, 22–24% dashed).
+- **Status:** Theme-adaptive CSS variables (`--nexus-status-ok`, `--nexus-status-warn`, `--nexus-status-err`) — **Pine Live** (`#1b7a43` light / `#4cc37b` dark, connected/done), **Ochre Running** (`#8a6200` light / `#e0a82e` dark, running/reasoning/disabled/≥80% usage), **Crimson Alert** (`#b82d20` light / `#f06a5e` dark, offline/failed/guard/errors/danger). Every foreground/background pair passes WCAG AA (≥4.5:1) in both light and dark schemes.
 
 **The Single-Accent Discipline Rule.** Signal Blue is the only accent; no gradients.
 **The Text-Paired Status Rule.** Every status color pairs with text or a glyph.
@@ -133,7 +140,7 @@ Calm, flat workspace on Pico CSS v2.1.1 (light/dark) that recedes behind reading
 
 ## Typography
 
-Sans (`15px`/`1.45`) and mono (`ui-monospace, Menlo, monospace`): **Title** `1.15rem`/700, **Brand** `1.05rem`/700 (`nexus`), **Body** `15px`/400 (`46rem` in `52rem` lane; bubble headings `1em`), **Label** `0.68–0.78rem`/600 caps (`0.05–0.07em`, 55% opacity), **Mono** `0.72–0.8rem` (chips, traces, usage, loop status, call dialog).
+Sans (`15px`/`1.45`) and mono (`ui-monospace, Menlo, monospace`) on a 6-step ramp exposed as `--nexus-text-*` custom properties: **Title** `1.15rem`/700 (`--nexus-text-title`), **Brand** `1.05rem`/700 (`--nexus-text-brand`, `nexus` and dialog titles), **Body** `15px`/400 (`46rem` in `52rem` lane; bubble headings `1em`), **UI Small** `0.8rem`/400 (`--nexus-text-sm`, chrome buttons, secondary copy, dialog rows/code), **Mono Meta** `0.72rem`/400 (`--nexus-text-meta`, chips, traces, timestamps, usage pill, loop status), **Label** `0.7rem`/600 caps (`--nexus-text-label`, `0.07em`, badges, compact `.ctl`).
 
 **The Chat-Bubble Scale Ceiling Rule.** Bubble headings never exceed `1em`.
 **The Mono-For-Telemetry Rule.** Monospace is for IDs, code, payloads, and telemetry.

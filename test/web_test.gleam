@@ -1015,7 +1015,7 @@ pub fn m3_bot_chip_css_test() {
   ))
   should.be_true(string.contains(
     css,
-    "details.turn.bot > summary { cursor: pointer; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;\n  font-size: .72rem; opacity: .75; margin: 0; white-space: normal; }",
+    "details.turn.bot > summary { cursor: pointer; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;\n  font-size: .72rem; color: var(--pico-muted-color); margin: 0; white-space: normal; }",
   ))
   should.be_true(string.contains(
     css,
@@ -1028,6 +1028,40 @@ pub fn m3_bot_chip_css_test() {
     css,
     "font-size: .72rem; line-height: 1rem; padding: .1rem .5rem; margin: 0; border-radius: 10px;",
   ))
+}
+
+/// Wave 1 design-token & WCAG AA contrast contract: light/dark primary,
+/// muted, and semantic status tokens live in CSS custom properties (no
+/// legacy low-contrast hex literals leaking into rules), base buttons
+/// carry hover feedback without clobbering specialized borders, and
+/// coarse-pointer devices receive 44px minimum touch targets.
+pub fn m3_wave1_tokens_contrast_and_touch_css_test() {
+  let css = nexus_page.html(None)
+  // Light & dark primary + muted + status tokens
+  should.be_true(string.contains(css, "--pico-primary: #2563eb;"))
+  should.be_true(string.contains(css, "--pico-primary-background: #2563eb;"))
+  should.be_true(string.contains(css, "--pico-muted-color: #555c6a;"))
+  should.be_true(string.contains(css, "--pico-muted-color: #959fb1;"))
+  should.be_true(string.contains(css, "--nexus-status-ok: #1b7a43;"))
+  should.be_true(string.contains(css, "--nexus-status-ok: #4cc37b;"))
+  should.be_true(string.contains(css, "--nexus-status-warn: #8a6200;"))
+  should.be_true(string.contains(css, "--nexus-status-warn: #e0a82e;"))
+  should.be_true(string.contains(css, "--nexus-status-err: #b82d20;"))
+  should.be_true(string.contains(css, "--nexus-status-err: #f06a5e;"))
+  // Legacy low-contrast hex literals are gone from the stylesheet
+  should.be_false(string.contains(css, "#3b82f6"))
+  should.be_false(string.contains(css, "#2e9e5b"))
+  should.be_false(string.contains(css, "#b8860b"))
+  should.be_false(string.contains(css, "#c0392b"))
+  // Base button + Send hover feedback
+  should.be_true(string.contains(
+    css,
+    "#app button:where(:hover:not(:disabled))",
+  ))
+  should.be_true(string.contains(css, "#app button#send:hover:not(:disabled)"))
+  // Coarse-pointer touch targets
+  should.be_true(string.contains(css, "@media (pointer: coarse)"))
+  should.be_true(string.contains(css, "min-height: max(44px, 2.75rem);"))
 }
 
 /// No-CDN guard: the UI must render fully offline, so the shell may not
