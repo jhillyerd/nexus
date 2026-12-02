@@ -12,10 +12,10 @@ updated: 2026-11-21
 > behind the planned `Sandbox` config enum (`bwrap` | `nono` | `none`), with `nono`
 > retained as a fully supported alternate and the likely backend for the `proxy`
 > network tier (shared `nono proxy` + `nono wrap --allow-connect-port`). The plan in
-> `docs/plans/workspace-sandbox.md` proceeds with Phase 1 unchanged; Phase 2 carries
+> `docs/plans/completed/workspace-sandbox.md` proceeds with Phase 1 unchanged; Phase 2 carries
 > the embedding contract recorded below. Everything here is the research record.
 
-Spike for `docs/plans/workspace-sandbox.md` Phase 0 (decision gate), run 2026-11-21
+Spike for `docs/plans/completed/workspace-sandbox.md` Phase 0 (decision gate), run 2026-11-21
 on the real target host (`boss`, NixOS 26.05, kernel 6.18.59, Landlock **ABI 7**
 active in `/sys/kernel/security/lsm`; nono reports "Landlock V7, enforcing V6" —
 signal + abstract-UNIX-socket scoping both enforced; unprivileged userns enabled).

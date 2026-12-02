@@ -83,7 +83,7 @@ Common environment variables to get running (see
 | `NEXUS_HTTP_BIND` | `127.0.0.1` | Server bind address. |
 | `NEXUS_HTTP_PORT` | `8080` | Server port. |
 | `NEXUS_PG_HOST` / `PORT` / `DATABASE` / `USER` / `PASSWORD` | `127.0.0.1` / `5433` / `nexus` / `nexus` / unset | Server Postgres connection (defaults match `docker-compose.yml`). |
-| `NEXUS_WORKSPACE_ROOT` | unset | Enables local workspace tools (`bash`, `read_file`, `write_file`, `list_dir`) under `<root>/<thread-id>`. |
+| `NEXUS_WORKSPACE_ROOT` | unset | Enables local workspace tools (`bash`, `read_file`, `write_file`, `list_dir`) under `<root>/threads/<id>` (or `bots/<bot-id>`) and `tmp/<id>`. |
 | `NEXUS_WORKSPACE_SANDBOX` | `none` | OS sandbox for local `bash`: `none`, `bwrap`, or `nono`. |
 
 `nexus/store/migrate` prefers `DATABASE_URL` (falling back to
@@ -142,11 +142,13 @@ Linux VM check (`checks.<linux-system>.nixos-service`).
 With `database.createLocally = true`, the unit provisions the local
 PostgreSQL role, runs `nexus-migrate` in `ExecStartPre`, and enables
 systemd cgroup delegation when sandboxing is active. See
-[nix/module.nix](nix/module.nix) for all module options.
+[docs/nixos.md](docs/nixos.md) for setup, toolchain customization, and
+hardening details, or [nix/module.nix](nix/module.nix) for all module options.
 
 ## Documentation
 
 - [docs/configuration.md](docs/configuration.md) — full environment variable reference
+- [docs/nixos.md](docs/nixos.md) — NixOS module setup, workspace toolchains, and hardening
 - [docs/api.md](docs/api.md) — HTTP/WebSocket API and `dev_seed` CLI
 - [docs/node-tui.md](docs/node-tui.md) — remote node TUI pairing and `/nodes` API
 - [docs/audit.md](docs/audit.md) — warm/cold TTFT prefix-cache audit tool

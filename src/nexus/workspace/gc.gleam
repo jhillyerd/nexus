@@ -1,4 +1,4 @@
-//// Guarded workspace disk garbage collection (docs/plans/workspace-sandbox.md,
+//// Guarded workspace disk garbage collection (docs/plans/completed/workspace-sandbox.md,
 //// Phase 1, #126).
 ////
 //// Workspace rows are tombstoned (`deleted_at IS NOT NULL`) inside the same

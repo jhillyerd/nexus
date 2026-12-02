@@ -22,7 +22,7 @@ import nexus/config
 import nexus/workspace/egress_proxy
 
 /// Workspace lifecycle mode for threads created from a bot
-/// (docs/plans/workspace-sandbox.md, Phase 3).
+/// (docs/plans/completed/workspace-sandbox.md, Phase 3).
 /// - `WorkspaceThread`: each thread gets its own isolated workspace directory
 ///   (`threads/<thread_id>`) wiped on thread delete.
 /// - `WorkspaceBot`: all threads of this bot share one persistent workspace
@@ -49,7 +49,7 @@ pub fn workspace_mode_from_string(raw: String) -> Result(WorkspaceMode, Nil) {
 }
 
 /// Outbound network egress tier for local workspace `bash`
-/// (docs/plans/workspace-sandbox.md, Phase 3).
+/// (docs/plans/completed/workspace-sandbox.md, Phase 3).
 /// - `NetNone`: offline `bash` (`--unshare-net` / `--block-net`, default).
 /// - `NetProxy`: SSRF-guarded HTTP/HTTPS egress proxy + optional
 ///   `workspace_domains` allowlist; direct TCP/UDP/ICMP blocked.

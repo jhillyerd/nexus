@@ -366,7 +366,7 @@ pub fn hint(error: ConfigError) -> String {
       "workspace sandboxing: NEXUS_WORKSPACE_SANDBOX selects the backend"
       <> " (none | bwrap | nono); nono requires NEXUS_WORKSPACE_STATE_DIR"
       <> " outside NEXUS_WORKSPACE_ROOT; see docs/configuration.md"
-      <> " and docs/plans/workspace-sandbox.md"
+      <> " and docs/plans/completed/workspace-sandbox.md"
     GenericHint -> "see docs/configuration.md"
   }
 }

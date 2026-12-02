@@ -1,6 +1,6 @@
 //// Offline unit tests for workspace tracking, guarded recursive deletion,
 //// cascade tombstoning, prune tombstoning, and crash-safe boot GC
-//// (`docs/plans/workspace-sandbox.md`, Phase 1).
+//// (`docs/plans/completed/workspace-sandbox.md`, Phase 1).
 
 import gleam/dict
 import gleam/erlang/process
