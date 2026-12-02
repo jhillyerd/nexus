@@ -4304,7 +4304,13 @@ pub fn view_settings_bots_tool_picker_groups_and_escapes_test() {
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
     |> step(
       ui.BotsLoaded([
-        bot_row_with_tools("b1", "tooled", "", None, Some(["web_fetch"])),
+        bot_row_with_tools(
+          "b1",
+          "tooled",
+          "",
+          None,
+          Some(["web_fetch", "removed__tool"]),
+        ),
       ]),
     )
     |> step(ui.SettingsToggled)
@@ -4313,7 +4319,7 @@ pub fn view_settings_bots_tool_picker_groups_and_escapes_test() {
         "b1",
         "p1",
         "smart",
-        Some(["web_fetch"]),
+        Some(["web_fetch", "removed__tool"]),
       )),
     )
     |> step(ui.Settings(ui_settings.BotToolsLoaded(catalog)))
@@ -4322,8 +4328,10 @@ pub fn view_settings_bots_tool_picker_groups_and_escapes_test() {
   should.be_true(string.contains(rendered, ">Built-in<"))
   should.be_true(string.contains(rendered, ">Plugin: example<"))
   should.be_true(string.contains(rendered, ">MCP: github<"))
+  should.be_true(string.contains(rendered, ">Not in catalog<"))
+  should.be_true(string.contains(rendered, ">removed__tool<"))
   should.be_true(string.contains(rendered, ">Echo text back<"))
-  should.be_true(string.contains(rendered, ">github__silent<"))
+  should.be_true(string.contains(rendered, ">github__silent</span></span>"))
   should.be_true(string.contains(
     rendered,
     "unavailable (not listed): offline_mcp",
@@ -4350,7 +4358,7 @@ pub fn view_settings_bots_tool_picker_groups_and_escapes_test() {
   should_not_contain(rendered, huge_desc)
   should.be_true(string.contains(
     rendered,
-    "title=\"" <> string.repeat("z", 299) <> "…\"",
+    "title=\"" <> string.repeat("z", 300) <> "…\"",
   ))
 }
 

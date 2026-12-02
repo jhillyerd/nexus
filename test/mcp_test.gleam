@@ -1136,15 +1136,32 @@ pub fn decode_tools_list_refuses_nul_bytes_test() {
     )
   let assert Error(reason2) = mcp.decode_tools_list(result2)
   should.be_true(string.contains(reason2, "NUL"))
+}
 
-  let assert Ok(result3) =
+pub fn decode_tools_list_degrades_nul_title_without_refusing_tool_test() {
+  // Display-only titles must never gate tool availability: a NUL-bearing
+  // top-level title degrades to None (falling back to annotations.title),
+  // and a NUL-bearing unused annotations.title does not refuse a valid
+  // top-level title.
+  let assert Ok(result) =
     json.parse(
-      "{\"tools\":[{\"name\":\"t\",\"title\":\"a\\u0000b\","
-        <> "\"description\":\"ok\",\"inputSchema\":{\"type\":\"object\"}}]}",
+      "{\"tools\":["
+        <> "{\"name\":\"nul_top\",\"title\":\"a\\u0000b\","
+        <> "\"annotations\":{\"title\":\"Safe Fallback\"},"
+        <> "\"description\":\"ok\",\"inputSchema\":{\"type\":\"object\"}},"
+        <> "{\"name\":\"nul_ann\",\"title\":\"Safe Top\","
+        <> "\"annotations\":{\"title\":\"x\\u0000y\"},"
+        <> "\"description\":\"ok\",\"inputSchema\":{\"type\":\"object\"}},"
+        <> "{\"name\":\"nul_only\",\"title\":\"a\\u0000b\","
+        <> "\"description\":\"ok\",\"inputSchema\":{\"type\":\"object\"}}"
+        <> "]}",
       decode.dynamic,
     )
-  let assert Error(reason3) = mcp.decode_tools_list(result3)
-  should.be_true(string.contains(reason3, "NUL"))
+  let assert Ok(#([nul_top, nul_ann, nul_only], None)) =
+    mcp.decode_tools_list(result)
+  nul_top.title |> should.equal(Some("Safe Fallback"))
+  nul_ann.title |> should.equal(Some("Safe Top"))
+  nul_only.title |> should.equal(None)
 }
 
 pub fn split_refuses_malformed_qualified_names_test() {

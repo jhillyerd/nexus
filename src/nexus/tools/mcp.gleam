@@ -393,20 +393,19 @@ fn tool_def_decoder(raw: Dynamic) -> Result(ToolDef, String) {
           // ESCAPE sequence `\u0000` — which Postgres's json→text
           // conversion unescapes and then refuses ("\u0000 cannot be
           // converted to text"), failing a create inside the store.
-          // Refuse both here, at the boundary (including untrusted
-          // titles).
+          // Refuse both here, at the boundary. Display-only titles are
+          // sanitized separately in `normalize_optional_title` so they
+          // never gate tool availability.
           string.contains(canonical, "\u{0000}")
           || string.contains(canonical, "\\u0000")
           || string.contains(description, "\u{0000}")
-          || option_contains_nul(top_title)
-          || option_contains_nul(ann_title)
         {
           True ->
             Error(
               "tool '"
               <> name
-              <> "' refused: title, description, or schema contains a NUL byte"
-              <> " (NUL cannot appear in frozen manifest or UI text)",
+              <> "' refused: description or schema contains a NUL byte"
+              <> " (cannot be frozen into a manifest)",
             )
           False -> Ok(Nil)
         },
@@ -457,13 +456,6 @@ fn decode_annotations_title(annotations: Option(Dynamic)) -> Option(String) {
   }
 }
 
-fn option_contains_nul(value: Option(String)) -> Bool {
-  case value {
-    Some(text) -> string.contains(text, "\u{0000}")
-    None -> False
-  }
-}
-
 /// MCP display-title precedence: non-blank top-level `title` (2025-06-18),
 /// else non-blank `annotations.title` (2025-03-26), else `None`.
 fn pick_mcp_title(
@@ -476,13 +468,21 @@ fn pick_mcp_title(
   }
 }
 
+/// Sanitize a display-only MCP title: NUL-bearing titles degrade to `None`
+/// (falling back to `annotations.title` or `description`) so hostile or
+/// malformed display metadata never gates tool availability or leaks NUL
+/// into the UI.
 fn normalize_optional_title(raw: Option(String)) -> Option(String) {
   case raw {
     None -> None
     Some(text) ->
-      case tool_provider.normalize_inline_whitespace(text) {
-        "" -> None
-        clean -> Some(tool_provider.truncate_inline(clean, max_title_chars))
+      case string.contains(text, "\u{0000}") {
+        True -> None
+        False ->
+          case tool_provider.normalize_inline_whitespace(text) {
+            "" -> None
+            clean -> Some(tool_provider.truncate_inline(clean, max_title_chars))
+          }
       }
   }
 }

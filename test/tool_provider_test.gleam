@@ -124,16 +124,19 @@ fn def(name: String) -> ToolDef {
 
 pub fn resolve_title_uses_explicit_title_and_normalizes_whitespace_test() {
   tool_provider.resolve_title(
-    Some("  Fetch   a\nweb\tpage  "),
+    Some("  Fetch\r\n  a\nweb\tpage\u{000B}with\u{000C}controls  "),
     "Long LLM instructions",
   )
-  |> should.equal("Fetch a web page")
+  |> should.equal("Fetch a web page with controls")
 }
 
 pub fn resolve_title_falls_back_to_description_when_none_or_blank_test() {
   tool_provider.resolve_title(None, "Short description.")
   |> should.equal("Short description.")
-  tool_provider.resolve_title(Some("   \n\t  "), "Line one\n\nLine two")
+  tool_provider.resolve_title(
+    Some("   \r\n\t\u{000B}\u{000C}  "),
+    "Line one\r\n\nLine two",
+  )
   |> should.equal("Line one Line two")
   tool_provider.resolve_title(None, "   ")
   |> should.equal("")
@@ -141,18 +144,19 @@ pub fn resolve_title_falls_back_to_description_when_none_or_blank_test() {
 
 pub fn resolve_title_truncates_long_description_with_ellipsis_test() {
   // Word-boundary truncation: stays within fallback_title_max_chars and
-  // does not slice an ordinary word in half.
+  // cuts cleanly between words rather than mid-word.
   let long_prose =
     "Run a Lua 5.3 script that calls this assistant's other tools and"
     <> " combines their results into one answer, using JavaScript's async"
     <> " idiom."
   let resolved = tool_provider.resolve_title(None, long_prose)
-  should.be_true(string.ends_with(resolved, "…"))
+  should.equal(
+    resolved,
+    "Run a Lua 5.3 script that calls this assistant's other tools and combines their results into one answer, using…",
+  )
   should.be_true(
     string.length(resolved) <= tool_provider.fallback_title_max_chars,
   )
-  // Must not end with a space before the ellipsis.
-  should.be_false(string.ends_with(resolved, " …"))
 
   // Unbroken token with no spaces: hard-cuts at budget + ellipsis.
   let unbroken = string.repeat("a", tool_provider.fallback_title_max_chars + 25)

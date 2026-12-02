@@ -2148,11 +2148,15 @@ fn render_catalog_tools(
           let items_rev = result.unwrap(dict.get(mcp_map, server), [])
           [group_heading("MCP: " <> server), ..render_bucket(items_rev)]
         })
+      let unknown_section = case unknown_boxes {
+        [] -> []
+        _ -> [group_heading("Not in catalog"), ..unknown_boxes]
+      }
       list.flatten([
         builtin_section,
         plugin_sections,
         mcp_sections,
-        unknown_boxes,
+        unknown_section,
       ])
     }
   }
@@ -2176,11 +2180,11 @@ fn tool_checkbox(
   title: String,
   full_description: String,
 ) -> Element(Msg) {
-  let label_attrs = case full_description {
+  let label_attrs = case truncate_preview(full_description, max_tooltip_chars) {
     "" -> [attr.class("checkbox-field tool-option")]
-    _ -> [
+    tooltip -> [
       attr.class("checkbox-field tool-option"),
-      attr.title(truncate_tooltip(full_description, max_tooltip_chars)),
+      attr.title(tooltip),
     ]
   }
   html.label(label_attrs, [
@@ -2197,13 +2201,6 @@ fn tool_checkbox(
       ]
     }),
   ])
-}
-
-fn truncate_tooltip(text: String, max_chars: Int) -> String {
-  case string.length(text) <= max_chars {
-    True -> text
-    False -> string.trim_end(string.slice(text, 0, max_chars - 1)) <> "…"
-  }
 }
 
 /// The add-provider form. The key input is a password field with

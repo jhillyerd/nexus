@@ -63,6 +63,7 @@ import gleam/list
 import gleam/option.{Some}
 import gleam/string
 import nexus/llm/openai
+import nexus/support/text
 import nexus/thread/transcript.{type Options, type Transcript}
 
 /// Reply length cap — the same rule as the heuristic first-message title
@@ -423,20 +424,11 @@ fn strip_code_fences(text: String) -> String {
 }
 
 /// Collapse every whitespace run (spaces, tabs, newlines) to single spaces
-/// and trim — a multi-line reply still reads as one title line. The CRLF
-/// pair must go first: Erlang's Unicode `string:replace` does not match a
-/// lone "\r" inside "\r\n". Shared shaping: titles AND the settings
-/// page's prompt previews collapse through this one rule.
+/// and trim — a multi-line reply still reads as one title line. Delegates
+/// to `nexus/support/text.collapse_whitespace` so thread titles, settings
+/// prompt previews, and tool-picker titles share one shaping rule.
 pub fn collapse_whitespace(text: String) -> String {
-  text
-  |> string.replace("\r\n", " ")
-  |> string.replace("\r", " ")
-  |> string.replace("\n", " ")
-  |> string.replace("\t", " ")
-  |> string.split(" ")
-  |> list.filter(fn(part) { part != "" })
-  |> string.join(" ")
-  |> string.trim
+  text.collapse_whitespace(text)
 }
 
 /// What the stream feed accumulated. A tool call is a failure by

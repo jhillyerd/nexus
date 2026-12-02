@@ -37,6 +37,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import nexus/support/rescue
+import nexus/support/text
 
 /// The byte bound on a ToolDef's `parameters_json`: schemas are small;
 /// anything bigger is refused at the boundary before it can enter the
@@ -266,17 +267,13 @@ pub fn resolve_title(title: Option(String), description: String) -> String {
   }
 }
 
-/// Collapse runs of ASCII whitespace (spaces, tabs, newlines) into single
-/// spaces and trim both ends so multi-line plugin/MCP descriptions render
-/// cleanly on a single compact summary line.
+/// Collapse runs of whitespace (spaces, tabs, newlines, vertical tabs,
+/// form feeds) into single spaces and trim both ends so multi-line
+/// plugin/MCP descriptions render cleanly on one compact summary line.
+/// Shares `nexus/support/text.collapse_whitespace` with `thread/utility`
+/// and `ui/settings`.
 pub fn normalize_inline_whitespace(text: String) -> String {
-  text
-  |> string.replace("\r", " ")
-  |> string.replace("\n", " ")
-  |> string.replace("\t", " ")
-  |> string.split(" ")
-  |> list.filter(fn(part) { part != "" })
-  |> string.join(" ")
+  text.collapse_whitespace(text)
 }
 
 /// Truncate normalized text to at most `max_chars` graphemes, appending
