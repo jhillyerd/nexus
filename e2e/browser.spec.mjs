@@ -1770,6 +1770,8 @@ async function main() {
       );
       assert(
         mobileBox.chatTop <= mobileBox.headerBottom + 2 &&
+          mobileBox.chatHeight >= mobileBox.innerHeight - mobileBox.headerBottom - 2 &&
+          mobileBox.chatTop + mobileBox.chatHeight >= mobileBox.composerBottom - 2 &&
           mobileBox.composerBottom <= mobileBox.innerHeight + 1,
         `chat does not fill viewport or composer is off-screen: ${JSON.stringify(mobileBox)}`,
       );

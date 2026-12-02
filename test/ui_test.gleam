@@ -6410,14 +6410,16 @@ pub fn mobile_sidebar_drawer_lifecycle_test() {
     |> step(ui.Select("s1"))
   base.drawer_open |> should.equal(False)
   view_string(base) |> should_contain("id=\"drawer-toggle\"")
-  view_string(base) |> should_contain("aria-expanded=\"false\"")
+  view_string(base)
+  |> should_contain("aria-controls=\"sidebar\" aria-expanded=\"false\"")
   view_string(base) |> should_not_contain("class=\"drawer-open\"")
 
   // Open the drawer
   let opened = step(base, ui.DrawerToggled)
   opened.drawer_open |> should.equal(True)
   view_string(opened) |> should_contain("class=\"drawer-open\"")
-  view_string(opened) |> should_contain("aria-expanded=\"true\"")
+  view_string(opened)
+  |> should_contain("aria-controls=\"sidebar\" aria-expanded=\"true\"")
 
   // Sidebar controls (archived toggle) keep the drawer open
   let toggled_arch = step(opened, ui.ArchivedToggled)

@@ -1494,7 +1494,7 @@ details.turn.bot { margin: 0; align-self: flex-start; max-width: 46rem; padding:
   background: color-mix(in srgb, currentColor 4%, transparent); }
 details.turn.bot[open] { padding: .35rem .7rem; }
 details.turn.bot > summary { cursor: pointer; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: .72rem; color: var(--pico-muted-color); margin: 0; white-space: normal; }
+  font-size: var(--nexus-text-meta); color: var(--pico-muted-color); margin: 0; white-space: normal; }
 #app details.turn.bot > summary time.ts { display: inline; margin-top: 0; margin-left: .45rem; }
 details.turn.bot .bot-body { padding: .3rem 0 .1rem; }
 /* Per-message timestamp (nexus/ui time_stamp): a small muted line under
@@ -1542,7 +1542,7 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
    reset). Chip look matches the old collapsed card: transparent
    background, hairline tinted border, mono face, shrink-wrapped. */
 #app .turn.tool { display: inline-block; align-self: flex-start; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: .72rem; line-height: 1rem; padding: .1rem .5rem; margin: 0; border-radius: 10px;
+  font-size: var(--nexus-text-meta); line-height: 1rem; padding: .1rem .5rem; margin: 0; border-radius: 10px;
   border: 1px solid color-mix(in srgb, currentColor 15%, transparent); background: transparent;
   color: inherit; text-align: left; }
 /* Hover/focus affordance is a box-shadow ring, NOT a border-color

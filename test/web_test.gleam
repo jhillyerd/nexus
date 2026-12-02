@@ -1032,18 +1032,18 @@ pub fn m3_bot_chip_css_test() {
   ))
   should.be_true(string.contains(
     css,
-    "details.turn.bot > summary { cursor: pointer; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;\n  font-size: .72rem; color: var(--pico-muted-color); margin: 0; white-space: normal; }",
+    "details.turn.bot > summary { cursor: pointer; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;\n  font-size: var(--nexus-text-meta); color: var(--pico-muted-color); margin: 0; white-space: normal; }",
   ))
   should.be_true(string.contains(
     css,
     "#app details.turn.bot > summary time.ts { display: inline; margin-top: 0; margin-left: .45rem; }",
   ))
-  // Tool chips share the same .72rem / 1rem line box and .1rem .5rem
-  // padding as the <details> chip summaries, so all three chip kinds
-  // render at the exact same height.
+  // Tool chips share the same --nexus-text-meta (.72rem) / 1rem line box and
+  // .1rem .5rem padding as the <details> chip summaries, so all three chip
+  // kinds render at the exact same height.
   should.be_true(string.contains(
     css,
-    "font-size: .72rem; line-height: 1rem; padding: .1rem .5rem; margin: 0; border-radius: 10px;",
+    "font-size: var(--nexus-text-meta); line-height: 1rem; padding: .1rem .5rem; margin: 0; border-radius: 10px;",
   ))
 }
 
