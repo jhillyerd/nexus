@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-02T06:40:00Z",
+  "generatedAt": "2026-12-02T18:48:55Z",
   "title": "Design System: nexus",
   "extensions": {
     "colorMeta": {
@@ -341,9 +341,9 @@
       "name": "Ghost Chrome Button",
       "kind": "button",
       "refersTo": "button-chrome",
-      "description": "Default inline-sized flat button for header actions, thread controls, and secondary settings actions.",
+      "description": "Default inline-sized flat button for shell chrome and secondary actions (header buttons tighten padding to 0.28rem 0.7rem).",
       "html": "<button class=\"ds-btn-chrome\" type=\"button\">Settings</button>",
-      "css": ".ds-btn-chrome { font-family: system-ui, sans-serif; font-size: 0.8rem; line-height: 1.45; padding: 0.28rem 0.7rem; border-radius: var(--pico-border-radius, 8px); border: 1px solid color-mix(in srgb, currentColor 25%, transparent); background: transparent; color: var(--pico-color, #373c44); cursor: pointer; transition: border-color 0.2s ease-in-out, background-color 0.2s ease-in-out; } .ds-btn-chrome:hover { background: color-mix(in srgb, currentColor 8%, transparent); } .ds-btn-chrome:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--pico-primary-focus, rgba(59, 130, 246, 0.35)); }"
+      "css": ".ds-btn-chrome { font-family: system-ui, sans-serif; font-size: 15px; line-height: 1.45; padding: 0.42rem 0.8rem; border-radius: var(--pico-border-radius, 8px); border: 1px solid color-mix(in srgb, currentColor 25%, transparent); background: transparent; color: var(--pico-color, #373c44); cursor: pointer; transition: border-color 0.2s ease-in-out, background-color 0.2s ease-in-out; } .ds-btn-chrome:hover { background: color-mix(in srgb, currentColor 8%, transparent); } .ds-btn-chrome:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--pico-primary-focus, rgba(59, 130, 246, 0.35)); }"
     },
     {
       "name": "Danger Control Button",
@@ -388,10 +388,10 @@
     {
       "name": "Sidebar Thread Row",
       "kind": "nav",
-      "refersTo": "card-settings",
+      "refersTo": "nav-thread-row",
       "description": "Thread navigation item with single-line title truncation at rest and Signal Blue border + 12% tint when selected.",
       "html": "<div class=\"ds-thread-row ds-selected\"><div class=\"ds-thread-title\">NixOS bwrap sandbox check</div><div class=\"ds-thread-sub\">local-coder · 12 msgs · 4m ago</div></div>",
-      "css": ".ds-thread-row { max-width: 17rem; display: flex; flex-direction: column; gap: 0.15rem; font-family: system-ui, sans-serif; font-size: 15px; padding: 0.45rem 0.55rem; border-radius: 10px; border: 1px solid transparent; color: var(--pico-color, #373c44); cursor: pointer; } .ds-thread-row:hover { background: color-mix(in srgb, #3b82f6 12%, transparent); } .ds-thread-row.ds-selected { border-color: #3b82f6; background: color-mix(in srgb, #3b82f6 12%, transparent); } .ds-thread-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .ds-thread-sub { font-size: 0.72rem; opacity: 0.6; }"
+      "css": ".ds-thread-row { max-width: 17rem; display: flex; flex-direction: column; gap: 0.15rem; font-family: system-ui, sans-serif; font-size: 15px; padding: 0.3rem; border-radius: 10px; border: 1px solid transparent; color: var(--pico-color, #373c44); cursor: pointer; } .ds-thread-row:hover { background: color-mix(in srgb, #3b82f6 12%, transparent); } .ds-thread-row.ds-selected { border-color: #3b82f6; background: color-mix(in srgb, #3b82f6 12%, transparent); } .ds-thread-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .ds-thread-sub { font-size: 0.72rem; opacity: 0.6; }"
     },
     {
       "name": "Settings Provider / Bot Card",
@@ -404,58 +404,58 @@
   ],
   "narrative": {
     "northStar": "The Operator's Bench",
-    "overview": "nexus is a calm, flat utility workspace designed to stay out of the way while you read, think, and supervise local and hosted agents. Visual structure comes from crisp hairline dividers, restrained translucent tints derived from `currentColor`, and predictable spatial lanes rather than decorative chrome. Every surface adapts automatically to the operating system's light or dark preference through Pico CSS v2.1.1's semantic baseline.\n\nThe interface separates conversation from instrumentation. Prose, navigation, and settings use the native system sans-serif face so long reading sessions feel effortless and local to the host OS. Monospace appears strictly where technical truth is on display: tool-call chips, reasoning summaries, context-window telemetry, compaction dividers, and pairing URLs. Controls stay quiet at rest — ghost borders, borderless chips, and on-demand thread actions — and reveal sharper affordance only when hovered, focused, or selected.",
+    "overview": "Calm, flat workspace on Pico CSS v2.1.1 (light/dark) that recedes behind reading and agent supervision: native sans for prose, monospace for instrumentation, quiet controls that sharpen on hover/focus/selection.",
     "keyCharacteristics": [
-      "Pico-first semantic baseline: Vendored Pico CSS v2.1.1 owns forms, dialogs, markdown semantics, and light/dark tokens; custom CSS in src/nexus/ui/page.gleam tunes tokens and app-shell layout only.",
-      "Flat by default, tactile on intent: Zero shadows on resting surfaces; elevation and backdrop blur appear exclusively on floating overlays (<dialog> popups and combobox suggestion menus).",
-      "Single focal accent: Signal Blue carries active selection, primary submission, and live-channel focus, while Pine, Ochre, and Crimson communicate factual system states alongside explicit text labels.",
-      "Theme-agnostic translucency: Borders and quiet tints use color-mix(in srgb, currentColor X%, transparent) so light and dark modes maintain consistent visual weight without duplicating every rule."
+      "Pico-first: Pico CSS v2.1.1 sets semantic defaults/tokens; src/nexus/ui/page.gleam tunes tokens, shell layout, and app components (bubbles, chips, combobox, dialogs, settings cards).",
+      "Flat by default: Zero shadows at rest; elevation/blur only on overlays (<dialog>, combobox).",
+      "Single accent: Signal Blue for selection, Send, live channels; Pine/Ochre/Crimson for text-paired states.",
+      "Translucency: Hairlines and quiet fills use color-mix(in srgb, currentColor X%, transparent)."
     ],
     "rules": [
       {
         "name": "The Single-Accent Discipline Rule",
-        "body": "Signal Blue is reserved for focus, selection, and primary action; never introduce competing decorative accents or gradients.",
+        "body": "Signal Blue is the only accent; no gradients.",
         "section": "colors"
       },
       {
         "name": "The Text-Paired Status Rule",
-        "body": "Every semantic color cue (connection dot, tool border tint, usage pill warning, error state) must pair with a readable text label or glyph so status never depends on color alone.",
+        "body": "Every status color pairs with text or a glyph.",
         "section": "colors"
       },
       {
         "name": "The Adaptive Hairline Rule",
-        "body": "Prefer color-mix(in srgb, currentColor X%, transparent) over hardcoded gray hex values for borders and quiet fills so light and dark modes stay balanced automatically.",
+        "body": "Prefer color-mix over hardcoded grays.",
         "section": "colors"
       },
       {
         "name": "The Chat-Bubble Scale Ceiling Rule",
-        "body": "Headings rendered inside assistant or bot markdown bubbles never exceed 1em; a chat bubble is a conversational turn, never a document page.",
+        "body": "Bubble headings never exceed 1em.",
         "section": "typography"
       },
       {
         "name": "The Mono-For-Telemetry Rule",
-        "body": "Reserve monospace for machine identifiers, code, tool payloads, and system instrumentation; keep human conversation and navigation in system sans.",
+        "body": "Monospace is for IDs, code, payloads, and telemetry.",
         "section": "typography"
       },
       {
         "name": "The Flat-By-Default Rule",
-        "body": "Resting cards, bubbles, chips, and chrome never cast drop shadows; elevation belongs exclusively to floating popovers and <dialog> overlays.",
+        "body": "Resting cards, bubbles, chips, and chrome never cast shadows.",
         "section": "elevation"
       }
     ],
     "dos": [
-      "Do style Pico-first: tune --pico-* custom properties at Pico's theme-rule specificity (:root:not([data-theme=dark]) and @media (prefers-color-scheme: dark) { :root:not([data-theme=light]) }) before writing custom rules.",
-      "Do prefix bare-element overrides and compact button classes with #app so they win cleanly against Pico's [type=...] attribute selectors and #app button resets.",
-      "Do guard hover-only reveals (such as .thread-row hover tints, title unwraps, and .row-controls) inside @media (hover: hover) and pair them with .selected and :focus-within for touch and keyboard parity.",
-      "Do pair every status color dot or border tint with visible text (connected/offline, running/done/failed) and honor @media (prefers-reduced-motion: reduce) on animations.",
-      "Do render all dynamic model, tool, and user text strictly via Lustre text nodes inside the open shadow root."
+      "Do override --pico-* at Pico theme specificity (:root:not([data-theme=dark]) / dark :root:not([data-theme=light])).",
+      "Do prefix bare-element overrides and compact buttons with #app.",
+      "Do gate hover reveals in @media (hover: hover) with .selected and :focus-within.",
+      "Do pair status colors with text and honor prefers-reduced-motion: reduce.",
+      "Do render dynamic text as Lustre text nodes in the open shadow root."
     ],
     "donts": [
-      "Don't add external CDN links, webfont imports, or remote scripts/stylesheets; every asset must be self-hosted under priv/ and work offline.",
-      "Don't build a parallel CSS framework or duplicate Pico's form/dialog styles when semantic HTML elements (<dialog>, <details>, <fieldset>) and --pico-* tokens already handle them.",
-      "Don't put drop shadows on resting chat bubbles, sidebar rows, chips, or settings cards.",
-      "Don't override .turn.tool border color on :hover — use the box-shadow ring so running/done/failed status borders stay visible while hovered.",
-      "Don't use innerHTML or close the shadow root (open_shadow_root(False))."
+      "Don't add CDNs, webfonts, or remote assets (priv/ only).",
+      "Don't build a parallel CSS framework over Pico defaults/tokens.",
+      "Don't add drop shadows to resting bubbles, rows, chips, or cards.",
+      "Don't override .turn.tool border color on :hover — use the box-shadow ring.",
+      "Don't use innerHTML or close the shadow root."
     ]
   }
 }

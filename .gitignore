@@ -37,4 +37,7 @@ e2e/node-report.json
 **/.impeccable/live/pending-manual-edits.json
 **/.impeccable/live/deferred-svelte-component-accepts.json
 **/.impeccable/live/*.png
+**/.impeccable/live/inject-journal.json
+**/.impeccable/live/roots.json
+**/.impeccable/build/
 # impeccable-ignore-end
