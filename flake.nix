@@ -59,6 +59,7 @@
               gleam
               beamPackages.erlang
               rebar3
+              beans
             ]
             ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
               bubblewrap
