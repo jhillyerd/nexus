@@ -68,6 +68,11 @@ pub const max_frame_bytes = 8_388_608
 /// does not get to inflate it.
 pub const max_description_chars = 2000
 
+/// The explicit-title cap on a tools/list entry (MCP 2025-06-18 `title`
+/// or 2025-03-26 `annotations.title`). Display-only (never frozen into
+/// the request envelope), capped at the boundary for UI hygiene.
+pub const max_title_chars = tool_provider.max_title_chars
+
 // ---------------------------------------------------------------------------
 // Outbound frames
 // ---------------------------------------------------------------------------
@@ -331,13 +336,29 @@ pub fn decode_tools_list(
 fn tool_def_decoder(raw: Dynamic) -> Result(ToolDef, String) {
   let decoder = {
     use name <- decode.field("name", decode.string)
+    // Display-only metadata must never gate a tool's availability: a
+    // non-string `title` from a non-conformant server degrades to None
+    // (the same tolerance `annotations` gets) instead of failing the
+    // entry and, with it, the server's whole tools/list page.
+    use raw_title <- decode.optional_field(
+      "title",
+      None,
+      decode.optional(decode.dynamic),
+    )
+    use annotations <- decode.optional_field(
+      "annotations",
+      None,
+      decode.optional(decode.dynamic),
+    )
     use description <- decode.optional_field("description", "", decode.string)
     use schema <- decode.field("inputSchema", decode.dynamic)
-    decode.success(#(name, description, schema))
+    decode.success(#(name, raw_title, annotations, description, schema))
   }
   case decode.run(raw, decoder) {
     Error(_) -> Error("missing name, description, or inputSchema")
-    Ok(#(name, description, schema)) -> {
+    Ok(#(name, raw_title, annotations, description, schema)) -> {
+      let top_title = decode_optional_string(raw_title)
+      let ann_title = decode_annotations_title(annotations)
       use Nil <- result.try(case tool_provider.valid_name(name) {
         True -> Ok(Nil)
         False ->
@@ -372,27 +393,97 @@ fn tool_def_decoder(raw: Dynamic) -> Result(ToolDef, String) {
           // ESCAPE sequence `\u0000` — which Postgres's json→text
           // conversion unescapes and then refuses ("\u0000 cannot be
           // converted to text"), failing a create inside the store.
-          // Refuse both here, at the boundary.
+          // Refuse both here, at the boundary (including untrusted
+          // titles).
           string.contains(canonical, "\u{0000}")
           || string.contains(canonical, "\\u0000")
           || string.contains(description, "\u{0000}")
+          || option_contains_nul(top_title)
+          || option_contains_nul(ann_title)
         {
           True ->
             Error(
               "tool '"
               <> name
-              <> "' refused: description or schema contains a NUL byte"
-              <> " (cannot be frozen into a manifest)",
+              <> "' refused: title, description, or schema contains a NUL byte"
+              <> " (NUL cannot appear in frozen manifest or UI text)",
             )
           False -> Ok(Nil)
         },
       )
+      let title = pick_mcp_title(top_title, ann_title)
       Ok(ToolDef(
         name: name,
+        title: title,
         description: truncate_description(description),
         parameters_json: canonical,
       ))
     }
+  }
+}
+
+/// Extract an optional string tolerantly: non-string values degrade to
+/// `None` instead of failing the enclosing `tools/list` entry.
+fn decode_optional_string(raw: Option(Dynamic)) -> Option(String) {
+  case raw {
+    None -> None
+    Some(dyn) ->
+      case decode.run(dyn, decode.string) {
+        Ok(text) -> Some(text)
+        Error(_) -> None
+      }
+  }
+}
+
+/// Extract optional `annotations.title` (MCP 2025-03-26 fallback) without
+/// rejecting servers that send non-object or non-conformant `annotations`.
+fn decode_annotations_title(annotations: Option(Dynamic)) -> Option(String) {
+  case annotations {
+    None -> None
+    Some(dyn) -> {
+      let title_decoder = {
+        use title <- decode.optional_field(
+          "title",
+          None,
+          decode.optional(decode.string),
+        )
+        decode.success(title)
+      }
+      case decode.run(dyn, title_decoder) {
+        Ok(title) -> title
+        Error(_) -> None
+      }
+    }
+  }
+}
+
+fn option_contains_nul(value: Option(String)) -> Bool {
+  case value {
+    Some(text) -> string.contains(text, "\u{0000}")
+    None -> False
+  }
+}
+
+/// MCP display-title precedence: non-blank top-level `title` (2025-06-18),
+/// else non-blank `annotations.title` (2025-03-26), else `None`.
+fn pick_mcp_title(
+  top_title: Option(String),
+  ann_title: Option(String),
+) -> Option(String) {
+  case normalize_optional_title(top_title) {
+    Some(t) -> Some(t)
+    None -> normalize_optional_title(ann_title)
+  }
+}
+
+fn normalize_optional_title(raw: Option(String)) -> Option(String) {
+  case raw {
+    None -> None
+    Some(text) ->
+      case tool_provider.normalize_inline_whitespace(text) {
+        "" -> None
+        clean -> Some(tool_provider.truncate_inline(clean, max_title_chars))
+      }
   }
 }
 

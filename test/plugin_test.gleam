@@ -25,7 +25,12 @@ import nexus/tools/tool_provider.{
 const schema = "{\"type\":\"object\",\"properties\":{}}"
 
 fn def(name: String) -> ToolDef {
-  ToolDef(name: name, description: "test " <> name, parameters_json: schema)
+  ToolDef(
+    name: name,
+    title: None,
+    description: "test " <> name,
+    parameters_json: schema,
+  )
 }
 
 fn test_config() -> config.Config {
@@ -270,7 +275,9 @@ pub fn boot_duplicate_plugin_is_loud_test() {
 /// the tool.
 pub fn boot_example_plugin_full_stack_test() {
   let assert Ok(table) = plugin.boot(with_plugins(["example"]))
-  let assert Ok(spec) = dict.get(table, "example__echo")
+  let assert Ok(tools.ProviderTool(title: title, spec: spec)) =
+    dict.get(table, "example__echo")
+  should.equal(title, Some("Echo text back verbatim (example plugin)"))
   should.equal(tools.tool_name(spec), "example__echo")
   let cancel = process.new_subject()
   should.equal(
@@ -294,10 +301,13 @@ pub fn boot_example_plugin_full_stack_test() {
 // The catalog merge
 // ---------------------------------------------------------------------------
 
-fn stub_spec(name: String) -> tools.ToolSpec {
-  tools.ToolSpec(
-    tool: tools.function_tool(name, "stub", schema),
-    run: fn(_ctx, _args) { Ok("stub") },
+fn stub_spec(name: String) -> tools.ProviderTool {
+  tools.ProviderTool(
+    title: None,
+    spec: tools.ToolSpec(
+      tool: tools.function_tool(name, "stub", schema),
+      run: fn(_ctx, _args) { Ok("stub") },
+    ),
   )
 }
 

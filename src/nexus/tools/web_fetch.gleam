@@ -17,6 +17,10 @@ import nexus/tools/html_markdown
 import nexus/tools/net
 import nexus/tools/web_fetch_cache.{type CachedDoc, CachedDoc}
 
+/// Concise human-facing title for the bot-configuration UI (issue #162).
+/// Never sent in the LLM request envelope.
+pub const title = "Fetch a web page as clean Markdown with pagination"
+
 const description =
   "Fetch a public http(s) URL, convert HTML to compact Markdown (passing "
   <> "Markdown, plain text, and JSON through), and paginate long pages via "

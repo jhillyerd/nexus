@@ -191,24 +191,43 @@ pub fn catalog_names_match_is_compiled_name_test() {
   tools.is_compiled_name("nope") |> should.be_false
 }
 
-/// tools.catalog (issue #121): compiled + plugin names enumerate
-/// without any ask; a mounted server contributes its QUALIFIED tool
-/// names through the live ListTools ask; a dead server degrades into
+/// tools.catalog (issues #121, #162): compiled + plugin tools enumerate
+/// without any ask, carrying resolved human titles, full descriptions,
+/// and source tags; a mounted server contributes its QUALIFIED tools
+/// through the live ListTools ask (using explicit `title` or falling
+/// back to a truncated `description`); a dead server degrades into
 /// `unavailable` (display honesty — its names still pass the save-side
 /// gate while mounted).
 pub fn catalog_enumerates_compiled_plugin_and_foreign_test() {
+  let long_desc =
+    "Query a remote service and return a structured JSON payload with"
+    <> " pagination cursors, retry metadata, and full diagnostic headers"
+    <> " for every item."
   let server =
     start_fake_mcp([
-      tool_provider.ToolDef("echo", "echoes", "{}"),
-      tool_provider.ToolDef("ping", "pings", "{}"),
+      tool_provider.ToolDef(
+        "echo",
+        option.Some("Echo back text"),
+        "echoes",
+        "{}",
+      ),
+      tool_provider.ToolDef("ping", option.None, long_desc, "{}"),
+      tool_provider.ToolDef("silent", option.None, "", "{}"),
     ])
   let dead = process.new_name("nexus_tools_test_dead")
-  // Any spec value serves — the enumeration reads the provider table's
-  // KEYS, never its specs.
   let assert Ok([spec, ..]) = tools.by_names(plain(), ["http_fetch"])
   let catalog =
     tools.catalog(
-      dict.from_list([#("nexus_example__echo", spec)]),
+      dict.from_list([
+        #(
+          "nexus_example__echo",
+          tools.ProviderTool(title: option.Some("Plugin echo"), spec: spec),
+        ),
+        #(
+          "nexus_example__raw",
+          tools.ProviderTool(title: option.None, spec: spec),
+        ),
+      ]),
       dict.from_list([
         #("mcpsrv", tools.ForeignServer(name: server, timeout_ms: 1000)),
         #("dead", tools.ForeignServer(name: dead, timeout_ms: 1000)),
@@ -217,7 +236,7 @@ pub fn catalog_enumerates_compiled_plugin_and_foreign_test() {
       // freeze budget, so the real deadline only guards a wedged asker.
       tools.freeze_ask_ms + 2000,
     )
-  catalog.names
+  list.map(catalog.tools, fn(t) { t.name })
   |> should.equal([
     "bash",
     "bot_message",
@@ -227,13 +246,63 @@ pub fn catalog_enumerates_compiled_plugin_and_foreign_test() {
     "list_dir",
     "mcpsrv__echo",
     "mcpsrv__ping",
+    "mcpsrv__silent",
     "nexus_example__echo",
+    "nexus_example__raw",
     "read_file",
     "web_fetch",
     "web_search",
     "write_file",
   ])
   catalog.unavailable |> should.equal(["dead"])
+
+  // Every compiled tool has a concise non-empty title AND a full LLM
+  // description, tagged Builtin.
+  list.each(tools.catalog_names(), fn(name) {
+    let assert Ok(entry) = list.find(catalog.tools, fn(t) { t.name == name })
+    should.not_equal(entry.title, "")
+    should.not_equal(entry.description, "")
+    should.equal(entry.source, tools.Builtin)
+  })
+  // Codemode's human title is much shorter than its ~1300-char LLM prompt.
+  let assert Ok(cm) = list.find(catalog.tools, fn(t) { t.name == "codemode" })
+  should.be_true(string.length(cm.title) < 120)
+  should.be_true(string.length(cm.description) > 500)
+
+  // Plugin with explicit title keeps it; plugin with None falls back to
+  // truncated description.
+  let assert Ok(pe) =
+    list.find(catalog.tools, fn(t) { t.name == "nexus_example__echo" })
+  should.equal(pe.title, "Plugin echo")
+  should.equal(pe.source, tools.Plugin("nexus_example"))
+  let assert Ok(pr) =
+    list.find(catalog.tools, fn(t) { t.name == "nexus_example__raw" })
+  should.be_true(string.ends_with(pr.title, "…"))
+  should.be_true(
+    string.length(pr.title) <= tool_provider.fallback_title_max_chars,
+  )
+  should.equal(pr.source, tools.Plugin("nexus_example"))
+
+  // MCP tools: explicit title preserved, missing title falls back to
+  // truncated description with ellipsis, empty description yields "".
+  let assert Ok(me) =
+    list.find(catalog.tools, fn(t) { t.name == "mcpsrv__echo" })
+  should.equal(me.title, "Echo back text")
+  should.equal(me.description, "echoes")
+  should.equal(me.source, tools.Mcp("mcpsrv"))
+  let assert Ok(mp) =
+    list.find(catalog.tools, fn(t) { t.name == "mcpsrv__ping" })
+  should.be_true(string.ends_with(mp.title, "…"))
+  should.be_true(
+    string.length(mp.title) <= tool_provider.fallback_title_max_chars,
+  )
+  should.equal(mp.description, long_desc)
+  should.equal(mp.source, tools.Mcp("mcpsrv"))
+  let assert Ok(ms) =
+    list.find(catalog.tools, fn(t) { t.name == "mcpsrv__silent" })
+  should.equal(ms.title, "")
+  should.equal(ms.description, "")
+  should.equal(ms.source, tools.Mcp("mcpsrv"))
 }
 
 /// The deadline-expiry path: a server whose asker never replies in
@@ -251,7 +320,8 @@ pub fn catalog_deadline_reports_silent_server_test() {
       ]),
       50,
     )
-  catalog.names |> should.equal(tools.catalog_names())
+  list.map(catalog.tools, fn(t) { t.name })
+  |> should.equal(tools.catalog_names())
   catalog.unavailable |> should.equal(["slow"])
 }
 

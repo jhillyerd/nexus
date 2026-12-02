@@ -55,6 +55,7 @@ import gleam/otp/actor
 import gleam/otp/static_supervisor as supervisor
 import gleam/otp/supervision
 import gleam/result
+import gleam/string
 import nexus/config.{type Config}
 import nexus/tools
 import nexus/tools/plugin_example
@@ -473,7 +474,19 @@ fn catalog_entries(
           )
         },
       )
-    Ok(dict.insert(table, qualified, spec))
+    use title <- result.try(case def.title {
+      Some(text) ->
+        case string.contains(text, "\u{0000}") {
+          True -> Error(invalid(p.name, def, "title contains a NUL byte"))
+          False -> Ok(def.title)
+        }
+      None -> Ok(None)
+    })
+    Ok(dict.insert(
+      table,
+      qualified,
+      tools.ProviderTool(title: title, spec: spec),
+    ))
   })
 }
 

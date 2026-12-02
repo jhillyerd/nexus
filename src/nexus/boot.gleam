@@ -229,9 +229,23 @@ pub fn main() -> Nil {
               // the picker shows the servers' current tools; a failed
               // server degrades into the catalog's `unavailable` list.
               fn() {
-                let tools.Catalog(names, unavailable) =
+                let tools.Catalog(catalog_tools, unavailable) =
                   tools.catalog(providers, foreign, tools.freeze_ask_ms + 2000)
-                bot_registry.ToolCatalog(names, unavailable)
+                bot_registry.ToolCatalog(
+                  tools: list.map(catalog_tools, fn(t) {
+                    bot_registry.CatalogTool(
+                      name: t.name,
+                      title: t.title,
+                      description: t.description,
+                      source: case t.source {
+                        tools.Builtin -> bot_registry.Builtin
+                        tools.Plugin(p) -> bot_registry.Plugin(p)
+                        tools.Mcp(s) -> bot_registry.Mcp(s)
+                      },
+                    )
+                  }),
+                  unavailable: unavailable,
+                )
               },
             )
           }),

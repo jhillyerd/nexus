@@ -17,6 +17,11 @@ import glopenai/chat
 import glopenai/shared.{FunctionObject}
 import nexus/tools/net
 
+/// Concise human-facing title for the bot-configuration UI (issue #162).
+/// Never sent in the LLM request envelope.
+pub const title =
+  "Make raw HTTP requests with custom methods, headers, and bodies"
+
 const description =
   "Fetch a public http(s) URL and return status, response headers, and the "
   <> "response body (truncated). Supports an HTTP method, request headers, "

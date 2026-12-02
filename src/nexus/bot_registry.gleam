@@ -50,7 +50,29 @@ import nexus/workspace/gc as workspace_gc
 pub type ValidateTools =
   fn(List(String)) -> Result(List(String), String)
 
-/// The pinnable tool catalog (issue #121): every name a submitted
+/// Where a catalog tool originates (issue #162): mirrors
+/// `tools.ToolSource` so the bot registry stays decoupled from the tool
+/// modules while the settings UI can group built-ins, plugins, and MCP
+/// servers cleanly.
+pub type ToolSource {
+  Builtin
+  Plugin(provider: String)
+  Mcp(server: String)
+}
+
+/// One tool in the pinnable catalog (issues #121, #162): wire name,
+/// resolved human-facing `title` (explicit `title` or truncated
+/// `description` fallback), full `description`, and source.
+pub type CatalogTool {
+  CatalogTool(
+    name: String,
+    title: String,
+    description: String,
+    source: ToolSource,
+  )
+}
+
+/// The pinnable tool catalog (issues #121, #162): every tool a submitted
 /// toolset may contain, for the bot forms' checkbox list, plus the MCP
 /// servers whose live listing failed (their tools are display-omitted,
 /// never refused). A plain structural value on purpose — this actor
@@ -58,7 +80,7 @@ pub type ValidateTools =
 /// (see `CatalogFn`) builds it from the same ONE provider/foreign
 /// values the validate seam checks against.
 pub type ToolCatalog {
-  ToolCatalog(names: List(String), unavailable: List(String))
+  ToolCatalog(tools: List(CatalogTool), unavailable: List(String))
 }
 
 /// The catalog enumeration seam: boot wires

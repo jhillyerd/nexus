@@ -4106,7 +4106,32 @@ pub fn view_settings_bots_tools_display_test() {
 pub fn view_settings_bots_tool_picker_test() {
   let catalog =
     bot_registry.ToolCatalog(
-      ["bot_message", "codemode", "http_fetch", "web_search"],
+      [
+        bot_registry.CatalogTool(
+          name: "bot_message",
+          title: "Send an async message to another bot",
+          description: "Full bot_message LLM prompt",
+          source: bot_registry.Builtin,
+        ),
+        bot_registry.CatalogTool(
+          name: "codemode",
+          title: "Run sandboxed Lua scripts",
+          description: "Full codemode LLM prompt",
+          source: bot_registry.Builtin,
+        ),
+        bot_registry.CatalogTool(
+          name: "http_fetch",
+          title: "Make raw HTTP requests",
+          description: "Full http_fetch LLM prompt",
+          source: bot_registry.Builtin,
+        ),
+        bot_registry.CatalogTool(
+          name: "web_search",
+          title: "Search the web via SearxNG",
+          description: "Full web_search LLM prompt",
+          source: bot_registry.Builtin,
+        ),
+      ],
       [],
     )
   let base =
@@ -4146,6 +4171,14 @@ pub fn view_settings_bots_tool_picker_test() {
   should.be_true(string.contains(settled, ">None<"))
   should.be_true(string.contains(settled, ">bot_message<"))
   should.be_true(string.contains(settled, ">web_search<"))
+  // Tool titles render beside names, full descriptions ride title= tooltips,
+  // and built-in-only catalogs omit redundant group headings.
+  should.be_true(string.contains(
+    settled,
+    ">Send an async message to another bot<",
+  ))
+  should.be_true(string.contains(settled, "title=\"Full codemode LLM prompt\""))
+  should_not_contain(settled, ">Built-in<")
   // The picker renders once per form instance — the add form plus each
   // row's hidden editor, three with two bots — all reflecting the ONE
   // shared picker state, so counts are ×3 (the ON switch + the ticked
@@ -4223,6 +4256,104 @@ pub fn view_settings_bots_tool_picker_test() {
   should.be_true(string.contains(degraded, "value=\"http_fetch\""))
 }
 
+/// Issue #162: when plugins or MCP servers are present in the catalog,
+/// the picker groups options by source (`Built-in`, `Plugin: <name>`,
+/// `MCP: <server>`), renders each tool's title + full-description
+/// tooltip, omits the title span cleanly when a tool has no title, and
+/// escapes hostile payloads in titles, descriptions, and server names.
+pub fn view_settings_bots_tool_picker_groups_and_escapes_test() {
+  let huge_desc = string.repeat("z", 400)
+  let catalog =
+    bot_registry.ToolCatalog(
+      [
+        bot_registry.CatalogTool(
+          name: "example__echo",
+          title: "Echo text back",
+          description: huge_desc,
+          source: bot_registry.Plugin("example"),
+        ),
+        bot_registry.CatalogTool(
+          name: "github__create_issue",
+          title: "<script>alert('title')</script>",
+          description: "\"><img onerror=alert(1)>",
+          source: bot_registry.Mcp("github"),
+        ),
+        bot_registry.CatalogTool(
+          name: "github__silent",
+          title: "",
+          description: "",
+          source: bot_registry.Mcp("github"),
+        ),
+        bot_registry.CatalogTool(
+          name: "hostile__probe",
+          title: "Probe",
+          description: "",
+          source: bot_registry.Mcp("</div><script>alert(3)</script>"),
+        ),
+        bot_registry.CatalogTool(
+          name: "web_fetch",
+          title: "Fetch a web page",
+          description: "Full web_fetch description",
+          source: bot_registry.Builtin,
+        ),
+      ],
+      ["offline_mcp"],
+    )
+  let rendered =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(
+      ui.BotsLoaded([
+        bot_row_with_tools("b1", "tooled", "", None, Some(["web_fetch"])),
+      ]),
+    )
+    |> step(ui.SettingsToggled)
+    |> step(
+      ui.Settings(ui_settings.BotEditToggled(
+        "b1",
+        "p1",
+        "smart",
+        Some(["web_fetch"]),
+      )),
+    )
+    |> step(ui.Settings(ui_settings.BotToolsLoaded(catalog)))
+    |> view_string
+
+  should.be_true(string.contains(rendered, ">Built-in<"))
+  should.be_true(string.contains(rendered, ">Plugin: example<"))
+  should.be_true(string.contains(rendered, ">MCP: github<"))
+  should.be_true(string.contains(rendered, ">Echo text back<"))
+  should.be_true(string.contains(rendered, ">github__silent<"))
+  should.be_true(string.contains(
+    rendered,
+    "unavailable (not listed): offline_mcp",
+  ))
+  // Hostile title, description (including double-quote attribute breakout),
+  // and server name are inert escaped text/attributes.
+  should.be_true(string.contains(
+    rendered,
+    "&lt;script&gt;alert(&#39;title&#39;)&lt;/script&gt;",
+  ))
+  should.be_true(string.contains(
+    rendered,
+    "title=\"&quot;&gt;&lt;img onerror=alert(1)&gt;\"",
+  ))
+  should.be_true(string.contains(
+    rendered,
+    ">MCP: &lt;/div&gt;&lt;script&gt;alert(3)&lt;/script&gt;<",
+  ))
+  should_not_contain(rendered, "<script>alert('title')</script>")
+  should_not_contain(rendered, "\"><img onerror=alert(1)>")
+  should_not_contain(rendered, "</div><script>alert(3)</script>")
+  // Long descriptions are truncated in the DOM title= attribute so full
+  // LLM prompts do not bloat every mounted form instance.
+  should_not_contain(rendered, huge_desc)
+  should.be_true(string.contains(
+    rendered,
+    "title=\"" <> string.repeat("z", 299) <> "…\"",
+  ))
+}
+
 /// Occurrences of `needle` in `haystack` — the picker assertions count
 /// `checked` attributes (lustre omits the false-boolean entirely, so
 /// the count is exactly the ticked boxes).
@@ -4259,7 +4390,32 @@ pub fn bot_picker_submit_roundtrip_test() {
   let assert Ok(started_bots) =
     bot_registry.start(seam, bots_name, fn(names) { Ok(names) }, fn() {
       bot_registry.ToolCatalog(
-        ["bot_message", "codemode", "http_fetch", "web_search"],
+        [
+          bot_registry.CatalogTool(
+            "bot_message",
+            "Send an async message",
+            "",
+            bot_registry.Builtin,
+          ),
+          bot_registry.CatalogTool(
+            "codemode",
+            "Run Lua scripts",
+            "",
+            bot_registry.Builtin,
+          ),
+          bot_registry.CatalogTool(
+            "http_fetch",
+            "Raw HTTP requests",
+            "",
+            bot_registry.Builtin,
+          ),
+          bot_registry.CatalogTool(
+            "web_search",
+            "Search the web",
+            "",
+            bot_registry.Builtin,
+          ),
+        ],
         [],
       )
     })
