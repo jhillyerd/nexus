@@ -1,0 +1,461 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-02T06:40:00Z",
+  "title": "Design System: nexus",
+  "extensions": {
+    "colorMeta": {
+      "signal-blue": {
+        "role": "primary",
+        "displayName": "Signal Blue",
+        "canonical": "#3b82f6",
+        "tonalRamp": [
+          "oklch(24% 0.08 260)",
+          "oklch(34% 0.13 260)",
+          "oklch(45% 0.18 260)",
+          "oklch(55% 0.21 260)",
+          "oklch(62% 0.21 260)",
+          "oklch(72% 0.16 258)",
+          "oklch(84% 0.09 255)",
+          "oklch(94% 0.03 255)"
+        ]
+      },
+      "signal-blue-deep": {
+        "role": "primary",
+        "displayName": "Deep Focus Blue",
+        "canonical": "#2563eb",
+        "tonalRamp": [
+          "oklch(22% 0.09 262)",
+          "oklch(32% 0.15 262)",
+          "oklch(44% 0.20 262)",
+          "oklch(54% 0.22 262)",
+          "oklch(62% 0.19 260)",
+          "oklch(73% 0.14 258)",
+          "oklch(85% 0.08 255)",
+          "oklch(95% 0.02 255)"
+        ]
+      },
+      "signal-blue-soft": {
+        "role": "primary",
+        "displayName": "Soft Signal Blue",
+        "canonical": "#60a5fa",
+        "tonalRamp": [
+          "oklch(25% 0.07 256)",
+          "oklch(36% 0.11 256)",
+          "oklch(48% 0.14 256)",
+          "oklch(60% 0.16 256)",
+          "oklch(71% 0.16 256)",
+          "oklch(80% 0.11 254)",
+          "oklch(89% 0.06 252)",
+          "oklch(96% 0.02 252)"
+        ]
+      },
+      "signal-blue-bright": {
+        "role": "primary",
+        "displayName": "Bright Focus Blue",
+        "canonical": "#93c5fd",
+        "tonalRamp": [
+          "oklch(26% 0.06 254)",
+          "oklch(38% 0.09 254)",
+          "oklch(50% 0.12 254)",
+          "oklch(63% 0.13 254)",
+          "oklch(74% 0.12 252)",
+          "oklch(82% 0.10 250)",
+          "oklch(90% 0.05 248)",
+          "oklch(97% 0.02 248)"
+        ]
+      },
+      "pine-live": {
+        "role": "status",
+        "displayName": "Pine Live",
+        "canonical": "#2e9e5b",
+        "tonalRamp": [
+          "oklch(22% 0.05 152)",
+          "oklch(32% 0.09 152)",
+          "oklch(44% 0.12 152)",
+          "oklch(54% 0.14 152)",
+          "oklch(62% 0.15 152)",
+          "oklch(73% 0.12 152)",
+          "oklch(85% 0.07 152)",
+          "oklch(95% 0.02 152)"
+        ]
+      },
+      "ochre-running": {
+        "role": "status",
+        "displayName": "Ochre Running",
+        "canonical": "#b8860b",
+        "tonalRamp": [
+          "oklch(24% 0.05 85)",
+          "oklch(35% 0.08 85)",
+          "oklch(47% 0.11 85)",
+          "oklch(58% 0.13 85)",
+          "oklch(65% 0.14 85)",
+          "oklch(76% 0.11 85)",
+          "oklch(87% 0.07 85)",
+          "oklch(95% 0.02 85)"
+        ]
+      },
+      "crimson-alert": {
+        "role": "status",
+        "displayName": "Crimson Alert",
+        "canonical": "#c0392b",
+        "tonalRamp": [
+          "oklch(22% 0.06 27)",
+          "oklch(32% 0.11 27)",
+          "oklch(43% 0.15 27)",
+          "oklch(54% 0.18 27)",
+          "oklch(62% 0.16 27)",
+          "oklch(73% 0.12 27)",
+          "oklch(85% 0.07 27)",
+          "oklch(95% 0.02 27)"
+        ]
+      },
+      "canvas-light": {
+        "role": "neutral",
+        "displayName": "Light Canvas",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "oklch(18% 0.01 255)",
+          "oklch(30% 0.01 255)",
+          "oklch(45% 0.01 255)",
+          "oklch(60% 0.01 255)",
+          "oklch(74% 0.008 255)",
+          "oklch(86% 0.006 255)",
+          "oklch(94% 0.004 255)",
+          "oklch(100% 0 0)"
+        ]
+      },
+      "surface-field-light": {
+        "role": "neutral",
+        "displayName": "Light Field Surface",
+        "canonical": "rgb(251, 251.5, 252.25)",
+        "tonalRamp": [
+          "oklch(20% 0.012 255)",
+          "oklch(32% 0.014 255)",
+          "oklch(46% 0.014 255)",
+          "oklch(62% 0.012 255)",
+          "oklch(76% 0.010 255)",
+          "oklch(88% 0.008 255)",
+          "oklch(95% 0.005 255)",
+          "oklch(99% 0.002 255)"
+        ]
+      },
+      "ink-light": {
+        "role": "neutral",
+        "displayName": "Slate Ink",
+        "canonical": "#373c44",
+        "tonalRamp": [
+          "oklch(18% 0.012 258)",
+          "oklch(28% 0.014 258)",
+          "oklch(36% 0.015 258)",
+          "oklch(48% 0.015 258)",
+          "oklch(62% 0.014 258)",
+          "oklch(76% 0.011 258)",
+          "oklch(88% 0.007 258)",
+          "oklch(96% 0.003 258)"
+        ]
+      },
+      "muted-light": {
+        "role": "neutral",
+        "displayName": "Muted Slate",
+        "canonical": "#646b79",
+        "tonalRamp": [
+          "oklch(20% 0.014 260)",
+          "oklch(32% 0.016 260)",
+          "oklch(44% 0.018 260)",
+          "oklch(53% 0.020 260)",
+          "oklch(65% 0.017 260)",
+          "oklch(78% 0.012 260)",
+          "oklch(89% 0.007 260)",
+          "oklch(96% 0.003 260)"
+        ]
+      },
+      "border-light": {
+        "role": "neutral",
+        "displayName": "Light Field Border",
+        "canonical": "#cfd5e2",
+        "tonalRamp": [
+          "oklch(22% 0.015 262)",
+          "oklch(34% 0.017 262)",
+          "oklch(48% 0.018 262)",
+          "oklch(62% 0.018 262)",
+          "oklch(75% 0.016 262)",
+          "oklch(86% 0.014 262)",
+          "oklch(93% 0.009 262)",
+          "oklch(98% 0.003 262)"
+        ]
+      },
+      "canvas-dark": {
+        "role": "neutral",
+        "displayName": "Dark Slate Canvas",
+        "canonical": "rgb(19, 22.5, 30.5)",
+        "tonalRamp": [
+          "oklch(15% 0.018 262)",
+          "oklch(20% 0.020 262)",
+          "oklch(28% 0.022 262)",
+          "oklch(40% 0.020 262)",
+          "oklch(55% 0.018 262)",
+          "oklch(70% 0.014 262)",
+          "oklch(84% 0.009 262)",
+          "oklch(94% 0.004 262)"
+        ]
+      },
+      "surface-card-dark": {
+        "role": "neutral",
+        "displayName": "Dark Card Surface",
+        "canonical": "#181c25",
+        "tonalRamp": [
+          "oklch(16% 0.016 262)",
+          "oklch(23% 0.018 262)",
+          "oklch(32% 0.020 262)",
+          "oklch(44% 0.018 262)",
+          "oklch(58% 0.016 262)",
+          "oklch(72% 0.012 262)",
+          "oklch(85% 0.008 262)",
+          "oklch(95% 0.003 262)"
+        ]
+      },
+      "surface-field-dark": {
+        "role": "neutral",
+        "displayName": "Dark Field Surface",
+        "canonical": "rgb(28, 33, 43.5)",
+        "tonalRamp": [
+          "oklch(18% 0.018 262)",
+          "oklch(25% 0.020 262)",
+          "oklch(35% 0.022 262)",
+          "oklch(48% 0.020 262)",
+          "oklch(62% 0.017 262)",
+          "oklch(76% 0.012 262)",
+          "oklch(87% 0.007 262)",
+          "oklch(95% 0.003 262)"
+        ]
+      },
+      "ink-dark": {
+        "role": "neutral",
+        "displayName": "Cool Ash Ink",
+        "canonical": "#c2c7d0",
+        "tonalRamp": [
+          "oklch(19% 0.012 260)",
+          "oklch(30% 0.013 260)",
+          "oklch(44% 0.014 260)",
+          "oklch(58% 0.014 260)",
+          "oklch(72% 0.013 260)",
+          "oklch(83% 0.011 260)",
+          "oklch(91% 0.007 260)",
+          "oklch(97% 0.003 260)"
+        ]
+      },
+      "muted-dark": {
+        "role": "neutral",
+        "displayName": "Dark Muted Slate",
+        "canonical": "#7b8495",
+        "tonalRamp": [
+          "oklch(20% 0.015 262)",
+          "oklch(32% 0.018 262)",
+          "oklch(45% 0.020 262)",
+          "oklch(58% 0.021 262)",
+          "oklch(68% 0.018 262)",
+          "oklch(79% 0.013 262)",
+          "oklch(89% 0.008 262)",
+          "oklch(96% 0.003 262)"
+        ]
+      },
+      "border-dark": {
+        "role": "neutral",
+        "displayName": "Dark Field Border",
+        "canonical": "#2a3140",
+        "tonalRamp": [
+          "oklch(18% 0.018 262)",
+          "oklch(26% 0.021 262)",
+          "oklch(36% 0.022 262)",
+          "oklch(49% 0.020 262)",
+          "oklch(63% 0.017 262)",
+          "oklch(77% 0.012 262)",
+          "oklch(88% 0.007 262)",
+          "oklch(96% 0.003 262)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "title": {
+        "displayName": "Settings Section Title",
+        "purpose": "Top-level section headings inside the Settings view."
+      },
+      "header-brand": {
+        "displayName": "Header Brand",
+        "purpose": "Lowercase nexus title in the top app bar."
+      },
+      "body": {
+        "displayName": "Conversation & UI Body",
+        "purpose": "Primary reading text for chat turns, markdown blocks, settings descriptions, and form fields."
+      },
+      "label": {
+        "displayName": "Micro-Caps Label",
+        "purpose": "Uppercase section labels for sidebar groups, form cards, tool pickers, and info-pane metadata."
+      },
+      "mono-meta": {
+        "displayName": "Mono Instrumentation",
+        "purpose": "Tool-call chips, reasoning/bot/compaction summaries, context-usage pill, and loop status bar."
+      }
+    },
+    "shadows": [
+      {
+        "name": "combobox-popover",
+        "value": "0 0.35rem 1rem rgba(0, 0, 0, 0.25)",
+        "purpose": "Floating model suggestion dropdown anchored beneath a combobox field."
+      },
+      {
+        "name": "dialog-card",
+        "value": "0.0145rem 0.029rem 0.174rem rgba(129, 145, 181, 0.017), 0.0625rem 0.125rem 0.75rem rgba(129, 145, 181, 0.03), 0.5rem 1rem 6rem rgba(129, 145, 181, 0.06)",
+        "purpose": "Pico <dialog> modal surface for full-call inspection and thread info pane (paired with 0.375rem backdrop blur)."
+      }
+    ],
+    "motion": [
+      {
+        "name": "pico-transition",
+        "value": "0.2s ease-in-out",
+        "purpose": "Default Pico transition for interactive color, border, background, and focus-ring states."
+      },
+      {
+        "name": "info-pulse",
+        "value": "1.6s ease-in-out infinite",
+        "purpose": "Opacity pulse (1 to 0.3) on the header info-button dot while a child bot channel is running; disabled under prefers-reduced-motion: reduce."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "mobile-stack",
+        "value": "900px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Send Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Primary action button used to submit the active chat composer.",
+      "html": "<button class=\"ds-btn-primary\" type=\"button\">Send</button>",
+      "css": ".ds-btn-primary { font-family: system-ui, sans-serif; font-size: 15px; line-height: 1.45; padding: 0.42rem 0.8rem; border-radius: var(--pico-border-radius, 8px); border: 1px solid var(--pico-primary-border, #3b82f6); background: var(--pico-primary-background, #3b82f6); color: #fff; cursor: pointer; transition: background-color 0.2s ease-in-out, border-color 0.2s ease-in-out, box-shadow 0.2s ease-in-out; } .ds-btn-primary:hover { background: var(--pico-primary-hover-background, #2563eb); border-color: var(--pico-primary-hover-border, #2563eb); } .ds-btn-primary:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--pico-primary-focus, rgba(59, 130, 246, 0.35)); }"
+    },
+    {
+      "name": "Ghost Chrome Button",
+      "kind": "button",
+      "refersTo": "button-chrome",
+      "description": "Default inline-sized flat button for header actions, thread controls, and secondary settings actions.",
+      "html": "<button class=\"ds-btn-chrome\" type=\"button\">Settings</button>",
+      "css": ".ds-btn-chrome { font-family: system-ui, sans-serif; font-size: 0.8rem; line-height: 1.45; padding: 0.28rem 0.7rem; border-radius: var(--pico-border-radius, 8px); border: 1px solid color-mix(in srgb, currentColor 25%, transparent); background: transparent; color: var(--pico-color, #373c44); cursor: pointer; transition: border-color 0.2s ease-in-out, background-color 0.2s ease-in-out; } .ds-btn-chrome:hover { background: color-mix(in srgb, currentColor 8%, transparent); } .ds-btn-chrome:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--pico-primary-focus, rgba(59, 130, 246, 0.35)); }"
+    },
+    {
+      "name": "Danger Control Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Compact destructive action button for deleting threads, bots, or providers.",
+      "html": "<button class=\"ds-btn-danger\" type=\"button\">Delete</button>",
+      "css": ".ds-btn-danger { font-family: system-ui, sans-serif; font-size: 0.7rem; line-height: 1.45; padding: 0.18rem 0.5rem; border-radius: var(--pico-border-radius, 8px); border: 1px solid color-mix(in srgb, #c0392b 45%, transparent); background: transparent; color: #c0392b; opacity: 0.75; cursor: pointer; transition: opacity 0.2s ease-in-out, background-color 0.2s ease-in-out; } .ds-btn-danger:hover { opacity: 1; background: color-mix(in srgb, #c0392b 8%, transparent); } .ds-btn-danger:focus-visible { outline: none; opacity: 1; box-shadow: 0 0 0 2px color-mix(in srgb, #c0392b 35%, transparent); }"
+    },
+    {
+      "name": "Tool-Call Status Chip",
+      "kind": "chip",
+      "refersTo": "chip-tool",
+      "description": "Clickable inline monospace chip showing tool name and execution status; opens the full-call inspection dialog.",
+      "html": "<div class=\"ds-chip-row\"><button class=\"ds-tool-chip ds-tool-done\" type=\"button\">read_file <span class=\"ds-tool-status\">done</span></button><button class=\"ds-tool-chip ds-tool-running\" type=\"button\">bash <span class=\"ds-tool-status\">running</span></button><button class=\"ds-tool-chip ds-tool-failed\" type=\"button\">web_search <span class=\"ds-tool-status\">failed</span></button></div>",
+      "css": ".ds-chip-row { display: flex; flex-wrap: wrap; gap: 0.3rem 0.5rem; } .ds-tool-chip { display: inline-flex; align-items: baseline; gap: 0.45rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.72rem; line-height: 1rem; padding: 0.1rem 0.5rem; border-radius: 10px; border: 1px solid color-mix(in srgb, currentColor 15%, transparent); background: transparent; color: var(--pico-color, #373c44); cursor: pointer; } .ds-tool-chip:hover, .ds-tool-chip:focus-visible { outline: none; box-shadow: 0 0 0 1px color-mix(in srgb, currentColor 30%, transparent); } .ds-tool-status { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.05em; opacity: 0.85; } .ds-tool-done { border-color: color-mix(in srgb, #2e9e5b 45%, transparent); } .ds-tool-done .ds-tool-status { color: #2e9e5b; } .ds-tool-running { border-color: color-mix(in srgb, #b8860b 55%, transparent); } .ds-tool-running .ds-tool-status { color: #b8860b; } .ds-tool-failed { border-color: color-mix(in srgb, #c0392b 55%, transparent); } .ds-tool-failed .ds-tool-status { color: #c0392b; }"
+    },
+    {
+      "name": "Quiet Tag Chip & Usage Pill",
+      "kind": "chip",
+      "refersTo": "chip-tag",
+      "description": "Borderless pill for sidebar thread tags (outline appears on hover) and monospace context-window usage telemetry.",
+      "html": "<div class=\"ds-pill-row\"><button class=\"ds-tag-chip\" type=\"button\">nixos</button><span class=\"ds-usage-pill\">14k / 32k</span><span class=\"ds-usage-pill ds-usage-warn\">28k / 32k</span></div>",
+      "css": ".ds-pill-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; font-family: system-ui, sans-serif; color: var(--pico-color, #373c44); } .ds-tag-chip { font-size: 0.68rem; padding: 0.1rem 0.45rem; border-radius: 999px; border: 1px solid transparent; background: color-mix(in srgb, currentColor 6%, transparent); color: inherit; cursor: pointer; } .ds-tag-chip:hover, .ds-tag-chip:focus-visible { outline: none; border-color: color-mix(in srgb, currentColor 35%, transparent); } .ds-usage-pill { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.74rem; padding: 0.15rem 0.5rem; border-radius: 999px; border: 1px solid color-mix(in srgb, currentColor 20%, transparent); background: color-mix(in srgb, currentColor 5%, transparent); opacity: 0.78; } .ds-usage-warn { opacity: 1; color: #b8860b; border-color: color-mix(in srgb, #b8860b 55%, transparent); background: color-mix(in srgb, #b8860b 12%, transparent); }"
+    },
+    {
+      "name": "Collapsible Reasoning Trace",
+      "kind": "custom",
+      "refersTo": "chip-tool",
+      "description": "Dashed inline disclosure block for model chain-of-thought, inbound bot messages, or compaction summaries.",
+      "html": "<details class=\"ds-reasoning\"><summary>Reasoning (142 chars)</summary><div class=\"ds-reasoning-body\">Checking workspace root constraints before running git status.</div></details>",
+      "css": ".ds-reasoning { max-width: 32rem; padding: 0.35rem 0.7rem; border-radius: 10px; font-family: system-ui, sans-serif; font-size: 0.8rem; color: color-mix(in srgb, var(--pico-color, #373c44) 80%, transparent); border: 1px dashed color-mix(in srgb, var(--pico-color, #373c44) 22%, transparent); background: color-mix(in srgb, var(--pico-color, #373c44) 4%, transparent); } .ds-reasoning > summary { cursor: pointer; font-style: italic; opacity: 0.75; font-size: 0.72rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; } .ds-reasoning > summary:hover { opacity: 1; } .ds-reasoning-body { padding: 0.3rem 0 0.1rem; line-height: 1.45; }"
+    },
+    {
+      "name": "Compact Input & Model Combobox",
+      "kind": "input",
+      "refersTo": "input-field",
+      "description": "Compact Pico-styled text input tuned to 15px base and 8px radius, used in composer, filter, and settings forms.",
+      "html": "<input class=\"ds-input\" type=\"text\" value=\"qwen3:8b\" placeholder=\"Model alias\" />",
+      "css": ".ds-input { font-family: system-ui, sans-serif; font-size: 15px; line-height: 1.45; width: 100%; max-width: 20rem; padding: 0.3rem 0.6rem; border-radius: var(--pico-border-radius, 8px); border: 1px solid var(--pico-form-element-border-color, #cfd5e2); background: var(--pico-form-element-background-color, #fbfbfc); color: var(--pico-form-element-color, #23262c); transition: border-color 0.2s ease-in-out, box-shadow 0.2s ease-in-out; } .ds-input:focus { outline: none; border-color: var(--pico-primary-border, #3b82f6); box-shadow: 0 0 0 1px var(--pico-primary-border, #3b82f6); background: var(--pico-form-element-active-background-color, #fff); }"
+    },
+    {
+      "name": "Sidebar Thread Row",
+      "kind": "nav",
+      "refersTo": "card-settings",
+      "description": "Thread navigation item with single-line title truncation at rest and Signal Blue border + 12% tint when selected.",
+      "html": "<div class=\"ds-thread-row ds-selected\"><div class=\"ds-thread-title\">NixOS bwrap sandbox check</div><div class=\"ds-thread-sub\">local-coder · 12 msgs · 4m ago</div></div>",
+      "css": ".ds-thread-row { max-width: 17rem; display: flex; flex-direction: column; gap: 0.15rem; font-family: system-ui, sans-serif; font-size: 15px; padding: 0.45rem 0.55rem; border-radius: 10px; border: 1px solid transparent; color: var(--pico-color, #373c44); cursor: pointer; } .ds-thread-row:hover { background: color-mix(in srgb, #3b82f6 12%, transparent); } .ds-thread-row.ds-selected { border-color: #3b82f6; background: color-mix(in srgb, #3b82f6 12%, transparent); } .ds-thread-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .ds-thread-sub { font-size: 0.72rem; opacity: 0.6; }"
+    },
+    {
+      "name": "Settings Provider / Bot Card",
+      "kind": "card",
+      "refersTo": "card-settings",
+      "description": "Flat hairline-bordered card for provider endpoints and bot templates inside the centered Settings lane.",
+      "html": "<div class=\"ds-settings-card\"><div class=\"ds-card-head\"><strong>ollama-local</strong><span class=\"ds-badge\">default</span></div><div class=\"ds-card-sub\">http://127.0.0.1:11434/v1</div></div>",
+      "css": ".ds-settings-card { max-width: 28rem; display: flex; flex-direction: column; gap: 0.25rem; font-family: system-ui, sans-serif; font-size: 15px; padding: 0.55rem 0.8rem; border-radius: 10px; border: 1px solid color-mix(in srgb, currentColor 15%, transparent); color: var(--pico-color, #373c44); } .ds-card-head { display: flex; align-items: center; gap: 0.4rem; } .ds-badge { font-size: 0.68rem; padding: 0.05rem 0.4rem; border-radius: 999px; border: 1px solid color-mix(in srgb, currentColor 35%, transparent); background: color-mix(in srgb, currentColor 6%, transparent); } .ds-card-sub { font-size: 0.72rem; opacity: 0.6; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Operator's Bench",
+    "overview": "nexus is a calm, flat utility workspace designed to stay out of the way while you read, think, and supervise local and hosted agents. Visual structure comes from crisp hairline dividers, restrained translucent tints derived from `currentColor`, and predictable spatial lanes rather than decorative chrome. Every surface adapts automatically to the operating system's light or dark preference through Pico CSS v2.1.1's semantic baseline.\n\nThe interface separates conversation from instrumentation. Prose, navigation, and settings use the native system sans-serif face so long reading sessions feel effortless and local to the host OS. Monospace appears strictly where technical truth is on display: tool-call chips, reasoning summaries, context-window telemetry, compaction dividers, and pairing URLs. Controls stay quiet at rest — ghost borders, borderless chips, and on-demand thread actions — and reveal sharper affordance only when hovered, focused, or selected.",
+    "keyCharacteristics": [
+      "Pico-first semantic baseline: Vendored Pico CSS v2.1.1 owns forms, dialogs, markdown semantics, and light/dark tokens; custom CSS in src/nexus/ui/page.gleam tunes tokens and app-shell layout only.",
+      "Flat by default, tactile on intent: Zero shadows on resting surfaces; elevation and backdrop blur appear exclusively on floating overlays (<dialog> popups and combobox suggestion menus).",
+      "Single focal accent: Signal Blue carries active selection, primary submission, and live-channel focus, while Pine, Ochre, and Crimson communicate factual system states alongside explicit text labels.",
+      "Theme-agnostic translucency: Borders and quiet tints use color-mix(in srgb, currentColor X%, transparent) so light and dark modes maintain consistent visual weight without duplicating every rule."
+    ],
+    "rules": [
+      {
+        "name": "The Single-Accent Discipline Rule",
+        "body": "Signal Blue is reserved for focus, selection, and primary action; never introduce competing decorative accents or gradients.",
+        "section": "colors"
+      },
+      {
+        "name": "The Text-Paired Status Rule",
+        "body": "Every semantic color cue (connection dot, tool border tint, usage pill warning, error state) must pair with a readable text label or glyph so status never depends on color alone.",
+        "section": "colors"
+      },
+      {
+        "name": "The Adaptive Hairline Rule",
+        "body": "Prefer color-mix(in srgb, currentColor X%, transparent) over hardcoded gray hex values for borders and quiet fills so light and dark modes stay balanced automatically.",
+        "section": "colors"
+      },
+      {
+        "name": "The Chat-Bubble Scale Ceiling Rule",
+        "body": "Headings rendered inside assistant or bot markdown bubbles never exceed 1em; a chat bubble is a conversational turn, never a document page.",
+        "section": "typography"
+      },
+      {
+        "name": "The Mono-For-Telemetry Rule",
+        "body": "Reserve monospace for machine identifiers, code, tool payloads, and system instrumentation; keep human conversation and navigation in system sans.",
+        "section": "typography"
+      },
+      {
+        "name": "The Flat-By-Default Rule",
+        "body": "Resting cards, bubbles, chips, and chrome never cast drop shadows; elevation belongs exclusively to floating popovers and <dialog> overlays.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do style Pico-first: tune --pico-* custom properties at Pico's theme-rule specificity (:root:not([data-theme=dark]) and @media (prefers-color-scheme: dark) { :root:not([data-theme=light]) }) before writing custom rules.",
+      "Do prefix bare-element overrides and compact button classes with #app so they win cleanly against Pico's [type=...] attribute selectors and #app button resets.",
+      "Do guard hover-only reveals (such as .thread-row hover tints, title unwraps, and .row-controls) inside @media (hover: hover) and pair them with .selected and :focus-within for touch and keyboard parity.",
+      "Do pair every status color dot or border tint with visible text (connected/offline, running/done/failed) and honor @media (prefers-reduced-motion: reduce) on animations.",
+      "Do render all dynamic model, tool, and user text strictly via Lustre text nodes inside the open shadow root."
+    ],
+    "donts": [
+      "Don't add external CDN links, webfont imports, or remote scripts/stylesheets; every asset must be self-hosted under priv/ and work offline.",
+      "Don't build a parallel CSS framework or duplicate Pico's form/dialog styles when semantic HTML elements (<dialog>, <details>, <fieldset>) and --pico-* tokens already handle them.",
+      "Don't put drop shadows on resting chat bubbles, sidebar rows, chips, or settings cards.",
+      "Don't override .turn.tool border color on :hover — use the box-shadow ring so running/done/failed status borders stay visible while hovered.",
+      "Don't use innerHTML or close the shadow root (open_shadow_root(False))."
+    ]
+  }
+}
