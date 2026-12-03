@@ -494,10 +494,12 @@ pub type Model {
     /// Inline 2-step Revoke confirmation target in Thread Info Environments
     /// (Wave 5 F6). Cleared on Cancel, confirmation, pane close, or switch.
     confirm_revoke: Option(EnvRevoke),
-    /// Node/grant revocations currently in flight (Wave 5 F6): disables the
-    /// target row's button with `"Revoking…"` and guards duplicate clicks
-    /// until the self-refresh (`EnvLoaded`/`EnvFailed`) lands.
-    env_revoking: List(EnvRevoke),
+    /// The single node/grant revocation currently in flight (Wave 5 F6):
+    /// serialized one-at-a-time so `env_generation` never drops an earlier
+    /// revoke's self-refresh. Disables the target row's button with
+    /// `"Revoking…"` and guards concurrent revokes/mints until the matching
+    /// `EnvLoaded`/`EnvFailed` lands.
+    env_revoking: Option(EnvRevoke),
     /// Current context usage for the selected thread (context-compaction
     /// Phase 1): populated on `Join` and after each committed turn; reset
     /// on selection change or deselect.
@@ -893,7 +895,7 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       env_error: None,
       env_loading: False,
       confirm_revoke: None,
-      env_revoking: [],
+      env_revoking: None,
       usage: None,
       compacting: False,
       turn_notice: None,
@@ -2254,7 +2256,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               env_grants: grants,
               env_error: None,
               env_loading: False,
-              env_revoking: [],
+              env_revoking: None,
               confirm_revoke: confirm_revoke,
               grant_minted: grant_minted,
             ),
@@ -2271,7 +2273,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             ..model,
             env_error: Some(reason),
             env_loading: False,
-            env_revoking: [],
+            env_revoking: None,
           ),
           effect.none(),
         )
@@ -2279,22 +2281,27 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       }
 
     GrantMintRequested ->
-      case model.grant_minting, model.env_revoking, model.selected {
+      case
+        model.grant_minting,
+        model.env_revoking,
+        model.env_loading,
+        model.selected
+      {
         // The single-mint guard (the `create_pending` rule): a mint
         // already in flight cannot queue a second one behind it, and
-        // we wait for any in-flight revoke to land before bumping
-        // `env_generation` so the revoke's self-refresh is never dropped.
-        False, [], Some(id) -> #(
+        // we wait for any in-flight pane load or revoke to land before
+        // bumping `env_generation` so pending `EnvLoaded` replies are
+        // never dropped as stale.
+        False, None, False, Some(id) -> #(
           Model(
             ..model,
             grant_minting: True,
-            env_loading: False,
             confirm_revoke: None,
             env_generation: model.env_generation + 1,
           ),
           env_mint_effect(model, id),
         )
-        _, _, _ -> #(model, effect.none())
+        _, _, _, _ -> #(model, effect.none())
       }
 
     GrantMinted(code, grant) -> #(
@@ -2332,30 +2339,30 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       }
 
     NodeRevokeArmed(id) ->
-      case list.contains(model.env_revoking, RevokeNode(id)) {
-        True -> #(model, effect.none())
-        False -> #(
+      case model.env_revoking {
+        None -> #(
           Model(..model, confirm_revoke: Some(RevokeNode(id))),
           effect.none(),
         )
+        Some(_) -> #(model, effect.none())
       }
 
     GrantRevokeArmed(id) ->
-      case list.contains(model.env_revoking, RevokeGrant(id)) {
-        True -> #(model, effect.none())
-        False -> #(
+      case model.env_revoking {
+        None -> #(
           Model(..model, confirm_revoke: Some(RevokeGrant(id))),
           effect.none(),
         )
+        Some(_) -> #(model, effect.none())
       }
 
     RevokeCancelled -> #(Model(..model, confirm_revoke: None), effect.none())
 
-    NodeRevokeRequested(id) -> {
-      let target = RevokeNode(id)
-      case list.contains(model.env_revoking, target) {
-        True -> #(model, effect.none())
-        False -> {
+    NodeRevokeRequested(id) ->
+      case model.env_revoking {
+        Some(_) -> #(model, effect.none())
+        None -> {
+          let target = RevokeNode(id)
           // A mutation: the generation bumps, so any read already in flight
           // is stale; the revoke worker's own re-read spawns with the NEW
           // generation and applies cleanly.
@@ -2364,31 +2371,29 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               ..model,
               confirm_revoke: None,
               env_loading: False,
-              env_revoking: [target, ..model.env_revoking],
+              env_revoking: Some(target),
               env_generation: model.env_generation + 1,
             )
           #(next, env_revoke_effect(next, target))
         }
       }
-    }
 
-    GrantRevokeRequested(id) -> {
-      let target = RevokeGrant(id)
-      case list.contains(model.env_revoking, target) {
-        True -> #(model, effect.none())
-        False -> {
+    GrantRevokeRequested(id) ->
+      case model.env_revoking {
+        Some(_) -> #(model, effect.none())
+        None -> {
+          let target = RevokeGrant(id)
           let next =
             Model(
               ..model,
               confirm_revoke: None,
               env_loading: False,
-              env_revoking: [target, ..model.env_revoking],
+              env_revoking: Some(target),
               env_generation: model.env_generation + 1,
             )
           #(next, env_revoke_effect(next, target))
         }
       }
-    }
 
     ChannelRowSelected(info) ->
       case model.selected {
@@ -2450,7 +2455,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               env_error: None,
               env_loading: False,
               confirm_revoke: None,
-              env_revoking: [],
+              env_revoking: None,
               usage: None,
               menu_open: None,
               archived_undo: None,
@@ -2764,7 +2769,7 @@ fn deselect(model: Model, label: String) -> Model {
     env_error: None,
     env_loading: False,
     confirm_revoke: None,
-    env_revoking: [],
+    env_revoking: None,
     usage: None,
     compacting: False,
     turn_notice: None,
@@ -2985,7 +2990,7 @@ fn after_threads(model: Model, summaries: List(thread.ThreadSummary)) -> Model {
       False -> model.confirm_revoke
     },
     env_revoking: case ended || switched {
-      True -> []
+      True -> None
       False -> model.env_revoking
     },
     usage: case ended || switched {
@@ -3309,7 +3314,7 @@ fn select_with_primary(
       env_error: None,
       env_loading: False,
       confirm_revoke: None,
-      env_revoking: [],
+      env_revoking: None,
       usage: None,
       compacting: False,
       menu_open: None,
@@ -4327,11 +4332,8 @@ fn revoke_control(
       GrantRevokeRequested(id),
     )
   }
-  case
-    list.contains(model.env_revoking, target),
-    model.confirm_revoke == Some(target)
-  {
-    True, _ ->
+  case model.env_revoking, model.confirm_revoke == Some(target) {
+    Some(active), _ if active == target ->
       html.button(
         [
           attr.type_("button"),
@@ -4343,7 +4345,18 @@ fn revoke_control(
         ],
         [html.text("Revoking…")],
       )
-    False, True ->
+    Some(_), _ ->
+      html.button(
+        [
+          attr.type_("button"),
+          attr.class("mini danger"),
+          data_attr,
+          attr.disabled(True),
+          attr.aria("label", "Revoke " <> item_label),
+        ],
+        [html.text("Revoke")],
+      )
+    None, True ->
       html.span([attr.class("confirm-revoke")], [
         html.span([], [html.text("Revoke?")]),
         case active_rostered {
@@ -4373,7 +4386,7 @@ fn revoke_control(
           [html.text("Cancel")],
         ),
       ])
-    False, False ->
+    None, False ->
       html.button(
         [
           attr.type_("button"),
@@ -4518,7 +4531,11 @@ fn mint_area(model: Model) -> Element(Msg) {
           [
             attr.type_("button"),
             attr.id("pair-tui"),
-            attr.disabled(model.grant_minting || model.env_revoking != []),
+            attr.disabled(
+              model.grant_minting
+              || option.is_some(model.env_revoking)
+              || model.env_loading,
+            ),
             event.on_click(GrantMintRequested),
           ],
           [

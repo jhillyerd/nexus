@@ -6042,6 +6042,7 @@ pub fn env_mint_shows_url_once_test() {
     |> step(ui.Select("s1"))
     |> step(ui.UserEcho(roster_text, Some(0), Some("system")))
     |> step(ui.PaneToggled)
+    |> step(ui.EnvLoaded(0, Some("s1"), [], []))
   let pending = step(model, ui.GrantMintRequested)
   pending.grant_minting |> should.be_true
   let grant = env_grant("s1", 0, 3540)
@@ -6076,6 +6077,7 @@ pub fn env_mint_url_retired_when_pane_closes_test() {
     |> step(ui.Select("s1"))
     |> step(ui.UserEcho(roster_text, Some(0), Some("system")))
     |> step(ui.PaneToggled)
+    |> step(ui.EnvLoaded(0, Some("s1"), [], []))
     |> step(ui.GrantMintRequested)
     |> step(ui.GrantMinted("CODE123", env_grant("s1", 0, 3540)))
   view_string(minted) |> should_contain("CODE123")
@@ -6084,7 +6086,10 @@ pub fn env_mint_url_retired_when_pane_closes_test() {
   // mint button, never the stale URL.
   let closed = step(minted, ui.PaneToggled)
   closed.grant_minted |> should.equal(None)
-  let reopened = step(closed, ui.PaneToggled)
+  let reopened =
+    closed
+    |> step(ui.PaneToggled)
+    |> step(ui.EnvLoaded(1, Some("s1"), [], []))
   reopened.grant_minted |> should.equal(None)
   let html = view_string(reopened)
   should_not_contain(html, "CODE123")
@@ -6129,6 +6134,7 @@ pub fn env_mint_stamps_to_selection_test() {
     |> step(ui.Select("s1"))
     |> step(ui.UserEcho(roster_text, Some(0), Some("system")))
     |> step(ui.PaneToggled)
+    |> step(ui.EnvLoaded(0, Some("s1"), [], []))
   let pending = step(model, ui.GrantMintRequested)
   let switched = step(pending, ui.Select("s2"))
   switched.selected |> should.equal(Some("s2"))
@@ -6186,8 +6192,8 @@ pub fn env_revoke_reply_clears_display_test() {
     |> step(ui.ThreadsLoaded([summary("s1", False)]))
     |> step(ui.Select("s1"))
     |> step(ui.UserEcho(roster_text, Some(0), Some("system")))
-    |> step(ui.EnvLoaded(0, Some("s1"), [], [grant]))
     |> step(ui.PaneToggled)
+    |> step(ui.EnvLoaded(0, Some("s1"), [], [grant]))
     |> step(ui.GrantMintRequested)
     |> step(ui.GrantMinted("CODE123", grant))
   // A re-read lands WITHOUT the revoked grant: the display drops with
@@ -8485,25 +8491,39 @@ pub fn wave5_revoke_two_step_confirmation_and_pending_state_test() {
   should_contain(grant_html, "Confirm revoke pairing link")
   should_not_contain(grant_html, "Takes effect on next disconnect")
 
-  // Step 2 confirm enters in-flight "Revoking…" disabled state and blocks minting.
+  // Step 2 confirm enters in-flight "Revoking…" disabled state and blocks
+  // concurrent revokes and mints until the self-refresh settles.
   let revoking = step(armed_active, ui.NodeRevokeRequested("n-proxmox-2"))
   revoking.confirm_revoke |> should.equal(None)
-  revoking.env_revoking |> should.equal([ui.RevokeNode("n-proxmox-2")])
+  revoking.env_revoking |> should.equal(Some(ui.RevokeNode("n-proxmox-2")))
   let revoking_html = view_string(revoking)
   should_contain(revoking_html, "aria-busy=\"true\"")
   should_contain(revoking_html, ">Revoking…</button>")
   should_contain(revoking_html, "disabled id=\"pair-tui\"")
+  // Other rows' Revoke buttons stay disabled while a revoke is in flight.
+  should_contain(
+    revoking_html,
+    "aria-label=\"Revoke laptop\" class=\"mini danger\" data-revoke-node=\"n-laptop\" disabled",
+  )
 
-  // Duplicate revoke or mint while revoking is a no-op (no generation bump).
+  // Duplicate/concurrent revoke, arm, or mint while revoking is a no-op.
   let dup = step(revoking, ui.NodeRevokeRequested("n-proxmox-2"))
   dup.env_generation |> should.equal(revoking.env_generation)
+  let other_arm = step(revoking, ui.NodeRevokeArmed("n-laptop"))
+  other_arm.confirm_revoke |> should.equal(None)
+  let other_grant_arm = step(revoking, ui.GrantRevokeArmed("g-s1"))
+  other_grant_arm.confirm_revoke |> should.equal(None)
+  let other_req = step(revoking, ui.NodeRevokeRequested("n-laptop"))
+  other_req.env_generation |> should.equal(revoking.env_generation)
+  let other_grant_req = step(revoking, ui.GrantRevokeRequested("g-s1"))
+  other_grant_req.env_generation |> should.equal(revoking.env_generation)
   let blocked_mint = step(revoking, ui.GrantMintRequested)
   blocked_mint.grant_minting |> should.be_false
 
   // Matching EnvLoaded clears env_revoking.
   let settled =
     step(revoking, ui.EnvLoaded(revoking.env_generation, Some("s1"), [], []))
-  settled.env_revoking |> should.equal([])
+  settled.env_revoking |> should.equal(None)
   view_string(settled) |> should_not_contain("Revoking…")
 }
 
@@ -8568,11 +8588,17 @@ pub fn wave5_details_created_just_now_and_env_loading_copy_test() {
   should_not_contain(loading_html, "just now ago")
 
   // F20: opening pane sets env_loading: True so unresolved targets show "Loading…"
-  // instead of flashing "Credentials revoked".
+  // instead of flashing "Credentials revoked", and #pair-tui stays disabled
+  // until the pane-open load settles so its EnvLoaded is never dropped as stale.
   model.env_loading |> should.be_true
   should_contain(loading_html, "Loading environments…")
   should_contain(loading_html, ">Loading…</span>")
   should_not_contain(loading_html, "Credentials revoked")
+  should_contain(loading_html, "disabled id=\"pair-tui\"")
+  let blocked_mint = step(model, ui.GrantMintRequested)
+  blocked_mint.grant_minting |> should.be_false
+  blocked_mint.env_loading |> should.be_true
+  blocked_mint.env_generation |> should.equal(model.env_generation)
 
   // Once EnvLoaded arrives, env_loading clears and normalized copy renders.
   let loaded = step(model, ui.EnvLoaded(0, Some("s1"), [], []))
