@@ -399,7 +399,13 @@ pub fn turn_failed_discards_partial_test() {
   model.bubble |> should.equal(None)
   model.streaming |> should.be_false
   model.log
-  |> should.equal([ui.NoteLine(err: True, text: "turn failed: boom")])
+  |> should.equal([
+    ui.AlertLine(
+      text: "turn failed: boom",
+      detail: Some("Partial output was rolled back."),
+      actions: [],
+    ),
+  ])
 }
 
 pub fn replay_events_render_in_order_test() {
@@ -731,13 +737,20 @@ pub fn turn_failed_rolls_back_uncommitted_turn_test() {
     |> step(ui.LoopStatus(2, 8, "request"))
     |> step(ui.Token("more"))
     |> step(ui.TurnFailed("transport error: boom", None))
-  // Nothing from the failed turn survives except the user line and note.
+  // Nothing from the failed turn survives except the user line and alert.
   model.log
   |> list.reverse
   |> should.equal([
     ui.AssistantLine("previous answer", None),
     ui.UserLine("search", None, None),
-    ui.NoteLine(err: True, text: "turn failed: transport error: boom"),
+    ui.AlertLine(
+      text: "turn failed: transport error: boom",
+      detail: Some("Partial output was rolled back."),
+      actions: [
+        ui.AlertRetrySend("search"),
+        ui.AlertOpenSettings(Some(ui_settings.ProvidersTab)),
+      ],
+    ),
   ])
   model.bubble |> should.equal(None)
   model.pending |> should.equal([])
@@ -766,9 +779,10 @@ pub fn guard_failure_keeps_committed_rounds_test() {
     ui.UserLine("keep searching", None, None),
     ui.AssistantLine("partial text", None),
     ui.ToolLine("call_1", "web_search", "{}", ui.ToolDone(True), Some("[]")),
-    ui.NoteLine(
-      err: True,
+    ui.AlertLine(
       text: "turn failed: iteration guard: reached max 8 model round-trips",
+      detail: None,
+      actions: [],
     ),
   ])
   model.guard |> should.be_false
@@ -2018,12 +2032,13 @@ pub fn providers_loaded_notes_only_when_load_concludes_empty_test() {
   note_count(lost.log) |> should.equal(1)
 }
 
-/// How many "no provider configured" note lines the log carries.
+/// How many "no provider configured" note/alert lines the log carries.
 fn note_count(log: List(ui.Line)) -> Int {
   log
   |> list.filter(fn(line) {
     case line {
-      ui.NoteLine(_, text) -> string.contains(text, "no provider configured")
+      ui.NoteLine(_, text) | ui.AlertLine(text, _, _) ->
+        string.contains(text, "no provider configured")
       _ -> False
     }
   })
@@ -2066,22 +2081,30 @@ pub fn provider_editors_toggle_one_at_a_time_test() {
   model.settings.confirm |> should.equal(None)
 }
 
-pub fn provider_op_failure_notes_the_log_test() {
-  // Mutations run in the settings sub-component; their failures travel
-  // back as a signal and land in the chat log (settings has no log of
-  // its own).
+pub fn provider_op_failure_surfaces_in_settings_not_chat_log_test() {
+  // Wave 6 F13: Settings mutation failures travel back as `OpFailed` and
+  // surface in `model.settings_error` (rendered inside `SettingsView` as
+  // `#settings-alert`) rather than polluting the hidden chat `#log`.
   let model =
     new_model()
+    |> step(ui.SettingsToggled)
     |> step(
       ui.Settings(ui_settings.MutateFailed(
         "provider name already exists",
         Some(ui_settings.ProviderNameField),
       )),
     )
-  model.log
-  |> should.equal([
-    ui.NoteLine(True, "provider operation failed: provider name already exists"),
-  ])
+  model.log |> should.equal([])
+  model.settings_error
+  |> should.equal(Some(
+    "provider operation failed: provider name already exists",
+  ))
+  let html = view_string(model)
+  should_contain(html, "id=\"settings-alert\"")
+  should_contain(
+    html,
+    "provider operation failed: provider name already exists",
+  )
 }
 
 pub fn view_renders_providers_panel_test() {
@@ -3064,10 +3087,19 @@ pub fn failed_turn_rolls_back_reasoning_test() {
     |> step(ui.UserEcho("hi", None, None))
     |> step(ui.Reasoning("doomed"))
     |> step(ui.Token("partial"))
-    |> step(ui.TurnFailed("non-200", None))
+    // The reason shape the loop actually emits (OCR Wave 6 classification
+    // reads the structured prefix).
+    |> step(ui.TurnFailed("non-200 response: 500: upstream exploded", None))
   model.log
   |> should.equal([
-    ui.NoteLine(True, "turn failed: non-200"),
+    ui.AlertLine(
+      text: "turn failed: non-200 response: 500: upstream exploded",
+      detail: Some("Partial output was rolled back."),
+      actions: [
+        ui.AlertRetrySend("hi"),
+        ui.AlertOpenSettings(Some(ui_settings.ProvidersTab)),
+      ],
+    ),
     ui.UserLine("hi", None, None),
   ])
   model.thinking |> should.equal(None)
@@ -5193,7 +5225,11 @@ pub fn create_failed_clears_guard_and_allows_retry_test() {
   failed.pending_send |> should.equal(None)
   failed.composer |> should.equal(pending.composer)
   let assert [
-    ui.NoteLine(True, "could not create thread: provider became unusable"),
+    ui.AlertLine(
+      text: "could not create thread: provider became unusable",
+      detail: Some("Your draft was kept in the composer."),
+      actions: [ui.AlertOpenSettings(Some(ui_settings.ProvidersTab))],
+    ),
     ..
   ] = failed.log
 
@@ -8221,9 +8257,10 @@ pub fn wave4_aria_live_scoping_and_composer_label_test() {
   )
   let next_turn_html =
     running |> step(ui.TurnDone(None)) |> step(ui.SendAccepted) |> view_string
+  should_not_contain(next_turn_html, "Reply complete")
   should_contain(
     next_turn_html,
-    "<div aria-live=\"polite\" class=\"loop-status sr-only\" id=\"loop-status\" role=\"status\"></div>",
+    "aria-label=\"Agent loop status\" aria-live=\"polite\" class=\"loop-status prefill\" id=\"loop-status\" role=\"status\">Waiting for model…</div>",
   )
   let compacting_html =
     base |> step(ui.CompactionStarted(transcript.ManualCompact)) |> view_string
@@ -8232,11 +8269,11 @@ pub fn wave4_aria_live_scoping_and_composer_label_test() {
     "aria-label=\"Compaction status\" aria-live=\"polite\" class=\"loop-status compacting\" id=\"loop-status\" role=\"status\">Compacting context…</div>",
   )
 
-  // F10: error notes carry role="alert"; ordinary notes do not.
+  // F10 + Wave 6 F12: error alerts carry role="alert" with leading glyph; ordinary notes do not.
   let err_html = base |> step(ui.SendRejected("busy")) |> view_string
   should_contain(
     err_html,
-    "<div class=\"note err\" role=\"alert\">a reply is already streaming — stop it first</div>",
+    "<div class=\"note err\" role=\"alert\"><div class=\"note-err-head\"><span aria-hidden=\"true\" class=\"note-err-glyph\">✕</span><span class=\"note-err-msg\">a reply is already streaming — stop it first</span></div></div>",
   )
   let ok_note =
     ui.Model(..base, log: [ui.NoteLine(False, "saved")]) |> view_string
@@ -8652,4 +8689,412 @@ pub fn wave5_details_created_just_now_and_env_loading_copy_test() {
     step(reopened, ui.EnvFailed(reopened.env_generation, Some("s1"), "db down"))
   failed.env_loading |> should.be_false
   view_string(failed) |> should_contain("environments: db down")
+}
+
+// ---------------------------------------------------------------------------
+// Wave 6 (nexus-c7ln): Offline banner, actionable alerts, Settings OpFailed,
+// in-flight turn lifecycle states, and global shortcuts legend
+// ---------------------------------------------------------------------------
+
+pub fn wave6_offline_banner_above_composer_test() {
+  let html = new_model() |> view_string
+  let assert Ok(#(before_composer, _)) =
+    string.split_once(html, "<form action=\"#\" id=\"composer\"")
+  should_contain(
+    before_composer,
+    "aria-live=\"assertive\" class=\"offline-banner\" id=\"offline-banner\" role=\"alert\"",
+  )
+  should_contain(
+    before_composer,
+    "Disconnected from nexus — reconnecting… Sends are paused.",
+  )
+  should_contain(
+    before_composer,
+    "<a class=\"offline-reload\" data-offline-reload=\"true\" href id=\"offline-reload\">Reload</a>",
+  )
+}
+
+pub fn wave6_turn_failed_actionable_alerts_rollback_and_recovery_test() {
+  // Partial output rolled back + provider error: states rollback, offers Retry
+  // and Open Settings, and keeps hostile text escaped.
+  let base =
+    new_model()
+    |> step(ui.ThreadsLoaded([summary("s1", False)]))
+    |> step(ui.Select("s1"))
+  let with_rollback =
+    base
+    |> step(ui.UserEcho("explain caches", None, None))
+    |> step(ui.Token("partial"))
+    |> step(ui.TurnFailed("non-200 response: 401: <script>bad</script>", None))
+  let rollback_html = view_string(with_rollback)
+  should_contain(rollback_html, "class=\"note err\" role=\"alert\"")
+  should_contain(
+    rollback_html,
+    "turn failed: non-200 response: 401: &lt;script&gt;bad&lt;/script&gt;",
+  )
+  should_not_contain(rollback_html, "<script>")
+  should_contain(rollback_html, "Partial output was rolled back.")
+  should_contain(rollback_html, ">Retry</button>")
+  should_contain(rollback_html, ">Open Settings</button>")
+
+  // Immediate failure before any partial output: omits rollback claim, still
+  // offers Retry + Open Settings on provider error.
+  let no_partial =
+    base
+    |> step(ui.UserEcho("ping", None, None))
+    |> step(ui.TurnFailed("transport error: Econnrefused", None))
+  let no_partial_html = view_string(no_partial)
+  should_contain(no_partial_html, "turn failed: transport error: Econnrefused")
+  should_not_contain(no_partial_html, "Partial output was rolled back.")
+  should_contain(no_partial_html, ">Retry</button>")
+  should_contain(no_partial_html, ">Open Settings</button>")
+
+  // Retry button disables while a turn is busy (or when archived).
+  let busy_retry = step(no_partial, ui.SendAccepted) |> view_string
+  should_contain(
+    busy_retry,
+    "class=\"note-action retry-btn\" disabled type=\"button\">Retry</button>",
+  )
+
+  // Clicking OpenSettings(Some(ProvidersTab)) enters SettingsView on ProvidersTab.
+  let opened = step(no_partial, ui.OpenSettings(Some(ui_settings.ProvidersTab)))
+  opened.view |> should.equal(ui.SettingsView)
+  opened.settings.tab |> should.equal(ui_settings.ProvidersTab)
+
+  // Guard-tripped TurnFailed: no rollback claim, no Open Settings, no Retry.
+  let guarded =
+    base
+    |> step(ui.UserEcho("loop", None, None))
+    |> step(ui.Token("partial"))
+    |> step(ui.LoopStatus(8, 8, "guard"))
+    |> step(ui.TurnFailed("iteration guard: reached max 8", None))
+  let guard_html = view_string(guarded)
+  should_contain(guard_html, "turn failed: iteration guard: reached max 8")
+  should_not_contain(guard_html, "Partial output was rolled back.")
+  should_not_contain(guard_html, ">Open Settings</button>")
+  should_not_contain(guard_html, ">Retry</button>")
+
+  // Operational load failures in ChatView include Retry / Open Settings actions,
+  // and clear automatically when the corresponding load succeeds.
+  let load_err_model =
+    base
+    |> step(ui.ProvidersFailed("timeout"))
+    |> step(ui.BotsFailed("db down"))
+    |> step(ui.ThreadsFailed("rpc error"))
+  let load_err = view_string(load_err_model)
+  should_contain(load_err, "could not load providers: timeout")
+  should_contain(load_err, "could not load bots: db down")
+  should_contain(load_err, "could not load threads: rpc error")
+  should_contain(load_err, ">Retry</button>")
+  should_contain(load_err, ">Open Settings</button>")
+
+  let recovered =
+    load_err_model
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([]))
+    |> step(ui.ThreadsLoaded([summary("s1", False)]))
+  let recovered_html = view_string(recovered)
+  should_not_contain(recovered_html, "could not load providers:")
+  should_not_contain(recovered_html, "could not load bots:")
+  should_not_contain(recovered_html, "could not load threads:")
+
+  // First-run "no provider configured" alert clears once an enabled provider loads.
+  let first_run = new_model() |> step(ui.ProvidersLoaded([]))
+  view_string(first_run) |> should_contain("no provider configured")
+  let fixed_first_run =
+    step(first_run, ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+  view_string(fixed_first_run) |> should_not_contain("no provider configured")
+}
+
+pub fn wave6_settings_op_failed_banner_and_dismiss_test() {
+  // F13: OpFailed surfaces inside SettingsView (#settings-alert), never in
+  // hidden chat #log.
+  let in_settings =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.SettingsToggled)
+  let failed =
+    step(
+      in_settings,
+      ui.Settings(ui_settings.MutateFailed(
+        "provider is still pinned by threads <script>x</script>",
+        None,
+      )),
+    )
+  failed.log |> should.equal([])
+  failed.settings_error
+  |> should.equal(Some(
+    "provider operation failed: provider is still pinned by threads <script>x</script>",
+  ))
+  let failed_html = view_string(failed)
+  should_contain(
+    failed_html,
+    "class=\"settings-alert settings-error\" id=\"settings-alert\" role=\"alert\"",
+  )
+  should_contain(
+    failed_html,
+    "provider is still pinned by threads &lt;script&gt;x&lt;/script&gt;",
+  )
+  should_not_contain(failed_html, "<script>")
+  should_contain(failed_html, "id=\"settings-alert-dismiss\"")
+
+  // Dismiss button clears both settings_error and sub-component error state.
+  let dismissed = step(failed, ui.Settings(ui_settings.ErrorDismissed))
+  dismissed.settings_error |> should.equal(None)
+  dismissed.settings.last_error |> should.equal(None)
+  view_string(dismissed) |> should_not_contain("id=\"settings-alert\"")
+
+  // ProvidersFailed / BotsFailed while in SettingsView surface in
+  // #settings-alert instead of hidden chat #log, and clear on successful load.
+  let prov_err = step(in_settings, ui.ProvidersFailed("store offline"))
+  prov_err.log |> should.equal([])
+  prov_err.settings_error
+  |> should.equal(Some("could not load providers: store offline"))
+  view_string(prov_err)
+  |> should_contain("could not load providers: store offline")
+  let prov_ok =
+    step(prov_err, ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+  prov_ok.settings_error |> should.equal(None)
+
+  let bot_err = step(in_settings, ui.BotsFailed("bots down"))
+  bot_err.log |> should.equal([])
+  bot_err.settings_error |> should.equal(Some("could not load bots: bots down"))
+  let bot_ok = step(bot_err, ui.BotsLoaded([]))
+  bot_ok.settings_error |> should.equal(None)
+
+  // Returning to ChatView clears any stale settings_error.
+  let back = step(failed, ui.SettingsToggled)
+  back.view |> should.equal(ui.ChatView)
+  back.settings_error |> should.equal(None)
+}
+
+pub fn wave6_in_flight_prefill_starting_and_stopping_states_test() {
+  // F20: Starting… on #send during create_pending.
+  let starting = compose_ready_model() |> step(ui.SendRequested("hello"))
+  starting.create_pending |> should.be_true
+  let starting_html = view_string(starting)
+  should_contain(
+    starting_html,
+    "aria-busy=\"true\" disabled id=\"send\" type=\"submit\">Starting…</button>",
+  )
+  let failed_create = step(starting, ui.CreateFailed("provider disabled"))
+  view_string(failed_create) |> should_contain(">Send</button>")
+  view_string(failed_create) |> should_not_contain(">Starting…</button>")
+
+  // F20: Waiting for model… during prefill (streaming && loop == None &&
+  // bubble == None && thinking == None).
+  let prefill =
+    new_model()
+    |> step(ui.ThreadsLoaded([summary("s1", False)]))
+    |> step(ui.Select("s1"))
+    |> step(ui.SendAccepted)
+  let prefill_html = view_string(prefill)
+  should_contain(
+    prefill_html,
+    "class=\"loop-status prefill\" id=\"loop-status\" role=\"status\">Waiting for model…</div>",
+  )
+
+  // Once tokens arrive (with no LoopStatus), prefill clears cleanly.
+  let tokenized = step(prefill, ui.Token("Hi"))
+  view_string(tokenized) |> should_not_contain("Waiting for model…")
+
+  // Once Reasoning arrives, prefill clears cleanly.
+  let thinking = step(prefill, ui.Reasoning("Hmm"))
+  view_string(thinking) |> should_not_contain("Waiting for model…")
+
+  // F20: Stopping… while awaiting worker cancellation.
+  let stopping = step(prefill, ui.StopRequested)
+  stopping.stopping |> should.be_true
+  let stopping_html = view_string(stopping)
+  should_contain(
+    stopping_html,
+    "aria-busy=\"true\" disabled id=\"stop\" title=\"Stop generating (Esc)\" type=\"button\">Stopping…</button>",
+  )
+  should_contain(
+    stopping_html,
+    "class=\"loop-status stopping\" id=\"loop-status\" role=\"status\">Stopping…</div>",
+  )
+
+  // Terminal events and StopSettled clear stopping cleanly.
+  step(stopping, ui.TurnStopped(None)).stopping |> should.be_false
+  step(stopping, ui.TurnDone(None)).stopping |> should.be_false
+  step(stopping, ui.TurnFailed("boom", None)).stopping |> should.be_false
+  step(stopping, ui.StopSettled(1)).stopping |> should.be_false
+  step(stopping, ui.Select("s2")).stopping |> should.be_false
+
+  // Stopping during manual compaction also shows Stopping… and clears on finish.
+  let compact_stopping =
+    new_model()
+    |> step(ui.ThreadsLoaded([summary("s1", False)]))
+    |> step(ui.Select("s1"))
+    |> step(ui.CompactionStarted(transcript.ManualCompact))
+    |> step(ui.StopRequested)
+  compact_stopping.stopping |> should.be_true
+  view_string(compact_stopping) |> should_contain(">Stopping…</button>")
+  let compact_done =
+    step(
+      compact_stopping,
+      ui.CompactionFinished(transcript.ManualCompact, Some("cancelled")),
+    )
+  compact_done.stopping |> should.be_false
+  compact_done.compacting |> should.be_false
+
+  // StopRequested while idle never arms stopping.
+  let idle_stop = new_model() |> step(ui.StopRequested)
+  idle_stop.stopping |> should.be_false
+}
+
+pub fn wave6_shortcuts_legend_and_discoverability_test() {
+  let model =
+    new_model()
+    |> step(ui.ThreadsLoaded([summary("s1", False)]))
+    |> step(ui.Select("s1"))
+  let html = view_string(model)
+  should_contain(html, "class=\"shortcuts-legend\" id=\"shortcuts-legend\"")
+  should_contain(html, "<kbd>/</kbd>")
+  should_contain(html, "<kbd>Ctrl/⌘+K</kbd>")
+  should_contain(html, "<kbd>n</kbd>")
+  should_contain(html, "<kbd>i</kbd>")
+  should_contain(html, "<kbd>Esc</kbd>")
+  should_contain(html, "Filter by title or tag… (/)")
+  should_contain(html, "Start a new thread (n)")
+  should_contain(html, "title=\"Thread info (i)\"")
+  should_contain(html, "title=\"Stop generating (Esc)\"")
+}
+
+/// OCR Wave 6 review fixes: the stop settlement is generation-guarded so a
+/// stale watchdog/missed-lookup settlement can never clear a LATER stop's
+/// `stopping` flag, and the load-failure alerts dedupe per surface with
+/// busy-guarded Retry buttons.
+pub fn wave6_stop_settled_generation_guard_test() {
+  let base =
+    new_model()
+    |> step(ui.ThreadsLoaded([summary("s1", False)]))
+    |> step(ui.Select("s1"))
+    |> step(ui.SendAccepted)
+  let armed = step(base, ui.StopRequested)
+  armed.stopping |> should.be_true
+  // A settlement from BEFORE this arm (gen 0) is ignored…
+  step(armed, ui.StopSettled(0)).stopping |> should.be_true
+  // …and the matching generation settles it.
+  let settled = step(armed, ui.StopSettled(1))
+  settled.stopping |> should.be_false
+  // A re-arm bumps the generation: only the newest settlement counts.
+  let rearmed = step(settled, ui.StopRequested)
+  rearmed.stopping |> should.be_true
+  step(rearmed, ui.StopSettled(1)).stopping |> should.be_true
+  step(rearmed, ui.StopSettled(2)).stopping |> should.be_false
+}
+
+pub fn wave6_load_failure_alerts_dedupe_and_retry_guard_test() {
+  let base =
+    new_model()
+    |> step(ui.ThreadsLoaded([summary("s1", False)]))
+    |> step(ui.Select("s1"))
+  // Repeated failures for one surface refresh the single card instead of
+  // stacking duplicates while a retry is in flight (OCR Wave 6).
+  let twice =
+    base
+    |> step(ui.ProvidersFailed("timeout"))
+    |> step(ui.ProvidersFailed("still down"))
+    |> step(ui.BotsFailed("db down"))
+    |> step(ui.ThreadsFailed("rpc one"))
+    |> step(ui.ThreadsFailed("rpc two"))
+  let html = view_string(twice)
+  should_contain(html, "could not load providers: still down")
+  should_not_contain(html, "could not load providers: timeout")
+  should_contain(html, "could not load threads: rpc two")
+  should_not_contain(html, "could not load threads: rpc one")
+  // Exactly one Retry button per failed surface — three alerts, three Retry
+  // buttons (plus no extra from the actionable chat alerts in this model).
+  should.equal(count_occurrences(html, ">Retry</button>"), 3)
+
+  // The load retries stay ENABLED while a turn is busy (cubic PR review):
+  // provider/bot/thread reloads are independent of turn state — the shared
+  // busy guard applies only to `AlertRetrySend`, and `replace_alert` already
+  // keeps repeated failures to one card.
+  let busy = step(twice, ui.SendAccepted)
+  let busy_html = view_string(busy)
+  should.equal(count_occurrences(busy_html, ">Retry</button>"), 3)
+  should.equal(
+    count_occurrences(
+      busy_html,
+      "class=\"note-action retry-btn\" disabled type=\"button\">Retry</button>",
+    ),
+    0,
+  )
+}
+
+/// OCR Wave 6: `is_provider_or_bot_error` matches the STRUCTURED prefixes the
+/// loop actually emits (including `decode error:`, the classic misconfigured
+/// endpoint) — never free-text body tokens like "model"/"404", which must not
+/// silently misroute operators to Settings when an emitter format drifts.
+pub fn wave6_provider_error_structured_classification_test() {
+  ui.is_provider_or_bot_error("non-200 response: 401: bad api key")
+  |> should.be_true
+  ui.is_provider_or_bot_error(
+    "transport error: failed to start stream: Other(Econnrefused)",
+  )
+  |> should.be_true
+  ui.is_provider_or_bot_error("decode error: unexpected content type")
+  |> should.be_true
+  ui.is_provider_or_bot_error("provider registry unavailable")
+  |> should.be_true
+  ui.is_provider_or_bot_error("bot required")
+  |> should.be_true
+  // The provider/bot mentions are WHOLE tokens: "both" and "bottleneck"
+  // never read as a bot mention (cubic PR review).
+  ui.is_provider_or_bot_error("both bands saturated")
+  |> should.be_false
+  ui.is_provider_or_bot_error("bottleneck exceeded upstream")
+  |> should.be_false
+  ui.is_provider_or_bot_error("custom failure mentioning model 404 http quota")
+  |> should.be_false
+  ui.is_provider_or_bot_error("iteration guard: reached max 8")
+  |> should.be_false
+
+  // The classification drives the alert's affordance: decode errors surface
+  // Open Settings, free-text body tokens do not.
+  let base =
+    new_model()
+    |> step(ui.ThreadsLoaded([summary("s1", False)]))
+    |> step(ui.Select("s1"))
+  view_string(step(base, ui.TurnFailed("decode error: not openai", None)))
+  |> should_contain(">Open Settings</button>")
+  view_string(step(base, ui.TurnFailed("model quota exhausted (404)", None)))
+  |> should_not_contain(">Open Settings</button>")
+}
+
+/// OCR Wave 6: surface-scoped error clearing — a successful provider
+/// mutation must not wipe a still-relevant bots banner.
+pub fn wave6_clear_surface_error_scopes_to_surface_test() {
+  ui.clear_surface_error(
+    Some("could not load providers: x"),
+    "could not load providers:",
+  )
+  |> should.equal(None)
+  ui.clear_surface_error(
+    Some("could not load bots: x"),
+    "could not load providers:",
+  )
+  |> should.equal(Some("could not load bots: x"))
+  ui.clear_surface_error(None, "could not load providers:")
+  |> should.equal(None)
+}
+
+/// OCR Wave 6: the Settings view mounts an inert offline-banner copy outside
+/// the hidden chat pane (Settings mutations ride the same paused socket),
+/// while the chat copy keeps the reload anchor id exactly once.
+pub fn wave6_settings_offline_banner_test() {
+  // Entering Settings keeps the chat pane mounted but hidden; the banner
+  // copy rides the SettingsView branch of the layout.
+  let html = new_model() |> step(ui.SettingsToggled) |> view_string
+  should_contain(html, "id=\"offline-banner-settings\"")
+  should.equal(count_occurrences(html, "id=\"offline-reload\""), 1)
+  // Both copies stay inert: no handlers of their own, reload rides the
+  // static [data-offline-reload] delegate in indicator_js.
+  should.equal(count_occurrences(html, "data-offline-reload=\"true\""), 2)
+  // And the chat view renders only the original banner (one copy, one id).
+  let chat_html = new_model() |> view_string
+  should_not_contain(chat_html, "offline-banner-settings")
 }

@@ -109,6 +109,18 @@ pub type ToolStatus {
   ToolDone(ok: Bool)
 }
 
+/// Recovery actions attached to an actionable error alert (`AlertLine`, Wave 6 F12).
+pub type AlertAction {
+  /// Open Settings directly (optionally targeting Providers or Bots).
+  AlertOpenSettings(tab: Option(ui_settings.SettingsTab))
+  /// Re-send the human prompt that preceded a failed turn.
+  AlertRetrySend(text: String)
+  /// Retry loading providers, bots, or threads after a load failure.
+  AlertRetryProviders
+  AlertRetryBots
+  AlertRetryThreads
+}
+
 /// One completed line in the chat log. The in-flight assistant bubble is
 /// kept separately (like M2) so tokens can be appended cheaply. `at` on
 /// the text lines is the message's display stamp (wall-clock epoch
@@ -139,6 +151,10 @@ pub type Line {
   /// chronological `cutoff_index` using Pico-native `<details>` / `<summary>`.
   CompactionLine(checkpoint: transcript.Compaction)
   NoteLine(err: Bool, text: String)
+  /// An actionable error alert in the chat log (Wave 6 F12): renders as a
+  /// clear bordered `.note.err` (`role="alert"`) with optional rollback or
+  /// recovery detail and explicit recovery buttons (Open Settings, Retry).
+  AlertLine(text: String, detail: Option(String), actions: List(AlertAction))
 }
 
 /// A tool call still streaming its arguments (before assembly). Keyed by
@@ -285,6 +301,10 @@ pub type Model {
     /// The Settings sub-component's state (provider editors + the
     /// on-demand connection test), lifted through `ui.Settings(msg)`.
     settings: ui_settings.State,
+    /// Latest Settings mutation or Settings-view load failure (Wave 6 F13),
+    /// surfaced in a visible `#settings-alert` banner inside `SettingsView`
+    /// instead of writing into the hidden chat `#log`.
+    settings_error: Option(String),
     /// True once the user has toggled the settings view BY HAND: the
     /// first-run auto-open rule (empty provider list → settings) then
     /// stops firing.
@@ -507,6 +527,16 @@ pub type Model {
     /// True while a foreground manual `/compact` is running on the selected
     /// thread: disables Send, enables Stop, and shows `"Compacting context…"`.
     compacting: Bool,
+    /// True after `StopRequested` while awaiting worker cancellation (Wave 6
+    /// F20): disables `#stop` with `"Stopping…"` and surfaces `"Stopping…"`
+    /// in `#loop-status` until the turn or compaction settles. The stop
+    /// watchdog (`stop_watchdog_effect`, OCR Wave 6) self-settles a stop the
+    /// worker never answers, so the flag cannot wedge on a hung stream.
+    stopping: Bool,
+    /// Generation of the current `StopRequested` arm (OCR Wave 6): bumped on
+    /// every arm so a late `StopSettled` (watchdog or missed lookup) from an
+    /// EARLIER stop can never clear a LATER one's `stopping` flag.
+    stop_gen: Int,
     /// Terminal polite announcement surfaced in the visually-hidden
     /// `#loop-status` live region when a turn or manual compaction completes
     /// (`"Reply complete"`, `"Reply stopped"`, `"Context compacted"`), so
@@ -554,6 +584,13 @@ pub type Msg {
   CreateBotChanged(String)
   /// The header button toggled between the chat and Settings views.
   SettingsToggled
+  /// Direct entry into Settings from an error alert action (Wave 6 F12),
+  /// optionally selecting the relevant tab (Providers or Bots).
+  OpenSettings(tab: Option(ui_settings.SettingsTab))
+  /// Retry loading providers, bots, or threads from an error alert (Wave 6 F12).
+  RetryLoadProviders
+  RetryLoadBots
+  RetryLoadThreads
   /// A message for the Settings sub-component (`nexus/ui/settings`),
   /// lifted into this app: `update` delegates to `ui_settings.update`
   /// and folds the returned signals back into this model.
@@ -592,6 +629,11 @@ pub type Msg {
   PaneCompactRequested
   CompactRejected(String)
   StopRequested
+  /// Safety settlement for `stop_effect`'s missed-lookup path and the stop
+  /// watchdog (`stop_watchdog_effect`, OCR Wave 6), ensuring `stopping` never
+  /// wedges. `gen` must match the armed `stop_gen`, so a stale settlement
+  /// never clears a newer stop.
+  StopSettled(gen: Int)
   Hello(model: String, usage: thread.ContextUsage)
   /// A committed user line. `at` is its display stamp — wall-clock epoch
   /// seconds from the thread's echo (live and replay carry the same
@@ -834,6 +876,7 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       create_pending: False,
       view: ChatView,
       settings: ui_settings.init(),
+      settings_error: None,
       settings_manual: False,
       providers_seen: False,
       providers_enabled_last: False,
@@ -898,6 +941,8 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       env_revoking: None,
       usage: None,
       compacting: False,
+      stopping: False,
+      stop_gen: 0,
       turn_notice: None,
     )
   #(model, events_effect())
@@ -976,8 +1021,27 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
 
     // ---- Providers: metadata only (P5; CRUD lives in ui_settings) ----
     ProvidersLoaded(providers) -> {
-      let model = Model(..model, provider_list: providers)
+      let settings_error =
+        clear_surface_error(model.settings_error, "could not load providers:")
+      let model =
+        Model(..model, provider_list: providers, settings_error: settings_error)
       let enabled = list.any(providers, fn(p) { p.enabled })
+      // Prune stale provider load alerts on any successful load, and clear
+      // the first-run "no provider configured" alert once an enabled provider
+      // exists so returning to chat never greets the operator with a stale error.
+      let pruned_log =
+        list.filter(model.log, fn(line) {
+          case line {
+            AlertLine(text, _, _) ->
+              !string.starts_with(text, "could not load providers:")
+              && {
+                !enabled
+                || text != "no provider configured — add one in Settings"
+              }
+            _ -> True
+          }
+        })
+      let model = Model(..model, log: pruned_log)
       // A load that concludes there is no enabled provider notes the
       // chat log — only here, where "none exist" is actually known (a
       // bot needs a provider to exist, so this is first-run guidance
@@ -986,23 +1050,22 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       // so ordinary Settings reloads while nothing is enabled cannot
       // stack duplicates in the log (`providers_enabled_seen` is the
       // transition detector).
+      let no_provider_alert =
+        AlertLine(
+          text: "no provider configured — add one in Settings",
+          detail: None,
+          actions: [AlertOpenSettings(Some(ui_settings.ProvidersTab))],
+        )
       let model = case
         enabled,
         model.providers_enabled_last,
         model.providers_seen
       {
         // The enabled-to-none transition is new information.
-        False, True, _ ->
-          Model(..model, log: [
-            NoteLine(True, "no provider configured — add one in Settings"),
-            ..model.log
-          ])
+        False, True, _ -> Model(..model, log: [no_provider_alert, ..model.log])
         // The FIRST load concluding none is too; later empties are not.
         False, False, False ->
-          Model(..model, log: [
-            NoteLine(True, "no provider configured — add one in Settings"),
-            ..model.log
-          ])
+          Model(..model, log: [no_provider_alert, ..model.log])
         _, _, _ -> model
       }
       // First run: the connection's FIRST provider load arriving empty
@@ -1028,16 +1091,36 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       #(model, effect.none())
     }
 
-    ProvidersFailed(reason) -> #(
-      Model(..model, log: [
-        NoteLine(True, "could not load providers: " <> reason),
-        ..model.log
-      ]),
-      effect.none(),
-    )
+    ProvidersFailed(reason) -> {
+      let text = "could not load providers: " <> reason
+      case model.view {
+        SettingsView -> #(
+          Model(..model, settings_error: Some(text)),
+          effect.none(),
+        )
+        ChatView -> {
+          // Repeated failures while a retry is in flight refresh the one
+          // card instead of stacking duplicates (`replace_alert`, OCR Wave 6).
+          let alert =
+            AlertLine(text: text, detail: None, actions: [
+              AlertRetryProviders,
+              AlertOpenSettings(Some(ui_settings.ProvidersTab)),
+            ])
+          #(
+            Model(
+              ..model,
+              log: replace_alert(model.log, "could not load providers:", alert),
+            ),
+            effect.none(),
+          )
+        }
+      }
+    }
 
     // ---- Bots (bots plan P1) ----
     BotsLoaded(bots) -> {
+      let settings_error =
+        clear_surface_error(model.settings_error, "could not load bots:")
       // The composer's picker re-aims (the pick_provider rule, bot
       // edition): a bot deleted elsewhere must not stay selected, and a
       // fresh or deselected picker falls to the FIRST bot — compose-new
@@ -1058,24 +1141,50 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           model.providers,
           model.models_timeout_ms,
         )
+      let pruned_log =
+        list.filter(model.log, fn(line) {
+          case line {
+            AlertLine(text, _, _) ->
+              !string.starts_with(text, "could not load bots:")
+            _ -> True
+          }
+        })
       #(
         Model(
           ..model,
+          log: pruned_log,
           bot_list: bots,
           create_bot: create_bot,
           settings: settings,
+          settings_error: settings_error,
         ),
         effect.map(settings_eff, Settings),
       )
     }
 
-    BotsFailed(reason) -> #(
-      Model(..model, log: [
-        NoteLine(True, "could not load bots: " <> reason),
-        ..model.log
-      ]),
-      effect.none(),
-    )
+    BotsFailed(reason) -> {
+      let text = "could not load bots: " <> reason
+      case model.view {
+        SettingsView -> #(
+          Model(..model, settings_error: Some(text)),
+          effect.none(),
+        )
+        ChatView -> {
+          let alert =
+            AlertLine(text: text, detail: None, actions: [
+              AlertRetryBots,
+              AlertOpenSettings(Some(ui_settings.BotsTab)),
+            ])
+          #(
+            Model(
+              ..model,
+              log: replace_alert(model.log, "could not load bots:", alert),
+            ),
+            effect.none(),
+          )
+        }
+      }
+    }
 
     CreateBotChanged(id) ->
       // The composer's bot picker (compose-new mode). A pure model
@@ -1107,6 +1216,10 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           ..model,
           view: next_view,
           settings_manual: True,
+          settings_error: case next_view {
+            ChatView -> None
+            SettingsView -> model.settings_error
+          },
           pane_open: False,
           drawer_open: False,
           // Settings closes the pane: the mint display retires with it
@@ -1128,10 +1241,39 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       #(next, eff)
     }
 
+    OpenSettings(tab) -> {
+      let settings = case tab {
+        Some(target) -> ui_settings.select_tab(model.settings, target)
+        None -> model.settings
+      }
+      let next =
+        Model(
+          ..model,
+          view: SettingsView,
+          settings: settings,
+          settings_manual: True,
+          pane_open: False,
+          drawer_open: False,
+          grant_minted: None,
+          env_loading: False,
+          confirm_revoke: None,
+        )
+      #(next, effect.batch([providers_effect(next), bots_effect(next)]))
+    }
+
+    RetryLoadProviders -> #(model, providers_effect(model))
+
+    RetryLoadBots -> #(model, bots_effect(model))
+
+    RetryLoadThreads -> #(model, threads_effect(model))
+
     Settings(msg) -> {
       // The lifted Settings sub-component: delegate, then fold its
-      // signals (list reload / bot cleanup / log note) into this
+      // signals (list reload / bot cleanup / Settings-view alert) into this
       // model. The sub-effect rides along mapped back into `Settings`.
+      let prev_had_error =
+        option.is_some(model.settings.last_error)
+        || option.is_some(model.settings.bot_last_error)
       let #(settings, inner_eff, signals) =
         ui_settings.update(
           model.settings,
@@ -1140,18 +1282,50 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           model.bots,
           model.models_timeout_ms,
         )
+      let next_has_error =
+        option.is_some(settings.last_error)
+        || option.is_some(settings.bot_last_error)
+      let base_settings_error = case prev_had_error && !next_has_error {
+        True -> None
+        False -> model.settings_error
+      }
       let #(model, signal_effs) =
         list.fold(
           signals,
-          #(Model(..model, settings: settings), []),
+          #(
+            Model(
+              ..model,
+              settings: settings,
+              settings_error: base_settings_error,
+            ),
+            [],
+          ),
           fn(acc, signal) {
             let #(model, effs) = acc
             case signal {
-              ui_settings.ProvidersChanged -> #(model, [
-                providers_effect(model),
-                ..effs
-              ])
-              ui_settings.BotsChanged -> #(model, [bots_effect(model), ..effs])
+              ui_settings.ProvidersChanged -> #(
+                // A successful provider mutation clears only a
+                // PROVIDER-surface banner: a still-relevant "could not load
+                // bots: …" must survive it (`clear_surface_error`, OCR Wave 6).
+                Model(
+                  ..model,
+                  settings_error: clear_surface_error(
+                    model.settings_error,
+                    "could not load providers:",
+                  ),
+                ),
+                [providers_effect(model), ..effs],
+              )
+              ui_settings.BotsChanged -> #(
+                Model(
+                  ..model,
+                  settings_error: clear_surface_error(
+                    model.settings_error,
+                    "could not load bots:",
+                  ),
+                ),
+                [bots_effect(model), ..effs],
+              )
               ui_settings.BotRemoved(id) -> #(model, [
                 // The bot delete already NULLed the stored rows (the
                 // FK's SET NULL fired inside the delete itself); scrub
@@ -1165,13 +1339,14 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                 ..effs
               ])
               ui_settings.OpFailed(reason) -> #(
-                Model(..model, log: [
-                  // Operation-neutral: this path carries provider and bot
-                  // create, edit, and delete failures alike (the
-                  // OpFailed text is prefixed by its surface below).
-                  NoteLine(True, reason),
-                  ..model.log
-                ]),
+                // Wave 6 F13: surface Settings mutation errors inside a
+                // visible alert banner in SettingsView instead of writing
+                // into the hidden chat `#log`.
+                Model(..model, settings_error: Some(reason)),
+                effs,
+              )
+              ui_settings.ErrorCleared -> #(
+                Model(..model, settings_error: None),
                 effs,
               )
             }
@@ -1188,13 +1363,21 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         False -> apply_threads_loaded(model, summaries)
       }
 
-    ThreadsFailed(reason) -> #(
-      Model(..model, log: [
-        NoteLine(True, "could not load threads: " <> reason),
-        ..model.log
-      ]),
-      effect.none(),
-    )
+    ThreadsFailed(reason) -> {
+      let alert =
+        AlertLine(
+          text: "could not load threads: " <> reason,
+          detail: None,
+          actions: [AlertRetryThreads],
+        )
+      #(
+        Model(
+          ..model,
+          log: replace_alert(model.log, "could not load threads:", alert),
+        ),
+        effect.none(),
+      )
+    }
 
     Select(id) ->
       case model.selected {
@@ -1287,19 +1470,34 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       }
     }
 
-    CreateFailed(reason) ->
+    CreateFailed(reason) -> {
       // The worker's failure reply (#88) clears the guard too: a refused
-      // create must not lock the composer — the note is the user's cue
-      // to retry. The stashed draft clears with it (the visible draft in
-      // the untouched textarea survives — no re-key happened — so the
-      // user can just send again once the problem is fixed).
+      // create must not lock the composer — the alert is the user's cue
+      // to fix Settings or retry. The stashed draft clears with it (the
+      // visible draft in the untouched textarea survives — no re-key
+      // happened — so the user can just send again once the problem is fixed).
+      // The tab pick reads only the reason's own tokens: a bot-shaped
+      // refusal targets BotsTab; every generic reason ("thread unavailable:
+      // …", crash text) lands on ProvidersTab — the most common
+      // misconfiguration — instead of presuming a bot problem (OCR Wave 6).
+      // Whole-token match, so "both"/"bottleneck" never pick BotsTab
+      // (cubic PR review).
+      let tab = case contains_word(string.lowercase(reason), "bot") {
+        True -> ui_settings.BotsTab
+        False -> ui_settings.ProvidersTab
+      }
       #(
         Model(..model, create_pending: False, pending_send: None, log: [
-          NoteLine(True, "could not create thread: " <> reason),
+          AlertLine(
+            text: "could not create thread: " <> reason,
+            detail: Some("Your draft was kept in the composer."),
+            actions: [AlertOpenSettings(Some(tab))],
+          ),
           ..model.log
         ]),
         effect.none(),
       )
+    }
 
     SendRequested(text) -> {
       let text = string.trim(text)
@@ -1394,6 +1592,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         ..model,
         composer: model.composer + 1,
         streaming: True,
+        stopping: False,
         turn_notice: None,
       ),
       effect.none(),
@@ -1464,7 +1663,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         other -> #(True, "compact failed: " <> other)
       }
       #(
-        Model(..model, compacting: False, log: [
+        Model(..model, compacting: False, stopping: False, log: [
           NoteLine(is_err, note),
           ..model.log
         ]),
@@ -1472,7 +1671,28 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       )
     }
 
-    StopRequested -> #(model, stop_effect(model))
+    StopRequested ->
+      case { model.streaming || model.compacting } && !model.stopping {
+        True -> {
+          // A worker hung past every cancel path (a stream honoring neither
+          // the cancel signal nor any read timeout) never emits a terminal
+          // event: the watchdog self-settles the arm after a few seconds so
+          // `#stop` re-arms, and `stop_gen` keeps a stale settlement from
+          // clearing a LATER stop's flag (OCR Wave 6).
+          let gen = model.stop_gen + 1
+          #(
+            Model(..model, stopping: True, stop_gen: gen),
+            effect.batch([stop_effect(model, gen), stop_watchdog_effect(gen)]),
+          )
+        }
+        False -> #(model, effect.none())
+      }
+
+    StopSettled(gen) ->
+      case model.stopping && gen == model.stop_gen {
+        True -> #(Model(..model, stopping: False), effect.none())
+        False -> #(model, effect.none())
+      }
 
     Hello(name, usage) -> #(
       Model(
@@ -1650,7 +1870,8 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
 
     CompactionFinished(trigger, error) -> {
       let model = case trigger {
-        transcript.ManualCompact -> Model(..model, compacting: False)
+        transcript.ManualCompact ->
+          Model(..model, compacting: False, stopping: False)
         _ -> model
       }
       let model = case trigger, error {
@@ -1795,7 +2016,16 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     // whole turn's display rolls back to the user line and the partial
     // bubble is discarded.
     TurnFailed(reason, at) -> {
-      let model = case model.guard {
+      let was_guard = model.guard
+      let rolled_back =
+        !was_guard
+        && {
+          list.length(model.log) > model.turn_base
+          || option.is_some(model.bubble)
+          || option.is_some(model.thinking)
+          || model.pending != []
+        }
+      let model = case was_guard {
         // The guard committed: the surviving bubble carries the thread's
         // own stamp, exactly as a replay of that transcript will.
         True -> commit_turn_output(settle_flushed(model, at), at)
@@ -1813,6 +2043,26 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             pop: None,
           )
       }
+      let detail = case rolled_back {
+        True -> Some("Partial output was rolled back.")
+        False -> None
+      }
+      let retry_actions = case was_guard, model.log {
+        False, [UserLine(prompt, None, _), ..] -> [AlertRetrySend(prompt)]
+        _, _ -> []
+      }
+      let settings_actions = case
+        !was_guard && is_provider_or_bot_error(reason)
+      {
+        True -> [AlertOpenSettings(Some(ui_settings.ProvidersTab))]
+        False -> []
+      }
+      let alert =
+        AlertLine(
+          text: "turn failed: " <> reason,
+          detail: detail,
+          actions: list.append(retry_actions, settings_actions),
+        )
       #(
         Model(
           ..model,
@@ -1820,8 +2070,9 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           loop: None,
           guard: False,
           streaming: False,
+          stopping: False,
           turn_notice: None,
-          log: [NoteLine(True, "turn failed: " <> reason), ..model.log],
+          log: [alert, ..model.log],
         ),
         threads_effect(model),
       )
@@ -2446,6 +2697,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               bubble_hidden: True,
               thinking: None,
               streaming: False,
+              stopping: False,
               pending: [],
               loop: None,
               guard: False,
@@ -2570,7 +2822,109 @@ fn finish_turn(model: Model, policy: BubblePolicy) -> Model {
         thinking: None,
       )
   }
-  Model(..model, pending: [], loop: None, guard: False, streaming: False)
+  Model(
+    ..model,
+    pending: [],
+    loop: None,
+    guard: False,
+    streaming: False,
+    stopping: False,
+  )
+}
+
+/// True when a `TurnFailed` reason indicates a provider, auth, endpoint,
+/// or transport configuration issue where opening Settings is an
+/// actionable recovery path (Wave 6 F12). Matches the STRUCTURED prefixes
+/// `thread`/`loop` actually emit (`"non-200 response: …"`,
+/// `"transport error: …"`, `"decode error: …"`) plus reasons naming
+/// providers or bots outright — never free-text body tokens like
+/// `"model"` or `"404"`, which also appear inside arbitrary provider
+/// error bodies and would silently misroute operators to Settings when
+/// an emitter format drifts (OCR Wave 6). The provider/bot mentions are
+/// matched as WHOLE tokens, so "both" or "bottleneck" never read as a bot
+/// mention (cubic PR review). Pure.
+pub fn is_provider_or_bot_error(reason: String) -> Bool {
+  let lower = string.lowercase(reason)
+  string.starts_with(lower, "non-200 response:")
+  || string.starts_with(lower, "transport error:")
+  || string.starts_with(lower, "decode error:")
+  || contains_word(lower, "provider")
+  || contains_word(lower, "bot")
+}
+
+/// Whole-token containment: `needle` must appear as one alphanumeric run
+/// bounded by non-word characters (or the string edges), so `"bot"`
+/// matches `"bot required"` but not `"both"` or `"bottleneck"` (cubic PR
+/// review). `haystack` is expected pre-lowercased; `needle` lowercase.
+/// Pure.
+fn contains_word(haystack: String, needle: String) -> Bool {
+  words(haystack)
+  |> list.contains(needle)
+}
+
+/// Split a lowercase string into its alphanumeric word tokens.
+fn words(lower: String) -> List(String) {
+  words_loop(string.to_graphemes(lower), [], [])
+}
+
+fn words_loop(
+  graphemes: List(String),
+  current: List(String),
+  acc: List(String),
+) -> List(String) {
+  case graphemes {
+    [] ->
+      case current {
+        [] -> list.reverse(acc)
+        _ -> list.reverse([string.concat(list.reverse(current)), ..acc])
+      }
+    [g, ..rest] ->
+      case is_word_grapheme(g) {
+        True -> words_loop(rest, [g, ..current], acc)
+        False ->
+          case current {
+            [] -> words_loop(rest, [], acc)
+            _ ->
+              words_loop(rest, [], [string.concat(list.reverse(current)), ..acc])
+          }
+      }
+  }
+}
+
+fn is_word_grapheme(g: String) -> Bool {
+  string.contains("abcdefghijklmnopqrstuvwxyz0123456789", g)
+}
+
+/// Clear a surface-scoped settings error only when it belongs to the same
+/// surface (`prefix`): a successful provider mutation must not wipe a
+/// still-relevant `"could not load bots: …"` banner (OCR Wave 6). Pure and
+/// public so the offline test suite can pin the surface scoping.
+pub fn clear_surface_error(
+  err: Option(String),
+  prefix: String,
+) -> Option(String) {
+  case err {
+    Some(text) ->
+      case string.starts_with(text, prefix) {
+        True -> None
+        False -> err
+      }
+    None -> None
+  }
+}
+
+/// Prepend `alert` while removing any existing alert from the same surface
+/// (`prefix`): repeated load failures while a retry is in flight refresh the
+/// one card instead of stacking duplicates (OCR Wave 6). Pure.
+fn replace_alert(log: List(Line), prefix: String, alert: Line) -> List(Line) {
+  let kept =
+    list.filter(log, fn(line) {
+      case line {
+        AlertLine(text, _, _) -> !string.starts_with(text, prefix)
+        _ -> True
+      }
+    })
+  [alert, ..kept]
 }
 
 /// Settle a pending delta-time flush: give the line the delta arm
@@ -2801,6 +3155,7 @@ fn deselect(model: Model, label: String) -> Model {
     env_revoking: None,
     usage: None,
     compacting: False,
+    stopping: False,
     turn_notice: None,
     menu_open: None,
     archived_undo: None,
@@ -3034,6 +3389,10 @@ fn after_threads(model: Model, summaries: List(thread.ThreadSummary)) -> Model {
       True -> False
       False -> model.compacting
     },
+    stopping: case ended || switched {
+      True -> False
+      False -> model.stopping
+    },
   )
 }
 
@@ -3084,6 +3443,17 @@ fn apply_threads_loaded(
   model: Model,
   summaries: List(thread.ThreadSummary),
 ) -> #(Model, Effect(Msg)) {
+  let model =
+    Model(
+      ..model,
+      log: list.filter(model.log, fn(line) {
+        case line {
+          AlertLine(text, _, _) ->
+            !string.starts_with(text, "could not load threads:")
+          _ -> True
+        }
+      }),
+    )
   let next = after_threads(model, summaries)
   // A fresh per-client model can see Hello (replay) before the
   // summaries land: Hello then found an empty thread list and
@@ -3094,7 +3464,15 @@ fn apply_threads_loaded(
   let next = case next.selected, model.selected {
     Some(id), Some(previous) if id == previous ->
       case list.find(summaries, fn(s) { s.id == id }) {
-        Ok(summary) -> Model(..next, streaming: summary.streaming)
+        Ok(summary) ->
+          Model(
+            ..next,
+            streaming: summary.streaming,
+            stopping: case summary.streaming || next.compacting {
+              True -> next.stopping
+              False -> False
+            },
+          )
         Error(_) -> next
       }
     _, _ -> next
@@ -3351,6 +3729,7 @@ fn select_with_primary(
       env_revoking: None,
       usage: None,
       compacting: False,
+      stopping: False,
       menu_open: None,
       archived_undo: None,
     )
@@ -3479,18 +3858,40 @@ fn send_into_subject(
   }
 }
 
-fn stop_effect(model: Model) -> Effect(Msg) {
+fn stop_effect(model: Model, gen: Int) -> Effect(Msg) {
   let registry = model.registry
   let id = model.selected
-  effect.from(fn(_dispatch) {
+  effect.from(fn(dispatch) {
     let resolved = case id {
       Some(thread_id) -> thread_registry.get(registry, thread_id)
       None -> Error(Nil)
     }
     case resolved {
       Ok(subject) -> thread.stop(subject)
-      Error(_) -> Nil
+      Error(_) -> dispatch(StopSettled(gen))
     }
+  })
+}
+
+/// How long a stop arm may outwait its terminal event (`StopSettled`
+/// watchdog, OCR Wave 6). Long enough that any honest cancel path — worker
+/// crash, `TurnStopped`, compaction settlement — lands first; short enough
+/// that `#stop` comes back while the operator is still watching it.
+const stop_watchdog_ms = 5000
+
+/// The stop watchdog (OCR Wave 6): every terminal path clears `stopping`
+/// (`TurnDone`/`TurnStopped`/`TurnFailed`/`CompactionFinished`/thread
+/// switch), but a worker hung past every cancel path never emits one —
+/// after `stop_watchdog_ms` this self-settles the arm so `#stop` re-arms.
+/// Spawned UNLINKED so a watchdog crash can never take the runtime down,
+/// and `gen`-tagged so a late settlement is ignored by `StopSettled`.
+fn stop_watchdog_effect(gen: Int) -> Effect(Msg) {
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      process.sleep(stop_watchdog_ms)
+      dispatch(StopSettled(gen))
+    })
+    Nil
   })
 }
 
@@ -3914,11 +4315,17 @@ pub fn view(model: Model) -> Element(Msg) {
           drawer_backdrop(),
           sidebar(model),
           chat(model),
+          // Settings mutations ride the same paused socket, so the offline
+          // cue must exist OUTSIDE the hidden chat pane: a static, inert
+          // copy of the banner, revealed by CSS on `data-offline` and kept
+          // out of the layout grid via `position: fixed` (OCR Wave 6).
+          offline_banner("offline-banner-settings", None),
           element.map(
             ui_settings.view(
               model.settings,
               model.provider_list,
               model.bot_list,
+              model.settings_error,
             ),
             Settings,
           ),
@@ -3972,6 +4379,7 @@ fn info_button(model: Model) -> Element(Msg) {
           attr.id("info-btn"),
           attr.class("infobtn"),
           attr.type_("button"),
+          attr.title("Thread info (i)"),
           attr.aria("expanded", bool_aria(model.pane_open)),
           attr.aria("label", aria_label),
           event.on_click(PaneToggled),
@@ -4879,7 +5287,9 @@ fn sidebar(model: Model) -> Element(Msg) {
             [
               attr.id("new-thread"),
               attr.type_("button"),
-              attr.title("Start a new thread — pick a bot above the composer"),
+              attr.title(
+                "Start a new thread (n) — pick a bot above the composer",
+              ),
               event.on_click(NewThreadToggled),
             ],
             [html.text("New")],
@@ -4926,7 +5336,53 @@ fn sidebar(model: Model) -> Element(Msg) {
         ),
       ]),
       archived_rows(model),
+      shortcuts_legend(),
     ]),
+  ])
+}
+
+/// Discoverable compact keyboard-shortcut legend at the bottom of `#sidebar`
+/// (Wave 6 F19): native `<details>` toggled by click or `?` (`shortcuts_js`),
+/// styled with Pico `<kbd>` badges and zero resting noise.
+fn shortcuts_legend() -> Element(Msg) {
+  html.details(
+    [
+      attr.id("shortcuts-legend"),
+      attr.class("shortcuts-legend"),
+    ],
+    [
+      html.summary([attr.class("shortcuts-summary")], [
+        html.text("Shortcuts"),
+        html.kbd(
+          [attr.class("shortcut-hint-kbd"), attr.aria("hidden", "true")],
+          [
+            html.text("?"),
+          ],
+        ),
+      ]),
+      html.dl([attr.class("shortcuts-list")], [
+        shortcut_item(
+          [
+            html.kbd([], [html.text("/")]),
+            html.text(" or "),
+            html.kbd([], [html.text("Ctrl/⌘+K")]),
+          ],
+          "Filter threads",
+        ),
+        shortcut_item([html.kbd([], [html.text("n")])], "New thread"),
+        shortcut_item([html.kbd([], [html.text("i")])], "Open thread info"),
+        shortcut_item([html.kbd([], [html.text("Esc")])], "Close or stop"),
+        shortcut_item([html.kbd([], [html.text("Enter")])], "Send message"),
+        shortcut_item([html.kbd([], [html.text("Shift+Enter")])], "New line"),
+      ]),
+    ],
+  )
+}
+
+fn shortcut_item(keys: List(Element(Msg)), label: String) -> Element(Msg) {
+  html.div([attr.class("shortcut-row")], [
+    html.dt([], keys),
+    html.dd([], [html.text(label)]),
   ])
 }
 
@@ -5002,7 +5458,7 @@ fn tag_filter_row(model: Model) -> Element(Msg) {
           attr.id("tag-filter"),
           attr.type_("text"),
           attr.value(model.tag_filter),
-          attr.placeholder("Filter by title or tag…"),
+          attr.placeholder("Filter by title or tag… (/)"),
           attr.aria("label", "Filter threads"),
           filter_changed(),
         ]),
@@ -5523,12 +5979,54 @@ fn chat(model: Model) -> Element(Msg) {
       True -> archived_bar(model)
       False -> bot_picker_bar(model)
     },
+    offline_banner("offline-banner", Some("offline-reload")),
     composer(model, has_thread),
     // The composer hints (the mock): the channel view names the parent
     // it hangs off; a thread WITH channels points at the pane, so the
     // hidden rows are discoverable. Both are plain text nodes.
     composer_hints(model),
   ])
+}
+
+/// High-contrast WebSocket disconnect/reconnect banner (Wave 6 F11). Hidden
+/// via CSS while online and revealed whenever `indicator_js` sets
+/// `data-offline="true"` on `#app` upon `lustre:close` (cleared on
+/// `lustre:connect`). The chat view mounts it above `#composer` with the
+/// `#offline-reload` anchor; the Settings view mounts an inert copy
+/// (`offline-banner-settings`, no reload id — the chat copy owns it) because
+/// mutations there ride the same paused socket (OCR Wave 6). Static markup —
+/// `indicator_js` delegates `[data-offline-reload]` to `location.reload()`
+/// and `href=""` stays a valid no-JS fallback keeping `?token=`.
+fn offline_banner(id: String, reload_id: Option(String)) -> Element(Msg) {
+  html.div(
+    [
+      attr.id(id),
+      attr.class("offline-banner"),
+      attr.role("alert"),
+      attr.aria("live", "assertive"),
+    ],
+    [
+      html.span([attr.class("offline-banner-text")], [
+        html.span(
+          [attr.class("offline-banner-glyph"), attr.aria("hidden", "true")],
+          [html.text("!")],
+        ),
+        html.text("Disconnected from nexus — reconnecting… Sends are paused."),
+      ]),
+      html.a(
+        [
+          attr.class("offline-reload"),
+          attr.href(""),
+          attr.attribute("data-offline-reload", "true"),
+          ..case reload_id {
+            Some(name) -> [attr.id(name)]
+            None -> []
+          }
+        ],
+        [html.text("Reload")],
+      ),
+    ],
+  )
 }
 
 /// The muted contextual line under the composer: shown while viewing a child
@@ -5621,9 +6119,29 @@ pub fn loop_status_label(iteration: Int, max: Int, phase: String) -> String {
 /// or completed instead of `hidden`/`display: none`) so screen readers never
 /// miss the initial step announcement and also receive polite completion
 /// signals (`"Reply complete"`, `"Reply stopped"`, `"Context compacted"`).
+/// Wave 6 F20 fills the prefill (`"Waiting for model…"`) and cancellation
+/// (`"Stopping…"`) gaps in the turn lifecycle.
 fn loop_chip(model: Model) -> Element(Msg) {
-  case model.compacting, model.loop {
-    True, _ ->
+  let busy = model.streaming || model.compacting
+  let prefill =
+    model.streaming
+    && option.is_none(model.loop)
+    && option.is_none(model.bubble)
+    && option.is_none(model.thinking)
+    && model.pending == []
+  case model.stopping && busy, model.compacting, model.loop, prefill {
+    True, _, _, _ ->
+      html.div(
+        [
+          attr.id("loop-status"),
+          attr.class("loop-status stopping"),
+          attr.role("status"),
+          attr.aria("live", "polite"),
+          attr.aria("label", "Turn status"),
+        ],
+        [html.text("Stopping…")],
+      )
+    False, True, _, _ ->
       html.div(
         [
           attr.id("loop-status"),
@@ -5634,17 +6152,7 @@ fn loop_chip(model: Model) -> Element(Msg) {
         ],
         [html.text("Compacting context…")],
       )
-    False, None ->
-      html.div(
-        [
-          attr.id("loop-status"),
-          attr.class("loop-status sr-only"),
-          attr.role("status"),
-          attr.aria("live", "polite"),
-        ],
-        [html.text(option.unwrap(model.turn_notice, ""))],
-      )
-    False, Some(LoopState(iteration, max, phase)) -> {
+    False, False, Some(LoopState(iteration, max, phase)), _ -> {
       let phase_class = case phase {
         "request" | "tools" | "guard" -> " " <> phase
         _ -> ""
@@ -5664,6 +6172,27 @@ fn loop_chip(model: Model) -> Element(Msg) {
         [html.text(loop_status_label(iteration, max, phase))],
       )
     }
+    False, False, None, True ->
+      html.div(
+        [
+          attr.id("loop-status"),
+          attr.class("loop-status prefill"),
+          attr.role("status"),
+          attr.aria("live", "polite"),
+          attr.aria("label", "Agent loop status"),
+        ],
+        [html.text("Waiting for model…")],
+      )
+    False, False, None, False ->
+      html.div(
+        [
+          attr.id("loop-status"),
+          attr.class("loop-status sr-only"),
+          attr.role("status"),
+          attr.aria("live", "polite"),
+        ],
+        [html.text(option.unwrap(model.turn_notice, ""))],
+      )
   }
 }
 
@@ -5864,19 +6393,38 @@ fn composer(model: Model, has_thread: Bool) -> Element(Msg) {
             [
               attr.id("stop"),
               attr.type_("button"),
+              attr.title("Stop generating (Esc)"),
               attr.hidden(!busy),
-              attr.disabled(!busy),
+              attr.disabled(!busy || model.stopping),
               event.on_click(StopRequested),
+              ..case model.stopping && busy {
+                True -> [attr.aria("busy", "true")]
+                False -> []
+              }
             ],
-            [html.text("Stop")],
+            [
+              html.text(case model.stopping && busy {
+                True -> "Stopping…"
+                False -> "Stop"
+              }),
+            ],
           ),
           html.button(
             [
               attr.id("send"),
               attr.type_("submit"),
               attr.disabled(send_disabled),
+              ..case model.create_pending {
+                True -> [attr.aria("busy", "true")]
+                False -> []
+              }
             ],
-            [html.text("Send")],
+            [
+              html.text(case model.create_pending {
+                True -> "Starting…"
+                False -> "Send"
+              }),
+            ],
           ),
         ]),
       ),
@@ -5890,7 +6438,13 @@ fn log_lines(model: Model) -> List(Element(Msg)) {
   // assembling their arguments — reasoning precedes content, live and
   // committed alike. The live overlays render open (full-width blocks),
   // so only committed lines go through the chip-row grouping.
-  let committed = group_chips(model.md_cache, list.reverse(model.log))
+  let retry_disabled =
+    model.streaming
+    || model.compacting
+    || model.create_pending
+    || selected_archived(model)
+  let committed =
+    group_chips(model.md_cache, retry_disabled, list.reverse(model.log))
   let with_thinking = case model.thinking {
     Some(text) -> list.append(committed, [reasoning_block(text, True)])
     None -> committed
@@ -6073,6 +6627,7 @@ pub fn age_label(now_epoch: Int, at: Int) -> String {
 
 fn render_line(
   md_cache: dict.Dict(String, List(Element(Msg))),
+  retry_disabled: Bool,
   line: Line,
 ) -> Element(Msg) {
   case line {
@@ -6085,13 +6640,101 @@ fn render_line(
     ReasoningLine(text) -> reasoning_block(text, False)
     ToolLine(..) -> tool_card(line)
     CompactionLine(checkpoint) -> compaction_divider(checkpoint)
-    NoteLine(err, text) ->
-      html.div(
-        case err {
-          True -> [attr.class("note err"), attr.role("alert")]
-          False -> [attr.class("note")]
-        },
-        [html.text(text)],
+    NoteLine(True, text) -> error_alert_view(text, None, [], retry_disabled)
+    NoteLine(False, text) -> html.div([attr.class("note")], [html.text(text)])
+    AlertLine(text, detail, actions) ->
+      error_alert_view(text, detail, actions, retry_disabled)
+  }
+}
+
+/// Bordered actionable error alert (`role="alert"`, Wave 6 F12): renders a
+/// leading crimson glyph, inert text message, optional rollback/draft detail,
+/// and recovery buttons (Retry, Open Settings). Hostile-text safe: every
+/// string is a Lustre text node.
+fn error_alert_view(
+  text: String,
+  detail: Option(String),
+  actions: List(AlertAction),
+  retry_disabled: Bool,
+) -> Element(Msg) {
+  html.div([attr.class("note err"), attr.role("alert")], [
+    html.div([attr.class("note-err-head")], [
+      html.span([attr.class("note-err-glyph"), attr.aria("hidden", "true")], [
+        html.text("✕"),
+      ]),
+      html.span([attr.class("note-err-msg")], [html.text(text)]),
+    ]),
+    case detail {
+      Some(note) -> html.div([attr.class("note-err-detail")], [html.text(note)])
+      None -> element.none()
+    },
+    case actions {
+      [] -> element.none()
+      items ->
+        html.div(
+          [attr.class("note-actions")],
+          list.map(items, alert_action_button(_, retry_disabled)),
+        )
+    },
+  ])
+}
+
+fn alert_action_button(
+  action: AlertAction,
+  retry_disabled: Bool,
+) -> Element(Msg) {
+  case action {
+    AlertOpenSettings(tab) ->
+      html.button(
+        [
+          attr.type_("button"),
+          attr.class("note-action open-settings-btn"),
+          event.on_click(OpenSettings(tab)),
+        ],
+        [html.text("Open Settings")],
+      )
+    AlertRetrySend(prompt) ->
+      html.button(
+        [
+          attr.type_("button"),
+          attr.class("note-action retry-btn"),
+          // The ONLY retry guard: resending a prompt must wait for the turn
+          // state the shared signal tracks. The load retries below stay
+          // enabled while a turn is busy or the thread archived — provider/
+          // bot/thread reloads are independent of turn state, and
+          // `replace_alert` already keeps repeated failures to one card
+          // (cubic PR review).
+          attr.disabled(retry_disabled),
+          event.on_click(SendRequested(prompt)),
+        ],
+        [html.text("Retry")],
+      )
+    AlertRetryProviders ->
+      html.button(
+        [
+          attr.type_("button"),
+          attr.class("note-action retry-btn"),
+          event.on_click(RetryLoadProviders),
+        ],
+        [html.text("Retry")],
+      )
+    AlertRetryBots ->
+      html.button(
+        [
+          attr.type_("button"),
+          attr.class("note-action retry-btn"),
+          event.on_click(RetryLoadBots),
+        ],
+        [html.text("Retry")],
+      )
+    AlertRetryThreads ->
+      html.button(
+        [
+          attr.type_("button"),
+          attr.class("note-action retry-btn"),
+          event.on_click(RetryLoadThreads),
+        ],
+        [html.text("Retry")],
       )
   }
 }
@@ -6107,13 +6750,15 @@ fn render_line(
 /// not grow a stack frame per transcript group.
 fn group_chips(
   md_cache: dict.Dict(String, List(Element(Msg))),
+  retry_disabled: Bool,
   lines: List(Line),
 ) -> List(Element(Msg)) {
-  group_chips_loop(md_cache, lines, [])
+  group_chips_loop(md_cache, retry_disabled, lines, [])
 }
 
 fn group_chips_loop(
   md_cache: dict.Dict(String, List(Element(Msg))),
+  retry_disabled: Bool,
   lines: List(Line),
   acc: List(Element(Msg)),
 ) -> List(Element(Msg)) {
@@ -6122,11 +6767,14 @@ fn group_chips_loop(
     [line, ..rest] ->
       case is_chip(line) {
         False ->
-          group_chips_loop(md_cache, rest, [render_line(md_cache, line), ..acc])
+          group_chips_loop(md_cache, retry_disabled, rest, [
+            render_line(md_cache, retry_disabled, line),
+            ..acc
+          ])
         True -> {
           let #(run, rest) = take_chips([line], rest)
-          group_chips_loop(md_cache, rest, [
-            chip_row(md_cache, list.reverse(run)),
+          group_chips_loop(md_cache, retry_disabled, rest, [
+            chip_row(md_cache, retry_disabled, list.reverse(run)),
             ..acc
           ])
         }
@@ -6153,7 +6801,8 @@ fn is_chip(line: Line) -> Bool {
     UserLine(_, _, _)
     | AssistantLine(_, _)
     | CompactionLine(_)
-    | NoteLine(_, _) -> False
+    | NoteLine(_, _)
+    | AlertLine(_, _, _) -> False
   }
 }
 
@@ -6207,9 +6856,13 @@ fn compaction_divider(cp: transcript.Compaction) -> Element(Msg) {
 
 fn chip_row(
   md_cache: dict.Dict(String, List(Element(Msg))),
+  retry_disabled: Bool,
   lines: List(Line),
 ) -> Element(Msg) {
-  html.div([attr.class("chip-row")], list.map(lines, render_line(md_cache, _)))
+  html.div(
+    [attr.class("chip-row")],
+    list.map(lines, render_line(md_cache, retry_disabled, _)),
+  )
 }
 
 /// The model's reasoning (chain of thought) as an inert collapsible
