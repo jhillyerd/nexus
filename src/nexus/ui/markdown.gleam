@@ -362,7 +362,12 @@ fn link_attrs(
 
 fn is_external_href(href: String) -> Bool {
   let lower = string.lowercase(href)
-  string.starts_with(lower, "http:") || string.starts_with(lower, "https:")
+  // Protocol-relative destinations (`//host/path`) carry no scheme, so
+  // `safe_href` hands them through as `Relative`, but browsers resolve them
+  // cross-origin — treat them as external so clicks never drop `/ws`.
+  string.starts_with(lower, "http:")
+  || string.starts_with(lower, "https:")
+  || string.starts_with(lower, "//")
 }
 
 /// Destination-string for image-src labels. Scheme filtering happens in

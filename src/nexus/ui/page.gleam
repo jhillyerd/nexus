@@ -1890,7 +1890,8 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
 #loop-status { padding: .3rem 1rem; font-size: var(--nexus-text-meta);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums;
   border-top: 1px dashed color-mix(in srgb, currentColor 15%, transparent); color: var(--pico-muted-color); }
-#loop-status[hidden] { display: none; }
+#loop-status.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; pointer-events: none; }
 #loop-status.guard { color: var(--nexus-status-err); }
 #loop-status.compacting { color: var(--pico-primary); }
 .note { align-self: center; font-size: var(--nexus-text-meta); color: var(--pico-muted-color); max-width: 46rem; }

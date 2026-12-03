@@ -494,6 +494,12 @@ pub type Model {
     /// True while a foreground manual `/compact` is running on the selected
     /// thread: disables Send, enables Stop, and shows `"Compacting context…"`.
     compacting: Bool,
+    /// Terminal polite announcement surfaced in the visually-hidden
+    /// `#loop-status` live region when a turn or manual compaction completes
+    /// (`"Reply complete"`, `"Reply stopped"`, `"Context compacted"`), so
+    /// screen readers receive a completion signal after `#log` dropped
+    /// `aria-live` (Wave 4 F10 / OCR). Cleared on the next turn or switch.
+    turn_notice: Option(String),
   )
 }
 
@@ -864,6 +870,7 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       env_error: None,
       usage: None,
       compacting: False,
+      turn_notice: None,
     )
   #(model, events_effect())
 }
@@ -1353,7 +1360,12 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     // Rotate the keyed composer so the client replaces the textarea with a
     // fresh, empty one (and re-focuses it via its autofocus attribute).
     SendAccepted -> #(
-      Model(..model, composer: model.composer + 1, streaming: True),
+      Model(
+        ..model,
+        composer: model.composer + 1,
+        streaming: True,
+        turn_notice: None,
+      ),
       effect.none(),
     )
 
@@ -1443,6 +1455,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         // left open across turns could silently switch to the new turn's
         // same-named call. The user can re-click the chip.
         pop: None,
+        turn_notice: None,
       ),
       effect.none(),
     )
@@ -1515,12 +1528,18 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     }
 
     TurnDone(at) -> #(
-      finish_turn(model, CommitBubble(at)),
+      Model(
+        ..finish_turn(model, CommitBubble(at)),
+        turn_notice: Some("Reply complete"),
+      ),
       threads_effect(model),
     )
 
     TurnStopped(at) -> #(
-      finish_turn(model, CommitBubble(at)),
+      Model(
+        ..finish_turn(model, CommitBubble(at)),
+        turn_notice: Some("Reply stopped"),
+      ),
       threads_effect(model),
     )
 
@@ -1535,7 +1554,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     CompactionStarted(trigger) ->
       case trigger {
         transcript.ManualCompact -> #(
-          Model(..model, compacting: True),
+          Model(..model, compacting: True, turn_notice: None),
           effect.none(),
         )
         // Overflow recovery supersedes a FAILED turn whose terminal event
@@ -1555,6 +1574,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               pop: None,
               pending: [],
               loop: None,
+              turn_notice: None,
             )
           #(model, effect.none())
         }
@@ -1576,13 +1596,15 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         _ -> model
       }
       let model = case trigger, error {
+        transcript.ManualCompact, None ->
+          Model(..model, turn_notice: Some("Context compacted"))
         transcript.ManualCompact, Some("cancelled") ->
-          Model(..model, log: [
+          Model(..model, turn_notice: Some("Compaction cancelled"), log: [
             NoteLine(False, "Compaction cancelled"),
             ..model.log
           ])
         transcript.ManualCompact, Some(reason) ->
-          Model(..model, log: [
+          Model(..model, turn_notice: None, log: [
             NoteLine(True, "Compaction failed: " <> reason),
             ..model.log
           ])
@@ -1688,6 +1710,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           pending: pending,
           guard: guard,
           loop: Some(LoopState(iteration, max, phase)),
+          turn_notice: None,
         ),
         effect.none(),
       )
@@ -1729,6 +1752,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           loop: None,
           guard: False,
           streaming: False,
+          turn_notice: None,
           log: [NoteLine(True, "turn failed: " <> reason), ..model.log],
         ),
         threads_effect(model),
@@ -2251,6 +2275,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               loop: None,
               guard: False,
               turn_base: 0,
+              turn_notice: None,
               model_label: "",
               pop: None,
               suppress_autoselect: False,
@@ -2593,6 +2618,7 @@ fn deselect(model: Model, label: String) -> Model {
     env_error: None,
     usage: None,
     compacting: False,
+    turn_notice: None,
     menu_open: None,
     archived_undo: None,
   )
@@ -3075,6 +3101,7 @@ fn select_with_primary(
       loop: None,
       guard: False,
       turn_base: 0,
+      turn_notice: None,
       // The fallback label clears with the old thread's state:
       // a row click's title renders from the list, but a
       // breadcrumb click can target a channel (absent from the
@@ -4394,7 +4421,7 @@ fn sidebar(model: Model) -> Element(Msg) {
 fn bot_picker_bar(model: Model) -> Element(Msg) {
   case model.bot_list {
     [] ->
-      html.div([attr.id("composer-bot"), attr.class("composer-bot-empty")], [
+      html.div([attr.id("composer-bot")], [
         html.span([attr.class("muted")], [
           html.text("No bots configured yet."),
         ]),
@@ -5021,14 +5048,15 @@ fn jump_latest() -> Element(Msg) {
 }
 
 /// Human-readable operator status for the live agent loop: maps internal
-/// wire phases (`"request"`, `"tools"`, `"guard"`) to clear copy while
-/// falling back cleanly for any unknown future phase.
+/// wire phases (`"request"`, `"tools"`, `"guard"`) to clear copy and falls
+/// back to generic operator wording (`"Working"`) for any unknown phase so
+/// raw wire tokens never surface verbatim.
 pub fn loop_status_label(iteration: Int, max: Int, phase: String) -> String {
   let phase_label = case phase {
     "request" -> "Waiting for model"
     "tools" -> "Running tools"
     "guard" -> "Limit reached"
-    other -> other
+    _ -> "Working"
   }
   "Step "
   <> int.to_string(iteration)
@@ -5038,9 +5066,11 @@ pub fn loop_status_label(iteration: Int, max: Int, phase: String) -> String {
   <> phase_label
 }
 
-/// Iteration status for the turn in flight: e.g. "Step 2/8 · Running tools".
-/// Hidden when no loop is running; keeps `role="status"` and `aria-live="polite"`
-/// mounted in every state so screen readers observe transitions cleanly.
+/// Iteration and turn-completion status region (`#loop-status`). Always stays
+/// exposed in the accessibility tree (visually hidden via `.sr-only` when idle
+/// or completed instead of `hidden`/`display: none`) so screen readers never
+/// miss the initial step announcement and also receive polite completion
+/// signals (`"Reply complete"`, `"Reply stopped"`, `"Context compacted"`).
 fn loop_chip(model: Model) -> Element(Msg) {
   case model.compacting, model.loop {
     True, _ ->
@@ -5058,25 +5088,28 @@ fn loop_chip(model: Model) -> Element(Msg) {
       html.div(
         [
           attr.id("loop-status"),
+          attr.class("loop-status sr-only"),
           attr.role("status"),
           attr.aria("live", "polite"),
-          attr.hidden(True),
         ],
-        [],
+        [html.text(option.unwrap(model.turn_notice, ""))],
       )
     False, Some(LoopState(iteration, max, phase)) -> {
       let phase_class = case phase {
         "request" | "tools" | "guard" -> " " <> phase
         _ -> ""
       }
+      let visibility_class = case model.streaming {
+        True -> ""
+        False -> " sr-only"
+      }
       html.div(
         [
           attr.id("loop-status"),
-          attr.class("loop-status" <> phase_class),
+          attr.class("loop-status" <> phase_class <> visibility_class),
           attr.role("status"),
           attr.aria("live", "polite"),
           attr.aria("label", "Agent loop status"),
-          attr.hidden(!model.streaming),
         ],
         [html.text(loop_status_label(iteration, max, phase))],
       )

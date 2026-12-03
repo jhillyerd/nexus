@@ -1186,6 +1186,11 @@ pub fn m3_wave4_transcript_markdown_and_composer_test() {
     ".note.empty-state { margin-block: auto; text-align: center;",
   ))
   should.be_true(string.contains(html, "#app .open-settings-btn {"))
+  // F10/OCR: #loop-status hides visually via .sr-only while staying mounted
+  should.be_true(string.contains(
+    html,
+    "#loop-status.sr-only { position: absolute; width: 1px; height: 1px;",
+  ))
   // F31: bottom-aligned composer CTA
   should.be_true(string.contains(
     html,

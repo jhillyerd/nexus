@@ -98,6 +98,11 @@ pub fn links_render_with_href_test() {
     upper_out,
     "<a href=\"HTTPS://example.com/c\" rel=\"noopener noreferrer\" target=\"_blank\">upper</a>",
   ))
+  let proto_rel_out = rendered("[cdn](//example.com/d)\n")
+  should.be_true(string.contains(
+    proto_rel_out,
+    "<a href=\"//example.com/d\" rel=\"noopener noreferrer\" target=\"_blank\">cdn</a>",
+  ))
 }
 
 pub fn anchor_relative_and_mailto_hrefs_stay_in_page_test() {

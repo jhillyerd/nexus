@@ -1268,8 +1268,13 @@ pub fn age_label_units_test() {
 }
 
 pub fn view_hides_loop_chip_without_loop_test() {
-  // Lustre SSR sorts attributes: hidden precedes id.
-  new_model() |> view_string |> should_contain("hidden id=\"loop-status\"")
+  // Visually hidden via `.sr-only` (never `display: none`) so screen readers
+  // keep the polite live region mounted before the first status arrives.
+  new_model()
+  |> view_string
+  |> should_contain(
+    "<div aria-live=\"polite\" class=\"loop-status sr-only\" id=\"loop-status\" role=\"status\"></div>",
+  )
 }
 
 pub fn view_renders_guard_chip_terminal_test() {
@@ -8150,20 +8155,37 @@ pub fn wave4_aria_live_scoping_and_composer_label_test() {
     "<span aria-live=\"assertive\" class=\"conn\" role=\"status\">",
   )
 
-  // F10: #loop-status carries role="status" aria-live="polite" in idle, loop,
-  // and compacting states.
+  // F10: #loop-status stays exposed in every state (`.sr-only` when idle or
+  // completed instead of `hidden`/`display: none`) with role="status" and
+  // aria-live="polite", and announces turn completion politely.
   should_contain(
     html,
-    "<div aria-live=\"polite\" hidden id=\"loop-status\" role=\"status\"></div>",
+    "<div aria-live=\"polite\" class=\"loop-status sr-only\" id=\"loop-status\" role=\"status\"></div>",
   )
-  let running_html =
+  let running =
     base
     |> step(ui.SendAccepted)
     |> step(ui.LoopStatus(1, 8, "request"))
-    |> view_string
+  let running_html = view_string(running)
   should_contain(
     running_html,
     "aria-label=\"Agent loop status\" aria-live=\"polite\" class=\"loop-status request\" id=\"loop-status\" role=\"status\">Step 1/8 · Waiting for model</div>",
+  )
+  let done_html = running |> step(ui.TurnDone(None)) |> view_string
+  should_contain(
+    done_html,
+    "<div aria-live=\"polite\" class=\"loop-status sr-only\" id=\"loop-status\" role=\"status\">Reply complete</div>",
+  )
+  let stopped_html = running |> step(ui.TurnStopped(None)) |> view_string
+  should_contain(
+    stopped_html,
+    "<div aria-live=\"polite\" class=\"loop-status sr-only\" id=\"loop-status\" role=\"status\">Reply stopped</div>",
+  )
+  let next_turn_html =
+    running |> step(ui.TurnDone(None)) |> step(ui.SendAccepted) |> view_string
+  should_contain(
+    next_turn_html,
+    "<div aria-live=\"polite\" class=\"loop-status sr-only\" id=\"loop-status\" role=\"status\"></div>",
   )
   let compacting_html =
     base |> step(ui.CompactionStarted(transcript.ManualCompact)) |> view_string
@@ -8195,7 +8217,7 @@ pub fn wave4_loop_status_label_humanized_test() {
   ui.loop_status_label(8, 8, "guard")
   |> should.equal("Step 8/8 · Limit reached")
   ui.loop_status_label(3, 8, "custom")
-  |> should.equal("Step 3/8 · custom")
+  |> should.equal("Step 3/8 · Working")
 }
 
 pub fn wave4_compose_new_empty_state_open_settings_test() {
