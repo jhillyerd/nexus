@@ -842,7 +842,7 @@ pub fn view_renders_tool_card_test() {
   // color-only.
   should_contain(
     html,
-    "<button aria-label=\"web_search (completed)\" class=\"turn tool done\" data-call-id=\"call_1\" data-tool=\"web_search\" title=\"View full call\" type=\"button\"><strong class=\"tool-name\">web_search</strong></button>",
+    "<button aria-label=\"web_search (completed)\" class=\"turn tool done\" data-call-id=\"call_1\" data-tool=\"web_search\" title=\"View full call\" type=\"button\"><span aria-hidden=\"true\" class=\"tool-glyph\">✓</span><strong class=\"tool-name\">web_search</strong></button>",
   )
   // The full call text lives in the popup only — nothing renders inline.
   should_not_contain(html, "{&quot;query&quot;:&quot;cats&quot;}")
@@ -1124,7 +1124,7 @@ pub fn view_renders_pending_card_test() {
   // popup resolves against the pending list, keyed by chunk index.
   should_contain(
     html,
-    "<button aria-label=\"web_search (running)\" class=\"turn tool running pending\" data-call-index=\"0\" title=\"View full call\" type=\"button\"><strong class=\"tool-name\">web_search</strong></button>",
+    "<button aria-label=\"web_search (running)\" class=\"turn tool running pending\" data-call-index=\"0\" title=\"View full call\" type=\"button\"><span aria-hidden=\"true\" class=\"tool-glyph\">⋯</span><strong class=\"tool-name\">web_search</strong></button>",
   )
   should_not_contain(html, "{&quot;que")
 }
@@ -1151,7 +1151,7 @@ pub fn view_renders_loop_chip_test() {
   let model = new_model() |> step(ui.LoopStatus(2, 8, "tools"))
   let html = view_string(model)
   should.be_true(string.contains(html, "id=\"loop-status\""))
-  should.be_true(string.contains(html, "iter 2/8 · tools"))
+  should.be_true(string.contains(html, "Step 2/8 · Running tools"))
 }
 
 // Message timestamps: relative age as the label, absolute instant on
@@ -1274,7 +1274,7 @@ pub fn view_hides_loop_chip_without_loop_test() {
 
 pub fn view_renders_guard_chip_terminal_test() {
   let model = new_model() |> step(ui.LoopStatus(8, 8, "guard"))
-  model |> view_string |> should_contain("iter 8/8 · guard")
+  model |> view_string |> should_contain("Step 8/8 · Limit reached")
   let terminal =
     model |> step(ui.TurnFailed("iteration guard: reached max 8", None))
   terminal |> view_string |> should_contain("turn failed: iteration guard")
@@ -1360,21 +1360,21 @@ pub fn view_renders_empty_states_test() {
 // a blank void; the hint disappears the moment there is anything to show.
 pub fn view_empty_transcript_note_test() {
   // Compose-new with bots available: the hint names the flow — pick the
-  // bot beside the composer and send (the composer is live).
+  // bot above the composer and send (the composer is live).
   let html =
     new_model()
     |> step(ui.BotsLoaded([bot_row("b1", "Writer", "", None)]))
     |> view_string
   should.be_true(string.contains(
     html,
-    "Pick a bot beside the composer, type a message, and send",
+    "Pick a bot above the composer, type a message, and send",
   ))
   // Compose-new with NO bots: the composer stands down; the hint points
-  // at Settings.
+  // at Settings and the bar renders an inline Open Settings button.
   let html = new_model() |> view_string
   should.be_true(string.contains(
     html,
-    "No bots yet — add one in Settings (top right)",
+    "No bots yet — open Settings to add a bot",
   ))
   // With a selection and an empty transcript the hint invites a send.
   let html =
@@ -2231,8 +2231,8 @@ pub fn view_jump_latest_button_test() {
   |> step(ui.Select("s-1"))
   |> view_string
   |> should_contain(
-    "<div id=\"log-wrap\"><div aria-live=\"polite\" id=\"log\">"
-    <> "<div class=\"conversation\"><div class=\"note\">Send a message to "
+    "<div id=\"log-wrap\"><div id=\"log\">"
+    <> "<div class=\"conversation\"><div class=\"note empty-state\">Send a message to "
     <> "start — tool calls and reasoning will render here</div></div></div>"
     <> "<button aria-label=\"Jump to latest\" hidden id=\"jump-latest\" "
     <> "type=\"button\">↓</button></div>",
@@ -4787,12 +4787,15 @@ pub fn view_composer_bot_picker_test() {
 }
 
 /// No bots and no thread: the composer stands down entirely (textarea
-/// and Send disabled) — there is nothing to start a thread from.
+/// and Send disabled) — and `#composer-bot` renders an inline Open Settings
+/// button instead of a fake `<select>` option (Wave 4 F27).
 pub fn view_composer_disabled_without_bots_test() {
   let html = new_model() |> view_string
   should.be_true(string.contains(html, "disabled id=\"input\""))
   should.be_true(string.contains(html, "disabled id=\"send\""))
-  should.be_true(string.contains(html, "no bots yet — add one in Settings"))
+  should.be_false(string.contains(html, "id=\"bot-picker\""))
+  should.be_true(string.contains(html, "id=\"open-settings-empty\""))
+  should.be_true(string.contains(html, ">Open Settings</button>"))
 }
 
 /// A bot-sourced thread's subtitle leads with the bot's name
@@ -5385,7 +5388,7 @@ pub fn create_worker_lands_off_list_alias_and_runtime_stays_live_test() {
   // nothing to gate on. The compose-new hint flipping to "pick a bot"
   // proves BotsLoaded landed — and the providers load (the batch's
   // first effect) completed before it.
-  let _ = wait_for_patch(client, "Pick a bot beside the composer", 40)
+  let _ = wait_for_patch(client, "Pick a bot above the composer", 40)
 
   // Compose a new thread from the bot (an explicit pick — no ordering
   // dependency on the boot bots load) and immediately flip the view: the
@@ -5506,7 +5509,7 @@ pub fn create_worker_crash_releases_guard_test() {
   // the provider registry; a mid-cascade kill would crash the runtime
   // instead of exercising the worker). The patch barrier is the same
   // one the landing test uses.
-  let _ = wait_for_patch(client, "Pick a bot beside the composer", 40)
+  let _ = wait_for_patch(client, "Pick a bot above the composer", 40)
 
   // Kill the provider registry (unlinked first: it is linked to this
   // test process). The worker's very next registry call now panics.
@@ -8085,4 +8088,125 @@ pub fn wave3_inline_editor_autofocus_and_live_age_time_test() {
     tags_html,
     "aria-label=\"New title for Deploy notes\" autofocus",
   )
+}
+
+// ---------------------------------------------------------------------------
+// Wave 4 (nexus-o384): Chat transcript, markdown, ARIA, loop copy, composer
+// ---------------------------------------------------------------------------
+
+pub fn wave4_tool_chip_status_glyphs_and_failure_text_test() {
+  let running =
+    new_model()
+    |> step(ui.ToolCallAssembled("c1", "http_fetch", "{}", None))
+    |> view_string
+  should_contain(
+    running,
+    "<span aria-hidden=\"true\" class=\"tool-glyph\">⋯</span><strong class=\"tool-name\">http_fetch</strong></button>",
+  )
+  should_not_contain(running, "class=\"tool-err\"")
+
+  let done =
+    new_model()
+    |> step(ui.ToolCallAssembled("c2", "web_search", "{}", None))
+    |> step(ui.ToolResult("c2", "web_search", True, "ok"))
+    |> view_string
+  should_contain(
+    done,
+    "<span aria-hidden=\"true\" class=\"tool-glyph\">✓</span><strong class=\"tool-name\">web_search</strong></button>",
+  )
+  should_not_contain(done, "class=\"tool-err\"")
+
+  let failed =
+    new_model()
+    |> step(ui.ToolCallAssembled("c3", "bash", "{}", None))
+    |> step(ui.ToolResult("c3", "bash", False, "exit 1"))
+    |> view_string
+  should_contain(
+    failed,
+    "<span aria-hidden=\"true\" class=\"tool-glyph\">✕</span><strong class=\"tool-name\">bash</strong><span aria-hidden=\"true\" class=\"tool-err\">failed</span></button>",
+  )
+
+  // Hostile tool name stays escaped alongside the status glyph.
+  let hostile =
+    new_model()
+    |> step(ui.ToolCallAssembled("c4", "<script>x</script>", "{}", None))
+    |> step(ui.ToolResult("c4", "<script>x</script>", False, "boom"))
+    |> view_string
+  should_not_contain(hostile, "<script>")
+  should_contain(hostile, "&lt;script&gt;x&lt;/script&gt;")
+}
+
+pub fn wave4_aria_live_scoping_and_composer_label_test() {
+  let base = new_model()
+  let html = view_string(base)
+
+  // F10: #log omits aria-live so token deltas never flood screen readers.
+  should_contain(html, "<div id=\"log\">")
+  should_not_contain(html, "aria-live=\"polite\" id=\"log\"")
+
+  // F10: .conn carries role="status" aria-live="assertive".
+  should_contain(
+    html,
+    "<span aria-live=\"assertive\" class=\"conn\" role=\"status\">",
+  )
+
+  // F10: #loop-status carries role="status" aria-live="polite" in idle, loop,
+  // and compacting states.
+  should_contain(
+    html,
+    "<div aria-live=\"polite\" hidden id=\"loop-status\" role=\"status\"></div>",
+  )
+  let running_html =
+    base
+    |> step(ui.SendAccepted)
+    |> step(ui.LoopStatus(1, 8, "request"))
+    |> view_string
+  should_contain(
+    running_html,
+    "aria-label=\"Agent loop status\" aria-live=\"polite\" class=\"loop-status request\" id=\"loop-status\" role=\"status\">Step 1/8 · Waiting for model</div>",
+  )
+  let compacting_html =
+    base |> step(ui.CompactionStarted(transcript.ManualCompact)) |> view_string
+  should_contain(
+    compacting_html,
+    "aria-label=\"Compaction status\" aria-live=\"polite\" class=\"loop-status compacting\" id=\"loop-status\" role=\"status\">Compacting context…</div>",
+  )
+
+  // F10: error notes carry role="alert"; ordinary notes do not.
+  let err_html = base |> step(ui.SendRejected("busy")) |> view_string
+  should_contain(
+    err_html,
+    "<div class=\"note err\" role=\"alert\">a reply is already streaming — stop it first</div>",
+  )
+  let ok_note =
+    ui.Model(..base, log: [ui.NoteLine(False, "saved")]) |> view_string
+  should_contain(ok_note, "<div class=\"note\">saved</div>")
+  should_not_contain(ok_note, "class=\"note\" role=\"alert\"")
+
+  // F18: composer textarea carries aria-label="Message".
+  should_contain(html, "aria-label=\"Message\"")
+}
+
+pub fn wave4_loop_status_label_humanized_test() {
+  ui.loop_status_label(1, 8, "request")
+  |> should.equal("Step 1/8 · Waiting for model")
+  ui.loop_status_label(2, 8, "tools")
+  |> should.equal("Step 2/8 · Running tools")
+  ui.loop_status_label(8, 8, "guard")
+  |> should.equal("Step 8/8 · Limit reached")
+  ui.loop_status_label(3, 8, "custom")
+  |> should.equal("Step 3/8 · custom")
+}
+
+pub fn wave4_compose_new_empty_state_open_settings_test() {
+  // No bots: inline Open Settings button replaces fake <select> option,
+  // and clicking SettingsToggled opens SettingsView.
+  let empty = new_model()
+  let html = view_string(empty)
+  should_contain(html, "class=\"note empty-state\"")
+  should_contain(html, "id=\"open-settings-empty\"")
+  should_not_contain(html, "<select")
+
+  let opened = step(empty, ui.SettingsToggled)
+  opened.view |> should.equal(ui.SettingsView)
 }

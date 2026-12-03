@@ -355,7 +355,7 @@ pub type Model {
     streaming: Bool,
     // Tool calls whose arguments are still streaming (not yet assembled).
     pending: List(PendingCall),
-    // Iteration chip for the turn in flight ("iter 2/8 · tools").
+    // Iteration chip for the turn in flight ("Step 2/8 · Running tools").
     loop: Option(LoopState),
     // The loop guard fired this turn: the final partial text *is* committed
     // server-side, so the terminal handler must not roll the turn back.
@@ -549,7 +549,7 @@ pub type Msg {
   Select(String)
   /// The sidebar's New button: enters compose-new mode (deselect — the
   /// chat pane blanks and the composer grows its bot picker). There is
-  /// no separate panel anymore; the bot is picked beside the entry
+  /// no separate panel anymore; the bot is picked above the entry
   /// field and the first send creates the thread.
   NewThreadToggled
   /// The create worker's success reply (#88): the fresh thread lands in
@@ -3611,20 +3611,27 @@ pub fn view(model: Model) -> Element(Msg) {
       // always renders "connected" — one runtime serves exactly one
       // live client, the only truth it can know — exactly like the
       // dot's green render above.
-      html.span([attr.class("conn")], [
-        html.span(
-          [
-            attr.id("status"),
-            attr.class("dot live"),
-            attr.title("connection"),
-            attr.aria("hidden", "true"),
-          ],
-          [html.text("●")],
-        ),
-        html.span([attr.id("status-label"), attr.class("muted")], [
-          html.text("connected"),
-        ]),
-      ]),
+      html.span(
+        [
+          attr.class("conn"),
+          attr.role("status"),
+          attr.aria("live", "assertive"),
+        ],
+        [
+          html.span(
+            [
+              attr.id("status"),
+              attr.class("dot live"),
+              attr.title("connection"),
+              attr.aria("hidden", "true"),
+            ],
+            [html.text("●")],
+          ),
+          html.span([attr.id("status-label"), attr.class("muted")], [
+            html.text("connected"),
+          ]),
+        ],
+      ),
       html.button(
         [
           attr.id("settings"),
@@ -4324,7 +4331,7 @@ fn sidebar(model: Model) -> Element(Msg) {
             [
               attr.id("new-thread"),
               attr.type_("button"),
-              attr.title("Start a new thread — pick a bot beside the composer"),
+              attr.title("Start a new thread — pick a bot above the composer"),
               event.on_click(NewThreadToggled),
             ],
             [html.text("New")],
@@ -4385,22 +4392,31 @@ fn sidebar(model: Model) -> Element(Msg) {
 /// the empty state, and `BotsLoaded` defaults the selection to the first
 /// bot — with bots present, a send is always one Enter away.
 fn bot_picker_bar(model: Model) -> Element(Msg) {
-  html.div([attr.id("composer-bot")], [
-    html.label([attr.for("bot-picker")], [html.text("Bot")]),
-    html.select(
-      [
-        attr.id("bot-picker"),
-        attr.aria("label", "Bot for the new thread"),
-        create_bot_change(),
-      ],
-      case model.bot_list {
-        [] -> [
-          html.option(
-            [attr.value(""), attr.selected(True)],
-            "no bots yet — add one in Settings",
-          ),
-        ]
-        bots ->
+  case model.bot_list {
+    [] ->
+      html.div([attr.id("composer-bot"), attr.class("composer-bot-empty")], [
+        html.span([attr.class("muted")], [
+          html.text("No bots configured yet."),
+        ]),
+        html.button(
+          [
+            attr.id("open-settings-empty"),
+            attr.type_("button"),
+            attr.class("open-settings-btn"),
+            event.on_click(SettingsToggled),
+          ],
+          [html.text("Open Settings")],
+        ),
+      ])
+    bots ->
+      html.div([attr.id("composer-bot")], [
+        html.label([attr.for("bot-picker")], [html.text("Bot")]),
+        html.select(
+          [
+            attr.id("bot-picker"),
+            attr.aria("label", "Bot for the new thread"),
+            create_bot_change(),
+          ],
           list.map(bots, fn(bot) {
             html.option(
               [
@@ -4409,10 +4425,10 @@ fn bot_picker_bar(model: Model) -> Element(Msg) {
               ],
               bot.name,
             )
-          })
-      },
-    ),
-  ])
+          }),
+        ),
+      ])
+  }
 }
 
 /// The selected thread's parent id when it is a channel (the pane's
@@ -4940,7 +4956,11 @@ fn chat(model: Model) -> Element(Msg) {
       // pinning user/assistant turns to opposite edges (ui-polish F6) — see
       // the css() comment in `nexus/ui/page`. `#log` stays the scroll container
       // (the autoscroll script observes it), so the wrapper goes inside it.
-      html.div([attr.id("log"), attr.aria("live", "polite")], [
+      // `#log` deliberately omits `aria-live`: streaming deltas mutate the
+      // live bubble token-by-token, which would flood screen readers. Status
+      // announcements live on `#loop-status`, `.conn`, and `.note.err`
+      // instead (Wave 4 F10).
+      html.div([attr.id("log")], [
         html.div([attr.class("conversation")], log_lines(model)),
       ]),
       jump_latest(),
@@ -5000,9 +5020,27 @@ fn jump_latest() -> Element(Msg) {
   )
 }
 
-/// Iteration status for the turn in flight: "iter 2/8 · tools". Hidden when
-/// no loop is running; the "guard" phase is the terminal iteration state
-/// right before the turn-failed note lands.
+/// Human-readable operator status for the live agent loop: maps internal
+/// wire phases (`"request"`, `"tools"`, `"guard"`) to clear copy while
+/// falling back cleanly for any unknown future phase.
+pub fn loop_status_label(iteration: Int, max: Int, phase: String) -> String {
+  let phase_label = case phase {
+    "request" -> "Waiting for model"
+    "tools" -> "Running tools"
+    "guard" -> "Limit reached"
+    other -> other
+  }
+  "Step "
+  <> int.to_string(iteration)
+  <> "/"
+  <> int.to_string(max)
+  <> " · "
+  <> phase_label
+}
+
+/// Iteration status for the turn in flight: e.g. "Step 2/8 · Running tools".
+/// Hidden when no loop is running; keeps `role="status"` and `aria-live="polite"`
+/// mounted in every state so screen readers observe transitions cleanly.
 fn loop_chip(model: Model) -> Element(Msg) {
   case model.compacting, model.loop {
     True, _ ->
@@ -5010,30 +5048,39 @@ fn loop_chip(model: Model) -> Element(Msg) {
         [
           attr.id("loop-status"),
           attr.class("loop-status compacting"),
-          attr.aria("label", "compaction status"),
+          attr.role("status"),
+          attr.aria("live", "polite"),
+          attr.aria("label", "Compaction status"),
         ],
         [html.text("Compacting context…")],
       )
-    False, None -> html.div([attr.id("loop-status"), attr.hidden(True)], [])
-    False, Some(LoopState(iteration, max, phase)) ->
+    False, None ->
       html.div(
         [
           attr.id("loop-status"),
-          attr.class("loop-status " <> phase),
-          attr.aria("label", "agent loop status"),
+          attr.role("status"),
+          attr.aria("live", "polite"),
+          attr.hidden(True),
+        ],
+        [],
+      )
+    False, Some(LoopState(iteration, max, phase)) -> {
+      let phase_class = case phase {
+        "request" | "tools" | "guard" -> " " <> phase
+        _ -> ""
+      }
+      html.div(
+        [
+          attr.id("loop-status"),
+          attr.class("loop-status" <> phase_class),
+          attr.role("status"),
+          attr.aria("live", "polite"),
+          attr.aria("label", "Agent loop status"),
           attr.hidden(!model.streaming),
         ],
-        [
-          html.text(
-            "iter "
-            <> int.to_string(iteration)
-            <> "/"
-            <> int.to_string(max)
-            <> " · "
-            <> phase,
-          ),
-        ],
+        [html.text(loop_status_label(iteration, max, phase))],
       )
+    }
   }
 }
 
@@ -5203,6 +5250,7 @@ fn composer(model: Model, has_thread: Bool) -> Element(Msg) {
           [
             attr.id("input"),
             attr.name("text"),
+            attr.aria("label", "Message"),
             attr.rows(3),
             attr.placeholder(case archived, has_thread {
               True, _ -> "Archived — restore to send messages"
@@ -5289,17 +5337,17 @@ fn log_lines(model: Model) -> List(Element(Msg)) {
     // selected (compose-new mode) the composer carries the bot picker;
     // the hint points there — or at Settings when no bots exist yet.
     [] -> [
-      html.div([attr.class("note")], [
+      html.div([attr.class("note empty-state")], [
         html.text(case model.selected {
           Some(_) ->
             "Send a message to start — tool calls and reasoning will render here"
           None ->
             case model.bot_list {
               [] ->
-                "No bots yet — add one in Settings (top right), then send a"
-                <> " message from the composer to start a thread."
+                "No bots yet — open Settings to add a bot, then send a"
+                <> " message to start a thread."
               _ ->
-                "Pick a bot beside the composer, type a message, and send —"
+                "Pick a bot above the composer, type a message, and send —"
                 <> " that starts the thread."
             }
         }),
@@ -5456,12 +5504,10 @@ fn render_line(
     CompactionLine(checkpoint) -> compaction_divider(checkpoint)
     NoteLine(err, text) ->
       html.div(
-        [
-          attr.class(case err {
-            True -> "note err"
-            False -> "note"
-          }),
-        ],
+        case err {
+          True -> [attr.class("note err"), attr.role("alert")]
+          False -> [attr.class("note")]
+        },
         [html.text(text)],
       )
   }
@@ -5612,20 +5658,26 @@ fn reasoning_block(text: String, live: Bool) -> Element(Msg) {
   )
 }
 
-/// One assistant tool call as a compact clickable chip: the tool name,
-/// with the call state riding the border tint (and the aria-label, so the
-/// state is never color-only). Clicking anywhere on the chip opens the
-/// full-call popup (`tool_pop`) — the whole point of the chip; the
-/// inline body of the old `<details>` cards (truncated previews, meta
-/// row) moved into the popup, where the text is complete. A real button,
-/// so keyboard activation works too. Every label is a Lustre text node,
-/// so hostile tool output is inert by construction.
+/// One assistant tool call as a compact clickable chip: visible status
+/// glyph (`⋯` running, `✓` completed, `✕` failed + subtle `failed` text on
+/// failure), the tool name, border tint, and `aria-label` so status never
+/// relies on color alone (Wave 4 F2). Clicking anywhere on the chip opens
+/// the full-call popup (`tool_pop`). A real button, so keyboard activation
+/// works too. Every label is a Lustre text node, so hostile tool output is
+/// inert by construction.
 fn tool_card(line: Line) -> Element(Msg) {
   let assert ToolLine(id, name, _arguments, status, _result) = line
-  let #(status_label, state_class) = case status {
-    ToolRunning -> #("running", "running")
-    ToolDone(True) -> #("completed", "done")
-    ToolDone(False) -> #("failed", "failed")
+  let #(status_label, state_class, glyph, err_tag) = case status {
+    ToolRunning -> #("running", "running", "⋯", element.none())
+    ToolDone(True) -> #("completed", "done", "✓", element.none())
+    ToolDone(False) -> #(
+      "failed",
+      "failed",
+      "✕",
+      html.span([attr.class("tool-err"), attr.aria("hidden", "true")], [
+        html.text("failed"),
+      ]),
+    )
   }
   html.button(
     [
@@ -5637,14 +5689,20 @@ fn tool_card(line: Line) -> Element(Msg) {
       attr.title("View full call"),
       event.on_click(ToolViewOpened(CallPop(id))),
     ],
-    [html.strong([attr.class("tool-name")], [html.text(name)])],
+    [
+      html.span([attr.class("tool-glyph"), attr.aria("hidden", "true")], [
+        html.text(glyph),
+      ]),
+      html.strong([attr.class("tool-name")], [html.text(name)]),
+      err_tag,
+    ],
   )
 }
 
 /// A tool call still streaming its arguments: the same compact clickable
-/// chip as a committed card (the popup resolves it against `pending`, so
-/// an open popup live-updates as fragments arrive), keyed by chunk index
-/// until the backend assigns a stable call id.
+/// chip as a committed card (with its `⋯` running glyph; the popup resolves
+/// it against `pending`, so an open popup live-updates as fragments arrive),
+/// keyed by chunk index until the backend assigns a stable call id.
 fn pending_card(call: PendingCall) -> Element(Msg) {
   let name = option.unwrap(call.name, "…")
   let aria_name = case call.name {
@@ -5660,7 +5718,12 @@ fn pending_card(call: PendingCall) -> Element(Msg) {
       attr.title("View full call"),
       event.on_click(ToolViewOpened(PendingPop(call.index))),
     ],
-    [html.strong([attr.class("tool-name")], [html.text(name)])],
+    [
+      html.span([attr.class("tool-glyph"), attr.aria("hidden", "true")], [
+        html.text("⋯"),
+      ]),
+      html.strong([attr.class("tool-name")], [html.text(name)]),
+    ],
   )
 }
 

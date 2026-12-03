@@ -69,10 +69,7 @@ fn render_block(
       })
     document.Paragraph(_raw, inlines) ->
       Ok(html.p([], render_inlines(doc, inlines)))
-    document.Code(_lang, code) ->
-      // The language rides in nothing for now; syntax highlighting can
-      // key off it later without changing this shape.
-      Ok(html.pre([], [html.code([], [text(code)])]))
+    document.Code(lang, code) -> Ok(render_code_block(lang, code))
     document.BlockQuote(blocks) ->
       Ok(html.blockquote([], render_blocks(doc, blocks)))
     document.BulletList(pack, items) ->
@@ -141,7 +138,60 @@ fn render_table(
         )
       }),
     )
-  html.table([], [thead, tbody])
+  html.div([attribute.class("overflow-auto")], [
+    html.table([], [thead, tbody]),
+  ])
+}
+
+/// Fenced/indented code block with a quiet header carrying the optional
+/// language label and a delegated Copy button (`pairing_js` in
+/// `nexus/ui/page` handles `[data-code-copy]` clicks inside the open
+/// shadow root). Both the language label and the code body stay Lustre
+/// text nodes — never raw HTML — and the code payload is read from
+/// `pre > code` on click rather than duplicated into a data attribute.
+fn render_code_block(lang: Option(String), code: String) -> Element(msg) {
+  let lang_label = case lang {
+    Some(raw) ->
+      case first_token(raw) {
+        "" -> None
+        word -> Some(word)
+      }
+    None -> None
+  }
+  let copy_aria = case lang_label {
+    Some(l) -> "Copy " <> l <> " code"
+    None -> "Copy code"
+  }
+  html.div([attribute.class("code-block")], [
+    html.div([attribute.class("code-head")], [
+      html.span([attribute.class("code-lang")], case lang_label {
+        Some(l) -> [text(l)]
+        None -> []
+      }),
+      html.button(
+        [
+          attribute.type_("button"),
+          attribute.class("code-copy"),
+          attribute.attribute("data-code-copy", "true"),
+          attribute.attribute("aria-label", copy_aria),
+        ],
+        [text("Copy")],
+      ),
+    ]),
+    html.pre([], [html.code([], [text(code)])]),
+  ])
+}
+
+fn first_token(raw: String) -> String {
+  let trimmed = string.trim(raw)
+  let before_space = case string.split_once(trimmed, " ") {
+    Ok(#(head, _)) -> head
+    Error(_) -> trimmed
+  }
+  case string.split_once(before_space, "\t") {
+    Ok(#(head, _)) -> head
+    Error(_) -> before_space
+  }
 }
 
 fn table_align(align: document.Alignment) -> List(attribute.Attribute(msg)) {
@@ -170,9 +220,9 @@ fn render_inline(
     document.Strikethrough(inner) -> html.del([], render_inlines(doc, inner))
     document.Highlight(inner) -> html.mark([], render_inlines(doc, inner))
     document.Autolink(dest, label) ->
-      case scheme_href(dest) {
+      case safe_href(document.Absolute(dest)) {
         Some(href) ->
-          html.a([attribute.attribute("href", href)], [
+          html.a(link_attrs(href, None), [
             text(option.unwrap(label, dest)),
           ])
         None -> text(option.unwrap(label, dest))
@@ -262,7 +312,7 @@ fn image_link(dest: document.Destination, alt: String) -> Element(msg) {
     alt -> alt
   }
   case safe_href(dest) {
-    Some(href) -> html.a([attribute.attribute("href", href)], [text(label)])
+    Some(href) -> html.a(link_attrs(href, None), [text(label)])
     None -> text(label)
   }
 }
@@ -270,7 +320,7 @@ fn image_link(dest: document.Destination, alt: String) -> Element(msg) {
 /// A link whose destination passed the scheme filter.
 fn safe_link(dest: document.Destination, label: String) -> Element(msg) {
   case safe_href(dest) {
-    Some(href) -> html.a([attribute.attribute("href", href)], [text(label)])
+    Some(href) -> html.a(link_attrs(href, None), [text(label)])
     None -> text(label)
   }
 }
@@ -281,20 +331,38 @@ fn safe_link_children(
   title: Option(String),
 ) -> Element(msg) {
   case safe_href(dest) {
-    Some(href) ->
-      html.a(
-        case title {
-          Some(t) -> [
-            attribute.attribute("href", href),
-            attribute.attribute("title", t),
-          ]
-          None -> [attribute.attribute("href", href)]
-        },
-        children,
-      )
+    Some(href) -> html.a(link_attrs(href, title), children)
     // Hostile scheme: render the link text with no anchor at all.
     None -> fragment(children)
   }
+}
+
+/// Anchor attributes for an allowed href. External `http:`/`https:` links
+/// open in a new tab with `rel="noopener noreferrer"` so clicking a link in
+/// a chat reply never drops the `/ws` session or unsent composer draft;
+/// relative paths, `#anchors`, and `mailto:` stay in-page.
+fn link_attrs(
+  href: String,
+  title: Option(String),
+) -> List(attribute.Attribute(msg)) {
+  let base = [attribute.attribute("href", href)]
+  let with_title = case title {
+    Some(t) -> list.append(base, [attribute.attribute("title", t)])
+    None -> base
+  }
+  case is_external_href(href) {
+    True ->
+      list.append(with_title, [
+        attribute.attribute("target", "_blank"),
+        attribute.attribute("rel", "noopener noreferrer"),
+      ])
+    False -> with_title
+  }
+}
+
+fn is_external_href(href: String) -> Bool {
+  let lower = string.lowercase(href)
+  string.starts_with(lower, "http:") || string.starts_with(lower, "https:")
 }
 
 /// Destination-string for image-src labels. Scheme filtering happens in

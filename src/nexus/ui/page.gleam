@@ -809,11 +809,13 @@ fn timestamps_js() -> String {
 ///   location.origin + '/pair/' + code on every mutation, reading the
 ///   code from the attribute — the URL is never carried as server text
 ///   beyond that fallback.
-/// - The Copy button writes the same rebuilt URL to the clipboard.
-///   Clipboard needs a secure context (https or localhost), so a
-///   plain-http LAN origin falls back to the deprecated execCommand
-///   path (return-checked — some browsers return false rather than
-///   throw). Button feedback is a text swap the next re-render resets.
+/// - The Copy buttons (`[data-pair-copy]` for pairing URLs and
+///   `[data-code-copy]` for markdown fenced code blocks, Wave 4 F22)
+///   write plain text to the clipboard. Clipboard needs a secure context
+///   (https or localhost), so a plain-http LAN origin falls back to the
+///   deprecated execCommand path (return-checked — some browsers return
+///   false rather than throw). Button feedback is a text swap the next
+///   re-render resets.
 ///
 /// Nothing is built from data: the URL is two concatenated strings
 /// (the origin is browser state; the code is server-minted base64url
@@ -835,8 +837,12 @@ fn pairing_js() -> String {
   <> "    }\n"
   <> "  };\n"
   <> "  var flash = function (button) {\n"
+  <> "    if (button.__nexusCopyTimer) clearTimeout(button.__nexusCopyTimer);\n"
   <> "    button.textContent = 'Copied ✓';\n"
-  <> "    setTimeout(function () { button.textContent = 'Copy'; }, 1500);\n"
+  <> "    button.__nexusCopyTimer = setTimeout(function () {\n"
+  <> "      button.__nexusCopyTimer = null;\n"
+  <> "      button.textContent = 'Copy';\n"
+  <> "    }, 1500);\n"
   <> "  };\n"
   <> "  var fallback = function (text, button) {\n"
   <> "    var ta = document.createElement('textarea');\n"
@@ -847,9 +853,9 @@ fn pairing_js() -> String {
   <> "    ta.select();\n"
   <> "    try { if (document.execCommand('copy')) flash(button); } catch (e) {}\n"
   <> "    document.body.removeChild(ta);\n"
+  <> "    if (typeof button.focus === 'function') button.focus();\n"
   <> "  };\n"
-  <> "  var copy = function (button) {\n"
-  <> "    var text = url(button.getAttribute('data-pair-copy'));\n"
+  <> "  var copyText = function (text, button) {\n"
   <> "    if (navigator.clipboard && navigator.clipboard.writeText) {\n"
   <> "      navigator.clipboard.writeText(text).then(\n"
   <> "        function () { flash(button); },\n"
@@ -859,8 +865,18 @@ fn pairing_js() -> String {
   <> "  };\n"
   <> "  document.addEventListener('click', function (e) {\n"
   <> "    var el = e.composedPath()[0];\n"
-  <> "    var button = el && el.closest ? el.closest('[data-pair-copy]') : null;\n"
-  <> "    if (button) copy(button);\n"
+  <> "    if (!el || !el.closest) return;\n"
+  <> "    var pairBtn = el.closest('[data-pair-copy]');\n"
+  <> "    if (pairBtn) {\n"
+  <> "      copyText(url(pairBtn.getAttribute('data-pair-copy')), pairBtn);\n"
+  <> "      return;\n"
+  <> "    }\n"
+  <> "    var codeBtn = el.closest('[data-code-copy]');\n"
+  <> "    if (codeBtn) {\n"
+  <> "      var block = codeBtn.closest('.code-block');\n"
+  <> "      var code = block && block.querySelector('pre > code');\n"
+  <> "      if (code) copyText(code.textContent || '', codeBtn);\n"
+  <> "    }\n"
   <> "  });\n"
   <> "  var attached = false;\n"
   <> "  var attach = function () {\n"
@@ -1372,11 +1388,17 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   font-size: var(--nexus-text-meta); color: var(--nexus-status-err); }
 #app .confirm-delete button { font-size: var(--nexus-text-meta); padding: .22rem .55rem; }
 /* COMPOSE-NEW: the bot picker bar sits directly above the entry field
-   (the create panel is gone — the bot is picked beside the composer).
-   Pico styles the label and select; the bar only needs its layout. */
-#composer-bot { display: flex; align-items: center; gap: .6rem; padding: .55rem .75rem 0; }
+   (the create panel is gone — the bot is picked above the composer).
+   When no bots exist, it renders an inline Open Settings button instead
+   of a fake <select> option (Wave 4 F27). */
+#composer-bot { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; padding: .55rem .75rem 0; }
 #composer-bot label { font-size: var(--nexus-text-sm); color: var(--pico-muted-color); margin: 0; }
 #composer-bot select { max-width: 18rem; margin: 0; height: auto; padding: .3rem .6rem; }
+#app .open-settings-btn { font-size: var(--nexus-text-sm); padding: .28rem .7rem;
+  border-color: var(--pico-primary); color: var(--pico-primary); flex-shrink: 0; }
+#app .open-settings-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pico-primary) 12%, transparent);
+  border-color: var(--pico-primary); }
 /* ui-polish F7, extended with the tab rail: the page is a narrow left
    rail (one button per settings category) beside a body column, and the
    active section keeps the centered 46rem column shape inside that body
@@ -1503,7 +1525,7 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
    the only child, so the gap moves inside it; `#log` stays the scroll
    container that `autoscroll_js` observes, and `#jump-latest` stays
    pane-relative (it anchors to `#log-wrap`, not to this column). */
-.conversation { width: 100%; max-width: 52rem; margin-inline: auto;
+.conversation { width: 100%; max-width: 52rem; margin-inline: auto; flex: 1 0 auto;
   display: flex; flex-direction: column; gap: .8rem; }
 /* The prefix is load-bearing in BOTH directions: it lifts the bare-element
    resets below above Pico, and every compact app-local button class must
@@ -1515,7 +1537,7 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   padding: 0; border-radius: 50%; font-size: var(--nexus-text-title); line-height: 1;
   background: var(--pico-card-background-color); }
 #app #jump-latest[hidden] { display: none; }
-.turn { max-width: 46rem; padding: .55rem .8rem; border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.turn { max-width: min(46rem, 100%); padding: .55rem .8rem; border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .turn.user { align-self: flex-end; background: color-mix(in srgb, var(--pico-primary) 16%, transparent); }
 .turn.assistant { align-self: flex-start; background: color-mix(in srgb, currentColor 8%, transparent); }
 /* Roster messages (environments plan Phase 1): a user-role row whose
@@ -1558,7 +1580,7 @@ details.turn.compaction .compaction-summary { white-space: pre-wrap; overflow-wr
    Pico's accordion spacing — bare `details` carries a 1rem bottom margin
    and `details[open]>summary` another 1rem under the label (class count
    on `details.turn.bot > summary` beats Pico's `details[open]>summary`). */
-details.turn.bot { margin: 0; align-self: flex-start; max-width: 46rem; padding: .1rem .5rem; border-radius: 10px;
+details.turn.bot { margin: 0; align-self: flex-start; max-width: min(46rem, 100%); padding: .1rem .5rem; border-radius: 10px;
   font-size: var(--nexus-text-sm); border: 1px dashed color-mix(in srgb, currentColor 22%, transparent);
   background: color-mix(in srgb, currentColor 4%, transparent); }
 details.turn.bot[open] { padding: .35rem .7rem; }
@@ -1591,7 +1613,35 @@ details.turn.bot .bot-body { padding: .3rem 0 .1rem; }
 #app .turn.md p, #app .turn.bot .md p { margin: .3rem 0; }
 #app .turn.md :is(ul,ol), #app .turn.bot .md :is(ul,ol) { margin: .3rem 0; }
 #app .turn.md pre, #app .turn.bot .md pre { margin: .4rem 0; white-space: pre; }
-#app .turn.md table, #app .turn.bot .md table { margin: .4rem 0; font-size: .9em; }
+/* Wave 4 (F22): fenced code block wrapper with quiet header (optional
+   language label + delegated Copy button) and flat single hairline border. */
+#app .turn.md .code-block, #app .turn.bot .md .code-block {
+  max-width: 100%; margin: .45rem 0; border-radius: var(--pico-border-radius);
+  border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  background: var(--pico-code-background-color); overflow: hidden; }
+#app .turn.md .code-head, #app .turn.bot .md .code-head {
+  display: flex; align-items: center; justify-content: space-between; gap: .5rem;
+  padding: .22rem .55rem;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  background: color-mix(in srgb, currentColor 4%, transparent); }
+#app .turn.md .code-lang, #app .turn.bot .md .code-lang {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--nexus-text-label); color: var(--pico-muted-color);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+#app .code-copy { padding: .1rem .45rem; font-size: var(--nexus-text-label); line-height: 1.3;
+  color: var(--pico-muted-color); flex-shrink: 0;
+  border-color: color-mix(in srgb, currentColor 20%, transparent); }
+#app .code-copy:hover:not(:disabled) { color: var(--pico-color); }
+#app .turn.md .code-block pre, #app .turn.bot .md .code-block pre {
+  margin: 0; border-radius: 0; background: transparent; white-space: pre; overflow-x: auto; }
+/* Wave 4 (F14): horizontal scroll container keeps multi-column GFM tables
+   inside narrow/390px bubbles without blowing out the viewport. */
+#app .turn.md .overflow-auto, #app .turn.bot .md .overflow-auto {
+  max-width: 100%; overflow-x: auto; margin: .4rem 0; }
+#app .turn.md .overflow-auto > table, #app .turn.bot .md .overflow-auto > table {
+  margin: 0; font-size: .9em; font-variant-numeric: tabular-nums; }
+#app .turn.md table, #app .turn.bot .md table { margin: .4rem 0; font-size: .9em;
+  font-variant-numeric: tabular-nums; }
 #app .turn.md blockquote, #app .turn.bot .md blockquote { margin: .4rem 0; }
 details.turn.reasoning { align-self: flex-start; max-width: 46rem; padding: .35rem .7rem; border-radius: 10px;
   font-size: var(--nexus-text-sm); color: var(--pico-muted-color);
@@ -1610,7 +1660,8 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
    background AND the state tints below would all have reverted to the
    reset). Chip look matches the old collapsed card: transparent
    background, hairline tinted border, mono face, shrink-wrapped. */
-#app .turn.tool { display: inline-block; align-self: flex-start; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+#app .turn.tool { display: inline-flex; align-items: center; gap: .3rem; align-self: flex-start;
+  max-width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: var(--nexus-text-meta); line-height: 1rem; padding: .1rem .5rem; margin: 0; border-radius: 10px;
   border: 1px solid color-mix(in srgb, currentColor 15%, transparent); background: transparent;
   color: inherit; text-align: left; }
@@ -1620,16 +1671,18 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
    vanish whenever the user pointed at the chip. */
 #app .turn.tool:hover:not(:disabled), #app .turn.tool:focus-visible {
   box-shadow: 0 0 0 1px color-mix(in srgb, currentColor 30%, transparent); }
+.tool-glyph { flex-shrink: 0; line-height: 1; }
+.tool-err { font-size: var(--nexus-text-label); flex-shrink: 0; }
 .tool-meta { display: flex; align-items: baseline; gap: .5rem; min-width: 0; flex-wrap: wrap; }
-.tool-name { overflow-wrap: anywhere; }
+.tool-name { overflow-wrap: anywhere; min-width: 0; }
 .call-id { color: var(--pico-muted-color); font-size: var(--nexus-text-label); overflow-wrap: anywhere; }
 .tool-status { margin-left: auto; font-size: var(--nexus-text-label); text-transform: uppercase; letter-spacing: .05em; }
 #app .tool.running { border-color: color-mix(in srgb, var(--nexus-status-warn) 55%, transparent); }
-#app .tool.running .tool-status { color: var(--nexus-status-warn); }
+#app .tool.running .tool-status, #app .tool.running .tool-glyph { color: var(--nexus-status-warn); }
 #app .tool.done { border-color: color-mix(in srgb, var(--nexus-status-ok) 45%, transparent); }
-#app .tool.done .tool-status { color: var(--nexus-status-ok); }
+#app .tool.done .tool-status, #app .tool.done .tool-glyph { color: var(--nexus-status-ok); }
 #app .tool.failed { border-color: color-mix(in srgb, var(--nexus-status-err) 55%, transparent); }
-#app .tool.failed .tool-status { color: var(--nexus-status-err); }
+#app .tool.failed .tool-status, #app .tool.failed .tool-glyph, #app .tool.failed .tool-err { color: var(--nexus-status-err); }
 /* Full-call popup (nexus/ui tool_pop): Pico styles <dialog open> as the
    centered overlay — backdrop blur and dim included, no script — and its
    article child as the card. These rules only carry the app's chip
@@ -1841,11 +1894,14 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
 #loop-status.guard { color: var(--nexus-status-err); }
 #loop-status.compacting { color: var(--pico-primary); }
 .note { align-self: center; font-size: var(--nexus-text-meta); color: var(--pico-muted-color); max-width: 46rem; }
+.note.empty-state { margin-block: auto; text-align: center; padding: 1.5rem .5rem; font-size: var(--nexus-text-sm); }
 .note.err { color: var(--nexus-status-err); }
-#composer { display: flex; gap: .5rem; padding: .75rem; border-top: 1px solid
+#composer { display: flex; align-items: flex-end; gap: .5rem; padding: .75rem; border-top: 1px solid
   color-mix(in srgb, currentColor 15%, transparent); }
-textarea { flex: 1; resize: none; }
-.buttons { display: flex; flex-direction: column; gap: .35rem; }
+textarea { flex: 1; min-width: 0; resize: none; }
+.buttons { display: flex; flex-direction: column; justify-content: flex-end; align-self: flex-end;
+  gap: .35rem; flex-shrink: 0; }
+#app #composer .buttons button { width: 100%; }
 /* Bare-element overrides are #app-prefixed on purpose: Pico matches
    buttons/inputs twice (e.g. `button` AND `[type=button]`/`[type=text]`,
    the attribute selectors at 0,1,0), so a bare `button` reset loses the
@@ -1882,7 +1938,7 @@ textarea { flex: 1; resize: none; }
   #app #show-archived, #app .thread-main, #app .row-menu button,
   #app #archive-undo-btn, #app #archive-undo-dismiss,
   #app .settings-tab, #app .ch, #app .combo-list button,
-  #app .env-row button.mini, #app .pair-url-row button.pair-copy,
+  #app .env-row button.mini, #app .pair-url-row button.pair-copy, #app .code-copy,
   #app .tool-pop .close, #app .info-pop .close,
   #app .filter-box #filter-clear, #app #jump-latest {
     min-height: max(44px, 2.75rem);
