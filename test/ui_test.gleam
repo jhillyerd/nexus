@@ -900,14 +900,17 @@ pub fn view_popup_shows_full_call_test() {
     // assembled log line carries the arguments.
     |> step(ui.ToolViewOpened(ui.CallPop("call_1")))
   let html = view_string(model)
-  should_contain(html, "<dialog open>")
+  should_contain(
+    html,
+    "<dialog aria-labelledby=\"tool-pop-title\" aria-modal=\"true\" open>",
+  )
   // The backdrop click-catcher renders as the dialog's first child, so
   // clicking outside the card dismisses the popup (see the .tool-pop-hit
   // CSS note; server components cannot stop an event's bubble, so the
   // card simply paints above the catcher).
   should_contain(
     html,
-    "<dialog open><div class=\"tool-pop-hit\"></div><article class=\"tool-pop done\"",
+    "<dialog aria-labelledby=\"tool-pop-title\" aria-modal=\"true\" open><div aria-hidden=\"true\" class=\"tool-pop-hit\"></div><article class=\"tool-pop done\"",
   )
   should.be_true(string.contains(html, ">http_fetch</h2>"))
   // Full text, not the truncated preview.
@@ -923,7 +926,7 @@ pub fn view_popup_closed_test() {
     |> step(ui.ToolViewOpened(ui.CallPop("call_1")))
     |> step(ui.ToolViewClosed)
   let html = view_string(model)
-  should_not_contain(html, "<dialog open>")
+  should_not_contain(html, "<dialog")
   // The chip stays; only the popup closed.
   should_contain(
     html,
@@ -948,11 +951,14 @@ pub fn view_popup_rolled_back_call_renders_nothing_test() {
     |> step(ui.UserEcho("hi", None, None))
     |> step(ui.ToolCallAssembled("call_1", "http_fetch", "{}", None))
     |> step(ui.ToolViewOpened(ui.CallPop("call_1")))
-  should_contain(view_string(model), "<dialog open>")
+  should_contain(
+    view_string(model),
+    "<dialog aria-labelledby=\"tool-pop-title\" aria-modal=\"true\" open>",
+  )
   // TurnFailed with nothing committed rolls the whole turn back; the
   // popup goes with it.
   let failed = step(model, ui.TurnFailed("boom", None))
-  view_string(failed) |> should_not_contain("<dialog open>")
+  view_string(failed) |> should_not_contain("<dialog")
 }
 
 pub fn view_popup_unknown_call_renders_nothing_test() {
@@ -970,7 +976,10 @@ pub fn view_popup_cleared_on_thread_switch_test() {
     new_model()
     |> step(ui.ToolCallAssembled("call_1", "http_fetch", "{}", None))
     |> step(ui.ToolViewOpened(ui.CallPop("call_1")))
-  should_contain(view_string(model), "<dialog open>")
+  should_contain(
+    view_string(model),
+    "<dialog aria-labelledby=\"tool-pop-title\" aria-modal=\"true\" open>",
+  )
   let switched = step(model, ui.Select("other-thread"))
   view_string(switched) |> should_not_contain("<dialog")
 }
@@ -983,7 +992,10 @@ pub fn view_popup_pending_call_test() {
     |> step(ui.ToolCallDelta(0, Some("call_1"), Some("http_fetch"), "start"))
     |> step(ui.ToolViewOpened(ui.PendingPop(0)))
   let html = view_string(model)
-  should_contain(html, "<dialog open>")
+  should_contain(
+    html,
+    "<dialog aria-labelledby=\"tool-pop-title\" aria-modal=\"true\" open>",
+  )
   should.be_true(string.contains(html, "class=\"tool-pop running\""))
   should.be_true(string.contains(html, "<pre>start"))
   // The next fragment updates the open popup in place.
@@ -1060,14 +1072,20 @@ pub fn view_popup_pending_survives_assembly_test() {
     new_model()
     |> step(ui.ToolCallDelta(0, Some("call_1"), Some("http_fetch"), "{\"u"))
     |> step(ui.ToolViewOpened(ui.PendingPop(0)))
-  should_contain(view_string(model), "<dialog open>")
+  should_contain(
+    view_string(model),
+    "<dialog aria-labelledby=\"tool-pop-title\" aria-modal=\"true\" open>",
+  )
   let assembled =
     step(
       model,
       ui.ToolCallAssembled("call_1", "http_fetch", "{\"url\":\"x\"}", None),
     )
   let html = view_string(assembled)
-  should_contain(html, "<dialog open>")
+  should_contain(
+    html,
+    "<dialog aria-labelledby=\"tool-pop-title\" aria-modal=\"true\" open>",
+  )
   // The migrated popup resolves against the committed line and shows the
   // complete assembled arguments.
   should.be_true(string.contains(html, "{&quot;url&quot;:&quot;x&quot;}"))
@@ -1080,7 +1098,10 @@ pub fn view_popup_pending_survives_assembly_test() {
     |> step(ui.ToolViewOpened(ui.PendingPop(1)))
   let assembled_sibling =
     step(sibling, ui.ToolCallAssembled("call_1", "web_search", "{}", None))
-  should_contain(view_string(assembled_sibling), "<dialog open>")
+  should_contain(
+    view_string(assembled_sibling),
+    "<dialog aria-labelledby=\"tool-pop-title\" aria-modal=\"true\" open>",
+  )
 }
 
 // A new turn's user echo drops an open popup: call ids are only unique
@@ -1092,7 +1113,10 @@ pub fn view_popup_cleared_when_turn_begins_test() {
     new_model()
     |> step(ui.ToolCallAssembled("call_0", "http_fetch", "{}", None))
     |> step(ui.ToolViewOpened(ui.CallPop("call_0")))
-  should_contain(view_string(model), "<dialog open>")
+  should_contain(
+    view_string(model),
+    "<dialog aria-labelledby=\"tool-pop-title\" aria-modal=\"true\" open>",
+  )
   let next_turn = step(model, ui.UserEcho("run it again", None, None))
   view_string(next_turn) |> should_not_contain("<dialog")
 }
@@ -5877,6 +5901,14 @@ fn env_grant(thread_id: String, use_count: Int, expires_in: Int) -> node.Grant {
   )
 }
 
+fn load_env(
+  model: ui.Model,
+  nodes: List(node.Node),
+  grants: List(node.Grant),
+) -> ui.Model {
+  step(model, ui.EnvLoaded(model.env_generation, model.selected, nodes, grants))
+}
+
 /// An env-carrying thread (a roster row in the log) renders the roster
 /// with the joined node rows: last-seen ages and revokes. Everything is
 /// a text node — target names are transcript text.
@@ -5889,24 +5921,18 @@ pub fn env_section_renders_roster_test() {
     |> step(ui.ThreadsLoaded([summary("s1", False)]))
     |> step(ui.Select("s1"))
     |> step(ui.UserEcho(roster_text, Some(now), Some("system")))
-    |> step(
-      ui.EnvLoaded(
-        0,
-        Some("s1"),
-        [env_node("s1", "proxmox-2", Some(now - 120))],
-        [],
-      ),
-    )
     |> step(ui.PaneToggled)
+    |> load_env([env_node("s1", "proxmox-2", Some(now - 120))], [])
   let html = view_string(model)
   should_contain(html, "workspace")
   should_contain(html, "local workspace")
   should_contain(html, "proxmox-2")
-  should_contain(html, "last seen 2m ago")
+  should_contain(html, "last seen <time class=\"ts\" data-epoch=\"")
+  should_contain(html, ">2m ago</time>")
   should_contain(html, "data-revoke-node=\"n-proxmox-2\"")
   should_contain(html, "Pair a TUI")
   // Every stored row is rostered here: no unattached group.
-  should_not_contain(html, "not attached:")
+  should_not_contain(html, "Paired (disconnected)")
 }
 
 /// A rostered target with NO stored row renders without revoke (no
@@ -5923,18 +5949,18 @@ pub fn env_section_unpaired_and_never_connected_test() {
       Some(now),
       Some("system"),
     ))
-    |> step(ui.EnvLoaded(0, Some("s1"), [env_node("s1", "fresh", None)], []))
     |> step(ui.PaneToggled)
+    |> load_env([env_node("s1", "fresh", None)], [])
   let html = view_string(model)
-  should_contain(html, "no credential")
+  should_contain(html, "Credentials revoked")
   should_not_contain(html, "data-revoke-node=\"n-ghost\"")
   should_contain(html, "never connected")
   should_contain(html, "data-revoke-node=\"n-fresh\"")
 }
 
 /// A stored node row NOT on this thread's roster — a disconnected TUI's
-/// row awaiting the idle sweep — renders as a "not attached" group with
-/// a Revoke button: the pairing exchange's 409 advice ("revoke it in
+/// row awaiting the idle sweep — renders as a "Paired (disconnected)" group
+/// with a Revoke button: the pairing exchange's 409 advice ("revoke it in
 /// the thread info pane") must stay reachable for exactly the ghost row
 /// it names. A rostered row is NOT duplicated into the group, and a
 /// row of ANOTHER thread never renders here at all (names are
@@ -5950,9 +5976,8 @@ pub fn env_section_unattached_ghost_rows_test() {
       Some(now),
       Some("system"),
     ))
-    |> step(ui.EnvLoaded(
-      0,
-      Some("s1"),
+    |> step(ui.PaneToggled)
+    |> load_env(
       [
         env_node("s1", "proxmox-2", Some(now - 120)),
         env_node("s1", "plastic", Some(now - 60)),
@@ -5961,12 +5986,12 @@ pub fn env_section_unattached_ghost_rows_test() {
         env_node("s-other", "laptop", Some(now)),
       ],
       [],
-    ))
-    |> step(ui.PaneToggled)
+    )
   let html = view_string(model)
-  should_contain(html, "not attached:")
+  should_contain(html, "Paired (disconnected)")
   should_contain(html, "data-revoke-node=\"n-plastic\"")
-  should_contain(html, "last seen 1m ago")
+  should_contain(html, "last seen <time class=\"ts\" data-epoch=\"")
+  should_contain(html, ">1m ago</time>")
   should_not_contain(html, "data-revoke-node=\"n-laptop\"")
   // Exactly one row for the rostered node (split-and-count idiom).
   string.split(html, "data-revoke-node=\"n-proxmox-2\"")
@@ -5985,22 +6010,15 @@ pub fn env_plain_thread_has_no_mint_test() {
     new_model()
     |> step(ui.ThreadsLoaded([summary("s1", False)]))
     |> step(ui.Select("s1"))
-    |> step(
-      ui.EnvLoaded(
-        0,
-        Some("s1"),
-        [env_node("s1", "ghost-pair", Some(now - 30))],
-        [],
-      ),
-    )
     |> step(ui.PaneToggled)
+    |> load_env([env_node("s1", "ghost-pair", Some(now - 30))], [])
   let html = view_string(model)
   should_contain(html, "no environment")
   should_not_contain(html, "id=\"pair-tui\"")
   // No roster → every stored row of the thread is unattached, and its
   // revoke stays reachable (the 409's advice holds on roster-less
   // threads too).
-  should_contain(html, "not attached:")
+  should_contain(html, "Paired (disconnected)")
   should_contain(html, "data-revoke-node=\"n-ghost-pair\"")
 }
 
@@ -6016,6 +6034,7 @@ pub fn env_mint_shows_url_once_test() {
     |> step(ui.Select("s1"))
     |> step(ui.UserEcho(roster_text, Some(0), Some("system")))
     |> step(ui.PaneToggled)
+    |> load_env([], [])
   let pending = step(model, ui.GrantMintRequested)
   pending.grant_minting |> should.be_true
   let grant = env_grant("s1", 0, 3540)
@@ -6050,6 +6069,7 @@ pub fn env_mint_url_retired_when_pane_closes_test() {
     |> step(ui.Select("s1"))
     |> step(ui.UserEcho(roster_text, Some(0), Some("system")))
     |> step(ui.PaneToggled)
+    |> load_env([], [])
     |> step(ui.GrantMintRequested)
     |> step(ui.GrantMinted("CODE123", env_grant("s1", 0, 3540)))
   view_string(minted) |> should_contain("CODE123")
@@ -6058,7 +6078,10 @@ pub fn env_mint_url_retired_when_pane_closes_test() {
   // mint button, never the stale URL.
   let closed = step(minted, ui.PaneToggled)
   closed.grant_minted |> should.equal(None)
-  let reopened = step(closed, ui.PaneToggled)
+  let reopened =
+    closed
+    |> step(ui.PaneToggled)
+    |> load_env([], [])
   reopened.grant_minted |> should.equal(None)
   let html = view_string(reopened)
   should_not_contain(html, "CODE123")
@@ -6103,6 +6126,7 @@ pub fn env_mint_stamps_to_selection_test() {
     |> step(ui.Select("s1"))
     |> step(ui.UserEcho(roster_text, Some(0), Some("system")))
     |> step(ui.PaneToggled)
+    |> load_env([], [])
   let pending = step(model, ui.GrantMintRequested)
   let switched = step(pending, ui.Select("s2"))
   switched.selected |> should.equal(Some("s2"))
@@ -6124,14 +6148,12 @@ pub fn env_grants_filter_and_expire_label_test() {
     |> step(ui.ThreadsLoaded([summary("s1", False), summary("s2", False)]))
     |> step(ui.Select("s1"))
     |> step(ui.UserEcho(roster_text, Some(now), Some("system")))
-    |> step(
-      ui.EnvLoaded(0, Some("s1"), [], [
-        env_grant("s1", 2, 1800),
-        env_grant("s2", 1, 1800),
-        env_grant("s1", 0, -60),
-      ]),
-    )
     |> step(ui.PaneToggled)
+    |> load_env([], [
+      env_grant("s1", 2, 1800),
+      env_grant("s2", 1, 1800),
+      env_grant("s1", 0, -60),
+    ])
   let html = view_string(model)
   // The active row's minute count is wall-clock live (fixture and
   // renderer read the clock separately), so pin the stable parts: the
@@ -6160,15 +6182,15 @@ pub fn env_revoke_reply_clears_display_test() {
     |> step(ui.ThreadsLoaded([summary("s1", False)]))
     |> step(ui.Select("s1"))
     |> step(ui.UserEcho(roster_text, Some(0), Some("system")))
-    |> step(ui.EnvLoaded(0, Some("s1"), [], [grant]))
     |> step(ui.PaneToggled)
+    |> load_env([], [grant])
     |> step(ui.GrantMintRequested)
     |> step(ui.GrantMinted("CODE123", grant))
   // A re-read lands WITHOUT the revoked grant: the display drops with
   // it (a revoked URL must not linger). The re-read carries the mint
   // request's generation (the bump proves the drop is CONTENT-based,
   // not a generation mismatch).
-  let refreshed = step(model, ui.EnvLoaded(1, Some("s1"), [], []))
+  let refreshed = load_env(model, [], [])
   refreshed.grant_minted |> should.equal(None)
   let html = view_string(refreshed)
   should_not_contain(html, "CODE123")
@@ -6176,25 +6198,40 @@ pub fn env_revoke_reply_clears_display_test() {
 }
 
 /// Selection change clears the section's per-selection state (the pane
-/// rule the channel rows already follow).
+/// rule the channel rows already follow) and bumps `env_generation` so a
+/// delayed read from an earlier visit to the same thread is dropped.
 pub fn env_state_is_per_selection_test() {
   let roster_text = workspace.roster_attach_text("proxmox-2", ["workspace"])
   let now = timing.wall_now_s()
-  let model =
+  let opened =
     new_model()
     |> step(ui.ThreadsLoaded([summary("s1", False), summary("s2", False)]))
     |> step(ui.Select("s1"))
     |> step(ui.UserEcho(roster_text, Some(now), Some("system")))
-    |> step(
-      ui.EnvLoaded(0, Some("s1"), [env_node("s1", "proxmox-2", Some(now))], []),
-    )
     |> step(ui.PaneToggled)
+  let visit1_gen = opened.env_generation
+  let model =
+    opened
+    |> load_env([env_node("s1", "proxmox-2", Some(now))], [])
     |> step(ui.GrantMinted("CODE123", env_grant("s1", 0, 3540)))
     |> step(ui.Select("s2"))
   model.env_nodes |> should.equal([])
   model.env_grants |> should.equal([])
   model.grant_minted |> should.equal(None)
   model.env_error |> should.equal(None)
+  // Revisiting s1 drops a delayed EnvLoaded from visit 1.
+  let revisited = step(model, ui.Select("s1"))
+  let after_stale =
+    step(
+      revisited,
+      ui.EnvLoaded(
+        visit1_gen,
+        Some("s1"),
+        [env_node("s1", "stale-node", Some(now))],
+        [],
+      ),
+    )
+  after_stale.env_nodes |> should.equal([])
 }
 
 /// Hostile text: a crafted roster row (transcript text — a hostile
@@ -6209,8 +6246,8 @@ pub fn env_roster_row_is_hostile_text_test() {
     |> step(ui.ThreadsLoaded([summary("s1", False)]))
     |> step(ui.Select("s1"))
     |> step(ui.UserEcho(payload, Some(now), Some("system")))
-    |> step(ui.EnvLoaded(0, Some("s1"), [], []))
     |> step(ui.PaneToggled)
+    |> load_env([], [])
   let html = view_string(model)
   should_not_contain(html, "<script>")
   should_contain(html, "&lt;script&gt;alert(1)&lt;/script&gt;")
@@ -8232,4 +8269,387 @@ pub fn wave4_compose_new_empty_state_open_settings_test() {
 
   let opened = step(empty, ui.SettingsToggled)
   opened.view |> should.equal(ui.SettingsView)
+}
+
+// ---------------------------------------------------------------------------
+// Wave 5 (nexus-yv21): Dialog ARIA/order/Copy, Thread Info telemetry,
+// compaction, Revoke 2-step safety, channel indicators, env_loading
+// ---------------------------------------------------------------------------
+
+pub fn wave5_dialog_modal_aria_header_order_and_copy_buttons_test() {
+  // tool_pop: modal ARIA, <h2> before .close, delegated Copy buttons for
+  // Script/Arguments and Result, and hostile text escaping.
+  let model =
+    new_model()
+    |> step(ui.ThreadsLoaded([summary("s-1", False)]))
+    |> step(ui.Select("s-1"))
+    |> step(ui.ToolCallAssembled(
+      "call_1",
+      "codemode",
+      "{\"code\":\"return 42\"}",
+      None,
+    ))
+    |> step(ui.ToolResult("call_1", "codemode", True, "42"))
+    |> step(ui.ToolViewOpened(ui.CallPop("call_1")))
+  let html = view_string(model)
+  should_contain(
+    html,
+    "<dialog aria-labelledby=\"tool-pop-title\" aria-modal=\"true\" open>",
+  )
+  // F28: <h2> precedes .close inside tool_pop header (matching info_pane).
+  should_contain(
+    html,
+    "<header><h2 id=\"tool-pop-title\">codemode</h2><button aria-label=\"Close\" class=\"close\" title=\"Close\" type=\"button\">×</button></header>",
+  )
+  // F22: delegated Copy buttons beside Script and Result headings.
+  should_contain(
+    html,
+    "<div class=\"tool-pop-sec-head\"><h3>Script</h3><button aria-label=\"Copy script\" class=\"code-copy\" data-tool-copy=\"true\" type=\"button\">Copy</button></div>",
+  )
+  should_contain(
+    html,
+    "<div class=\"tool-pop-sec-head\"><h3>Result</h3><button aria-label=\"Copy result\" class=\"code-copy\" data-tool-copy=\"true\" type=\"button\">Copy</button></div>",
+  )
+
+  // info_pane: modal ARIA, labelledby, and mutual exclusivity with tool_pop.
+  let info_open = step(model, ui.PaneToggled)
+  info_open.pane_open |> should.be_true
+  info_open.pop |> should.equal(None)
+  let info_html = view_string(info_open)
+  should_contain(
+    info_html,
+    "<dialog aria-labelledby=\"info-pop-title\" aria-modal=\"true\" open><div aria-hidden=\"true\" class=\"info-pop-hit\"></div>",
+  )
+  should_contain(info_html, "<h2 id=\"info-pop-title\">Thread info</h2>")
+
+  // Opening tool_pop while info_pane is open closes info_pane.
+  let reopened_tool = step(info_open, ui.ToolViewOpened(ui.CallPop("call_1")))
+  reopened_tool.pane_open |> should.be_false
+  reopened_tool.pop |> should.equal(Some(ui.CallPop("call_1")))
+}
+
+pub fn wave5_context_usage_interactive_telemetry_tags_and_compact_test() {
+  let healthy =
+    thread.ContextUsage(
+      tokens: 42_180,
+      source: thread.Measured,
+      context_window: Some(128_000),
+      last_prompt_tokens: Some(42_180),
+      last_cached_tokens: Some(38_400),
+      bytes_per_token: 4.0,
+    )
+  ui.context_usage_detail(healthy)
+  |> should.equal("42,180 / 128,000 tokens (32%)")
+  ui.cache_telemetry_detail(healthy)
+  |> should.equal(Some("Last prompt: 42,180 · KV cache: 38,400 (91% hit)"))
+
+  let uncached =
+    thread.ContextUsage(
+      tokens: 1200,
+      source: thread.Estimated,
+      context_window: None,
+      last_prompt_tokens: Some(1200),
+      last_cached_tokens: None,
+      bytes_per_token: 4.0,
+    )
+  ui.context_usage_detail(uncached)
+  |> should.equal("~1,200 tokens · estimated")
+  ui.cache_telemetry_detail(uncached)
+  |> should.equal(Some("Last prompt: 1,200 · KV cache: not reported"))
+
+  let tagged =
+    meta_summary(
+      "s-1",
+      "Deploy",
+      False,
+      ["ops", "<script>bad</script>"],
+      False,
+      timing.wall_now_s(),
+    )
+  let base =
+    new_model()
+    |> step(ui.ThreadsLoaded([tagged]))
+    |> step(ui.Select("s-1"))
+    |> step(ui.Hello("gpt-5", healthy))
+
+  // F5: #context-usage is an interactive <button> that opens Thread Info.
+  let closed_html = view_string(base)
+  should_contain(
+    closed_html,
+    "<button aria-expanded=\"false\" aria-label=\"Context usage: 42k / 128k (32%) — open thread info\" class=\"usage-pill\" id=\"context-usage\"",
+  )
+  should_not_contain(closed_html, "id=\"hint-compact\"")
+
+  // Opening Thread Info shows tags (escaped), Context & Cache telemetry, and Compact context button.
+  let open_pane = step(base, ui.PaneToggled)
+  let pane_html = view_string(open_pane)
+  should_contain(pane_html, "aria-expanded=\"true\"")
+  should_contain(pane_html, "Context &amp; Cache")
+  should_contain(pane_html, "42,180 / 128,000 tokens (32%)")
+  should_contain(pane_html, "Last prompt: 42,180 · KV cache: 38,400 (91% hit)")
+  should_contain(pane_html, "<span class=\"badge\">ops</span>")
+  should_contain(
+    pane_html,
+    "<span class=\"badge\">&lt;script&gt;bad&lt;/script&gt;</span>",
+  )
+  should_not_contain(pane_html, "<script>")
+  should_contain(pane_html, "id=\"compact-context\"")
+  should_contain(pane_html, ">Compact context</button>")
+  should_not_contain(pane_html, "class=\"context-tip\"")
+
+  // F25: >=80% warning surfaces concise /compact [focus] tip in both Thread Info and composer hints.
+  let near_limit = thread.ContextUsage(..healthy, tokens: 105_000)
+  let warned = step(open_pane, ui.UsageUpdated(near_limit))
+  let warned_html = view_string(warned)
+  should_contain(warned_html, "class=\"telemetry-line warn\"")
+  should_contain(warned_html, "class=\"context-tip\"")
+  should_contain(warned_html, "/compact [focus]")
+  should_contain(warned_html, "id=\"hint-compact\"")
+
+  // Clicking Compact context arms compacting, closes pane, and PaneCompactAccepted
+  // preserves the uncontrolled composer draft (no composer key rotation).
+  let prev_composer = warned.composer
+  let started = step(warned, ui.PaneCompactRequested)
+  started.compacting |> should.be_true
+  started.pane_open |> should.be_false
+  let accepted = step(started, ui.PaneCompactAccepted)
+  accepted.composer |> should.equal(prev_composer)
+
+  // Archived thread disables Compact context and suppresses warning tip.
+  let archived_row =
+    meta_summary("s-arch", "Old", False, [], True, timing.wall_now_s())
+  let archived_open =
+    new_model()
+    |> step(ui.ThreadsLoaded([archived_row]))
+    |> step(ui.Select("s-arch"))
+    |> step(ui.Hello("gpt-5", near_limit))
+    |> step(ui.PaneToggled)
+  let archived_html = view_string(archived_open)
+  should_not_contain(archived_html, "id=\"hint-compact\"")
+  should_not_contain(archived_html, "class=\"context-tip\"")
+  should_contain(archived_html, "disabled id=\"compact-context\"")
+  let ignored = step(archived_open, ui.PaneCompactRequested)
+  ignored.compacting |> should.be_false
+}
+
+pub fn wave5_revoke_two_step_confirmation_and_pending_state_test() {
+  let now = timing.wall_now_s()
+  let grant = env_grant("s1", 1, 1800)
+  let base =
+    new_model()
+    |> step(ui.ThreadsLoaded([summary("s1", False)]))
+    |> step(ui.Select("s1"))
+    |> step(ui.Hello("gpt-5", empty_usage()))
+    |> step(ui.UserEcho(
+      workspace.roster_attach_text("proxmox-2", ["workspace", "proxmox-2"]),
+      Some(now),
+      Some("system"),
+    ))
+    |> step(ui.PaneToggled)
+    |> load_env(
+      [
+        env_node("s1", "proxmox-2", Some(now - 120)),
+        env_node("s1", "laptop", Some(now - 60)),
+      ],
+      [grant],
+    )
+
+  // Idle: Revoke buttons carry .danger styling.
+  let idle_html = view_string(base)
+  should_contain(
+    idle_html,
+    "aria-label=\"Revoke proxmox-2\" class=\"mini danger\" data-revoke-node=\"n-proxmox-2\"",
+  )
+  should_contain(
+    idle_html,
+    "aria-label=\"Revoke pairing link\" class=\"mini danger\" data-revoke-grant=\"g-s1\"",
+  )
+
+  // Unarmed revoke requests cannot bypass 2-step confirmation.
+  let unarmed_node = step(base, ui.NodeRevokeRequested("n-proxmox-2"))
+  unarmed_node.env_revoking |> should.equal(None)
+  unarmed_node.env_generation |> should.equal(base.env_generation)
+  let unarmed_grant = step(base, ui.GrantRevokeRequested("g-s1"))
+  unarmed_grant.env_revoking |> should.equal(None)
+  unarmed_grant.env_generation |> should.equal(base.env_generation)
+
+  // While Pairing… is in flight, both Revoke and Compact context are disabled
+  // and rejected so mutations cannot race or drop the one-time pairing URL.
+  let minting = step(base, ui.GrantMintRequested)
+  minting.grant_minting |> should.be_true
+  let minting_html = view_string(minting)
+  should_contain(minting_html, "disabled id=\"compact-context\"")
+  should_contain(
+    minting_html,
+    "aria-label=\"Revoke proxmox-2\" class=\"mini danger\" data-revoke-node=\"n-proxmox-2\" disabled",
+  )
+  let compact_during_mint = step(minting, ui.PaneCompactRequested)
+  compact_during_mint.compacting |> should.be_false
+  compact_during_mint.pane_open |> should.be_true
+  let arm_during_mint = step(minting, ui.NodeRevokeArmed("n-proxmox-2"))
+  arm_during_mint.confirm_revoke |> should.equal(None)
+
+  // Step 1 on active rostered node: inline confirm + "Takes effect on next disconnect".
+  let armed_active = step(base, ui.NodeRevokeArmed("n-proxmox-2"))
+  let active_html = view_string(armed_active)
+  should_contain(active_html, "class=\"confirm-revoke\"")
+  should_contain(active_html, "Revoke?")
+  should_contain(active_html, "Takes effect on next disconnect")
+  should_contain(active_html, ">Revoke now</button>")
+  should_contain(active_html, ">Cancel</button>")
+
+  // Cancel disarms cleanly.
+  let cancelled = step(armed_active, ui.RevokeCancelled)
+  cancelled.confirm_revoke |> should.equal(None)
+  view_string(cancelled) |> should_not_contain("class=\"confirm-revoke\"")
+
+  // Step 1 on disconnected node omits "Takes effect on next disconnect".
+  let armed_disconnected = step(base, ui.NodeRevokeArmed("n-laptop"))
+  let disc_html = view_string(armed_disconnected)
+  should_contain(disc_html, "Revoke?")
+  should_contain(disc_html, ">Revoke now</button>")
+  should_not_contain(disc_html, "Takes effect on next disconnect")
+
+  // Step 1 on grant shows inline confirmation without disconnect note.
+  let armed_grant = step(base, ui.GrantRevokeArmed("g-s1"))
+  let grant_html = view_string(armed_grant)
+  should_contain(grant_html, "Revoke?")
+  should_contain(grant_html, "Confirm revoke pairing link")
+  should_not_contain(grant_html, "Takes effect on next disconnect")
+
+  // Step 2 confirm enters in-flight "Revoking…" disabled state and blocks
+  // concurrent revokes and mints until the self-refresh settles.
+  let revoking = step(armed_active, ui.NodeRevokeRequested("n-proxmox-2"))
+  revoking.confirm_revoke |> should.equal(None)
+  revoking.env_revoking |> should.equal(Some(ui.RevokeNode("n-proxmox-2")))
+  let revoking_html = view_string(revoking)
+  should_contain(revoking_html, "aria-busy=\"true\"")
+  should_contain(revoking_html, ">Revoking…</button>")
+  should_contain(revoking_html, "disabled id=\"pair-tui\"")
+  // Other rows' Revoke buttons stay disabled while a revoke is in flight.
+  should_contain(
+    revoking_html,
+    "aria-label=\"Revoke laptop\" class=\"mini danger\" data-revoke-node=\"n-laptop\" disabled",
+  )
+
+  // Closing and reopening the pane while revoking skips spawning a competing
+  // env load so the in-flight revoke guard cannot be cleared prematurely.
+  let reopened_mid_revoke =
+    revoking |> step(ui.PaneToggled) |> step(ui.PaneToggled)
+  reopened_mid_revoke.env_revoking
+  |> should.equal(Some(ui.RevokeNode("n-proxmox-2")))
+  reopened_mid_revoke.env_loading |> should.be_false
+  reopened_mid_revoke.env_generation |> should.equal(revoking.env_generation)
+
+  // Duplicate/concurrent revoke, arm, or mint while revoking is a no-op.
+  let dup = step(revoking, ui.NodeRevokeRequested("n-proxmox-2"))
+  dup.env_generation |> should.equal(revoking.env_generation)
+  let other_arm = step(revoking, ui.NodeRevokeArmed("n-laptop"))
+  other_arm.confirm_revoke |> should.equal(None)
+  let other_grant_arm = step(revoking, ui.GrantRevokeArmed("g-s1"))
+  other_grant_arm.confirm_revoke |> should.equal(None)
+  let other_req = step(revoking, ui.NodeRevokeRequested("n-laptop"))
+  other_req.env_generation |> should.equal(revoking.env_generation)
+  let other_grant_req = step(revoking, ui.GrantRevokeRequested("g-s1"))
+  other_grant_req.env_generation |> should.equal(revoking.env_generation)
+  let blocked_mint = step(revoking, ui.GrantMintRequested)
+  blocked_mint.grant_minting |> should.be_false
+
+  // Matching EnvLoaded clears env_revoking.
+  let settled = load_env(revoking, [], [])
+  settled.env_revoking |> should.equal(None)
+  view_string(settled) |> should_not_contain("Revoking…")
+}
+
+pub fn wave5_channel_running_glyphs_pill_aria_and_live_age_test() {
+  let model =
+    new_model()
+    |> step(ui.ThreadsLoaded([summary("s-parent", False)]))
+    |> step(ui.Select("s-parent"))
+    |> step(
+      ui.ChannelsLoaded("s-parent", [
+        channel_info("s-ch-run", Some("RelayBeta"), True, False),
+        channel_info("s-ch-idle", Some("Scout"), False, False),
+        channel_info("s-ch-both", Some("OldHat"), True, True),
+      ]),
+    )
+    |> step(ui.PaneToggled)
+  let html = view_string(model)
+
+  // Distinct ● / ○ glyphs with aria-hidden="true" and decorative chevron aria-hidden.
+  should_contain(
+    html,
+    "<span aria-hidden=\"true\" class=\"ch-dot run\">●</span>",
+  )
+  should_contain(
+    html,
+    "<span aria-hidden=\"true\" class=\"ch-dot idle\">○</span>",
+  )
+  should_contain(html, "<span aria-hidden=\"true\" class=\"chev\">›</span>")
+
+  // Visible "running" pill when active, and full status in channel button aria-labels.
+  should_contain(html, "<span class=\"badge running\">running</span>")
+  should_contain(html, "aria-label=\"Open channel RelayBeta (running)\"")
+  should_contain(html, "aria-label=\"Open channel Scout\"")
+  should_contain(html, "aria-label=\"Open channel OldHat (running, archived)\"")
+
+  // F28: channel ages use live-aging <time class="age" data-compact="true" data-epoch=...>.
+  should_contain(
+    html,
+    "<time class=\"age\" data-compact=\"true\" data-epoch=\"",
+  )
+}
+
+pub fn wave5_details_created_just_now_and_env_loading_copy_test() {
+  let now = timing.wall_now_s()
+  let fresh_summary =
+    thread.ThreadSummary(..summary("s1", False), created_at: now)
+  let model =
+    new_model()
+    |> step(ui.ThreadsLoaded([fresh_summary]))
+    |> step(ui.Select("s1"))
+    |> step(ui.UserEcho(
+      workspace.roster_attach_text("ghost", ["workspace", "ghost"]),
+      Some(now),
+      Some("system"),
+    ))
+    |> step(ui.PaneToggled)
+
+  // F23: Created uses time_stamp -> "just now" (never "just now ago").
+  let loading_html = view_string(model)
+  should_contain(loading_html, "<time class=\"ts\" data-epoch=\"")
+  should_contain(loading_html, ">just now</time>")
+  should_not_contain(loading_html, "just now ago")
+
+  // F20: opening pane sets env_loading: True so unresolved targets show "Loading…"
+  // instead of flashing "Credentials revoked", and #pair-tui stays disabled
+  // until the pane-open load settles so its EnvLoaded is never dropped as stale.
+  model.env_loading |> should.be_true
+  should_contain(loading_html, "Loading environments…")
+  should_contain(loading_html, ">Loading…</span>")
+  should_not_contain(loading_html, "Credentials revoked")
+  should_contain(loading_html, "disabled id=\"pair-tui\"")
+  let blocked_mint = step(model, ui.GrantMintRequested)
+  blocked_mint.grant_minting |> should.be_false
+  blocked_mint.env_loading |> should.be_true
+  blocked_mint.env_generation |> should.equal(model.env_generation)
+
+  // Once EnvLoaded arrives, env_loading clears and normalized copy renders.
+  let loaded = load_env(model, [], [])
+  loaded.env_loading |> should.be_false
+  let loaded_html = view_string(loaded)
+  should_not_contain(loaded_html, "Loading environments…")
+  should_contain(loaded_html, "Credentials revoked")
+
+  // F23: minting button uses capitalized "Pairing…".
+  let minting = step(loaded, ui.GrantMintRequested)
+  view_string(minting) |> should_contain(">Pairing…</button>")
+
+  // EnvFailed also clears env_loading so loading state never wedges.
+  let reopened = step(step(loaded, ui.PaneToggled), ui.PaneToggled)
+  reopened.env_loading |> should.be_true
+  let failed =
+    step(reopened, ui.EnvFailed(reopened.env_generation, Some("s1"), "db down"))
+  failed.env_loading |> should.be_false
+  view_string(failed) |> should_contain("environments: db down")
 }

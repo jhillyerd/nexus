@@ -2929,11 +2929,15 @@ async function main() {
         eq(await page.locator("#pair-url").count(), 0, "pane close retired the URL");
         eq(await page.locator("#pair-tui").count(), 1, "mint button is back");
 
-        // Revoke: the worker deletes and re-reads — the grant row goes,
-        // and the one-time display drops with it (a dead code must not
-        // linger; the grant was single-redeemable here only because the
-        // test revokes it, never because grants are single-use).
+        // Revoke (Wave 5 F6): inline 2-step confirmation (Revoke -> Revoke now)
+        // deletes the grant row and re-reads — the row goes, and the one-time
+        // display drops with it (a dead code must not linger; the grant was
+        // single-redeemable here only because the test revokes it, never
+        // because grants are single-use).
         await page.locator("[data-revoke-grant]").click();
+        const confirmRevoke = page.locator(".confirm-revoke [data-revoke-grant]");
+        await confirmRevoke.waitFor({ timeout: 15_000 });
+        await confirmRevoke.click();
         await poll(
           async () =>
             (await page.locator(".info-pop .grant-row").count()) === 0,
