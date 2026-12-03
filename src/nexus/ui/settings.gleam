@@ -16,7 +16,8 @@
 ////   CRUD effects against the provider registry;
 //// - results the parent must act on travel back as `Signal`s: every
 ////   mutation asks for a list reload, bot deletion scrubs the thread
-////   registry mirror, and failures surface as notes in the chat log.
+////   registry mirror, and `OpFailed` surfaces inside a visible alert banner
+////   in `SettingsView` (never hidden inside the chat `#log`).
 ////
 //// Like the rest of the UI, everything rendered here is a Lustre text
 //// node — provider names, base URLs, model aliases, and failure reasons
@@ -122,8 +123,7 @@ pub type State {
     models: ModelsState,
     /// The latest provider-mutation failure, rendered in the settings
     /// page — the user is standing here when a mutation fails, so the
-    /// reason must be visible without switching views (the chat-log
-    /// note via `OpFailed` stays for the transcript).
+    /// reason must be visible without switching views.
     last_error: Option(String),
     /// Which field on the open provider form caused `last_error`, if
     /// any — rendered as `aria-invalid="true"` + inline error text under
@@ -336,6 +336,8 @@ pub type Msg {
   /// (no tools at all).
   BotToolsAll
   BotToolsNone
+  /// Dismissed the visible Settings alert banner (`#settings-alert`, Wave 6 F13).
+  ErrorDismissed
   /// The pinnable tool catalog landed (dispatched by the picker fetch
   /// effect).
   BotToolsLoaded(catalog: bot_registry.ToolCatalog)
@@ -356,10 +358,14 @@ pub type Signal {
   /// in-memory provenance mirror — the store's rows were already fixed
   /// by the FK's ON DELETE SET NULL inside the delete itself.
   BotRemoved(id: String)
-  /// A mutation failed; `reason` is the ready-to-show note text (the
-  /// per-surface prefix included) — the parent notes it in the chat log
-  /// (settings has no log surface of its own).
+  /// A mutation failed; `reason` is the ready-to-show alert text (the
+  /// per-surface prefix included) — the parent stores it for the
+  /// SettingsView alert banner (`#settings-alert`, Wave 6 F13) instead of
+  /// writing into the hidden chat `#log`.
   OpFailed(String)
+  /// The user dismissed the Settings alert banner; clear parent-held
+  /// `settings_error`.
+  ErrorCleared
 }
 
 pub fn init() -> State {
@@ -409,11 +415,13 @@ pub fn select_tab(state: State, tab: SettingsTab) -> State {
         open: False,
         edit: None,
         confirm: None,
+        last_error: None,
         provider_invalid_field: None,
         bots_open: False,
         bot_edit: None,
         bot_edit_sync_pending: False,
         bot_confirm: None,
+        bot_last_error: None,
         bot_invalid_field: None,
         // The combobox slot goes with the forms; the per-provider
         // alias cache and mounted form model drafts survive (still valid
@@ -1176,6 +1184,18 @@ pub fn update(
       [],
     )
 
+    ErrorDismissed -> #(
+      State(
+        ..state,
+        last_error: None,
+        provider_invalid_field: None,
+        bot_last_error: None,
+        bot_invalid_field: None,
+      ),
+      effect.none(),
+      [ErrorCleared],
+    )
+
     BotToolsLoaded(catalog) ->
       // Settles the one picker slot (add and edit are mutually
       // exclusive). Picked ticks are NOT reset: they were seeded from
@@ -1199,18 +1219,104 @@ pub fn update(
 /// in the DOM — the inactive one carries `hidden` and CSS-displayed
 /// none, mirroring the forms — so the uncontrolled inputs keep typed
 /// values across tab switches, and the keyed bot list never unmounts.
+///
+/// `shell_error` carries any parent-held `OpFailed` or Settings-view load
+/// failure (Wave 6 F13), surfaced in a visible bordered `#settings-alert`
+/// banner at the top of `.settings-body` whenever no open form is already
+/// rendering that same error inline.
 pub fn view(
   state: State,
   provider_list: List(Provider),
   bot_list: List(Bot),
+  shell_error: Option(String),
 ) -> Element(Msg) {
   html.div([attr.id("settings-page"), attr.class("settings-page")], [
     settings_nav(state.tab),
     html.div([attr.class("settings-body")], [
+      settings_alert_banner(state, provider_list, bot_list, shell_error),
       bots_section(state, provider_list, bot_list),
       providers_section(state, provider_list),
     ]),
   ])
+}
+
+/// Visible Settings-level alert banner (`#settings-alert`, Wave 6 F13).
+/// Suppressed while an open form on the active tab is already displaying
+/// that exact failure inline so field/form validation errors never render
+/// twice; surfaces refused deletes (409), toggle failures, and Settings
+/// load failures directly inside `SettingsView`.
+fn settings_alert_banner(
+  state: State,
+  provider_list: List(Provider),
+  bot_list: List(Bot),
+  shell_error: Option(String),
+) -> Element(Msg) {
+  let provider_form_open =
+    state.tab == ProvidersTab
+    && {
+      state.open
+      || case state.edit {
+        Some(id) -> list.any(provider_list, fn(p) { p.id == id })
+        None -> False
+      }
+    }
+  let bot_form_open =
+    state.tab == BotsTab
+    && {
+      { state.bots_open && provider_list != [] }
+      || case state.bot_edit {
+        Some(id) -> list.any(bot_list, fn(b) { b.id == id })
+        None -> False
+      }
+    }
+  let inline_covered = case provider_form_open, state.last_error {
+    True, Some(err) -> Some("provider operation failed: " <> err)
+    _, _ ->
+      case bot_form_open, state.bot_last_error {
+        True, Some(err) -> Some("bot operation failed: " <> err)
+        _, _ -> None
+      }
+  }
+  let banner_text = case shell_error, inline_covered {
+    Some(text), Some(covered) if text == covered -> None
+    Some(text), _ -> Some(text)
+    None, Some(_) -> None
+    None, None ->
+      case state.tab, state.last_error, state.bot_last_error {
+        ProvidersTab, Some(err), _ -> Some("provider operation failed: " <> err)
+        BotsTab, _, Some(err) -> Some("bot operation failed: " <> err)
+        _, _, _ -> None
+      }
+  }
+  case banner_text {
+    None -> element.none()
+    Some(text) ->
+      html.div(
+        [
+          attr.id("settings-alert"),
+          attr.class("settings-alert settings-error"),
+          attr.role("alert"),
+        ],
+        [
+          html.span(
+            [attr.class("note-err-glyph"), attr.aria("hidden", "true")],
+            [html.text("✕")],
+          ),
+          html.span([attr.class("settings-alert-msg")], [html.text(text)]),
+          html.button(
+            [
+              attr.id("settings-alert-dismiss"),
+              attr.type_("button"),
+              attr.class("close"),
+              attr.aria("label", "Dismiss error"),
+              attr.title("Dismiss"),
+              event.on_click(ErrorDismissed),
+            ],
+            [html.text("×")],
+          ),
+        ],
+      )
+  }
 }
 
 /// The tab rail. A plain button pair with `aria-pressed` — the same
@@ -1259,12 +1365,6 @@ fn providers_section(
   state: State,
   provider_list: List(Provider),
 ) -> Element(Msg) {
-  let form_open =
-    state.open
-    || case state.edit {
-      Some(id) -> list.any(provider_list, fn(p) { p.id == id })
-      None -> False
-    }
   html.section(
     [attr.id("providers-panel"), attr.hidden(state.tab != ProvidersTab)],
     [
@@ -1289,17 +1389,6 @@ fn providers_section(
           <> "at rest and never shown back.",
         ),
       ]),
-      // When no provider form is open (e.g. a refused delete), render
-      // the failure banner here. When a form IS open, the error renders
-      // inside that form beside the offending field (or above its
-      // buttons for non-field errors) so it is never duplicated.
-      case form_open, state.last_error {
-        False, Some(reason) ->
-          html.p([attr.class("settings-error"), attr.role("alert")], [
-            html.text("provider operation failed: " <> reason),
-          ])
-        _, _ -> element.none()
-      },
       add_provider_form(state),
       ..case provider_list {
         [] -> [
@@ -1322,12 +1411,6 @@ fn bots_section(
   provider_list: List(Provider),
   bot_list: List(Bot),
 ) -> Element(Msg) {
-  let form_open =
-    { state.bots_open && provider_list != [] }
-    || case state.bot_edit {
-      Some(id) -> list.any(bot_list, fn(b) { b.id == id })
-      None -> False
-    }
   html.section([attr.id("bots-panel"), attr.hidden(state.tab != BotsTab)], [
     html.div([attr.class("section-head")], [
       html.h2([], [html.text("Bots")]),
@@ -1354,13 +1437,6 @@ fn bots_section(
         <> "what they froze at creation.",
       ),
     ]),
-    case form_open, state.bot_last_error {
-      False, Some(reason) ->
-        html.p([attr.class("settings-error"), attr.role("alert")], [
-          html.text("bot operation failed: " <> reason),
-        ])
-      _, _ -> element.none()
-    },
     case bot_list, provider_list {
       // Without a provider there is nothing to template: the add form
       // stays unusable, so say so instead of rendering a picker of

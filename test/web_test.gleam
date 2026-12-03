@@ -1094,7 +1094,7 @@ pub fn m3_settings_page_restyle_css_test() {
   ))
   should.be_true(string.contains(
     css,
-    "#app .provider-form small.field-error { color: var(--pico-del-color); }",
+    "#app .provider-form small.field-error { color: var(--nexus-status-err); }",
   ))
   should.be_true(string.contains(
     css,
@@ -1232,6 +1232,65 @@ pub fn m3_wave5_dialogs_telemetry_revoke_and_copy_test() {
     html,
     "#app #context-usage.usage-pill, #app .context-actions button.mini,",
   ))
+}
+
+/// Wave 6 (nexus-c7ln) page shell contract: indicator_js toggles data-offline
+/// on #app and delegates reload, shortcuts_js loads after dialog_js without
+/// double-handling Escape or hijacking inputs, and Wave 6 CSS rules stay intact.
+pub fn m3_wave6_offline_alerts_shortcuts_page_test() {
+  let html = nexus_page.html(None)
+  // F11: indicator_js toggles data-offline="true" on #app and delegates reload
+  should.be_true(string.contains(
+    html,
+    "app.setAttribute('data-offline', 'true')",
+  ))
+  should.be_true(string.contains(html, "app.removeAttribute('data-offline')"))
+  should.be_true(string.contains(html, "el.closest('[data-offline-reload]')"))
+  should.be_true(string.contains(
+    html,
+    "#app[data-offline=\"true\"] #offline-banner { display: flex; }",
+  ))
+  should.be_true(string.contains(
+    html,
+    "#app[data-offline=\"true\"] #composer { opacity: .65; }",
+  ))
+  // F12 + F13 + F20 CSS rules
+  should.be_true(string.contains(
+    html,
+    ".note-err-glyph { color: var(--nexus-status-err);",
+  ))
+  should.be_true(string.contains(html, "#app .settings-alert {"))
+  should.be_true(string.contains(html, "#loop-status.prefill {"))
+  should.be_true(string.contains(html, "#loop-status.stopping {"))
+  // F19: shortcuts_js follows dialog_js, guards inputs/dialogs/inline-editors/combobox,
+  // and restores focus to #drawer-toggle when dismissing the mobile drawer.
+  let assert Ok(#(before_shortcuts, after_shortcuts)) =
+    string.split_once(html, "var isTyping = function (el)")
+  should.be_true(string.contains(
+    before_shortcuts,
+    "root.querySelectorAll('dialog[open]')",
+  ))
+  should.be_true(string.contains(
+    after_shortcuts,
+    "if (root.querySelector('dialog[open]')) return;",
+  ))
+  should.be_true(string.contains(after_shortcuts, "e.defaultPrevented"))
+  should.be_true(string.contains(
+    after_shortcuts,
+    "t.closest('form.inline-editor')",
+  ))
+  should.be_true(string.contains(after_shortcuts, "t.closest('.combo-wrap')"))
+  should.be_true(string.contains(
+    after_shortcuts,
+    "root.getElementById('drawer-toggle')",
+  ))
+  should.be_true(string.contains(after_shortcuts, "e.key.toLowerCase() === 'k'"))
+  should.be_true(string.contains(after_shortcuts, "e.key === '/'"))
+  should.be_true(string.contains(after_shortcuts, "e.key === 'n'"))
+  should.be_true(string.contains(after_shortcuts, "e.key === 'i'"))
+  should.be_true(string.contains(after_shortcuts, "e.key === '?'"))
+  should.be_true(string.contains(html, "#app .shortcuts-legend {"))
+  should.be_false(string.contains(html, "innerHTML"))
 }
 
 /// Wave 1 design-token & WCAG AA contrast contract: light/dark primary,

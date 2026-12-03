@@ -82,6 +82,8 @@ pub fn html(token: Option(String)) -> String {
     inline_focus_js(),
     "\n",
     dialog_js(),
+    "\n",
+    shortcuts_js(),
     "\n</script>\n</body>\n</html>\n",
   ])
 }
@@ -93,11 +95,13 @@ pub fn html(token: Option(String)) -> String {
 /// behaviour was lost in the Lustre migration). Only the browser knows its
 /// own connection state, so this static script mirrors the client runtime's
 /// own transport events — `lustre:close` / `lustre:connect` dispatched on the
-/// host element — onto the `#status` dot inside its (open) shadow root, and
-/// onto its text twin `#status-label` (ui-polish F8: "connected"/"offline",
-/// so the state is legible without color). A reconnect remounts the full
-/// server view, which resets both to truth. The script is static and
-/// token-free; auth still rides the query string.
+/// host element — onto the `#status` dot inside its (open) shadow root, its
+/// text twin `#status-label` (ui-polish F8: "connected"/"offline"), and
+/// `#app[data-offline="true"]` (Wave 6 F11: reveals `#offline-banner` above
+/// `#composer` and visually indicates sends are paused). A reconnect remounts
+/// the full server view, which resets all three to truth. Also delegates
+/// `[data-offline-reload]` clicks to `location.reload()`. The script is
+/// static and token-free; auth still rides the query string.
 fn indicator_js() -> String {
   "(function () {\n"
   <> "  'use strict';\n"
@@ -105,8 +109,13 @@ fn indicator_js() -> String {
   <> "  if (!host) return;\n"
   <> "  var setStatus = function (live) {\n"
   <> "    var root = host.shadowRoot;\n"
+  <> "    var app = root && root.getElementById('app');\n"
   <> "    var dot = root && root.getElementById('status');\n"
   <> "    var label = root && root.getElementById('status-label');\n"
+  <> "    if (app) {\n"
+  <> "      if (live) app.removeAttribute('data-offline');\n"
+  <> "      else app.setAttribute('data-offline', 'true');\n"
+  <> "    }\n"
   <> "    if (dot) {\n"
   <> "      dot.className = live ? 'dot live' : 'dot off';\n"
   <> "      dot.textContent = live ? '●' : '○';\n"
@@ -115,6 +124,35 @@ fn indicator_js() -> String {
   <> "      label.textContent = live ? 'connected' : 'offline';\n"
   <> "    }\n"
   <> "  };\n"
+  <> "  var isOffline = function () {\n"
+  <> "    var root = host.shadowRoot;\n"
+  <> "    var app = root && root.getElementById('app');\n"
+  <> "    return !!(app && app.getAttribute('data-offline') === 'true');\n"
+  <> "  };\n"
+  <> "  document.addEventListener('click', function (e) {\n"
+  <> "    var el = e.composedPath ? e.composedPath()[0] : e.target;\n"
+  <> "    if (!el || !el.closest) return;\n"
+  <> "    if (el.closest('[data-offline-reload]')) {\n"
+  <> "      e.preventDefault();\n"
+  <> "      location.reload();\n"
+  <> "    }\n"
+  <> "  });\n"
+  <> "  document.addEventListener('keydown', function (e) {\n"
+  <> "    if (!isOffline() || e.key !== 'Enter' || e.shiftKey || e.isComposing) return;\n"
+  <> "    var el = e.composedPath ? e.composedPath()[0] : e.target;\n"
+  <> "    if (el && el.id === 'input') {\n"
+  <> "      e.preventDefault();\n"
+  <> "      e.stopImmediatePropagation();\n"
+  <> "    }\n"
+  <> "  }, true);\n"
+  <> "  document.addEventListener('submit', function (e) {\n"
+  <> "    if (!isOffline()) return;\n"
+  <> "    var el = e.composedPath ? e.composedPath()[0] : e.target;\n"
+  <> "    if (el && el.id === 'composer') {\n"
+  <> "      e.preventDefault();\n"
+  <> "      e.stopImmediatePropagation();\n"
+  <> "    }\n"
+  <> "  }, true);\n"
   <> "  host.addEventListener('lustre:close', function () { setStatus(false); });\n"
   <> "  host.addEventListener('lustre:connect', function () { setStatus(true); });\n"
   <> "})();"
@@ -957,6 +995,7 @@ fn inline_focus_js() -> String {
   <> "      var t = e.target;\n"
   <> "      var form = t && t.closest ? t.closest('form.inline-editor') : null;\n"
   <> "      if (!form || form.hidden) return;\n"
+  <> "      e.preventDefault();\n"
   <> "      var cancel = form.querySelector('button[type=\"button\"]');\n"
   <> "      var row = form.closest('.thread-row');\n"
   <> "      if (cancel) cancel.click();\n"
@@ -1111,6 +1150,178 @@ fn dialog_js() -> String {
   <> "  host.addEventListener('lustre:mount', attach);\n"
   <> "  host.addEventListener('lustre:connect', attach);\n"
   <> "  attach();\n"
+  <> "})();"
+}
+
+/// Global operator keyboard shortcuts (Wave 6 F19):
+/// - `/` (outside inputs) or `Mod+K` (`Cmd+K` / `Ctrl+K`): focus `#tag-filter`
+///   (opening the mobile drawer first when `#sidebar` is collapsed);
+/// - `n` (outside inputs): start a new thread (`#new-thread`);
+/// - `i` (outside inputs): open Thread Info (`#info-btn`);
+/// - `?` (outside inputs): toggle the compact `#shortcuts-legend` disclosure;
+/// - `Escape`: defers to `dialog_js` (open `<dialog>`), `inline_focus_js`
+///   (open inline sidebar editors), and `combobox_js` (`.combo-wrap`) so
+///   `Escape` is never double-handled; otherwise dismisses the mobile sidebar
+///   drawer (restoring focus to `#drawer-toggle`), collapses `#shortcuts-legend`
+///   when focused inside it, or clicks `#stop` while streaming/compacting when
+///   outside inputs (or in an empty `#input`).
+/// Static and token-free.
+fn shortcuts_js() -> String {
+  "(function () {\n"
+  <> "  'use strict';\n"
+  <> "  var host = document.querySelector('lustre-server-component');\n"
+  <> "  if (!host) return;\n"
+  <> "  var pendingObs = null;\n"
+  <> "  var pendingTimer = null;\n"
+  <> "  var cancelPending = function () {\n"
+  <> "    if (pendingObs) { pendingObs.disconnect(); pendingObs = null; }\n"
+  <> "    if (pendingTimer) { clearTimeout(pendingTimer); pendingTimer = null; }\n"
+  <> "  };\n"
+  <> "  var isVisible = function (el) {\n"
+  <> "    if (!el || el.hidden) return false;\n"
+  <> "    var cs = getComputedStyle(el);\n"
+  <> "    if (cs.display === 'none' || cs.visibility === 'hidden') return false;\n"
+  <> "    return el.offsetWidth > 0 || el.offsetHeight > 0 || el.getClientRects().length > 0;\n"
+  <> "  };\n"
+  <> "  var isTyping = function (el) {\n"
+  <> "    if (!el) return false;\n"
+  <> "    if (el.isContentEditable) return true;\n"
+  <> "    var tag = el.tagName ? el.tagName.toUpperCase() : '';\n"
+  <> "    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;\n"
+  <> "    return !!(el.closest && el.closest('[contenteditable=\"true\"], [contenteditable=\"\"]'));\n"
+  <> "  };\n"
+  <> "  var waitForVisible = function (root, findEl, action) {\n"
+  <> "    cancelPending();\n"
+  <> "    var el = findEl();\n"
+  <> "    if (el && isVisible(el)) {\n"
+  <> "      action(el);\n"
+  <> "      return;\n"
+  <> "    }\n"
+  <> "    var toggle = root.getElementById('drawer-toggle');\n"
+  <> "    var layout = root.getElementById('layout');\n"
+  <> "    if (!toggle || !layout || layout.classList.contains('drawer-open')) return;\n"
+  <> "    toggle.click();\n"
+  <> "    pendingObs = new MutationObserver(function () {\n"
+  <> "      var target = findEl();\n"
+  <> "      if (target && isVisible(target)) {\n"
+  <> "        cancelPending();\n"
+  <> "        action(target);\n"
+  <> "      }\n"
+  <> "    });\n"
+  <> "    pendingObs.observe(layout, { attributes: true, attributeFilter: ['class'] });\n"
+  <> "    pendingTimer = setTimeout(cancelPending, 600);\n"
+  <> "  };\n"
+  <> "  var focusFilter = function (root) {\n"
+  <> "    waitForVisible(\n"
+  <> "      root,\n"
+  <> "      function () { return root.getElementById('tag-filter'); },\n"
+  <> "      function (filter) {\n"
+  <> "        filter.focus();\n"
+  <> "        if (typeof filter.select === 'function') filter.select();\n"
+  <> "      },\n"
+  <> "    );\n"
+  <> "  };\n"
+  <> "  var toggleLegend = function (root) {\n"
+  <> "    waitForVisible(\n"
+  <> "      root,\n"
+  <> "      function () { return root.getElementById('shortcuts-legend'); },\n"
+  <> "      function (legend) {\n"
+  <> "        legend.open = !legend.open;\n"
+  <> "        if (legend.open && typeof legend.scrollIntoView === 'function') {\n"
+  <> "          legend.scrollIntoView({ block: 'nearest' });\n"
+  <> "        }\n"
+  <> "        var summary = legend.querySelector('summary');\n"
+  <> "        if (summary && typeof summary.focus === 'function') summary.focus();\n"
+  <> "      },\n"
+  <> "    );\n"
+  <> "  };\n"
+  <> "  document.addEventListener('keydown', function (e) {\n"
+  <> "    if (e.isComposing || e.defaultPrevented) return;\n"
+  <> "    var root = host.shadowRoot;\n"
+  <> "    if (!root) return;\n"
+  <> "    // Dialogs are owned by dialog_js (Escape + Tab trap); never leak shortcuts behind them.\n"
+  <> "    if (root.querySelector('dialog[open]')) return;\n"
+  <> "    var t = (e.composedPath && e.composedPath()[0]) || root.activeElement || e.target;\n"
+  <> "    var layout = root.getElementById('layout');\n"
+  <> "    var inSettings = !!(layout && layout.classList.contains('settings-mode'));\n"
+  <> "    if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey) {\n"
+  <> "      var inlineForm = t && t.closest ? t.closest('form.inline-editor') : null;\n"
+  <> "      if (inlineForm && !inlineForm.hidden) return;\n"
+  <> "      if (t && t.closest && t.closest('.combo-wrap')) return;\n"
+  <> "      if (layout && layout.classList.contains('drawer-open')) {\n"
+  <> "        e.preventDefault();\n"
+  <> "        var closeDrawer = root.getElementById('drawer-close');\n"
+  <> "        if (closeDrawer) closeDrawer.click();\n"
+  <> "        var toggle = root.getElementById('drawer-toggle');\n"
+  <> "        if (toggle && typeof toggle.focus === 'function') toggle.focus();\n"
+  <> "        return;\n"
+  <> "      }\n"
+  <> "      var legend = root.getElementById('shortcuts-legend');\n"
+  <> "      if (legend && legend.open && t && legend.contains(t)) {\n"
+  <> "        e.preventDefault();\n"
+  <> "        legend.open = false;\n"
+  <> "        var summary = legend.querySelector('summary');\n"
+  <> "        if (summary && typeof summary.focus === 'function') summary.focus();\n"
+  <> "        return;\n"
+  <> "      }\n"
+  <> "      if (inSettings) return;\n"
+  <> "      var stopBtn = root.getElementById('stop');\n"
+  <> "      if (\n"
+  <> "        stopBtn &&\n"
+  <> "        !stopBtn.hidden &&\n"
+  <> "        !stopBtn.disabled &&\n"
+  <> "        (!isTyping(t) || (t && t.id === 'input' && t.value === ''))\n"
+  <> "      ) {\n"
+  <> "        e.preventDefault();\n"
+  <> "        stopBtn.click();\n"
+  <> "      }\n"
+  <> "      return;\n"
+  <> "    }\n"
+  <> "    if (inSettings) return;\n"
+  <> "    // Mod+K (Cmd+K / Ctrl+K): focus the sidebar thread filter even from #input.\n"
+  <> "    if (\n"
+  <> "      (e.metaKey || e.ctrlKey) &&\n"
+  <> "      !e.altKey &&\n"
+  <> "      !e.shiftKey &&\n"
+  <> "      e.key &&\n"
+  <> "      e.key.toLowerCase() === 'k'\n"
+  <> "    ) {\n"
+  <> "      e.preventDefault();\n"
+  <> "      focusFilter(root);\n"
+  <> "      return;\n"
+  <> "    }\n"
+  <> "    // Single-key non-input shortcuts: never hijack typing or modified chords.\n"
+  <> "    if (e.metaKey || e.ctrlKey || e.altKey || isTyping(t)) return;\n"
+  <> "    if (e.key === '/') {\n"
+  <> "      e.preventDefault();\n"
+  <> "      focusFilter(root);\n"
+  <> "      return;\n"
+  <> "    }\n"
+  <> "    if (e.key === 'n' && !e.shiftKey) {\n"
+  <> "      var newBtn = root.getElementById('new-thread');\n"
+  <> "      if (newBtn && !newBtn.disabled) {\n"
+  <> "        e.preventDefault();\n"
+  <> "        newBtn.click();\n"
+  <> "        requestAnimationFrame(function () {\n"
+  <> "          var input = root.getElementById('input');\n"
+  <> "          if (input && !input.disabled && typeof input.focus === 'function') input.focus();\n"
+  <> "        });\n"
+  <> "      }\n"
+  <> "      return;\n"
+  <> "    }\n"
+  <> "    if (e.key === 'i' && !e.shiftKey) {\n"
+  <> "      var infoBtn = root.getElementById('info-btn');\n"
+  <> "      if (infoBtn && !infoBtn.disabled) {\n"
+  <> "        e.preventDefault();\n"
+  <> "        infoBtn.click();\n"
+  <> "      }\n"
+  <> "      return;\n"
+  <> "    }\n"
+  <> "    if (e.key === '?') {\n"
+  <> "      e.preventDefault();\n"
+  <> "      toggleLegend(root);\n"
+  <> "    }\n"
+  <> "  });\n"
   <> "})();"
 }
 
@@ -1582,6 +1793,18 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 .models-status.ok { color: var(--nexus-status-ok); }
 .models-status.failed { color: var(--nexus-status-err); }
 .settings-error { font-size: var(--nexus-text-sm); color: var(--nexus-status-err); overflow-wrap: anywhere; }
+/* Wave 6 (F13): visible bordered alert banner inside SettingsView for
+   OpFailed / Settings load failures (never hidden in chat #log). */
+#app .settings-alert { width: 100%; max-width: 46rem; margin-inline: auto;
+  display: flex; align-items: flex-start; gap: .5rem; padding: .6rem .85rem;
+  border-radius: 10px; font-size: var(--nexus-text-sm); color: var(--pico-color);
+  border: 1px solid color-mix(in srgb, var(--nexus-status-err) 55%, transparent);
+  background: color-mix(in srgb, var(--nexus-status-err) 9%, transparent); }
+.settings-alert-msg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#app #settings-alert-dismiss { padding: .1rem .4rem; border: none; background: none;
+  font-size: var(--nexus-text-title); line-height: 1; color: var(--pico-muted-color);
+  flex-shrink: 0; }
+#app #settings-alert-dismiss:hover { color: var(--pico-color); }
 /* ui-polish F7: the row is a card — the visible hairline border is the
    .turn.tool recipe; it used to be transparent (invisible), so rows
    read as bare text plus a button row. */
@@ -1628,7 +1851,7 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 #app .provider-form small.context-window-hint,
 #app .provider-form small.field-error,
 #app .provider-form small.muted { display: block; margin: 0; }
-#app .provider-form small.field-error { color: var(--pico-del-color); }
+#app .provider-form small.field-error { color: var(--nexus-status-err); }
 #app .provider-form p.settings-error { margin: 0; }
 .provider-form-buttons { display: flex; gap: .3rem; }
 #app .provider-form-buttons button { font-size: var(--nexus-text-meta); padding: .25rem .6rem; }
@@ -2079,9 +2302,62 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
   overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; pointer-events: none; }
 #loop-status.guard { color: var(--nexus-status-err); }
 #loop-status.compacting { color: var(--pico-primary); }
+#loop-status.prefill { color: var(--pico-muted-color); }
+#loop-status.stopping { color: var(--nexus-status-warn); }
 .note { align-self: center; font-size: var(--nexus-text-meta); color: var(--pico-muted-color); max-width: 46rem; }
 .note.empty-state { margin-block: auto; text-align: center; padding: 1.5rem .5rem; font-size: var(--nexus-text-sm); }
-.note.err { color: var(--nexus-status-err); }
+/* Wave 6 (F12): upgrade .note.err from bare red text to a clear bordered
+   flat alert carrying rollback detail and recovery buttons (Open Settings,
+   Retry). Full 1px border + 9% tint + leading glyph; no drop shadow. */
+.note.err { width: 100%; max-width: 46rem; display: flex; flex-direction: column;
+  gap: .4rem; padding: .6rem .85rem; border-radius: 10px;
+  font-size: var(--nexus-text-sm); color: var(--pico-color);
+  border: 1px solid color-mix(in srgb, var(--nexus-status-err) 55%, transparent);
+  background: color-mix(in srgb, var(--nexus-status-err) 9%, transparent);
+  overflow-wrap: anywhere; }
+.note-err-head { display: flex; align-items: baseline; gap: .45rem; }
+.note-err-glyph { color: var(--nexus-status-err); font-weight: 700; flex-shrink: 0; }
+.note-err-msg { min-width: 0; overflow-wrap: anywhere; }
+.note-err-detail { font-size: var(--nexus-text-meta); color: var(--pico-muted-color); }
+.note-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .1rem; }
+#app .note-actions button { font-size: var(--nexus-text-meta); padding: .22rem .6rem; }
+/* Wave 6 (F11): high-contrast WebSocket disconnect/reconnect banner above
+   #composer, revealed when indicator_js sets data-offline=\"true\" on #app. */
+#offline-banner { display: none; align-items: center; justify-content: space-between;
+  gap: .75rem; padding: .55rem .85rem; font-size: var(--nexus-text-sm);
+  border-top: 1px solid color-mix(in srgb, var(--nexus-status-err) 55%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--nexus-status-err) 35%, transparent);
+  background: color-mix(in srgb, var(--nexus-status-err) 10%, transparent);
+  color: var(--pico-color); }
+#app[data-offline=\"true\"] #offline-banner { display: flex; }
+.offline-banner-text { display: inline-flex; align-items: center; gap: .45rem;
+  min-width: 0; overflow-wrap: anywhere; }
+.offline-banner-glyph { color: var(--nexus-status-err); font-weight: 700; flex-shrink: 0; }
+#app .offline-reload { display: inline-flex; align-items: center; font-size: var(--nexus-text-sm);
+  font-weight: 600; color: var(--nexus-status-err); text-decoration: underline;
+  text-underline-offset: .16em; flex-shrink: 0; white-space: nowrap; }
+#app[data-offline=\"true\"] #composer { opacity: .65; }
+#app[data-offline=\"true\"] #composer #input,
+#app[data-offline=\"true\"] #composer button#send { opacity: .6; cursor: not-allowed; }
+#app[data-offline=\"true\"] #composer button#send { pointer-events: none; }
+/* Wave 6 (F19): compact keyboard-shortcut legend at the bottom of #sidebar. */
+#app .shortcuts-legend { margin: .85rem 0 0; padding-top: .65rem;
+  border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent); }
+#app .shortcuts-legend > summary { margin: 0; font-size: var(--nexus-text-meta);
+  color: var(--pico-muted-color); cursor: pointer; display: flex; align-items: center;
+  gap: .4rem; list-style: none; }
+#app .shortcuts-legend > summary::-webkit-details-marker { display: none; }
+#app .shortcuts-legend > summary:hover { color: var(--pico-color); }
+#app .shortcuts-legend[open] > summary { margin-bottom: .45rem; }
+#app .shortcuts-legend kbd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--nexus-text-label); padding: .08rem .32rem; border-radius: 7px;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  background: color-mix(in srgb, currentColor 6%, transparent); color: var(--pico-color); }
+.shortcuts-list { margin: 0; display: flex; flex-direction: column; gap: .3rem; }
+.shortcut-row { display: flex; align-items: baseline; justify-content: space-between;
+  gap: .5rem; font-size: var(--nexus-text-meta); }
+.shortcut-row dt { margin: 0; white-space: nowrap; flex-shrink: 0; color: var(--pico-muted-color); }
+.shortcut-row dd { margin: 0; color: var(--pico-muted-color); text-align: right; min-width: 0; }
 #composer { display: flex; align-items: flex-end; gap: .5rem; padding: .75rem; border-top: 1px solid
   color-mix(in srgb, currentColor 15%, transparent); }
 textarea { flex: 1; min-width: 0; resize: none; }
@@ -2126,13 +2402,15 @@ textarea { flex: 1; min-width: 0; resize: none; }
   #app .settings-tab, #app .ch, #app .combo-list button,
   #app .env-row button.mini, #app .pair-url-row button.pair-copy, #app .code-copy,
   #app #context-usage.usage-pill, #app .context-actions button.mini,
+  #app .note-actions button, #app .offline-reload, #app #settings-alert-dismiss,
+  #app .shortcuts-legend > summary,
   #app .tool-pop .close, #app .info-pop .close,
   #app .filter-box #filter-clear, #app #jump-latest {
     min-height: max(44px, 2.75rem);
   }
   #app .tool-pop .close, #app .info-pop .close,
   #app .filter-box #filter-clear, #app #jump-latest,
-  #app #archive-undo-dismiss {
+  #app #archive-undo-dismiss, #app #settings-alert-dismiss, #app #drawer-close {
     min-width: max(44px, 2.75rem);
     display: inline-flex;
     align-items: center;
