@@ -1854,7 +1854,14 @@ textarea { flex: 1; resize: none; }
    light DOM. See the #jump-latest comment above for the other half of
    the rule: app-local compact classes carry the prefix too. */
 #app button { font: inherit; padding: .42rem .8rem; border-radius: var(--pico-border-radius); cursor: pointer;
-  border: 1px solid color-mix(in srgb, currentColor 25%, transparent); background: transparent; color: inherit;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent); background: transparent;
+  /* Pico shadows `--pico-color` to `--pico-primary-inverse` (#fff) on every
+     `button` / `[type=button]` (including :hover/:active/:focus). Resetting
+     it to `inherit` at (1,0,1) restores the theme text token so button
+     hover/focus rules using `color: var(--pico-color)` (#context-usage,
+     #filter-clear, .ctl, .close, .code-copy, dismiss buttons) stay legible
+     in light mode instead of turning white-on-white. */
+  --pico-color: inherit; color: inherit;
   /* Pico's button defaults are for full-width form CTAs; the shell's
      chrome buttons are inline-sized, self-spaced, and flat. */
   width: auto; margin: 0; }

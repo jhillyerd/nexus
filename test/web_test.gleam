@@ -1160,6 +1160,14 @@ pub fn m3_wave1_tokens_contrast_and_touch_css_test() {
   should.be_false(string.contains(css, "#2e9e5b"))
   should.be_false(string.contains(css, "#b8860b"))
   should.be_false(string.contains(css, "#c0392b"))
+  // Base button resets Pico's button-scoped `--pico-color` (#fff) back to the
+  // inherited theme text color so button `:hover`/`:focus` rules referencing
+  // `var(--pico-color)` never vanish white-on-white in light mode.
+  let assert Ok(#(_, after_app_button)) =
+    string.split_once(css, "#app button {")
+  let assert Ok(#(app_button_body, _)) =
+    string.split_once(after_app_button, "}")
+  should.be_true(string.contains(app_button_body, "--pico-color: inherit;"))
   // Base button + Send hover feedback (contiguous declarations) and tool border preservation
   should.be_true(string.contains(
     css,
