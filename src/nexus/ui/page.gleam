@@ -80,6 +80,8 @@ pub fn html(token: Option(String)) -> String {
     pairing_js(),
     "\n",
     inline_focus_js(),
+    "\n",
+    dialog_js(),
     "\n</script>\n</body>\n</html>\n",
   ])
 }
@@ -809,8 +811,9 @@ fn timestamps_js() -> String {
 ///   location.origin + '/pair/' + code on every mutation, reading the
 ///   code from the attribute — the URL is never carried as server text
 ///   beyond that fallback.
-/// - The Copy buttons (`[data-pair-copy]` for pairing URLs and
-///   `[data-code-copy]` for markdown fenced code blocks, Wave 4 F22)
+/// - The Copy buttons (`[data-pair-copy]` for pairing URLs,
+///   `[data-code-copy]` for markdown fenced code blocks, Wave 4 F22, and
+///   `[data-tool-copy]` for tool call payload `<pre>` sections, Wave 5 F22)
 ///   write plain text to the clipboard. Clipboard needs a secure context
 ///   (https or localhost), so a plain-http LAN origin falls back to the
 ///   deprecated execCommand path (return-checked — some browsers return
@@ -876,6 +879,13 @@ fn pairing_js() -> String {
   <> "      var block = codeBtn.closest('.code-block');\n"
   <> "      var code = block && block.querySelector('pre > code');\n"
   <> "      if (code) copyText(code.textContent || '', codeBtn);\n"
+  <> "      return;\n"
+  <> "    }\n"
+  <> "    var toolBtn = el.closest('[data-tool-copy]');\n"
+  <> "    if (toolBtn) {\n"
+  <> "      var sec = toolBtn.closest('.tool-pop-sec');\n"
+  <> "      var pre = sec && sec.querySelector('pre');\n"
+  <> "      if (pre) copyText(pre.textContent || '', toolBtn);\n"
   <> "    }\n"
   <> "  });\n"
   <> "  var attached = false;\n"
@@ -952,6 +962,149 @@ fn inline_focus_js() -> String {
   <> "      if (cancel) cancel.click();\n"
   <> "      var main = row && row.querySelector('.thread-main');\n"
   <> "      if (main) main.focus();\n"
+  <> "    });\n"
+  <> "    sync();\n"
+  <> "  };\n"
+  <> "  host.addEventListener('lustre:mount', attach);\n"
+  <> "  host.addEventListener('lustre:connect', attach);\n"
+  <> "  attach();\n"
+  <> "})();"
+}
+
+/// Modal dialog keyboard & focus management (Wave 5 F1): server-rendered
+/// `<dialog open>` overlays (`tool_pop` and `info_pane`) do not go through
+/// `showModal()`, so the browser does not automatically trap Tab, dismiss on
+/// Escape, or restore focus on close. This static script observes open
+/// dialogs inside the component's open shadow root:
+/// - remembers the triggering element outside the dialog before opening;
+/// - focuses the dialog's first focusable control (`.close`) on open;
+/// - traps Tab / Shift+Tab within the topmost open dialog;
+/// - triggers `.close.click()` on Escape;
+/// - restores focus to the triggering element when the dialog closes.
+/// Static and token-free.
+fn dialog_js() -> String {
+  "(function () {\n"
+  <> "  'use strict';\n"
+  <> "  var host = document.querySelector('lustre-server-component');\n"
+  <> "  if (!host) return;\n"
+  <> "  var FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex=\"-1\"])';\n"
+  <> "  var TRIGGER = 'button, [href], input, select, textarea, summary, [tabindex]';\n"
+  <> "  var activeDialog = null;\n"
+  <> "  var returnFocus = null;\n"
+  <> "  var lastTrigger = null;\n"
+  <> "  var topDialog = function (root) {\n"
+  <> "    var dlgs = root.querySelectorAll('dialog[open]');\n"
+  <> "    return dlgs.length ? dlgs[dlgs.length - 1] : null;\n"
+  <> "  };\n"
+  <> "  var getFocusables = function (dlg) {\n"
+  <> "    return Array.prototype.filter.call(\n"
+  <> "      dlg.querySelectorAll(FOCUSABLE),\n"
+  <> "      function (el) {\n"
+  <> "        if (el.hidden || (el.closest && el.closest('[hidden]'))) return false;\n"
+  <> "        var cs = getComputedStyle(el);\n"
+  <> "        if (cs.display === 'none' || cs.visibility === 'hidden') return false;\n"
+  <> "        return el.offsetWidth > 0 || el.offsetHeight > 0 || el.getClientRects().length > 0;\n"
+  <> "      },\n"
+  <> "    );\n"
+  <> "  };\n"
+  <> "  var focusDialog = function (dlg) {\n"
+  <> "    var focusables = getFocusables(dlg);\n"
+  <> "    if (focusables.length) {\n"
+  <> "      focusables[0].focus();\n"
+  <> "      return;\n"
+  <> "    }\n"
+  <> "    if (!dlg.hasAttribute('tabindex')) dlg.setAttribute('tabindex', '-1');\n"
+  <> "    dlg.focus();\n"
+  <> "  };\n"
+  <> "  var sync = function () {\n"
+  <> "    var root = host.shadowRoot;\n"
+  <> "    if (!root) return;\n"
+  <> "    var current = topDialog(root);\n"
+  <> "    if (current && current !== activeDialog) {\n"
+  <> "      if (!activeDialog) {\n"
+  <> "        var ae = root.activeElement;\n"
+  <> "        if (ae && !current.contains(ae) && !(ae.closest && ae.closest('dialog'))) {\n"
+  <> "          returnFocus = ae;\n"
+  <> "        } else if (lastTrigger && lastTrigger.isConnected && !current.contains(lastTrigger)) {\n"
+  <> "          returnFocus = lastTrigger;\n"
+  <> "        } else {\n"
+  <> "          returnFocus = null;\n"
+  <> "        }\n"
+  <> "      }\n"
+  <> "      activeDialog = current;\n"
+  <> "      if (!current.contains(root.activeElement)) focusDialog(current);\n"
+  <> "    } else if (!current && activeDialog) {\n"
+  <> "      activeDialog = null;\n"
+  <> "      var target = returnFocus;\n"
+  <> "      returnFocus = null;\n"
+  <> "      var aeAfter = root.activeElement;\n"
+  <> "      if (\n"
+  <> "        target &&\n"
+  <> "        target.isConnected &&\n"
+  <> "        typeof target.focus === 'function' &&\n"
+  <> "        (!aeAfter || aeAfter === document.body || aeAfter === host)\n"
+  <> "      ) {\n"
+  <> "        target.focus();\n"
+  <> "      }\n"
+  <> "    }\n"
+  <> "  };\n"
+  <> "  document.addEventListener('keydown', function (e) {\n"
+  <> "    var root = host.shadowRoot;\n"
+  <> "    if (!root) return;\n"
+  <> "    var dlg = topDialog(root);\n"
+  <> "    if (!dlg) return;\n"
+  <> "    if (e.key === 'Escape') {\n"
+  <> "      e.preventDefault();\n"
+  <> "      var closeBtn = dlg.querySelector('.close');\n"
+  <> "      if (closeBtn) closeBtn.click();\n"
+  <> "      return;\n"
+  <> "    }\n"
+  <> "    if (e.key === 'Tab') {\n"
+  <> "      var focusables = getFocusables(dlg);\n"
+  <> "      if (!focusables.length) {\n"
+  <> "        e.preventDefault();\n"
+  <> "        if (!dlg.hasAttribute('tabindex')) dlg.setAttribute('tabindex', '-1');\n"
+  <> "        dlg.focus();\n"
+  <> "        return;\n"
+  <> "      }\n"
+  <> "      var first = focusables[0];\n"
+  <> "      var last = focusables[focusables.length - 1];\n"
+  <> "      var ae = root.activeElement;\n"
+  <> "      if (!ae || !dlg.contains(ae)) {\n"
+  <> "        e.preventDefault();\n"
+  <> "        (e.shiftKey ? last : first).focus();\n"
+  <> "        return;\n"
+  <> "      }\n"
+  <> "      if (e.shiftKey) {\n"
+  <> "        if (ae === first) {\n"
+  <> "          e.preventDefault();\n"
+  <> "          last.focus();\n"
+  <> "        }\n"
+  <> "      } else {\n"
+  <> "        if (ae === last) {\n"
+  <> "          e.preventDefault();\n"
+  <> "          first.focus();\n"
+  <> "        }\n"
+  <> "      }\n"
+  <> "    }\n"
+  <> "  });\n"
+  <> "  var observed = new WeakSet();\n"
+  <> "  var attach = function () {\n"
+  <> "    var root = host.shadowRoot;\n"
+  <> "    if (!root || observed.has(root)) return;\n"
+  <> "    observed.add(root);\n"
+  <> "    var rememberTrigger = function (e) {\n"
+  <> "      if (activeDialog) return;\n"
+  <> "      var t = e.target && e.target.closest ? e.target.closest(TRIGGER) : null;\n"
+  <> "      if (t && !t.closest('dialog')) lastTrigger = t;\n"
+  <> "    };\n"
+  <> "    root.addEventListener('focusin', rememberTrigger, true);\n"
+  <> "    root.addEventListener('pointerdown', rememberTrigger, true);\n"
+  <> "    new MutationObserver(sync).observe(root, {\n"
+  <> "      childList: true,\n"
+  <> "      subtree: true,\n"
+  <> "      attributes: true,\n"
+  <> "      attributeFilter: ['open'],\n"
   <> "    });\n"
   <> "    sync();\n"
   <> "  };\n"
@@ -1258,18 +1411,24 @@ header h1 { font-size: var(--nexus-text-brand); margin: 0; flex-shrink: 0; }
 /* ui-polish F8: the connection state is one labelled group — dot + text
    twin — pushed right as a unit (the auto margin used to sit on the dot). */
 .conn { margin-left: auto; display: inline-flex; align-items: center; gap: .35rem; flex-shrink: 0; }
-/* Context-usage pill (context-compaction Phase 1): quiet muted pill beside
-   the info button, shifting to an amber warning tint at >= 80% of the
-   thread's configured context window. */
+/* Context-usage pill (context-compaction Phase 1; interactive in Wave 5 F5):
+   quiet muted button beside the info button, opening Thread Info on click
+   and shifting to an amber warning tint at >= 80% of the configured window. */
 #app #context-usage.usage-pill { font-size: var(--nexus-text-meta); padding: .15rem .5rem;
   border-radius: 999px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums; color: var(--pico-muted-color);
   border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
   background: color-mix(in srgb, currentColor 5%, transparent);
-  white-space: nowrap; flex-shrink: 0; }
+  white-space: nowrap; flex-shrink: 0; cursor: pointer; }
+#app #context-usage.usage-pill:hover:not(:disabled) { color: var(--pico-color);
+  border-color: color-mix(in srgb, currentColor 38%, transparent);
+  background: color-mix(in srgb, currentColor 10%, transparent); }
 #app #context-usage.usage-pill.warn { color: var(--nexus-status-warn);
   border-color: color-mix(in srgb, var(--nexus-status-warn) 55%, transparent);
   background: color-mix(in srgb, var(--nexus-status-warn) 12%, transparent); }
+#app #context-usage.usage-pill.warn:hover:not(:disabled) { color: var(--nexus-status-warn);
+  border-color: var(--nexus-status-warn);
+  background: color-mix(in srgb, var(--nexus-status-warn) 18%, transparent); }
 .dot { font-size: var(--nexus-text-brand); }
 .dot.live { color: var(--nexus-status-ok); }
 .dot.off { color: var(--nexus-status-err); }
@@ -1699,10 +1858,17 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
    scrolls underneath, and the opaque card background stops scrolled text
    showing through. Sticky is a positioned value, so the header becomes
    the ✕'s anchor (replacing the article-relative position on .tool-pop). */
-#app .tool-pop > header { position: sticky; top: 0; padding-right: 2.4rem; margin: 0;
+#app .tool-pop > header { display: flex; align-items: baseline; gap: .6rem;
+  position: sticky; top: 0; padding-right: 2.4rem; margin: 0;
   background: var(--pico-card-background-color); }
+#app .tool-pop > header h2 { font-size: var(--nexus-text-brand); margin: 0;
+  overflow-wrap: anywhere; }
+#app .tool-pop-sec { margin-top: .8rem; }
+#app .tool-pop-sec-head { display: flex; align-items: center;
+  justify-content: space-between; gap: .5rem; }
 #app .tool-pop h3 { margin: .8rem 0 0; font-size: var(--nexus-text-label); font-weight: 600;
   text-transform: uppercase; letter-spacing: .07em; color: var(--pico-muted-color); }
+#app .tool-pop-sec-head h3 { margin: 0; }
 /* pre-wrap + anywhere, not Pico's scrolling pre: a codemode script
    decodes to real newlines but can still carry long lines, and raw JSON
    arguments are one giant line — wrap them inside the card instead of
@@ -1768,6 +1934,9 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
 #app .ch .badge { font-size: var(--nexus-text-label); border: 1px solid
   color-mix(in srgb, currentColor 25%, transparent); border-radius: 999px;
   padding: .05rem .45rem; color: var(--pico-muted-color); }
+#app .ch .badge.running { color: var(--pico-primary);
+  border-color: color-mix(in srgb, var(--pico-primary) 45%, transparent);
+  background: color-mix(in srgb, var(--pico-primary) 10%, transparent); }
 /* Archived rows dim but keep their chevron: still navigable (reading is
    allowed), never hidden (the plan). */
 #app .ch.archived .nm, #app .ch.archived .age { color: var(--pico-muted-color); }
@@ -1777,16 +1946,21 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
    button twice — element and [type=…] at 0,1,0 — so an unprefixed
    rule loses the #app button reset's cascade; AGENTS.md cascade trap
    2). */
-#app .env-list, #app .grant-list { display: flex; flex-direction: column; gap: .15rem; }
-#app .env-unattached { margin-top: .3rem; }
+#app .env-list, #app .grant-list { display: flex; flex-direction: column; gap: .25rem; }
+#app .env-unattached { margin-top: .35rem; }
 #app .env-unattached p { margin: 0; }
-#app .env-row { display: flex; align-items: baseline; gap: .5rem; width: 100%; }
-#app .env-row .nm { flex: 1; overflow-wrap: anywhere; text-align: left; }
+#app .env-row { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .5rem; width: 100%; }
+#app .env-row .nm { flex: 1; min-width: 0; overflow-wrap: anywhere; text-align: left; }
 #app .env-row .age { font-size: var(--nexus-text-meta); font-variant-numeric: tabular-nums;
   color: var(--pico-muted-color); }
 #app .env-row.unattached .nm { color: var(--pico-muted-color); }
 #app .env-row button.mini, #app .pair-url-row button.pair-copy {
-  padding: .05rem .5rem; margin: 0; font-size: var(--nexus-text-label); width: auto; }
+  padding: .12rem .5rem; margin: 0; font-size: var(--nexus-text-label); width: auto; }
+#app .confirm-revoke { display: inline-flex; flex-wrap: wrap; align-items: center;
+  gap: .35rem; font-size: var(--nexus-text-meta); color: var(--nexus-status-err); }
+#app .confirm-revoke-note { color: var(--pico-muted-color); font-size: var(--nexus-text-meta); }
+#app .env-loading { margin: .2rem 0 0; font-size: var(--nexus-text-meta);
+  color: var(--pico-muted-color); }
 #app .pair-area { display: flex; flex-direction: column; gap: .3rem; margin-top: .4rem; }
 #app .pair-area p { margin: 0; }
 #app .pair-note { font-size: var(--nexus-text-meta); color: var(--pico-muted-color); }
@@ -1853,16 +2027,27 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
   font-size: var(--nexus-text-title); line-height: 1; color: var(--pico-muted-color); }
 #app #archive-undo-dismiss:hover { color: var(--pico-color); }
 /* Details key-value rows (the mock's .kv): tiny-caps label, value text. */
-#app .kv-list { display: flex; flex-direction: column; gap: .2rem; }
-#app .info-pop .kv { display: flex; gap: .6rem; font-size: var(--nexus-text-sm); }
-#app .info-pop .kv .k { min-width: 8.5rem; color: var(--pico-muted-color);
+#app .kv-list { display: flex; flex-direction: column; gap: .3rem; }
+#app .info-pop .kv { display: flex; align-items: baseline; gap: .6rem; font-size: var(--nexus-text-sm); }
+#app .info-pop .kv .k { min-width: 8.5rem; flex-shrink: 0; color: var(--pico-muted-color);
   text-transform: uppercase; font-size: var(--nexus-text-label); letter-spacing: .05em;
   padding-top: .15rem; }
-#app .info-pop .kv span:last-child { overflow-wrap: anywhere; }
+#app .info-pop .kv .kv-val { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+#app .info-pop .kv time.ts { display: inline; font-variant-numeric: tabular-nums; }
+#app .info-tags { display: flex; flex-wrap: wrap; gap: .3rem; }
+#app .context-detail { display: flex; flex-direction: column; gap: .3rem; min-width: 0; }
+#app .telemetry-line { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--nexus-text-meta); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+#app .telemetry-line.warn { color: var(--nexus-status-warn); }
+#app .context-tip { margin: 0; font-size: var(--nexus-text-meta); color: var(--nexus-status-warn); }
+#app .context-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .1rem; }
+#app .context-actions button.mini { padding: .18rem .55rem; margin: 0;
+  font-size: var(--nexus-text-label); width: auto; }
 /* Composer hints (the mock's .hint lines): muted, under the composer. */
 #composer-hints { display: flex; flex-direction: column; gap: .15rem;
   padding: .2rem 1rem .5rem; }
 #app .hint { font-size: var(--nexus-text-meta); color: var(--pico-muted-color); }
+#app .hint.warn { color: var(--nexus-status-warn); }
 /* Collapsed chips flow like spans, not blocks: consecutive collapsible
    lines (committed reasoning + tool chips) render inside one .chip-row —
    a wrapping flex line, so each chip sizes to its label on a shared row
@@ -1940,6 +2125,7 @@ textarea { flex: 1; min-width: 0; resize: none; }
   #app #archive-undo-btn, #app #archive-undo-dismiss,
   #app .settings-tab, #app .ch, #app .combo-list button,
   #app .env-row button.mini, #app .pair-url-row button.pair-copy, #app .code-copy,
+  #app #context-usage.usage-pill, #app .context-actions button.mini,
   #app .tool-pop .close, #app .info-pop .close,
   #app .filter-box #filter-clear, #app #jump-latest {
     min-height: max(44px, 2.75rem);

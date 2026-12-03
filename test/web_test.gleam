@@ -1202,6 +1202,37 @@ pub fn m3_wave4_transcript_markdown_and_composer_test() {
   ))
 }
 
+/// Wave 5 (nexus-yv21) dialog keyboard/ARIA, payload Copy, Context & Cache
+/// telemetry, Revoke 2-step styling, channel running pills, and env_loading
+/// shell contract.
+pub fn m3_wave5_dialogs_telemetry_revoke_and_copy_test() {
+  let html = nexus_page.html(None)
+  // F1: static dialog_js helper handles Escape, Tab focus trap, and focus restore
+  should.be_true(string.contains(html, "root.querySelectorAll('dialog[open]')"))
+  should.be_true(string.contains(html, "e.key === 'Escape'"))
+  should.be_true(string.contains(html, "dlg.querySelector('.close')"))
+  should.be_true(string.contains(html, "e.key === 'Tab'"))
+  should.be_true(string.contains(html, "returnFocus"))
+  // F22: delegated tool_pop payload Copy handler
+  should.be_true(string.contains(html, "el.closest('[data-tool-copy]')"))
+  should.be_true(string.contains(html, "toolBtn.closest('.tool-pop-sec')"))
+  should.be_false(string.contains(html, "innerHTML"))
+  // F5/F25/F28/F15/F6/F20 CSS contracts
+  should.be_true(string.contains(
+    html,
+    "#app #context-usage.usage-pill:hover:not(:disabled)",
+  ))
+  should.be_true(string.contains(html, "#app .tool-pop-sec-head {"))
+  should.be_true(string.contains(html, "#app .ch .badge.running {"))
+  should.be_true(string.contains(html, "#app .confirm-revoke {"))
+  should.be_true(string.contains(html, "#app .telemetry-line {"))
+  should.be_true(string.contains(html, "#app .env-loading {"))
+  should.be_true(string.contains(
+    html,
+    "#app #context-usage.usage-pill, #app .context-actions button.mini,",
+  ))
+}
+
 /// Wave 1 design-token & WCAG AA contrast contract: light/dark primary,
 /// muted, and semantic status tokens live in CSS custom properties (no
 /// legacy low-contrast hex literals leaking into rules), base buttons

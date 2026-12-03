@@ -487,6 +487,17 @@ pub type Model {
     /// revoke). Cleared by the next successful load and on selection
     /// change; display-only, never a chat-log line.
     env_error: Option(String),
+    /// True while `env_load_effect` is fetching paired nodes and grants on
+    /// pane open (Wave 5 F20), preventing the Environments section from
+    /// flashing empty or "Credentials revoked" before store reads land.
+    env_loading: Bool,
+    /// Inline 2-step Revoke confirmation target in Thread Info Environments
+    /// (Wave 5 F6). Cleared on Cancel, confirmation, pane close, or switch.
+    confirm_revoke: Option(EnvRevoke),
+    /// Node/grant revocations currently in flight (Wave 5 F6): disables the
+    /// target row's button with `"Revoking…"` and guards duplicate clicks
+    /// until the self-refresh (`EnvLoaded`/`EnvFailed`) lands.
+    env_revoking: List(EnvRevoke),
     /// Current context usage for the selected thread (context-compaction
     /// Phase 1): populated on `Join` and after each committed turn; reset
     /// on selection change or deselect.
@@ -571,6 +582,12 @@ pub type Msg {
   SendAccepted
   SendRejected(String)
   CompactAccepted
+  /// Manual compaction accepted after clicking `Compact context` in Thread
+  /// Info (Wave 5 F25): unlike `/compact` from the composer, this must not
+  /// rotate `model.composer` and wipe an unsent draft in the textarea.
+  PaneCompactAccepted
+  /// Clicked `Compact context` in Thread Info Details (Wave 5 F25).
+  PaneCompactRequested
   CompactRejected(String)
   StopRequested
   Hello(model: String, usage: thread.ContextUsage)
@@ -745,11 +762,17 @@ pub type Msg {
   /// thread is still selected (the same stamp the success path
   /// carries — a late failure must not surface on another thread).
   GrantMintFailed(id: Option(String), reason: String)
-  /// A roster row's Revoke button: delete the NODE row (token revoke;
-  /// a live connection survives until it disconnects — the shipped
+  /// Step 1 of the inline 2-step Revoke confirmation on a node row (Wave 5 F6).
+  NodeRevokeArmed(id: String)
+  /// Step 1 of the inline 2-step Revoke confirmation on a grant row (Wave 5 F6).
+  GrantRevokeArmed(id: String)
+  /// Cancel an armed inline 2-step Revoke confirmation (Wave 5 F6).
+  RevokeCancelled
+  /// A roster row's confirmed Revoke action: delete the NODE row (token
+  /// revoke; a live connection survives until it disconnects — the shipped
   /// posture). The worker re-reads and dispatches `EnvLoaded`.
   NodeRevokeRequested(id: String)
-  /// A grant row's Revoke button: delete the grant row (future
+  /// A grant row's confirmed Revoke action: delete the grant row (future
   /// exchanges answer the merged unknown/expired 404). Same self-refresh.
   GrantRevokeRequested(id: String)
 }
@@ -868,6 +891,9 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       grant_minted: None,
       grant_minting: False,
       env_error: None,
+      env_loading: False,
+      confirm_revoke: None,
+      env_revoking: [],
       usage: None,
       compacting: False,
       turn_notice: None,
@@ -1084,6 +1110,8 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           // Settings closes the pane: the mint display retires with it
           // (the same "shown once" rule the toggle close carries).
           grant_minted: None,
+          env_loading: False,
+          confirm_revoke: None,
         )
       let eff = case next_view {
         SettingsView ->
@@ -1305,7 +1333,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                         )
                         Ok(clean_focus) -> #(
                           Model(..model, compacting: True),
-                          compact_effect(model, thread_id, clean_focus),
+                          compact_effect(model, thread_id, clean_focus, True),
                         )
                       }
                   }
@@ -1385,6 +1413,31 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       Model(..model, composer: model.composer + 1),
       effect.none(),
     )
+
+    // Accepted compaction triggered from Thread Info: preserve the composer's
+    // uncontrolled draft (do not rotate `model.composer`).
+    PaneCompactAccepted -> #(model, effect.none())
+
+    PaneCompactRequested ->
+      case
+        selected_archived(model),
+        model.streaming || model.compacting || model.create_pending,
+        model.selected
+      {
+        False, False, Some(thread_id) -> #(
+          Model(
+            ..model,
+            compacting: True,
+            pane_open: False,
+            grant_minted: None,
+            env_loading: False,
+            confirm_revoke: None,
+            turn_notice: None,
+          ),
+          compact_effect(model, thread_id, None, False),
+        )
+        _, _, _ -> #(model, effect.none())
+      }
 
     CompactRejected(reason) -> {
       let #(is_err, note) = case reason {
@@ -1716,7 +1769,17 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       )
     }
 
-    ToolViewOpened(pop) -> #(Model(..model, pop: Some(pop)), effect.none())
+    ToolViewOpened(pop) -> #(
+      Model(
+        ..model,
+        pop: Some(pop),
+        pane_open: False,
+        grant_minted: None,
+        env_loading: False,
+        confirm_revoke: None,
+      ),
+      effect.none(),
+    )
 
     ToolViewClosed -> #(Model(..model, pop: None), effect.none())
 
@@ -2058,6 +2121,10 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         ..model,
         pane_open: !model.pane_open,
         drawer_open: False,
+        pop: case model.pane_open {
+          False -> None
+          True -> model.pop
+        },
         // Closing retires the one-time mint display (the "shown once"
         // promise): the URL is a LIVE credential, and this server-
         // component model outlives the pane — without the clear, the
@@ -2068,6 +2135,11 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           True -> None
           False -> model.grant_minted
         },
+        env_loading: case model.pane_open, model.selected {
+          False, Some(_) -> True
+          _, _ -> False
+        },
+        confirm_revoke: None,
       ),
       {
         // Opening re-asks: the badge refreshes on the usual events, but
@@ -2162,12 +2234,28 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               }
             None -> None
           }
+          let confirm_revoke = case model.confirm_revoke {
+            Some(RevokeNode(node_id)) ->
+              case list.any(nodes, fn(n) { n.id == node_id }) {
+                True -> Some(RevokeNode(node_id))
+                False -> None
+              }
+            Some(RevokeGrant(grant_id)) ->
+              case list.any(grants, fn(g) { g.id == grant_id }) {
+                True -> Some(RevokeGrant(grant_id))
+                False -> None
+              }
+            None -> None
+          }
           #(
             Model(
               ..model,
               env_nodes: nodes,
               env_grants: grants,
               env_error: None,
+              env_loading: False,
+              env_revoking: [],
+              confirm_revoke: confirm_revoke,
               grant_minted: grant_minted,
             ),
             effect.none(),
@@ -2178,26 +2266,35 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
 
     EnvFailed(gen, id, reason) ->
       case model.env_generation == gen, model.selected == id {
-        True, True -> #(Model(..model, env_error: Some(reason)), effect.none())
+        True, True -> #(
+          Model(
+            ..model,
+            env_error: Some(reason),
+            env_loading: False,
+            env_revoking: [],
+          ),
+          effect.none(),
+        )
         _, _ -> #(model, effect.none())
       }
 
     GrantMintRequested ->
-      case model.grant_minting, model.selected {
+      case model.grant_minting, model.env_revoking, model.selected {
         // The single-mint guard (the `create_pending` rule): a mint
-        // already in flight cannot queue a second one behind it. The
-        // generation bumps here: a pane-open read still in flight
-        // becomes stale and cannot erase the mint that is about to
-        // land (the mint's own GrantMinted applies directly).
-        False, Some(id) -> #(
+        // already in flight cannot queue a second one behind it, and
+        // we wait for any in-flight revoke to land before bumping
+        // `env_generation` so the revoke's self-refresh is never dropped.
+        False, [], Some(id) -> #(
           Model(
             ..model,
             grant_minting: True,
+            env_loading: False,
+            confirm_revoke: None,
             env_generation: model.env_generation + 1,
           ),
           env_mint_effect(model, id),
         )
-        _, _ -> #(model, effect.none())
+        _, _, _ -> #(model, effect.none())
       }
 
     GrantMinted(code, grant) -> #(
@@ -2234,17 +2331,63 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         False -> #(Model(..model, grant_minting: False), effect.none())
       }
 
+    NodeRevokeArmed(id) ->
+      case list.contains(model.env_revoking, RevokeNode(id)) {
+        True -> #(model, effect.none())
+        False -> #(
+          Model(..model, confirm_revoke: Some(RevokeNode(id))),
+          effect.none(),
+        )
+      }
+
+    GrantRevokeArmed(id) ->
+      case list.contains(model.env_revoking, RevokeGrant(id)) {
+        True -> #(model, effect.none())
+        False -> #(
+          Model(..model, confirm_revoke: Some(RevokeGrant(id))),
+          effect.none(),
+        )
+      }
+
+    RevokeCancelled -> #(Model(..model, confirm_revoke: None), effect.none())
+
     NodeRevokeRequested(id) -> {
-      // A mutation: the generation bumps, so any read already in flight
-      // is stale; the revoke worker's own re-read spawns with the NEW
-      // generation and applies cleanly.
-      let next = Model(..model, env_generation: model.env_generation + 1)
-      #(next, env_revoke_effect(next, RevokeNode(id)))
+      let target = RevokeNode(id)
+      case list.contains(model.env_revoking, target) {
+        True -> #(model, effect.none())
+        False -> {
+          // A mutation: the generation bumps, so any read already in flight
+          // is stale; the revoke worker's own re-read spawns with the NEW
+          // generation and applies cleanly.
+          let next =
+            Model(
+              ..model,
+              confirm_revoke: None,
+              env_loading: False,
+              env_revoking: [target, ..model.env_revoking],
+              env_generation: model.env_generation + 1,
+            )
+          #(next, env_revoke_effect(next, target))
+        }
+      }
     }
 
     GrantRevokeRequested(id) -> {
-      let next = Model(..model, env_generation: model.env_generation + 1)
-      #(next, env_revoke_effect(next, RevokeGrant(id)))
+      let target = RevokeGrant(id)
+      case list.contains(model.env_revoking, target) {
+        True -> #(model, effect.none())
+        False -> {
+          let next =
+            Model(
+              ..model,
+              confirm_revoke: None,
+              env_loading: False,
+              env_revoking: [target, ..model.env_revoking],
+              env_generation: model.env_generation + 1,
+            )
+          #(next, env_revoke_effect(next, target))
+        }
+      }
     }
 
     ChannelRowSelected(info) ->
@@ -2305,6 +2448,9 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               env_grants: [],
               grant_minted: None,
               env_error: None,
+              env_loading: False,
+              confirm_revoke: None,
+              env_revoking: [],
               usage: None,
               menu_open: None,
               archived_undo: None,
@@ -2616,6 +2762,9 @@ fn deselect(model: Model, label: String) -> Model {
     env_grants: [],
     grant_minted: None,
     env_error: None,
+    env_loading: False,
+    confirm_revoke: None,
+    env_revoking: [],
     usage: None,
     compacting: False,
     turn_notice: None,
@@ -2826,6 +2975,18 @@ fn after_threads(model: Model, summaries: List(thread.ThreadSummary)) -> Model {
     env_error: case ended || switched {
       True -> None
       False -> model.env_error
+    },
+    env_loading: case ended || switched {
+      True -> False
+      False -> model.env_loading
+    },
+    confirm_revoke: case ended || switched {
+      True -> None
+      False -> model.confirm_revoke
+    },
+    env_revoking: case ended || switched {
+      True -> []
+      False -> model.env_revoking
     },
     usage: case ended || switched {
       True -> None
@@ -3146,6 +3307,9 @@ fn select_with_primary(
       env_grants: [],
       grant_minted: None,
       env_error: None,
+      env_loading: False,
+      confirm_revoke: None,
+      env_revoking: [],
       usage: None,
       compacting: False,
       menu_open: None,
@@ -3295,11 +3459,16 @@ fn compact_effect(
   model: Model,
   thread_id: String,
   focus: Option(String),
+  from_composer: Bool,
 ) -> Effect(Msg) {
   let registry = model.registry
   effect.from(fn(dispatch) {
     case thread_registry.compact(registry, thread_id, focus) {
-      Ok(thread.Compacting) -> dispatch(CompactAccepted)
+      Ok(thread.Compacting) ->
+        dispatch(case from_composer {
+          True -> CompactAccepted
+          False -> PaneCompactAccepted
+        })
       Ok(thread.CompactBusy) -> dispatch(CompactRejected("busy"))
       Ok(thread.NothingToCompact) ->
         dispatch(CompactRejected("nothing_to_compact"))
@@ -3355,7 +3524,7 @@ fn create_from_bot_effect(model: Model, bot_id: String) -> Effect(Msg) {
 
 /// Which stored row a pane revoke targets (the two Revoke buttons of
 /// the Environments section).
-type EnvRevoke {
+pub type EnvRevoke {
   RevokeNode(id: String)
   RevokeGrant(id: String)
 }
@@ -3896,26 +4065,97 @@ pub fn usage_pill_tooltip(usage: thread.ContextUsage) -> String {
   base <> source_note <> cache_note
 }
 
-/// Quiet context-usage pill in the header beside `info_button` (context-
-/// compaction Phase 1): hidden when no thread is open, in Settings, or on a
-/// brand-new unconfigured thread with zero tokens.
+/// Exact token-occupancy summary for Thread Info `Details` (Wave 5 F5):
+/// `"42,180 / 128,000 tokens (33%)"` (with `"~"` prefix and `" · estimated"`
+/// suffix when estimated), or `"42,180 tokens"` when unconfigured. Pure.
+pub fn context_usage_detail(usage: thread.ContextUsage) -> String {
+  let prefix = case usage.source {
+    thread.Measured -> ""
+    thread.Estimated -> "~"
+  }
+  let source_note = case usage.source {
+    thread.Measured -> ""
+    thread.Estimated -> " · estimated"
+  }
+  case usage.context_window {
+    Some(limit) if limit > 0 -> {
+      let pct = { usage.tokens * 100 } / limit
+      prefix
+      <> ui_settings.format_int_commas(usage.tokens)
+      <> " / "
+      <> ui_settings.format_int_commas(limit)
+      <> " tokens ("
+      <> int.to_string(pct)
+      <> "%)"
+      <> source_note
+    }
+    _ ->
+      prefix
+      <> ui_settings.format_int_commas(usage.tokens)
+      <> " tokens"
+      <> source_note
+  }
+}
+
+/// Last-turn prompt and KV-cache telemetry line for Thread Info `Details`
+/// (Wave 5 F5), no longer trapped in a hover-only `title`. Pure.
+pub fn cache_telemetry_detail(usage: thread.ContextUsage) -> Option(String) {
+  case usage.last_prompt_tokens {
+    Some(prompt) if prompt > 0 ->
+      case usage.last_cached_tokens {
+        Some(cached) -> {
+          let hit = { cached * 100 } / prompt
+          Some(
+            "Last prompt: "
+            <> ui_settings.format_int_commas(prompt)
+            <> " · KV cache: "
+            <> ui_settings.format_int_commas(cached)
+            <> " ("
+            <> int.to_string(hit)
+            <> "% hit)",
+          )
+        }
+        None ->
+          Some(
+            "Last prompt: "
+            <> ui_settings.format_int_commas(prompt)
+            <> " · KV cache: not reported",
+          )
+      }
+    _ -> None
+  }
+}
+
+/// Quiet interactive context-usage pill in the header beside `info_button`
+/// (context-compaction Phase 1; interactive button opening Thread Info in
+/// Wave 5 F5): hidden when no thread is open, in Settings, or on a brand-new
+/// unconfigured thread with zero tokens.
 fn usage_pill(model: Model) -> Element(Msg) {
   case model.view, model.selected, model.usage {
     ChatView, Some(_), Some(usage) ->
       case usage.tokens > 0 || option.is_some(usage.context_window) {
         False -> element.none()
-        True ->
-          html.span(
+        True -> {
+          let label = usage_pill_label(usage)
+          html.button(
             [
               attr.id("context-usage"),
+              attr.type_("button"),
               attr.class(case usage_pill_warn(usage) {
                 True -> "usage-pill warn"
                 False -> "usage-pill"
               }),
               attr.title(usage_pill_tooltip(usage)),
+              attr.aria("expanded", bool_aria(model.pane_open)),
+              attr.aria(
+                "label",
+                "Context usage: " <> label <> " — open thread info",
+              ),
+              event.on_click(PaneToggled),
             ],
-            [html.text(usage_pill_label(usage))],
+            [html.text(label)],
           )
+        }
       }
     _, _, _ -> element.none()
   }
@@ -3923,45 +4163,60 @@ fn usage_pill(model: Model) -> Element(Msg) {
 
 /// The thread info pane (the mock, the `tool_pop` overlay precedent):
 /// Channels — the selected thread's DM channels, one row each; Details —
-/// the selected thread's metadata; Environments — the placeholder the
-/// environments plan's roster will fill. Click-outside dismissal rides
-/// the same invisible hit layer `tool_pop` uses (a server component
-/// cannot stop an event's bubble).
+/// the selected thread's metadata, KV-cache telemetry, and Compact context
+/// action; Environments — paired nodes, grants, and TUI pairing. Click-outside
+/// dismissal rides the same invisible hit layer `tool_pop` uses (a server
+/// component cannot stop an event's bubble); modal ARIA, Escape close, Tab
+/// focus trap, and focus restoration ride `dialog_js` in `nexus/ui/page`.
 fn info_pane(model: Model) -> Element(Msg) {
   case model.pane_open {
     False -> element.none()
     True ->
-      html.dialog([attr.open(True)], [
-        html.div([attr.class("info-pop-hit"), event.on_click(PaneToggled)], []),
-        html.article([attr.class("info-pop")], [
-          html.header([], [
-            html.h2([], [html.text("Thread info")]),
-            html.button(
-              [
-                attr.type_("button"),
-                attr.class("close"),
-                attr.aria("label", "Close"),
-                attr.title("Close"),
-                event.on_click(PaneToggled),
-              ],
-              [html.text("×")],
-            ),
+      html.dialog(
+        [
+          attr.open(True),
+          attr.aria("modal", "true"),
+          attr.aria("labelledby", "info-pop-title"),
+        ],
+        [
+          html.div(
+            [
+              attr.class("info-pop-hit"),
+              attr.aria("hidden", "true"),
+              event.on_click(PaneToggled),
+            ],
+            [],
+          ),
+          html.article([attr.class("info-pop")], [
+            html.header([], [
+              html.h2([attr.id("info-pop-title")], [html.text("Thread info")]),
+              html.button(
+                [
+                  attr.type_("button"),
+                  attr.class("close"),
+                  attr.aria("label", "Close"),
+                  attr.title("Close"),
+                  event.on_click(PaneToggled),
+                ],
+                [html.text("×")],
+              ),
+            ]),
+            html.section([attr.class("sec")], [
+              html.h3([], [html.text("Channels")]),
+              case model.channels {
+                [] ->
+                  html.p([attr.class("sec-none")], [
+                    html.text("no channels"),
+                  ])
+                rows ->
+                  html.div([attr.class("ch-list")], list.map(rows, channel_row))
+              },
+            ]),
+            details_section(model),
+            env_section(model),
           ]),
-          html.section([attr.class("sec")], [
-            html.h3([], [html.text("Channels")]),
-            case model.channels {
-              [] ->
-                html.p([attr.class("sec-none")], [
-                  html.text("no channels"),
-                ])
-              rows ->
-                html.div([attr.class("ch-list")], list.map(rows, channel_row))
-            },
-          ]),
-          details_section(model),
-          env_section(model),
-        ]),
-      ])
+        ],
+      )
   }
 }
 
@@ -3977,6 +4232,18 @@ fn info_pane(model: Model) -> Element(Msg) {
 /// rule), codes and node names are server-minted but still rendered
 /// inert.
 fn env_section(model: Model) -> Element(Msg) {
+  let loading_note = case model.env_loading {
+    True ->
+      html.p(
+        [
+          attr.class("sec-none env-loading"),
+          attr.role("status"),
+          attr.aria("live", "polite"),
+        ],
+        [html.text("Loading environments…")],
+      )
+    False -> element.none()
+  }
   html.section([attr.class("sec")], [
     html.h3([], [html.text("Environments")]),
     case env_roster(model) {
@@ -3990,6 +4257,7 @@ fn env_section(model: Model) -> Element(Msg) {
       None ->
         html.div([], [
           html.p([attr.class("sec-none")], [html.text("no environment")]),
+          loading_note,
           env_unattached_area(model, []),
         ])
       Some(targets) ->
@@ -3997,6 +4265,7 @@ fn env_section(model: Model) -> Element(Msg) {
           [attr.class("env-list")],
           list.flatten([
             list.map(targets, fn(target) { env_row(model, target) }),
+            [loading_note],
             [env_unattached_area(model, targets)],
             [mint_area(model)],
             [grants_area(model)],
@@ -4005,7 +4274,7 @@ fn env_section(model: Model) -> Element(Msg) {
     },
     case model.env_error {
       Some(reason) ->
-        html.p([attr.class("sec-none env-err")], [
+        html.p([attr.class("sec-none env-err"), attr.role("alert")], [
           html.text("environments: " <> reason),
         ])
       None -> element.none()
@@ -4033,12 +4302,97 @@ fn env_roster(model: Model) -> Option(List(String)) {
   |> option.from_result
 }
 
+/// Inline 2-step Revoke control shared by rostered nodes, disconnected nodes,
+/// and pairing grants (Wave 5 F6):
+/// - Idle: `.danger` `Revoke` button arming confirmation.
+/// - Armed: `Revoke? [Revoke now] [Cancel]` (plus `"Takes effect on next
+///   disconnect"` for active rostered nodes whose live connection survives
+///   token deletion until disconnect).
+/// - In flight: disabled `.danger` button reading `"Revoking…"`.
+fn revoke_control(
+  model: Model,
+  target: EnvRevoke,
+  item_label: String,
+  active_rostered: Bool,
+) -> Element(Msg) {
+  let #(data_attr, arm_msg, confirm_msg) = case target {
+    RevokeNode(id) -> #(
+      attr.attribute("data-revoke-node", id),
+      NodeRevokeArmed(id),
+      NodeRevokeRequested(id),
+    )
+    RevokeGrant(id) -> #(
+      attr.attribute("data-revoke-grant", id),
+      GrantRevokeArmed(id),
+      GrantRevokeRequested(id),
+    )
+  }
+  case
+    list.contains(model.env_revoking, target),
+    model.confirm_revoke == Some(target)
+  {
+    True, _ ->
+      html.button(
+        [
+          attr.type_("button"),
+          attr.class("mini danger"),
+          data_attr,
+          attr.disabled(True),
+          attr.aria("busy", "true"),
+          attr.aria("label", "Revoking " <> item_label),
+        ],
+        [html.text("Revoking…")],
+      )
+    False, True ->
+      html.span([attr.class("confirm-revoke")], [
+        html.span([], [html.text("Revoke?")]),
+        case active_rostered {
+          True ->
+            html.span([attr.class("confirm-revoke-note")], [
+              html.text("Takes effect on next disconnect"),
+            ])
+          False -> element.none()
+        },
+        html.button(
+          [
+            attr.type_("button"),
+            attr.class("mini danger"),
+            data_attr,
+            attr.aria("label", "Confirm revoke " <> item_label),
+            event.on_click(confirm_msg),
+          ],
+          [html.text("Revoke now")],
+        ),
+        html.button(
+          [
+            attr.type_("button"),
+            attr.class("mini"),
+            attr.aria("label", "Cancel revoking " <> item_label),
+            event.on_click(RevokeCancelled),
+          ],
+          [html.text("Cancel")],
+        ),
+      ])
+    False, False ->
+      html.button(
+        [
+          attr.type_("button"),
+          attr.class("mini danger"),
+          data_attr,
+          attr.aria("label", "Revoke " <> item_label),
+          event.on_click(arm_msg),
+        ],
+        [html.text("Revoke")],
+      )
+  }
+}
+
 /// One roster row. `workspace` is the thread's own (local) environment
 /// — nothing to revoke. A node target joins its stored row: the
-/// last-seen age beside a Revoke button (a token-row delete; a live
+/// last-seen age beside a 2-step Revoke control (a token-row delete; a live
 /// connection survives until it disconnects — the shipped posture). A
-/// rostered target with NO row (revoked, or swept while the pane sat
-/// open) renders without either — no credential to revoke.
+/// rostered target with NO row shows `"Loading…"` while `env_loading` is
+/// active, or `"Credentials revoked"` once loaded.
 fn env_row(model: Model, target: String) -> Element(Msg) {
   case target {
     "workspace" ->
@@ -4053,28 +4407,25 @@ fn env_row(model: Model, target: String) -> Element(Msg) {
         Ok(n) ->
           html.div([attr.class("env-row")], [
             html.span([attr.class("nm")], [html.text(target)]),
-            html.span([attr.class("age")], [html.text(last_seen_label(n))]),
-            html.button(
-              [
-                attr.type_("button"),
-                attr.class("mini"),
-                attr.attribute("data-revoke-node", n.id),
-                event.on_click(NodeRevokeRequested(n.id)),
-              ],
-              [html.text("Revoke")],
-            ),
+            last_seen_age(n),
+            revoke_control(model, RevokeNode(n.id), n.name, True),
           ])
         Error(_) ->
           html.div([attr.class("env-row")], [
             html.span([attr.class("nm")], [html.text(target)]),
-            html.span([attr.class("age")], [html.text("no credential")]),
+            html.span([attr.class("age")], [
+              html.text(case model.env_loading {
+                True -> "Loading…"
+                False -> "Credentials revoked"
+              }),
+            ]),
           ])
       }
   }
 }
 
 /// THIS thread's stored node rows whose name is not on its roster:
-/// paired-but-unattached credentials — a disconnect detaches the TUI
+/// paired-but-disconnected credentials — a disconnect detaches the TUI
 /// from the roster while its row lives on (idle sweep, default 7
 /// days), and a paired-never-connected row lands here too. These are
 /// exactly the ghost rows the pairing exchange's 409 ("already paired
@@ -4089,34 +4440,35 @@ fn env_unattached_area(model: Model, targets: List(String)) -> Element(Msg) {
       html.div(
         [attr.class("env-unattached")],
         list.flatten([
-          [html.p([attr.class("sec-none")], [html.text("not attached:")])],
-          list.map(rows, env_unattached_row),
+          [
+            html.p([attr.class("sec-none")], [
+              html.text("Paired (disconnected)"),
+            ]),
+          ],
+          list.map(rows, fn(n) { env_unattached_row(model, n) }),
         ]),
       )
   }
 }
 
-fn env_unattached_row(n: node.Node) -> Element(Msg) {
+fn env_unattached_row(model: Model, n: node.Node) -> Element(Msg) {
   html.div([attr.class("env-row unattached")], [
     html.span([attr.class("nm")], [html.text(n.name)]),
-    html.span([attr.class("age")], [html.text(last_seen_label(n))]),
-    html.button(
-      [
-        attr.type_("button"),
-        attr.class("mini"),
-        attr.attribute("data-revoke-node", n.id),
-        event.on_click(NodeRevokeRequested(n.id)),
-      ],
-      [html.text("Revoke")],
-    ),
+    last_seen_age(n),
+    revoke_control(model, RevokeNode(n.id), n.name, False),
   ])
 }
 
-/// A node's last-seen age (`age_label` handles the "just now" case).
-fn last_seen_label(n: node.Node) -> String {
+/// A node's last-seen age rendered via live-aging `<time data-epoch>` (Wave 5
+/// F28) so pane timestamps stay fresh and localize hover tooltips.
+fn last_seen_age(n: node.Node) -> Element(Msg) {
   case n.last_seen_at {
-    None -> "never connected"
-    Some(at) -> "last seen " <> age_label(timing.wall_now_s(), at)
+    None -> html.span([attr.class("age")], [html.text("never connected")])
+    Some(at) ->
+      html.span([attr.class("age")], [
+        html.text("last seen "),
+        time_stamp(Some(at)),
+      ])
   }
 }
 
@@ -4166,12 +4518,12 @@ fn mint_area(model: Model) -> Element(Msg) {
           [
             attr.type_("button"),
             attr.id("pair-tui"),
-            attr.disabled(model.grant_minting),
+            attr.disabled(model.grant_minting || model.env_revoking != []),
             event.on_click(GrantMintRequested),
           ],
           [
             html.text(case model.grant_minting {
-              True -> "pairing…"
+              True -> "Pairing…"
               False -> "Pair a TUI…"
             }),
           ],
@@ -4195,7 +4547,7 @@ pub fn expires_in_label(now: Int, expires_at: Int) -> String {
 
 /// The selected thread's pairing links (the pane filters the loaded
 /// grants by `thread_id` at render). Each renders its state line —
-/// "active · expires in 42m · paired 2 TUIs" — with revoke; expired-
+/// "active · expires in 42m · paired 2 TUIs" — with 2-step revoke; expired-
 /// but-unswept rows stay listed (labelled) because the boot sweep only
 /// collects them at the next restart.
 fn grants_area(model: Model) -> Element(Msg) {
@@ -4209,17 +4561,10 @@ fn grants_area(model: Model) -> Element(Msg) {
       html.div(
         [attr.class("grant-list")],
         list.map(grants, fn(g) {
+          let state_line = grant_state(g)
           html.div([attr.class("env-row grant-row")], [
-            html.span([attr.class("nm")], [html.text(grant_state(g))]),
-            html.button(
-              [
-                attr.type_("button"),
-                attr.class("mini"),
-                attr.attribute("data-revoke-grant", g.id),
-                event.on_click(GrantRevokeRequested(g.id)),
-              ],
-              [html.text("Revoke")],
-            ),
+            html.span([attr.class("nm")], [html.text(state_line)]),
+            revoke_control(model, RevokeGrant(g.id), "pairing link", False),
           ])
         }),
       )
@@ -4241,12 +4586,14 @@ fn grant_state(g: node.Grant) -> String {
   state <> " · " <> expires_in_label(now, g.expires_at) <> " · " <> paired
 }
 
-/// One Channels row (the mock): running dot, `↳ <bot name>` label,
-/// archive badge when archived, `rel_time` age, chevron. Hostile text
-/// rule: names, titles and ages are text nodes — a bot name (or a
-/// deleted bot's frozen title) carrying markup renders inert. Archived
-/// rows keep their chevron: reading is allowed, the row navigates like
-/// any other.
+/// One Channels row (the mock, hardened in Wave 5 F15 + F28): distinct
+/// `●` / `○` glyph (`aria-hidden="true"`), `↳ <bot name>` label, visible
+/// `"running"` pill when active, archive badge when archived, live-aging
+/// `<time data-epoch data-compact="true">` age, and decorative chevron
+/// (`aria-hidden="true"`). Button `aria-label` carries running/archived state.
+/// Hostile text rule: names, titles and ages are text nodes — a bot name (or
+/// a deleted bot's frozen title) carrying markup renders inert. Archived rows
+/// keep their chevron: reading is allowed, the row navigates like any other.
 fn channel_row(info: thread_registry.ChannelInfo) -> Element(Msg) {
   let label = case info.bot_name {
     Some(name) -> name
@@ -4256,6 +4603,22 @@ fn channel_row(info: thread_registry.ChannelInfo) -> Element(Msg) {
         titled -> titled
       }
   }
+  let status_parts =
+    list.flatten([
+      case info.running {
+        True -> ["running"]
+        False -> []
+      },
+      case info.archived {
+        True -> ["archived"]
+        False -> []
+      },
+    ])
+  let aria_label = case status_parts {
+    [] -> "Open channel " <> label
+    parts -> "Open channel " <> label <> " (" <> string.join(parts, ", ") <> ")"
+  }
+  let instant = timing.wall_to_rfc3339(info.last_active_s)
   html.button(
     [
       attr.class(case info.archived {
@@ -4264,7 +4627,7 @@ fn channel_row(info: thread_registry.ChannelInfo) -> Element(Msg) {
       }),
       attr.type_("button"),
       attr.data("thread-id", info.thread_id),
-      attr.aria("label", "Open channel " <> label),
+      attr.aria("label", aria_label),
       event.on_click(ChannelRowSelected(info)),
     ],
     [
@@ -4274,66 +4637,168 @@ fn channel_row(info: thread_registry.ChannelInfo) -> Element(Msg) {
             True -> "ch-dot run"
             False -> "ch-dot idle"
           }),
+          attr.aria("hidden", "true"),
         ],
-        [html.text("●")],
+        [
+          html.text(case info.running {
+            True -> "●"
+            False -> "○"
+          }),
+        ],
       ),
       html.span([attr.class("nm")], [html.text("↳ " <> label)]),
+      case info.running {
+        True -> html.span([attr.class("badge running")], [html.text("running")])
+        False -> element.none()
+      },
       case info.archived {
         True -> html.span([attr.class("badge")], [html.text("archived")])
         False -> element.none()
       },
-      html.span([attr.class("age")], [
-        html.text(rel_time(timing.wall_now_s(), info.last_active_s)),
+      html.time(
+        [
+          attr.class("age"),
+          attr.datetime(instant),
+          attr.title(instant),
+          attr.attribute("data-epoch", int.to_string(info.last_active_s)),
+          attr.attribute("data-compact", "true"),
+        ],
+        [html.text(rel_time(timing.wall_now_s(), info.last_active_s))],
+      ),
+      html.span([attr.class("chev"), attr.aria("hidden", "true")], [
+        html.text("›"),
       ]),
-      html.span([attr.class("chev")], [html.text("›")]),
     ],
   )
 }
 
-/// The Details section: the SELECTED thread's metadata, from the summary
-/// the header already renders from when it is in the list (every
-/// ordinary thread), from the channel context otherwise (a selected
-/// channel is not listed — the frozen creation title and bot pointer
-/// stand in; provider/model live on the channel's frozen config, which
-/// the pane does not reach for a channel). The toolset chips the mock
-/// shows are deferred: summaries carry no toolset, and plumbing
-/// `thread_toolset` through the store's summary query is its own
-/// change. All values render as text nodes.
+/// The Details section: the SELECTED thread's metadata, tags, and live
+/// Context & Cache telemetry + manual Compact context action (Wave 5 F5 +
+/// F25 + F23). An ordinary selection reads the summary (bot, provider·model,
+/// live-aging created timestamp, tags); a channel selection reads the context
+/// (bot, parent). Both surface Context & Cache telemetry whenever `usage` is
+/// populated. Frozen toolset display is tracked separately (`nexus-vrba`) so
+/// Wave 5 keeps `ThreadSummary` / store schemas untouched. All values render
+/// as Lustre text nodes.
 fn details_section(model: Model) -> Element(Msg) {
-  let rows = case model.selected, model.channel_ctx {
+  let base_rows = case model.selected, model.channel_ctx {
     None, _ -> []
     Some(_), Some(ctx) -> [
-      #("Bot", bot_display(model, ctx.bot_id) |> option.unwrap("—")),
-      #("Parent", parent_title(model)),
+      kv_text_row("Bot", bot_display(model, ctx.bot_id) |> option.unwrap("—")),
+      kv_text_row("Parent", parent_title(model)),
     ]
     Some(id), None ->
       case summary_by_id(model, id) {
-        Ok(summary) -> [
-          #("Bot", bot_display(model, summary.bot_id) |> option.unwrap("—")),
-          #(
-            "Provider / model",
-            provider_name(model, summary.provider_id) <> " · " <> summary.model,
-          ),
-          #(
-            "Created",
-            rel_time(timing.wall_now_s(), summary.created_at) <> " ago",
-          ),
-        ]
+        Ok(summary) ->
+          list.flatten([
+            [
+              kv_text_row(
+                "Bot",
+                bot_display(model, summary.bot_id) |> option.unwrap("—"),
+              ),
+              kv_text_row(
+                "Provider / model",
+                provider_name(model, summary.provider_id)
+                  <> " · "
+                  <> summary.model,
+              ),
+              kv_row("Created", time_stamp(Some(summary.created_at))),
+            ],
+            case summary.tags {
+              [] -> []
+              tags -> [
+                kv_row(
+                  "Tags",
+                  html.div(
+                    [attr.class("info-tags")],
+                    list.map(tags, fn(tag) {
+                      html.span([attr.class("badge")], [html.text(tag)])
+                    }),
+                  ),
+                ),
+              ]
+            },
+          ])
         Error(_) -> []
       }
   }
-  html.section([attr.class("sec")], [
+  let context_rows = case model.usage {
+    Some(usage) -> [
+      kv_row("Context & Cache", context_detail_view(model, usage)),
+    ]
+    None -> []
+  }
+  html.section([attr.class("sec"), attr.id("info-details")], [
     html.h3([], [html.text("Details")]),
-    html.div(
-      [attr.class("kv-list")],
-      list.map(rows, fn(row) {
-        let #(k, v) = row
-        html.div([attr.class("kv")], [
-          html.span([attr.class("k")], [html.text(k)]),
-          html.span([], [html.text(v)]),
-        ])
-      }),
+    html.div([attr.class("kv-list")], list.append(base_rows, context_rows)),
+  ])
+}
+
+fn kv_text_row(label: String, value: String) -> Element(Msg) {
+  kv_row(label, html.text(value))
+}
+
+fn kv_row(label: String, value: Element(Msg)) -> Element(Msg) {
+  html.div([attr.class("kv")], [
+    html.span([attr.class("k")], [html.text(label)]),
+    html.div([attr.class("kv-val")], [value]),
+  ])
+}
+
+fn context_detail_view(
+  model: Model,
+  usage: thread.ContextUsage,
+) -> Element(Msg) {
+  let warn = usage_pill_warn(usage)
+  let archived = selected_archived(model)
+  let compact_disabled =
+    archived
+    || model.streaming
+    || model.compacting
+    || model.create_pending
+    || option.is_none(model.selected)
+  html.div([attr.class("context-detail")], [
+    html.span(
+      [
+        attr.class(case warn {
+          True -> "telemetry-line warn"
+          False -> "telemetry-line"
+        }),
+      ],
+      [html.text(context_usage_detail(usage))],
     ),
+    case cache_telemetry_detail(usage) {
+      Some(line) ->
+        html.span([attr.class("telemetry-line muted")], [html.text(line)])
+      None -> element.none()
+    },
+    case warn && !archived {
+      True ->
+        html.p([attr.class("context-tip")], [
+          html.text(
+            "Context ≥80% — compact now or send /compact [focus] to keep specific details.",
+          ),
+        ])
+      False -> element.none()
+    },
+    html.div([attr.class("context-actions")], [
+      html.button(
+        [
+          attr.id("compact-context"),
+          attr.type_("button"),
+          attr.class("mini"),
+          attr.disabled(compact_disabled),
+          attr.aria("busy", bool_aria(model.compacting)),
+          event.on_click(PaneCompactRequested),
+        ],
+        [
+          html.text(case model.compacting {
+            True -> "Compacting…"
+            False -> "Compact context"
+          }),
+        ],
+      ),
+    ]),
   ])
 }
 
@@ -5010,21 +5475,50 @@ fn chat(model: Model) -> Element(Msg) {
   ])
 }
 
-/// The muted contextual line under the composer: shown only while viewing
-/// a child bot channel so the operator knows which parent owns it. Parent
-/// threads surface their channel count directly on `#info-btn` instead of
-/// repeating permanent boilerplate beneath the composer.
+/// The muted contextual line under the composer: shown while viewing a child
+/// bot channel so the operator knows which parent owns it, or when an active
+/// thread reaches ≥80% context usage (Wave 5 F25) to point at manual
+/// compaction (`/compact [focus]` or Thread Info). Parent threads without a
+/// warning surface their channel count on `#info-btn` with no permanent footer.
 fn composer_hints(model: Model) -> Element(Msg) {
-  case model.channel_ctx, model.view {
-    Some(_), ChatView ->
-      html.div([attr.id("composer-hints")], [
-        html.div([attr.id("hint-child"), attr.class("hint")], [
-          html.text(
-            "You're viewing a bot channel of \"" <> parent_title(model) <> "\"",
-          ),
-        ]),
-      ])
-    _, _ -> element.none()
+  case model.view {
+    SettingsView -> element.none()
+    ChatView -> {
+      let channel_hint = case model.channel_ctx {
+        Some(_) -> [
+          html.div([attr.id("hint-child"), attr.class("hint")], [
+            html.text(
+              "You're viewing a bot channel of \""
+              <> parent_title(model)
+              <> "\"",
+            ),
+          ]),
+        ]
+        None -> []
+      }
+      let compact_hint = case
+        selected_archived(model),
+        model.compacting,
+        model.usage
+      {
+        False, False, Some(usage) ->
+          case usage_pill_warn(usage) {
+            True -> [
+              html.div([attr.id("hint-compact"), attr.class("hint warn")], [
+                html.text(
+                  "Context ≥80% full — open Info to compact or send /compact [focus]",
+                ),
+              ]),
+            ]
+            False -> []
+          }
+        _, _, _ -> []
+      }
+      case list.append(channel_hint, compact_hint) {
+        [] -> element.none()
+        hints -> html.div([attr.id("composer-hints")], hints)
+      }
+    }
   }
 }
 
@@ -5778,51 +6272,86 @@ fn tool_pop(model: Model) -> Element(Msg) {
     Some(content) -> {
       let PopContent(name, id, status_label, state_class, section, body, result) =
         content
-      html.dialog([attr.open(True)], [
-        // Click-outside dismissal without stopPropagation (a server
-        // component cannot stop an event's bubble): an invisible layer
-        // under the card covers the whole overlay and carries the close
-        // handler. Clicks on the card land on the article, which paints
-        // above the layer; clicks on the dimmed backdrop land on the
-        // layer and close the popup.
-        html.div(
-          [attr.class("tool-pop-hit"), event.on_click(ToolViewClosed)],
-          [],
-        ),
-        html.article([attr.class("tool-pop " <> state_class)], [
-          html.header([], [
-            html.button(
-              [
-                attr.type_("button"),
-                attr.class("close"),
-                attr.aria("label", "Close"),
-                attr.title("Close"),
-                event.on_click(ToolViewClosed),
-              ],
-              // A text glyph, not Pico's background-icon close: the
-              // shell's #app button reset out-ranks Pico's .close rule
-              // and strips the icon (an empty-looking box). The shell
-              // reads as words, so the text glyph is also consistent.
-              [html.text("×")],
-            ),
-            html.h2([], [html.text(name)]),
+      html.dialog(
+        [
+          attr.open(True),
+          attr.aria("modal", "true"),
+          attr.aria("labelledby", "tool-pop-title"),
+        ],
+        [
+          // Click-outside dismissal without stopPropagation (a server
+          // component cannot stop an event's bubble): an invisible layer
+          // under the card covers the whole overlay and carries the close
+          // handler. Clicks on the card land on the article, which paints
+          // above the layer; clicks on the dimmed backdrop land on the
+          // layer and close the popup.
+          html.div(
+            [
+              attr.class("tool-pop-hit"),
+              attr.aria("hidden", "true"),
+              event.on_click(ToolViewClosed),
+            ],
+            [],
+          ),
+          html.article([attr.class("tool-pop " <> state_class)], [
+            html.header([], [
+              html.h2([attr.id("tool-pop-title")], [html.text(name)]),
+              html.button(
+                [
+                  attr.type_("button"),
+                  attr.class("close"),
+                  attr.aria("label", "Close"),
+                  attr.title("Close"),
+                  event.on_click(ToolViewClosed),
+                ],
+                // A text glyph, not Pico's background-icon close: the
+                // shell's #app button reset out-ranks Pico's .close rule
+                // and strips the icon (an empty-looking box). The shell
+                // reads as words, so the text glyph is also consistent.
+                [html.text("×")],
+              ),
+            ]),
+            html.div([attr.class("tool-meta")], [
+              html.span([attr.class("call-id")], [html.text(id)]),
+              html.span([attr.class("tool-status")], [html.text(status_label)]),
+            ]),
+            html.div([attr.class("tool-pop-sec")], [
+              html.div([attr.class("tool-pop-sec-head")], [
+                html.h3([], [html.text(section)]),
+                html.button(
+                  [
+                    attr.type_("button"),
+                    attr.class("code-copy"),
+                    attr.attribute("data-tool-copy", "true"),
+                    attr.aria("label", "Copy " <> string.lowercase(section)),
+                  ],
+                  [html.text("Copy")],
+                ),
+              ]),
+              html.pre([], [html.text(body)]),
+            ]),
+            case result {
+              Some(text) ->
+                html.div([attr.class("tool-pop-sec")], [
+                  html.div([attr.class("tool-pop-sec-head")], [
+                    html.h3([], [html.text("Result")]),
+                    html.button(
+                      [
+                        attr.type_("button"),
+                        attr.class("code-copy"),
+                        attr.attribute("data-tool-copy", "true"),
+                        attr.aria("label", "Copy result"),
+                      ],
+                      [html.text("Copy")],
+                    ),
+                  ]),
+                  html.pre([], [html.text(text)]),
+                ])
+              None -> element.none()
+            },
           ]),
-          html.div([attr.class("tool-meta")], [
-            html.span([attr.class("call-id")], [html.text(id)]),
-            html.span([attr.class("tool-status")], [html.text(status_label)]),
-          ]),
-          html.h3([], [html.text(section)]),
-          html.pre([], [html.text(body)]),
-          case result {
-            Some(text) ->
-              html.div([], [
-                html.h3([], [html.text("Result")]),
-                html.pre([], [html.text(text)]),
-              ])
-            None -> element.none()
-          },
-        ]),
-      ])
+        ],
+      )
     }
   }
 }
