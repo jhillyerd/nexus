@@ -78,6 +78,8 @@ pub fn html(token: Option(String)) -> String {
     combobox_js(),
     "\n",
     pairing_js(),
+    "\n",
+    inline_focus_js(),
     "\n</script>\n</body>\n</html>\n",
   ])
 }
@@ -727,18 +729,21 @@ fn timestamps_js() -> String {
   <> "  var host = document.querySelector('lustre-server-component');\n"
   <> "  if (!host) return;\n"
   <> "  var AGE_MS = 30000; // how often labels re-age\n"
-  <> "  // Same thresholds as the server's rel_time (nexus/ui), plus the\n"
-  <> "  // ' ago' suffix of age_label; negative deltas (clock skew) read as\n"
-  <> "  // 'just now', mirroring the server's clamp.\n"
-  <> "  var label = function (ms) {\n"
+  <> "  // Same thresholds as the server's rel_time / age_label (nexus/ui):\n"
+  <> "  // compact form ('12m', '3h') for sidebar rows carrying data-compact,\n"
+  <> "  // full form ('12m ago') for chat log stamps; negative deltas (clock\n"
+  <> "  // skew) read as 'just now', mirroring the server's clamp.\n"
+  <> "  var compactLabel = function (ms) {\n"
   <> "    if (ms < 60000) return 'just now';\n"
-  <> "    var compact =\n"
-  <> "      ms < 3600000 ? Math.floor(ms / 60000) + 'm'\n"
+  <> "    return ms < 3600000 ? Math.floor(ms / 60000) + 'm'\n"
   <> "      : ms < 86400000 ? Math.floor(ms / 3600000) + 'h'\n"
   <> "      : ms < 604800000 ? Math.floor(ms / 86400000) + 'd'\n"
   <> "      : ms < 31536000000 ? Math.floor(ms / 604800000) + 'w'\n"
   <> "      : Math.floor(ms / 31536000000) + 'y';\n"
-  <> "    return compact + ' ago';\n"
+  <> "  };\n"
+  <> "  var label = function (ms) {\n"
+  <> "    var compact = compactLabel(ms);\n"
+  <> "    return compact === 'just now' ? compact : compact + ' ago';\n"
   <> "  };\n"
   <> "  var refresh = function () {\n"
   <> "    var root = host.shadowRoot;\n"
@@ -748,7 +753,9 @@ fn timestamps_js() -> String {
   <> "    for (var i = 0; i < times.length; i++) {\n"
   <> "      var el = times[i];\n"
   <> "      var epoch = parseInt(el.getAttribute('data-epoch'), 10) * 1000;\n"
-  <> "      var text = label(now - epoch);\n"
+  <> "      var text = el.hasAttribute('data-compact')\n"
+  <> "        ? compactLabel(now - epoch)\n"
+  <> "        : label(now - epoch);\n"
   <> "      if (el.textContent !== text) el.textContent = text;\n"
   <> "      var title = new Date(epoch).toLocaleString();\n"
   <> "      if (el.getAttribute('title') !== title) el.setAttribute('title', title);\n"
@@ -871,6 +878,65 @@ fn pairing_js() -> String {
   <> "  host.addEventListener('lustre:connect', attach);\n"
   <> "  attach();\n"
   <> "  refresh();\n"
+  <> "})();"
+}
+
+/// Focuses the revealed `<input>` when an inline sidebar editor (Rename or
+/// Tags) transitions from `hidden` to visible (Wave 3 F28), and maps Escape
+/// inside an open inline editor to its Cancel button while returning focus
+/// to the row's `.thread-main` button. Tracks per-form open state so later
+/// unrelated shadow-root mutations never steal focus while the user tabs to
+/// Save or Cancel. Static and token-free.
+fn inline_focus_js() -> String {
+  "(function () {\n"
+  <> "  'use strict';\n"
+  <> "  var host = document.querySelector('lustre-server-component');\n"
+  <> "  if (!host) return;\n"
+  <> "  var sync = function () {\n"
+  <> "    var root = host.shadowRoot;\n"
+  <> "    if (!root) return;\n"
+  <> "    var forms = root.querySelectorAll('form.inline-editor');\n"
+  <> "    for (var i = 0; i < forms.length; i++) {\n"
+  <> "      var form = forms[i];\n"
+  <> "      var open = !form.hidden;\n"
+  <> "      var wasOpen = !!form.__nexusOpen;\n"
+  <> "      form.__nexusOpen = open;\n"
+  <> "      if (open && !wasOpen) {\n"
+  <> "        var input = form.querySelector('input');\n"
+  <> "        if (input && root.activeElement !== input) {\n"
+  <> "          input.focus();\n"
+  <> "          if (typeof input.select === 'function') input.select();\n"
+  <> "        }\n"
+  <> "      }\n"
+  <> "    }\n"
+  <> "  };\n"
+  <> "  var attached = false;\n"
+  <> "  var attach = function () {\n"
+  <> "    var root = host.shadowRoot;\n"
+  <> "    if (!root || attached) return;\n"
+  <> "    attached = true;\n"
+  <> "    new MutationObserver(sync).observe(root, {\n"
+  <> "      childList: true,\n"
+  <> "      subtree: true,\n"
+  <> "      attributes: true,\n"
+  <> "      attributeFilter: ['hidden'],\n"
+  <> "    });\n"
+  <> "    root.addEventListener('keydown', function (e) {\n"
+  <> "      if (e.key !== 'Escape') return;\n"
+  <> "      var t = e.target;\n"
+  <> "      var form = t && t.closest ? t.closest('form.inline-editor') : null;\n"
+  <> "      if (!form || form.hidden) return;\n"
+  <> "      var cancel = form.querySelector('button[type=\"button\"]');\n"
+  <> "      var row = form.closest('.thread-row');\n"
+  <> "      if (cancel) cancel.click();\n"
+  <> "      var main = row && row.querySelector('.thread-main');\n"
+  <> "      if (main) main.focus();\n"
+  <> "    });\n"
+  <> "    sync();\n"
+  <> "  };\n"
+  <> "  host.addEventListener('lustre:mount', attach);\n"
+  <> "  host.addEventListener('lustre:connect', attach);\n"
+  <> "  attach();\n"
   <> "})();"
 }
 
@@ -1212,76 +1278,77 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
    CTA. Reserving the padding always (not only when × is visible) keeps
    the field from changing width when the glyph appears. */
 .filter-box { position: relative; flex: 1; min-width: 0; }
-.filter-box input { width: 100%; padding-right: 1.9rem; }
-#app .filter-box #filter-clear { position: absolute; top: 50%; right: .3rem;
-  transform: translateY(-50%); padding: 0 .3rem; min-height: 0; width: auto;
-  border: none; background: none; font-size: var(--pico-font-size); line-height: 1.4;
+.filter-box input { width: 100%; padding-right: 2.1rem; }
+#app .filter-box #filter-clear { position: absolute; top: 50%; right: .2rem;
+  transform: translateY(-50%); padding: 0; min-width: 1.75rem; min-height: 1.75rem;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: none; background: none; font-size: var(--pico-font-size); line-height: 1;
   color: var(--pico-muted-color); }
 #app .filter-box #filter-clear:hover { color: var(--pico-color); }
-.archive-toggle-row { margin: .6rem 0; }
-#app .toggle { font-size: var(--nexus-text-sm); padding: .28rem .6rem;
+.archive-toggle-row { margin: .65rem 0; }
+#app .toggle { font-size: var(--nexus-text-sm); padding: .32rem .65rem;
   color: var(--pico-muted-color); }
 #app .toggle.on { border-color: var(--pico-primary); color: var(--pico-primary); }
 .thread-list { display: flex; flex-direction: column; gap: .55rem; }
 .thread-group { display: flex; flex-direction: column; gap: .3rem; }
+#app .thread-group-list { list-style: none; margin: 0; padding: 0;
+  display: flex; flex-direction: column; gap: .35rem; }
+#app .thread-group-list > li { list-style: none; margin: 0; }
 .group-label { font-size: var(--nexus-text-label); text-transform: uppercase; letter-spacing: .07em;
   color: var(--pico-muted-color); margin: .5rem 0 .1rem; }
 .pinned-group .group-label { color: var(--pico-color); }
-.thread-row { display: flex; flex-direction: column; gap: .25rem; border: 1px solid transparent;
-  border-radius: 10px; padding: .3rem; }
+/* Wave 3 (F30): `.thread-row` is the single unified card surface — transparent
+   hairline at rest, Signal Blue border + 12% tint when `.selected`. The inner
+   `button.thread-main` is borderless so there is never a box-in-a-box double
+   border. */
+.thread-row { display: flex; flex-direction: column; gap: .3rem; border: 1px solid transparent;
+  border-radius: 10px; padding: .35rem; }
 .thread-row.selected { border-color: var(--pico-primary);
   background: color-mix(in srgb, var(--pico-primary) 12%, transparent); }
-/* Soft hover (#107): the selected tint WITHOUT the border — the blue
-   border stays exclusive to selection — plus the title unwrap's hover
-   arm, both in the media block below with .row-controls' guard, so a
-   touch scroll never leaves a sticky tint or an unwrapped title. */
 /* min-width: 0 is load-bearing: .thread-main is a flex item of the row
    and the title span is a flex item of .thread-main — without it neither
    can shrink below content width and the title ellipsis never engages. */
-.thread-main { display: flex; flex-direction: column; gap: .1rem; text-align: left; min-width: 0; }
-/* Titles truncate to one ellipsized line at rest (#107) and unwrap on the
-   same reveal signals as .row-controls below (selected / focus-within
-   always; hover behind the guard — a touch device's sticky :hover would
-   otherwise leave a non-selected row's title unwrapped).
-   overflow-wrap returns with the unwrap so a long unbroken token wraps
-   instead of clipping. The title text stays whole in the DOM: this is a
-   CSS clip only, so textContent (and the hostile-text contract) is
-   untouched. */
+#app .thread-main { display: flex; flex-direction: column; gap: .12rem; width: 100%;
+  padding: .2rem .25rem; border: none; border-radius: 7px; background: transparent;
+  color: inherit; text-align: left; min-width: 0; }
+#app .thread-main:hover:not(:disabled) { background: transparent; border-color: transparent; }
+#app .thread-main:focus-visible { outline: 2px solid var(--pico-primary); outline-offset: 2px; }
+/* Wave 3 (F9): titles stay single-line ellipsized across pointer movement so
+   hovering never shifts rows below by 35-60px (full title rides `title` tooltip).
+   Only explicit selection or keyboard `:focus-within` unwraps the title. */
 .thread-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .thread-row.selected .thread-title,
 .thread-row:focus-within .thread-title { white-space: normal; overflow-wrap: anywhere; }
 @media (hover: hover) {
-  .thread-row:hover { background: color-mix(in srgb, var(--pico-primary) 12%, transparent); }
-  .thread-row:hover .thread-title { white-space: normal; overflow-wrap: anywhere; }
+  .thread-row:not(.selected):hover { background: color-mix(in srgb, var(--pico-primary) 8%, transparent); }
 }
 .thread-sub { font-size: var(--nexus-text-meta); color: var(--pico-muted-color); overflow-wrap: anywhere; }
-.tag-chips { display: flex; flex-wrap: wrap; gap: .25rem; }
+.thread-sub time { font-variant-numeric: tabular-nums; }
+.tag-chips { display: flex; flex-wrap: wrap; gap: .4rem; }
 /* Quiet chip (ui-polish F2): no border by default, so a tagged row reads
    as content rather than as five more buttons; the outline returns on
    hover so the chip is still recognizably clickable. */
-#app .tag-chip { font-size: var(--nexus-text-label); padding: .1rem .45rem; border-radius: 999px;
+#app .tag-chip { font-size: var(--nexus-text-label); padding: .16rem .5rem; border-radius: 999px;
   border-color: transparent; background:
   color-mix(in srgb, currentColor 6%, transparent); }
 #app .tag-chip:hover { border-color: color-mix(in srgb, currentColor 35%, transparent); }
-.row-controls { display: flex; flex-wrap: wrap; gap: .25rem; }
-/* Thread-row controls appear on demand (ui-polish F2) — five bordered
-   buttons per active row outweighed the title and subtitle, and wrapped
-   to three lines at 390px. Scoped to `.thread-row` deliberately:
-   Settings' provider rows share `.row-controls` and must keep
-   Disable/Enable/Edit/Test/Delete visible at all times.
-   Keyboard reachability survives `display: none`: the row's own
-   `.thread-main` button is the first tab stop inside the row, so
-   tabbing to a row matches `:focus-within`, reveals the controls, and
-   the next Tab presses step through them in DOM order. `:selected` is
-   the always-on case, which is also the touch story — a device with no
-   hover still shows the controls for the row you are in. */
+.row-controls { display: flex; flex-wrap: wrap; gap: .4rem; }
+/* Wave 3 (F9 + F16): thread-row controls stay hidden at rest AND on `:hover`
+   so moving the pointer down the sidebar causes 0px vertical reflow jitter.
+   Controls appear on `.selected`, keyboard `:focus-within`, or `.row-active`
+   (when an inline editor, overflow menu, or delete confirmation is open).
+   Scoped to `.thread-row` deliberately: Settings' provider/bot rows share
+   `.row-controls` and stay visible at all times. */
 .thread-row .row-controls { display: none; }
 .thread-row.selected .row-controls,
-.thread-row:focus-within .row-controls { display: flex; }
-@media (hover: hover) {
-  .thread-row:hover .row-controls { display: flex; }
-}
-#app .ctl { font-size: var(--nexus-text-label); padding: .18rem .5rem; color: var(--pico-muted-color); }
+.thread-row:focus-within .row-controls,
+.thread-row.row-active .row-controls { display: flex; }
+.row-menu { display: flex; flex-wrap: wrap; gap: .4rem; padding-top: .25rem;
+  border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent); }
+.row-menu[hidden] { display: none; }
+#app .ctl { font-size: var(--nexus-text-label); padding: .22rem .55rem; color: var(--pico-muted-color); }
+#app .ctl.row-more-btn.on { border-color: var(--pico-primary); color: var(--pico-primary);
+  background: color-mix(in srgb, var(--pico-primary) 8%, transparent); }
 /* :not(:disabled) keeps the hover brighten from outranking the
    #app button:disabled dim below ((1,2,0) would beat its (1,1,1) on
    class count): a hovered disabled control — the provider Test button
@@ -1292,16 +1359,13 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 #app .ctl.danger:hover:not(:disabled), #app button.danger:hover:not(:disabled) {
   color: var(--nexus-status-err); border-color: var(--nexus-status-err);
   background: color-mix(in srgb, var(--nexus-status-err) 10%, transparent); }
-.inline-editor { display: flex; flex-wrap: wrap; gap: .3rem; }
+.inline-editor { display: flex; flex-wrap: wrap; gap: .4rem; }
 .inline-editor input { flex: 1; min-width: 0; }
-#app .inline-editor button { font-size: var(--nexus-text-meta); padding: .2rem .55rem; flex-shrink: 0; }
+#app .inline-editor button { font-size: var(--nexus-text-meta); padding: .22rem .55rem; flex-shrink: 0; }
 .inline-editor[hidden], .confirm-delete[hidden] { display: none; }
-.confirm-delete { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem;
+.confirm-delete { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem;
   font-size: var(--nexus-text-meta); color: var(--nexus-status-err); }
-#app .confirm-delete button { font-size: var(--nexus-text-meta); padding: .2rem .55rem; }
-.thread-item { display: block; width: 100%; text-align: left; overflow-wrap: anywhere; }
-.thread-item[aria-current='true'] { border-color: var(--pico-primary);
-  background: color-mix(in srgb, var(--pico-primary) 16%, transparent); }
+#app .confirm-delete button { font-size: var(--nexus-text-meta); padding: .22rem .55rem; }
 /* COMPOSE-NEW: the bot picker bar sits directly above the entry field
    (the create panel is gone — the bot is picked beside the composer).
    Pico styles the label and select; the bar only needs its layout. */
@@ -1715,6 +1779,21 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
   background: color-mix(in srgb, currentColor 4%, transparent); }
 #archived-bar span { color: var(--pico-muted-color); }
 #app #restore-thread { padding: .28rem .7rem; font-size: var(--nexus-text-sm); flex-shrink: 0; }
+/* Inline Undo banner shown after archiving the currently open thread (Wave 3 F17). */
+#archive-undo { display: flex; align-items: center; justify-content: space-between;
+  gap: .75rem; padding: .5rem .85rem; font-size: var(--nexus-text-sm);
+  border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  background: color-mix(in srgb, var(--pico-primary) 6%, transparent); }
+.archive-undo-text { color: var(--pico-color); min-width: 0; overflow-wrap: anywhere; }
+.archive-undo-actions { display: inline-flex; align-items: center; gap: .4rem; flex-shrink: 0; }
+#app #archive-undo-btn { padding: .28rem .7rem; font-size: var(--nexus-text-sm);
+  border-color: var(--pico-primary); color: var(--pico-primary); }
+#app #archive-undo-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pico-primary) 12%, transparent);
+  border-color: var(--pico-primary); }
+#app #archive-undo-dismiss { padding: .18rem .45rem; border: none; background: none;
+  font-size: var(--nexus-text-title); line-height: 1; color: var(--pico-muted-color); }
+#app #archive-undo-dismiss:hover { color: var(--pico-color); }
 /* Details key-value rows (the mock's .kv): tiny-caps label, value text. */
 #app .kv-list { display: flex; flex-direction: column; gap: .2rem; }
 #app .info-pop .kv { display: flex; gap: .6rem; font-size: var(--nexus-text-sm); }
@@ -1788,6 +1867,8 @@ textarea { flex: 1; resize: none; }
 #app button:disabled { opacity: .45; cursor: default; }
 @media (pointer: coarse) {
   #app button, #app .turn.tool, #app .tag-chip, #app .ctl, #app .toggle,
+  #app #show-archived, #app .thread-main, #app .row-menu button,
+  #app #archive-undo-btn, #app #archive-undo-dismiss,
   #app .settings-tab, #app .ch, #app .combo-list button,
   #app .env-row button.mini, #app .pair-url-row button.pair-copy,
   #app .tool-pop .close, #app .info-pop .close,
@@ -1795,16 +1876,21 @@ textarea { flex: 1; resize: none; }
     min-height: max(44px, 2.75rem);
   }
   #app .tool-pop .close, #app .info-pop .close,
-  #app .filter-box #filter-clear, #app #jump-latest {
+  #app .filter-box #filter-clear, #app #jump-latest,
+  #app #archive-undo-dismiss {
     min-width: max(44px, 2.75rem);
     display: inline-flex;
     align-items: center;
     justify-content: center;
   }
-  #app .filter-box input { padding-right: 2.95rem; }
+  #app .filter-box input { min-height: max(44px, 2.75rem); padding-right: 2.95rem; }
   #app .turn.tool, #app .tag-chip, #app .ctl {
     display: inline-flex;
     align-items: center;
+  }
+  #app .tag-chip, #app .ctl {
+    min-width: max(44px, 2.75rem);
+    justify-content: center;
   }
   #app details.turn.reasoning > summary,
   #app details.turn.bot > summary,
@@ -1813,7 +1899,7 @@ textarea { flex: 1; resize: none; }
     padding-block: .45rem;
   }
   #app .chip-row { gap: .45rem .5rem; }
-  #app .row-controls, #app .tag-chips { gap: .4rem; }
+  #app .row-controls, #app .row-menu, #app .tag-chips, #app .inline-editor { gap: .4rem; }
 }
 @media (max-width: 900px) {
   header { flex-wrap: wrap; gap: .35rem .5rem; padding: .45rem .65rem; }

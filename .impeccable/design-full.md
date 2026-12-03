@@ -164,7 +164,7 @@ Flat by default. Shadows/blur only on overlays: `.combo-list` (`0 0.35rem 1rem r
 - **Buttons:** `button#send` primary (`#fff`, `0.42rem 0.8rem`); `#app button` ghost (`0.42rem 0.8rem`; header `0.28rem 0.7rem`; `.ctl` `0.18rem 0.5rem`); `.danger` Crimson Alert + 45% border; `.toggle.on`/`.settings-tab.on` Signal Blue.
 - **Chips:** `.turn.tool` mono (`0.1rem 0.5rem`, `10px`) in `.chip-row` with status borders + `1px` hover ring. Traces expand to `100%` (`40–45vh`). `.tag-chip` borderless until hover; `.usage-pill` warns in Ochre Running at ≥80%.
 - **Cards, Bubbles & Inputs:** Flat `10px` settings cards (`0.55rem 0.8rem`). Borderless `10px` bubbles (user right 16% Signal Blue; assistant left 8% `currentColor`) + `0.72rem` stamps. Compact fields (`0.3rem 0.6rem`), `.combo-wrap`, `.filter-box`.
-- **Nav & Dialogs:** `.thread-row` (`0.3rem`) ellipsizes titles at rest; reveals title + `.row-controls` on `.selected`, `:focus-within`, or `@media (hover: hover)`. `.tool-pop` (`58rem` mono) and `.info-pop` (`30rem`) use `<dialog open>`.
+- **Nav & Dialogs:** `.thread-row` (`0.35rem`, `<li>` inside per-bucket `<ul>`) is a single unified card wrapping a borderless `.thread-main`; titles ellipsize at rest and across `:hover` (tint-only, 0px reflow) and unwrap on `.selected` / `:focus-within`; `.row-controls` (≤4 primary buttons + `More` overflow menu for `Tags` and `.ctl.danger` `Delete`) reveals on `.selected`, `:focus-within`, or `.row-active`. `.tool-pop` (`58rem` mono) and `.info-pop` (`30rem`) use `<dialog open>`.
 
 ## Do's and Don'ts
 

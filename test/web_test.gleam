@@ -869,31 +869,90 @@ pub fn pico_asset_served_from_priv_test() {
   |> should.equal(Ok("private, max-age=86400"))
 }
 
-/// Sidebar-density contract (ui-polish F2): thread-row controls are
-/// hidden until the row is hovered, keyboard-focused, or selected, and
-/// the rule must stay scoped to `.thread-row` — Settings' provider rows
-/// share `.row-controls` and must never lose their controls. The touch
-/// guard (`@media (hover: hover)`) keeps the hover half off devices with
-/// no pointer, where `:focus-within`/`.selected` carry the reveal.
+/// Sidebar hover-stability and density contract (Wave 3 F9): thread-row
+/// controls and title unwrapping NEVER trigger on `:hover` (preventing
+/// 35-60px vertical reflow jitter as the pointer moves down the list).
+/// Hover applies a subtle background tint only inside `@media (hover: hover)`,
+/// while `.row-controls` reveals on `.selected`, `:focus-within`, or
+/// `.row-active` — scoped to `.thread-row` so Settings rows keep their
+/// controls visible at all times.
 pub fn m3_thread_row_controls_reveal_css_test() {
   let css = nexus_page.html(None)
-  // Hidden by default, revealed on the three reachable states. The whole
-  // block is asserted as ONE contiguous fragment: checking the media
-  // query and the hover selector separately stays green if the hover
-  // rule drifts out of the guard, which would re-expose hover on touch.
   should.be_true(string.contains(
     css,
     ".thread-row .row-controls { display: none; }\n"
       <> ".thread-row.selected .row-controls,\n"
-      <> ".thread-row:focus-within .row-controls { display: flex; }\n"
-      <> "@media (hover: hover) {\n"
-      <> "  .thread-row:hover .row-controls { display: flex; }\n"
+      <> ".thread-row:focus-within .row-controls,\n"
+      <> ".thread-row.row-active .row-controls { display: flex; }",
+  ))
+  // Hover must NEVER flip .row-controls or unwrap .thread-title (F9).
+  should.be_false(string.contains(css, ".thread-row:hover .row-controls"))
+  should.be_false(string.contains(css, ".thread-row:hover .thread-title"))
+  should.be_true(string.contains(
+    css,
+    "@media (hover: hover) {\n"
+      <> "  .thread-row:not(.selected):hover { background: color-mix(in srgb, var(--pico-primary) 8%, transparent); }\n"
       <> "}",
   ))
   // Scoped: a bare `.row-controls` reveal would also hide the provider
   // rows' Disable/Enable/Edit/Test/Delete. The rule may never appear at
   // the start of a line without the `.thread-row` prefix in front.
   should.be_false(string.contains(css, "\n.row-controls { display: none; }"))
+}
+
+/// Wave 3 (nexus-82s7) sidebar card CSS and shell scripts contract:
+/// unified single border (F30), comfortable gaps and coarse-pointer 44px
+/// targets (F8), overflow menu & archive Undo banner styling (F16/F17),
+/// inline editor auto-focus script, and compact live-aging timestamps (F28).
+pub fn m3_wave3_sidebar_cards_focus_and_live_ages_test() {
+  let html = nexus_page.html(None)
+  // F30: borderless .thread-main inside unified .thread-row; dead .thread-item gone
+  should.be_true(string.contains(
+    html,
+    "#app .thread-main { display: flex; flex-direction: column; gap: .12rem; width: 100%;\n  padding: .2rem .25rem; border: none; border-radius: 7px; background: transparent;",
+  ))
+  should.be_false(string.contains(html, ".thread-item"))
+  should.be_true(string.contains(
+    html,
+    "#app .thread-group-list { list-style: none; margin: 0; padding: 0;",
+  ))
+  // F16 + F8: .row-menu, .4rem gaps, and coarse-pointer 44px sidebar targets
+  should.be_true(string.contains(
+    html,
+    ".row-menu { display: flex; flex-wrap: wrap; gap: .4rem;",
+  ))
+  should.be_true(string.contains(
+    html,
+    ".row-controls { display: flex; flex-wrap: wrap; gap: .4rem; }",
+  ))
+  should.be_true(string.contains(
+    html,
+    ".tag-chips { display: flex; flex-wrap: wrap; gap: .4rem; }",
+  ))
+  should.be_true(string.contains(
+    html,
+    "#app #show-archived, #app .thread-main, #app .row-menu button,",
+  ))
+  should.be_true(string.contains(
+    html,
+    "#app .filter-box input { min-height: max(44px, 2.75rem); padding-right: 2.95rem; }",
+  ))
+  // F17: inline archive Undo banner styling
+  should.be_true(string.contains(
+    html,
+    "#archive-undo { display: flex; align-items: center; justify-content: space-between;",
+  ))
+  should.be_true(string.contains(
+    html,
+    "#app #archive-undo-btn { padding: .28rem .7rem;",
+  ))
+  // F28: compact live-aging timestamps & inline editor focus/Escape helper
+  should.be_true(string.contains(html, "el.hasAttribute('data-compact')"))
+  should.be_true(string.contains(
+    html,
+    "root.querySelectorAll('form.inline-editor')",
+  ))
+  should.be_true(string.contains(html, "attributeFilter: ['hidden']"))
 }
 
 /// Layout contract (ui-polish P3): the wide-screen conversation column and

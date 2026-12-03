@@ -392,8 +392,18 @@ pub type Model {
     rename_open: Option(String),
     /// The row whose inline tag editor is open (at most one).
     tags_open: Option(String),
+    /// The row whose compact overflow menu (`More`: Tags, Delete) is open
+    /// (at most one).
+    menu_open: Option(String),
     /// The row whose two-step delete confirmation is armed.
     confirm_delete: Option(String),
+    /// Direct child bot channel count for the thread currently armed in
+    /// `confirm_delete`, used to warn explicitly before CASCADE deletion.
+    confirm_delete_channels: Option(Int),
+    /// Inline Undo banner state set when archiving the currently open
+    /// thread: `#(thread_id, display_title)`. Cleared on Undo, Dismiss,
+    /// selection change, New, or restoring/deleting that thread.
+    archived_undo: Option(#(String, String)),
     /// The tool call the full-call popup shows, if any (at most one).
     /// See `Pop` — cleared on thread switch, turn rollback, and when a
     /// new turn begins (call ids are only unique within a turn); a stale
@@ -636,9 +646,22 @@ pub type Msg {
   RenameRequested(id: String, text: String)
   TagsToggled(id: String)
   TagsEdited(id: String, raw: String)
+  /// Toggle the compact secondary-actions overflow menu (`Tags`, `Delete`)
+  /// on a thread row so at most 4 controls are visible at once.
+  MenuToggled(id: String)
   PinToggled(id: String)
   Archived(id: String, archived: Bool)
+  /// Clicked Undo on the inline banner shown after archiving the open thread.
+  ArchiveUndoRequested(id: String)
+  /// Follow-up after `ArchiveUndoRequested` succeeded in the registry: re-opens
+  /// the restored thread if the user has not selected another thread meanwhile.
+  ArchiveUndoRestored(id: String)
+  /// Dismissed the inline archive Undo banner without restoring.
+  ArchiveUndoDismissed
   DeleteRequested(id: String)
+  /// Stamped reply with the child bot channel count for the delete-confirm
+  /// target, powering the explicit CASCADE-delete warning.
+  DeleteChannelsLoaded(id: String, count: Int)
   DeleteCancelled
   DeleteConfirmed(id: String)
   /// A registry mutation failed (thread vanished mid-edit); surfaces a
@@ -803,7 +826,10 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       show_archived: False,
       rename_open: None,
       tags_open: None,
+      menu_open: None,
       confirm_delete: None,
+      confirm_delete_channels: None,
+      archived_undo: None,
       pop: None,
       md_cache: dict.new(),
       channels: [],
@@ -1162,7 +1188,13 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         // the compose-new state.
         None -> {
           let next =
-            Model(..model, suppress_autoselect: True, drawer_open: False)
+            Model(
+              ..model,
+              suppress_autoselect: True,
+              drawer_open: False,
+              archived_undo: None,
+              menu_open: None,
+            )
           #(
             next,
             effect.batch([
@@ -1295,6 +1327,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                         ..model,
                         create_pending: True,
                         pending_send: Some(text),
+                        archived_undo: None,
                       ),
                       create_from_bot_effect(model, bot_id),
                     )
@@ -1711,7 +1744,9 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         ..model,
         rename_open: ui_settings.toggle_open(model.rename_open, id),
         tags_open: None,
+        menu_open: None,
         confirm_delete: None,
+        confirm_delete_channels: None,
       ),
       effect.none(),
     )
@@ -1735,7 +1770,9 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         ..model,
         tags_open: ui_settings.toggle_open(model.tags_open, id),
         rename_open: None,
+        menu_open: None,
         confirm_delete: None,
+        confirm_delete_channels: None,
       ),
       effect.none(),
     )
@@ -1747,13 +1784,25 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       }),
     )
 
+    MenuToggled(id) -> #(
+      Model(
+        ..model,
+        menu_open: ui_settings.toggle_open(model.menu_open, id),
+        rename_open: None,
+        tags_open: None,
+        confirm_delete: None,
+        confirm_delete_channels: None,
+      ),
+      effect.none(),
+    )
+
     PinToggled(id) -> {
       let pinned = case summary_by_id(model, id) {
         Ok(summary) -> summary.pinned
         Error(_) -> False
       }
       #(
-        model,
+        Model(..model, menu_open: None),
         mutate_effect(model, fn(registry) {
           thread_registry.set_pinned(registry, id, !pinned)
         }),
@@ -1766,11 +1815,27 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       // nothing while the chat pane keeps showing the archived content —
       // the ghost-selection bug), the pane goes blank, and the refresh
       // that the registry write triggers must not auto-select a
-      // replacement (see `deselect`). Archiving any OTHER thread — or
-      // restoring — leaves the selection alone.
+      // replacement (see `deselect`). An inline "Thread archived — [Undo]"
+      // banner lets the operator recover in one click (Wave 3 F17).
+      // Archiving any OTHER thread — or restoring — leaves the selection
+      // alone.
       case archived, model.selected {
         True, Some(current) if current == id -> {
-          let next = deselect(model, "no thread selected")
+          let title = case summary_by_id(model, id) {
+            Ok(summary) -> display_title(summary)
+            Error(_) -> "Untitled thread"
+          }
+          let next =
+            Model(
+              ..deselect(model, "no thread selected"),
+              archived_undo: Some(#(id, title)),
+              drawer_open: False,
+              rename_open: None,
+              tags_open: None,
+              menu_open: None,
+              confirm_delete: None,
+              confirm_delete_channels: None,
+            )
           #(
             next,
             effect.batch([
@@ -1781,33 +1846,101 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             ]),
           )
         }
-        _, _ -> #(
-          model,
-          mutate_effect(model, fn(registry) {
-            thread_registry.set_archived(registry, id, archived)
-          }),
-        )
+        _, _ -> {
+          let archived_undo = case archived, model.archived_undo {
+            False, Some(#(undo_id, _)) if undo_id == id -> None
+            _, existing -> existing
+          }
+          let next =
+            Model(
+              ..model,
+              archived_undo: archived_undo,
+              menu_open: case model.menu_open {
+                Some(open_id) if open_id == id -> None
+                other -> other
+              },
+            )
+          #(
+            next,
+            mutate_effect(next, fn(registry) {
+              thread_registry.set_archived(registry, id, archived)
+            }),
+          )
+        }
       }
     }
 
-    DeleteRequested(id) -> #(
-      Model(
-        ..model,
-        confirm_delete: Some(id),
-        rename_open: None,
-        tags_open: None,
-      ),
+    ArchiveUndoRequested(id) -> {
+      let next = Model(..model, archived_undo: None)
+      #(next, undo_archive_effect(next, id))
+    }
+
+    ArchiveUndoRestored(id) ->
+      case model.selected {
+        None -> update(model, Select(id))
+        Some(_) -> #(model, effect.none())
+      }
+
+    ArchiveUndoDismissed -> #(
+      Model(..model, archived_undo: None),
       effect.none(),
     )
 
-    DeleteCancelled -> #(Model(..model, confirm_delete: None), effect.none())
+    DeleteRequested(id) -> {
+      // Seed immediately from `model.channels` when arming delete on the
+      // currently open ordinary thread (zero flicker), and always query
+      // the registry for the freshest child-channel count so unselected
+      // threads and newly spawned channels show the CASCADE warning too.
+      let seeded = case model.selected, model.channel_ctx {
+        Some(sel), None if sel == id -> Some(list.length(model.channels))
+        _, _ -> None
+      }
+      let next =
+        Model(
+          ..model,
+          confirm_delete: Some(id),
+          confirm_delete_channels: seeded,
+          rename_open: None,
+          tags_open: None,
+          menu_open: None,
+        )
+      #(next, delete_channels_effect(next, id))
+    }
 
-    DeleteConfirmed(id) -> #(
-      Model(..model, confirm_delete: None),
-      mutate_effect(model, fn(registry) {
-        thread_registry.delete_thread(registry, id)
-      }),
+    DeleteChannelsLoaded(id, count) ->
+      case model.confirm_delete {
+        Some(armed) if armed == id -> #(
+          Model(..model, confirm_delete_channels: Some(count)),
+          effect.none(),
+        )
+        _ -> #(model, effect.none())
+      }
+
+    DeleteCancelled -> #(
+      Model(..model, confirm_delete: None, confirm_delete_channels: None),
+      effect.none(),
     )
+
+    DeleteConfirmed(id) -> {
+      let archived_undo = case model.archived_undo {
+        Some(#(undo_id, _)) if undo_id == id -> None
+        existing -> existing
+      }
+      let next =
+        Model(
+          ..model,
+          confirm_delete: None,
+          confirm_delete_channels: None,
+          menu_open: None,
+          archived_undo: archived_undo,
+        )
+      #(
+        next,
+        mutate_effect(next, fn(registry) {
+          thread_registry.delete_thread(registry, id)
+        }),
+      )
+    }
 
     ThreadOpFailed(reason) -> #(
       Model(..model, log: [
@@ -1870,17 +2003,29 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       },
     )
 
-    ChannelsLoaded(parent_id, rows) ->
+    ChannelsLoaded(parent_id, rows) -> {
+      let confirm_delete_channels = case model.confirm_delete {
+        Some(armed) if armed == parent_id -> Some(list.length(rows))
+        _ -> model.confirm_delete_channels
+      }
       case model.selected {
         // The stamp rule (see the msg): rows asked for a thread that is
         // no longer selected are dropped — a pane never renders another
         // thread's channels.
         Some(id) if id == parent_id -> #(
-          Model(..model, channels: rows),
+          Model(
+            ..model,
+            channels: rows,
+            confirm_delete_channels: confirm_delete_channels,
+          ),
           effect.none(),
         )
-        _ -> #(model, effect.none())
+        _ -> #(
+          Model(..model, confirm_delete_channels: confirm_delete_channels),
+          effect.none(),
+        )
       }
+    }
 
     ChannelResolved(asked_id, ctx) ->
       case model.selected {
@@ -2065,6 +2210,8 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               grant_minted: None,
               env_error: None,
               usage: None,
+              menu_open: None,
+              archived_undo: None,
             )
           // The outer match guarantees a selection (the pane belongs
           // to one), so the leave always fires and the batches build
@@ -2375,6 +2522,8 @@ fn deselect(model: Model, label: String) -> Model {
     env_error: None,
     usage: None,
     compacting: False,
+    menu_open: None,
+    archived_undo: None,
   )
 }
 
@@ -2901,6 +3050,8 @@ fn select_with_primary(
       env_error: None,
       usage: None,
       compacting: False,
+      menu_open: None,
+      archived_undo: None,
     )
   let primary = primary_effect(next, id)
   let eff = case model.selected {
@@ -3249,6 +3400,37 @@ fn mutate_effect(
         // archived concurrently by another session) reconciles immediately.
         load_threads_asks(registry, selected, gen, dispatch)
         dispatch(ThreadOpFailed("thread could not be updated"))
+      }
+    }
+  })
+}
+
+/// Ask the registry for the delete-confirm target's child bot channel count
+/// (state-only ask, cheap) so Delete confirmation warns explicitly when
+/// child channels will be CASCADE-deleted.
+fn delete_channels_effect(model: Model, id: String) -> Effect(Msg) {
+  let registry = model.registry
+  effect.from(fn(dispatch) {
+    let count = list.length(thread_registry.channels(registry, id))
+    dispatch(DeleteChannelsLoaded(id, count))
+  })
+}
+
+/// Restore a just-archived thread from the inline Undo banner and re-open it
+/// if the user has not switched to another thread meanwhile.
+fn undo_archive_effect(model: Model, id: String) -> Effect(Msg) {
+  let registry = model.registry
+  let selected = model.selected
+  let gen = model.threads_gen
+  effect.from(fn(dispatch) {
+    case thread_registry.set_archived(registry, id, False) {
+      True -> {
+        load_threads_asks(registry, None, gen, dispatch)
+        dispatch(ArchiveUndoRestored(id))
+      }
+      False -> {
+        load_threads_asks(registry, selected, gen, dispatch)
+        dispatch(ThreadOpFailed("thread could not be restored"))
       }
     }
   })
@@ -4066,7 +4248,7 @@ fn sidebar(model: Model) -> Element(Msg) {
       ]),
       tag_filter_row(model),
       html.div(
-        [attr.id("thread-list"), attr.class("thread-list"), attr.role("list")],
+        [attr.id("thread-list"), attr.class("thread-list")],
         thread_rows(model),
       ),
       // The archived toggle sits BETWEEN the active rows and the archive
@@ -4082,6 +4264,7 @@ fn sidebar(model: Model) -> Element(Msg) {
               True -> "toggle on"
               False -> "toggle"
             }),
+            attr.aria("pressed", bool_aria(model.show_archived)),
             event.on_click(ArchivedToggled),
           ],
           [
@@ -4214,8 +4397,16 @@ fn thread_rows(model: Model) -> List(Element(Msg)) {
         [] -> element.none()
         rows ->
           html.div([attr.class("thread-group pinned-group")], [
-            html.h3([attr.class("group-label")], [html.text("Pinned")]),
-            ..list.map(rows, thread_row(model, _))
+            html.h3([attr.id("group-pinned"), attr.class("group-label")], [
+              html.text("Pinned"),
+            ]),
+            html.ul(
+              [
+                attr.class("thread-group-list"),
+                attr.aria("labelledby", "group-pinned"),
+              ],
+              list.map(rows, thread_row(model, _)),
+            ),
           ])
       }
       [pinned_group, ..bucket_groups(model, unpinned)]
@@ -4237,18 +4428,18 @@ fn archived_rows(model: Model) -> Element(Msg) {
       case archived {
         [] -> element.none()
         rows ->
-          html.div(
-            [
-              attr.class("thread-group archive-group"),
-              // Same list semantics as #thread-list: the group moved
-              // below the toggle, not out of the thread list.
-              attr.role("list"),
-            ],
-            [
-              html.h3([attr.class("group-label")], [html.text("Archived")]),
-              ..list.map(rows, thread_row(model, _))
-            ],
-          )
+          html.div([attr.class("thread-group archive-group")], [
+            html.h3([attr.id("group-archived"), attr.class("group-label")], [
+              html.text("Archived"),
+            ]),
+            html.ul(
+              [
+                attr.class("thread-group-list"),
+                attr.aria("labelledby", "group-archived"),
+              ],
+              list.map(rows, thread_row(model, _)),
+            ),
+          ])
       }
     }
   }
@@ -4264,6 +4455,15 @@ fn empty_state_text(model: Model) -> String {
         False -> "No threads yet."
       }
     _ -> "No threads match the filter."
+  }
+}
+
+fn bucket_id(wanted: Bucket) -> String {
+  case wanted {
+    Today -> "group-today"
+    Yesterday -> "group-yesterday"
+    Previous7Days -> "group-previous-7-days"
+    Older -> "group-older"
   }
 }
 
@@ -4284,9 +4484,18 @@ fn bucket_groups(
   |> list.filter(fn(entry) { entry.1 != [] })
   |> list.map(fn(entry) {
     let #(wanted, rows) = entry
+    let heading_id = bucket_id(wanted)
     html.div([attr.class("thread-group")], [
-      html.h3([attr.class("group-label")], [html.text(bucket_label(wanted))]),
-      ..list.map(rows, thread_row(model, _))
+      html.h3([attr.id(heading_id), attr.class("group-label")], [
+        html.text(bucket_label(wanted)),
+      ]),
+      html.ul(
+        [
+          attr.class("thread-group-list"),
+          attr.aria("labelledby", heading_id),
+        ],
+        list.map(rows, thread_row(model, _)),
+      ),
     ])
   })
 }
@@ -4352,9 +4561,11 @@ fn display_title(summary: thread.ThreadSummary) -> String {
   }
 }
 
-/// One sidebar row: a select button (title + model/age subtitle), tag
-/// chips, compact controls, and hidden inline editors + delete confirm.
-/// Everything is escaped text nodes — no innerHTML anywhere.
+/// One sidebar row (`<li>` inside its bucket's `<ul>`): a borderless select
+/// button (title + bot/live-age subtitle), tag chips, <=4 primary controls
+/// (with a compact `More` overflow menu for `Tags` + `.ctl.danger` `Delete`),
+/// and hidden inline editors + delete confirmation. Everything is escaped
+/// Lustre text nodes — no innerHTML anywhere.
 fn thread_row(model: Model, summary: thread.ThreadSummary) -> Element(Msg) {
   let id = summary.id
   // Selection-without-listing (bot-channels plan, #123): while a CHANNEL
@@ -4363,178 +4574,260 @@ fn thread_row(model: Model, summary: thread.ThreadSummary) -> Element(Msg) {
   // selection, so exactly one row carries the highlight either way).
   let selected = model.selected == Some(id) || channel_ctx_of(model) == Some(id)
   let title = display_title(summary)
-  // The subtitle is provenance + age (#107): a bot-sourced thread leads
-  // with the bot's name (provenance — bots plan P1); a deleted bot shows
-  // nothing and self-heals on rehydrate (SET NULL). The provider/model
-  // pair left the row — it only mattered while threads were pinned during
-  // the multi-provider milestone, and the pair stays frozen on the thread
-  // itself (§8), so nothing is lost by dropping it from the chrome.
-  let subtitle =
-    case bot_display(model, summary.bot_id) {
-      Some(bot_name) -> bot_name <> " · "
-      None -> ""
+  let menu_is_open = model.menu_open == Some(id)
+  let rename_is_open = model.rename_open == Some(id)
+  let tags_is_open = model.tags_open == Some(id)
+  let confirm_is_open = model.confirm_delete == Some(id)
+  let row_active =
+    menu_is_open || rename_is_open || tags_is_open || confirm_is_open
+  let row_class =
+    "thread-row"
+    <> case selected {
+      True -> " selected"
+      False -> ""
     }
-    <> rel_time(timing.wall_now_s(), summary.last_active_at)
-  html.div(
-    [
-      attr.class(case selected {
-        True -> "thread-row selected"
-        False -> "thread-row"
-      }),
-      attr.data("thread-id", id),
-    ],
-    [
-      html.button(
-        [
-          attr.class("thread-main"),
-          attr.type_("button"),
-          attr.aria("current", bool_aria(selected)),
-          event.on_click(Select(id)),
-        ],
-        [
-          html.span([attr.class("thread-title")], [
-            html.text(
-              case summary.pinned {
-                True -> "📌 "
-                False -> ""
-              }
-              <> title,
-            ),
-          ]),
-          html.span([attr.class("thread-sub")], [html.text(subtitle)]),
-        ],
-      ),
-      case summary.tags {
-        [] -> element.none()
-        tags ->
-          html.span(
-            [attr.class("tag-chips")],
-            list.map(tags, fn(tag) {
-              html.button(
-                [
-                  attr.class("tag-chip"),
-                  attr.type_("button"),
-                  attr.title("Filter by " <> tag),
-                  event.on_click(TagFilterSet(tag)),
-                ],
-                [html.text(tag)],
-              )
-            }),
+    <> case row_active {
+      True -> " row-active"
+      False -> ""
+    }
+  // The subtitle is provenance + live-aging compact timestamp (#107 + Wave 3
+  // F28): a bot-sourced thread leads with the bot's name; a deleted bot shows
+  // nothing and self-heals on rehydrate (SET NULL). The relative age rides a
+  // `<time data-epoch data-compact="true">` so `timestamps_js` keeps it fresh.
+  let sub_children = case bot_display(model, summary.bot_id) {
+    Some(bot_name) -> [
+      html.text(bot_name <> " · "),
+      compact_time_stamp(summary.last_active_at),
+    ]
+    None -> [compact_time_stamp(summary.last_active_at)]
+  }
+  let delete_prompt = case confirm_is_open, model.confirm_delete_channels {
+    True, Some(1) ->
+      "Delete this thread and its 1 bot channel? This cannot be undone."
+    True, Some(n) if n > 1 ->
+      "Delete this thread and its "
+      <> int.to_string(n)
+      <> " bot channels? This cannot be undone."
+    _, _ -> "Delete this thread? This cannot be undone."
+  }
+  let menu_id = "row-menu-" <> id
+  html.li([attr.class(row_class), attr.data("thread-id", id)], [
+    html.button(
+      [
+        attr.class("thread-main"),
+        attr.type_("button"),
+        attr.aria("current", bool_aria(selected)),
+        event.on_click(Select(id)),
+      ],
+      [
+        html.span([attr.class("thread-title"), attr.title(title)], [
+          case summary.pinned {
+            True ->
+              html.span([attr.class("pin-glyph"), attr.aria("hidden", "true")], [
+                html.text("📌 "),
+              ])
+            False -> element.none()
+          },
+          html.text(title),
+        ]),
+        html.span([attr.class("thread-sub")], sub_children),
+      ],
+    ),
+    case summary.tags {
+      [] -> element.none()
+      tags ->
+        html.span(
+          [attr.class("tag-chips")],
+          list.map(tags, fn(tag) {
+            html.button(
+              [
+                attr.class("tag-chip"),
+                attr.type_("button"),
+                attr.title("Filter by " <> tag),
+                event.on_click(TagFilterSet(tag)),
+              ],
+              [html.text(tag)],
+            )
+          }),
+        )
+    },
+    html.div([attr.class("row-controls")], [
+      // Invariant: an archived thread is never pinned (archiving
+      // unpins; the registry refuses pins on archived rows), so the
+      // control simply does not exist there.
+      case summary.archived {
+        True -> element.none()
+        False ->
+          ui_settings.control_labeled(
+            case summary.pinned {
+              True -> "Unpin"
+              False -> "Pin"
+            },
+            case summary.pinned {
+              True -> "Unpin this thread"
+              False -> "Pin this thread to the top"
+            },
+            case summary.pinned {
+              True -> "Unpin " <> title
+              False -> "Pin " <> title
+            },
+            PinToggled(id),
           )
       },
-      html.div([attr.class("row-controls")], [
-        // Invariant: an archived thread is never pinned (archiving
-        // unpins; the registry refuses pins on archived rows), so the
-        // control simply does not exist there.
+      ui_settings.control_labeled(
+        "Rename",
+        "Rename this thread",
+        "Rename " <> title,
+        RenameToggled(id),
+      ),
+      ui_settings.control_labeled(
         case summary.archived {
-          True -> element.none()
-          False ->
-            ui_settings.control(
-              case summary.pinned {
-                True -> "Unpin"
-                False -> "Pin"
-              },
-              case summary.pinned {
-                True -> "Unpin this thread"
-                False -> "Pin this thread to the top"
-              },
-              PinToggled(id),
-            )
+          True -> "Restore"
+          False -> "Archive"
         },
-        ui_settings.control("Rename", "Rename this thread", RenameToggled(id)),
-        ui_settings.control(
+        case summary.archived {
+          True -> "Restore this thread to the active list"
+          False -> "Archive (soft-hide) this thread"
+        },
+        case summary.archived {
+          True -> "Restore " <> title
+          False -> "Archive " <> title
+        },
+        Archived(id, !summary.archived),
+      ),
+      html.button(
+        [
+          attr.class(case menu_is_open {
+            True -> "ctl row-more-btn on"
+            False -> "ctl row-more-btn"
+          }),
+          attr.type_("button"),
+          attr.title("More actions"),
+          attr.aria("label", "More actions for " <> title),
+          attr.aria("expanded", bool_aria(menu_is_open)),
+          attr.aria("controls", menu_id),
+          event.on_click(MenuToggled(id)),
+        ],
+        [html.text("More")],
+      ),
+    ]),
+    // Secondary row actions (Wave 3 F16): keeps primary `.row-controls` at
+    // <=4 visible buttons and separates destructive Delete (`.ctl.danger`).
+    html.div(
+      [
+        attr.id(menu_id),
+        attr.class("row-menu"),
+        attr.hidden(!menu_is_open),
+      ],
+      [
+        ui_settings.control_labeled(
           "Tags",
           "Edit tags for this thread",
+          "Edit tags for " <> title,
           TagsToggled(id),
         ),
-        ui_settings.control(
-          case summary.archived {
-            True -> "Restore"
-            False -> "Archive"
-          },
-          case summary.archived {
-            True -> "Restore this thread to the active list"
-            False -> "Archive (soft-hide) this thread"
-          },
-          Archived(id, !summary.archived),
-        ),
-        ui_settings.control(
+        ui_settings.danger_control_labeled(
           "Delete",
           "Delete this thread forever",
+          "Delete " <> title,
           DeleteRequested(id),
         ),
-      ]),
-      // Inline rename editor (hidden until opened; the input is
-      // uncontrolled-with-value — patches only fire when the stored title
-      // itself changes, so typing is never clobbered mid-edit).
-      html.form(
-        [
-          attr.class("inline-editor"),
-          attr.action("#"),
-          attr.hidden(model.rename_open != Some(id)),
-          rename_submitted(id),
-        ],
-        [
-          html.input([
-            attr.type_("text"),
-            attr.name("title"),
-            attr.value(summary.title),
-            attr.placeholder("Thread title"),
-            attr.aria("label", "New title for " <> id),
-          ]),
-          html.button([attr.type_("submit")], [html.text("Save")]),
-          html.button(
-            [attr.type_("button"), event.on_click(RenameToggled(id))],
-            [html.text("Cancel")],
-          ),
-        ],
-      ),
-      // Inline tag editor: comma-separated.
-      html.form(
-        [
-          attr.class("inline-editor"),
-          attr.action("#"),
-          attr.hidden(model.tags_open != Some(id)),
-          tags_submitted(id),
-        ],
-        [
-          html.input([
-            attr.type_("text"),
-            attr.name("tags"),
-            attr.value(string.join(summary.tags, ", ")),
-            attr.placeholder("Tags, comma-separated"),
-            attr.aria("label", "Tags for " <> id),
-          ]),
-          html.button([attr.type_("submit")], [html.text("Save")]),
-          html.button([attr.type_("button"), event.on_click(TagsToggled(id))], [
-            html.text("Cancel"),
-          ]),
-        ],
-      ),
-      // Two-step delete confirmation.
-      html.div(
-        [
-          attr.class("confirm-delete"),
-          attr.hidden(model.confirm_delete != Some(id)),
-        ],
-        [
-          html.span([], [
-            html.text("Delete this thread? This cannot be undone."),
-          ]),
-          html.button(
-            [
-              attr.type_("button"),
-              attr.class("danger"),
-              event.on_click(DeleteConfirmed(id)),
-            ],
-            [html.text("Delete forever")],
-          ),
-          html.button([attr.type_("button"), event.on_click(DeleteCancelled)], [
-            html.text("Keep"),
-          ]),
-        ],
-      ),
+      ],
+    ),
+    // Inline rename editor (hidden until opened; the input is
+    // uncontrolled-with-value — patches only fire when the stored title
+    // itself changes, so typing is never clobbered mid-edit).
+    html.form(
+      [
+        attr.class("inline-editor"),
+        attr.action("#"),
+        attr.hidden(!rename_is_open),
+        rename_submitted(id),
+      ],
+      [
+        html.input([
+          attr.type_("text"),
+          attr.name("title"),
+          attr.value(summary.title),
+          attr.placeholder("Thread title"),
+          attr.aria("label", "New title for " <> title),
+          attr.autofocus(rename_is_open),
+        ]),
+        html.button([attr.type_("submit")], [html.text("Save")]),
+        html.button([attr.type_("button"), event.on_click(RenameToggled(id))], [
+          html.text("Cancel"),
+        ]),
+      ],
+    ),
+    // Inline tag editor: comma-separated.
+    html.form(
+      [
+        attr.class("inline-editor"),
+        attr.action("#"),
+        attr.hidden(!tags_is_open),
+        tags_submitted(id),
+      ],
+      [
+        html.input([
+          attr.type_("text"),
+          attr.name("tags"),
+          attr.value(string.join(summary.tags, ", ")),
+          attr.placeholder("Tags, comma-separated"),
+          attr.aria("label", "Tags for " <> title),
+          attr.autofocus(tags_is_open),
+        ]),
+        html.button([attr.type_("submit")], [html.text("Save")]),
+        html.button([attr.type_("button"), event.on_click(TagsToggled(id))], [
+          html.text("Cancel"),
+        ]),
+      ],
+    ),
+    // Two-step delete confirmation (Wave 3 F17: warns explicitly when a
+    // parent thread has child bot channels that will be CASCADE-deleted).
+    html.div(
+      [
+        attr.class("confirm-delete"),
+        attr.hidden(!confirm_is_open),
+      ],
+      [
+        html.span([], [html.text(delete_prompt)]),
+        html.button(
+          [
+            attr.type_("button"),
+            attr.class("danger"),
+            attr.aria("label", "Delete " <> title <> " forever"),
+            event.on_click(DeleteConfirmed(id)),
+          ],
+          [html.text("Delete forever")],
+        ),
+        html.button(
+          [
+            attr.type_("button"),
+            attr.aria("label", "Keep " <> title),
+            event.on_click(DeleteCancelled),
+          ],
+          [html.text("Keep")],
+        ),
+      ],
+    ),
+  ])
+}
+
+/// Compact live-aging timestamp for sidebar `.thread-sub` rows (Wave 3 F28):
+/// renders `<time data-epoch data-compact="true">` with the server's `rel_time`
+/// label as no-JS fallback and the RFC3339 instant as `datetime` / `title` so
+/// `timestamps_js` keeps sidebar ages fresh and localizes hover tooltips.
+fn compact_time_stamp(at: Int) -> Element(Msg) {
+  let instant = timing.wall_to_rfc3339(at)
+  html.time(
+    [
+      attr.class("ts-compact"),
+      attr.datetime(instant),
+      attr.title(instant),
+      attr.attribute("data-epoch", int.to_string(at)),
+      attr.attribute("data-compact", "true"),
     ],
+    [html.text(rel_time(timing.wall_now_s(), at))],
   )
 }
 
@@ -4555,6 +4848,7 @@ fn chat(model: Model) -> Element(Msg) {
       jump_latest(),
     ]),
     loop_chip(model),
+    archive_undo_bar(model),
     // COMPOSE-NEW (no thread selected): the bot picker sits directly
     // above the entry field — pick (or change your mind about) the bot
     // the first send will start the thread from. It is NOT keyed with
@@ -4656,6 +4950,52 @@ fn selected_archived(model: Model) -> Bool {
         Ok(summary) -> summary.archived
         Error(_) -> False
       }
+  }
+}
+
+/// Inline Undo banner shown after archiving the currently open thread (Wave 3
+/// F17): gives the operator one-click recovery back into the archived thread
+/// while keeping the compose-new state underneath. All text stays Lustre text
+/// nodes (hostile-text safe).
+fn archive_undo_bar(model: Model) -> Element(Msg) {
+  case model.archived_undo {
+    None -> element.none()
+    Some(#(id, title)) ->
+      html.div(
+        [
+          attr.id("archive-undo"),
+          attr.class("archive-undo-bar"),
+          attr.role("status"),
+          attr.aria("live", "polite"),
+        ],
+        [
+          html.span([attr.class("archive-undo-text")], [
+            html.text("Thread archived — " <> title),
+          ]),
+          html.div([attr.class("archive-undo-actions")], [
+            html.button(
+              [
+                attr.id("archive-undo-btn"),
+                attr.type_("button"),
+                attr.aria("label", "Undo archiving " <> title),
+                event.on_click(ArchiveUndoRequested(id)),
+              ],
+              [html.text("Undo")],
+            ),
+            html.button(
+              [
+                attr.id("archive-undo-dismiss"),
+                attr.type_("button"),
+                attr.class("close"),
+                attr.aria("label", "Dismiss archive notice"),
+                attr.title("Dismiss"),
+                event.on_click(ArchiveUndoDismissed),
+              ],
+              [html.text("×")],
+            ),
+          ]),
+        ],
+      )
   }
 }
 
