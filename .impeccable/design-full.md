@@ -106,7 +106,7 @@ components:
     backgroundColor: "transparent"
     textColor: "{colors.ink-light}"
     rounded: "{rounded.surface}"
-    padding: "0.3rem"
+    padding: "0.35rem"
   card-settings:
     backgroundColor: "{colors.canvas-light}"
     textColor: "{colors.ink-light}"

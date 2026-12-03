@@ -651,6 +651,11 @@ pub type Msg {
   MenuToggled(id: String)
   PinToggled(id: String)
   Archived(id: String, archived: Bool)
+  /// Follow-up if an `Archived` mutation failed in the registry: nothing was
+  /// archived, so the optimistic banner-armed + selection-cleared state is
+  /// false. Clears the banner for this id, re-opens the still-active row when
+  /// the user has not switched threads meanwhile, and surfaces the note.
+  ArchiveFailed(id: String, reason: String)
   /// Clicked Undo on the inline banner shown after archiving the open thread.
   ArchiveUndoRequested(id: String)
   /// Follow-up after `ArchiveUndoRequested` succeeded in the registry: re-opens
@@ -1844,7 +1849,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             next,
             effect.batch([
               leave_effect(model, current),
-              mutate_effect(next, fn(registry) {
+              archive_mutate_effect(next, id, fn(registry) {
                 thread_registry.set_archived(registry, id, archived)
               }),
             ]),
@@ -1866,11 +1871,45 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             )
           #(
             next,
-            mutate_effect(next, fn(registry) {
+            archive_mutate_effect(next, id, fn(registry) {
               thread_registry.set_archived(registry, id, archived)
             }),
           )
         }
+      }
+    }
+
+    ArchiveFailed(id, reason) -> {
+      // The archive mutation refused: NOTHING was archived, so the
+      // optimistic state `Archived` armed is now false — the Undo banner
+      // claims an archive that never happened, and the open thread's
+      // selection was cleared for nothing. Clear the banner (armed for this
+      // exact id only) and re-open the still-active row, guarded like
+      // `ArchiveUndoRestored` so a selection or compose-new the user entered
+      // while the mutation was in flight is never hijacked.
+      let was_armed = case model.archived_undo {
+        Some(#(undo_id, _)) if undo_id == id -> True
+        _ -> False
+      }
+      let next =
+        Model(..model, archived_undo: case was_armed {
+          True -> None
+          False -> model.archived_undo
+        })
+      let note = NoteLine(True, "thread update failed: " <> reason)
+      case
+        was_armed,
+        model.selected,
+        list.any(model.threads, fn(s) { s.id == id })
+      {
+        // Re-open the still-active row. `Select` resets the log (a new
+        // visit), so the failure note is re-applied on top of the fresh
+        // pane state — the user must still learn the archive failed.
+        True, None, True -> {
+          let #(selected, effect) = update(next, Select(id))
+          #(Model(..selected, log: [note, ..selected.log]), effect)
+        }
+        _, _, _ -> #(Model(..next, log: [note, ..model.log]), effect.none())
       }
     }
 
@@ -3432,6 +3471,30 @@ fn mutate_effect(
         // archived concurrently by another session) reconciles immediately.
         load_threads_asks(registry, selected, gen, dispatch)
         dispatch(ThreadOpFailed("thread could not be updated"))
+      }
+    }
+  })
+}
+
+/// The archive flavor of `mutate_effect`: a refusal dispatches
+/// `ArchiveFailed(id, …)` instead of the id-less `ThreadOpFailed`, so the
+/// handler can reconcile the optimistic archive state — the Undo banner
+/// armed for this id and the selection `Archived` cleared. The success path
+/// is byte-identical to `mutate_effect`.
+fn archive_mutate_effect(
+  model: Model,
+  id: String,
+  run: fn(process.Subject(thread_registry.Msg)) -> Bool,
+) -> Effect(Msg) {
+  let registry = model.registry
+  let selected = model.selected
+  let gen = model.threads_gen
+  effect.from(fn(dispatch) {
+    case run(registry) {
+      True -> load_threads_asks(registry, selected, gen, dispatch)
+      False -> {
+        load_threads_asks(registry, selected, gen, dispatch)
+        dispatch(ArchiveFailed(id, "thread could not be archived"))
       }
     }
   })

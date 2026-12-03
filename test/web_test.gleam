@@ -885,9 +885,12 @@ pub fn m3_thread_row_controls_reveal_css_test() {
       <> ".thread-row:focus-within .row-controls,\n"
       <> ".thread-row.row-active .row-controls { display: flex; }",
   ))
-  // Hover must NEVER flip .row-controls or unwrap .thread-title (F9).
-  should.be_false(string.contains(css, ".thread-row:hover .row-controls"))
-  should.be_false(string.contains(css, ".thread-row:hover .thread-title"))
+  // Hover must NEVER flip .row-controls or unwrap .thread-title (F9). The
+  // guards reject the BROAD descendant patterns, not one exact spelling: a
+  // `:not(...)`-decorated or `#app`-prefixed hover selector (`.thread-row
+  // :not(.x):hover .row-controls`) re-enables the flip and must fail here too.
+  should.be_false(string.contains(css, ":hover .row-controls"))
+  should.be_false(string.contains(css, ":hover .thread-title"))
   should.be_true(string.contains(
     css,
     "@media (hover: hover) {\n"
@@ -916,7 +919,13 @@ pub fn m3_wave3_sidebar_cards_focus_and_live_ages_test() {
     html,
     "#app .thread-group-list { list-style: none; margin: 0; padding: 0;",
   ))
-  // F16 + F8: .row-menu, .4rem gaps, and coarse-pointer 44px sidebar targets
+  // F16 + F8: .row-menu, .4rem gaps, and coarse-pointer 44px sidebar targets.
+  // The 44px rule is pinned from the media opening through the sidebar
+  // selectors and the min-height declaration as ONE contiguous fragment, so
+  // the touch-target list cannot silently drift out of `@media (pointer:
+  // coarse)` and become a desktop-wide rule (the same convention the mobile
+  // cap block below pins); the split guard at the end of this test enforces
+  // it for EVERY max(44px…) rule, not just this one.
   should.be_true(string.contains(
     html,
     ".row-menu { display: flex; flex-wrap: wrap; gap: .4rem;",
@@ -931,12 +940,28 @@ pub fn m3_wave3_sidebar_cards_focus_and_live_ages_test() {
   ))
   should.be_true(string.contains(
     html,
-    "#app #show-archived, #app .thread-main, #app .row-menu button,",
+    "@media (pointer: coarse) {\n"
+      <> "  #app button, #app .turn.tool, #app .tag-chip, #app .ctl, #app .toggle,\n"
+      <> "  #app #show-archived, #app .thread-main, #app .row-menu button,\n"
+      <> "  #app #archive-undo-btn, #app #archive-undo-dismiss,\n"
+      <> "  #app .settings-tab, #app .ch, #app .combo-list button,\n"
+      <> "  #app .env-row button.mini, #app .pair-url-row button.pair-copy,\n"
+      <> "  #app .tool-pop .close, #app .info-pop .close,\n"
+      <> "  #app .filter-box #filter-clear, #app #jump-latest {\n"
+      <> "    min-height: max(44px, 2.75rem);\n"
+      <> "  }",
   ))
   should.be_true(string.contains(
     html,
     "#app .filter-box input { min-height: max(44px, 2.75rem); padding-right: 2.95rem; }",
   ))
+  // Containment for the whole coarse-pointer block: split the sheet at the
+  // breakpoint — a 44px rule hoisted above it (desktop sheet) fails here
+  // even though the contiguous fragment above stays green.
+  let assert Ok(#(desktop, coarse)) =
+    string.split_once(html, "@media (pointer: coarse) {")
+  should.be_false(string.contains(desktop, "max(44px"))
+  should.be_true(string.contains(coarse, "max(44px"))
   // F17: inline archive Undo banner styling
   should.be_true(string.contains(
     html,

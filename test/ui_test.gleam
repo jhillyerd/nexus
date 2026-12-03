@@ -7922,6 +7922,29 @@ pub fn wave3_archive_undo_banner_and_restore_flow_test() {
     step(undoing, ui.ArchiveUndoFailed("s-1", "thread could not be restored"))
   failed.archived_undo |> should.be_none
   should_contain(view_string(failed), "thread could not be restored")
+
+  // A FAILED archive of the open thread must reconcile the optimistic
+  // state: the Undo banner claimed an archive that never happened, and
+  // the selection was cleared for nothing. ArchiveFailed clears the
+  // banner, logs the note, and re-opens the still-active row.
+  let failed_arch =
+    step(archived, ui.ArchiveFailed("s-1", "thread could not be archived"))
+  failed_arch.archived_undo |> should.be_none
+  failed_arch.selected |> should.equal(Some("s-1"))
+  should_contain(view_string(failed_arch), "thread could not be archived")
+  should_not_contain(view_string(failed_arch), "id=\"archive-undo\"")
+
+  // The re-open is guarded like ArchiveUndoRestored: a thread the user
+  // selected while the mutation was in flight is never hijacked, and a
+  // banner armed for a DIFFERENT id survives a foreign ArchiveFailed.
+  let switched_arch = step(archived, ui.Select("s-2"))
+  let late_arch_fail =
+    step(switched_arch, ui.ArchiveFailed("s-1", "thread could not be archived"))
+  late_arch_fail.selected |> should.equal(Some("s-2"))
+  let foreign =
+    step(archived, ui.ArchiveFailed("s-2", "thread could not be archived"))
+  foreign.archived_undo |> should.equal(Some(#("s-1", "<b>Release</b>")))
+  foreign.selected |> should.be_none
 }
 
 pub fn wave3_archive_undo_restores_in_real_registry_test() {
