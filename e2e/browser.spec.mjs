@@ -1319,17 +1319,25 @@ async function main() {
       const chip = page.locator(".turn.tool[data-call-id]");
       await chip.first().waitFor({ timeout: 30_000 });
       // The chip itself is the popup opener: one compact button carrying
-      // the tool name, state tint, and an aria-label (never color-only).
+      // a non-color status glyph, the tool name, state tint, and an aria-label.
       const chipInfo = await chip.first().evaluate((el) => ({
         tool: el.getAttribute("data-tool"),
         label: el.getAttribute("aria-label"),
         done: el.classList.contains("done"),
+        glyph: el.querySelector(".tool-glyph")?.textContent ?? "",
+        name: el.querySelector(".tool-name")?.textContent ?? "",
         text: el.textContent,
       }));
       eq(chipInfo.tool, "web_fetch", "tool name");
       eq(chipInfo.done, true, "terminal tint class");
+      eq(chipInfo.glyph, "✓", "completed status glyph");
+      eq(chipInfo.name, "web_fetch", "tool name label");
       assert(chipInfo.label.includes("completed"), `aria status: ${chipInfo.label}`);
-      eq(chipInfo.text.trim(), "web_fetch", "chip is the name only — no inline preview");
+      eq(
+        chipInfo.text.trim(),
+        "✓web_fetch",
+        "chip is glyph + name only — no inline preview",
+      );
       // Clicking the chip opens the full-call popup.
       await chip.first().click();
       const pop = page.locator("dialog[open] article.tool-pop");
@@ -1455,18 +1463,41 @@ async function main() {
       // Trigger another tool turn and catch the chip mid-flight.
       await page.fill("#input", "case:fetch fetch http://127.0.0.1:" + services.docPort + "/doc.json");
       await page.press("#input", "Enter");
+      // `#loop-status` stays mounted as an always-exposed polite live region
+      // and hides visually via `.sr-only` when idle or completed (Wave 4 F10).
+      let chip = "";
       await poll(
-        () => page.locator("#loop-status").evaluate((el) => !el.hidden),
+        async () => {
+          const state = await page.locator("#loop-status").evaluate((el) => ({
+            visible: !el.classList.contains("sr-only"),
+            text: (el.textContent ?? "").trim(),
+          }));
+          if (state.visible) {
+            chip = state.text;
+            return true;
+          }
+          return false;
+        },
         { timeout: 60_000, message: "loop chip visible" },
       );
       // The scripted model streams fast, so the chip may already have moved
-      // past iteration 1 — assert the shape and the cap, not the exact step.
-      const chip = await page.textContent("#loop-status");
-      assert(/iter \d+\/8 · (request|tools)/.test(chip), `chip text: ${chip}`);
-      await poll(() => page.locator("#loop-status").evaluate((el) => el.hidden), {
-        timeout: 90_000,
-        message: "loop chip hidden after turn",
-      });
+      // past iteration 1 — assert the humanized shape and cap, not the exact step.
+      assert(
+        /Step \d+\/8 · (Waiting for model|Running tools)/.test(chip),
+        `chip text: ${chip}`,
+      );
+      await poll(
+        () =>
+          page
+            .locator("#loop-status")
+            .evaluate((el) => el.classList.contains("sr-only")),
+        {
+          timeout: 90_000,
+          message: "loop chip hidden after turn",
+        },
+      );
+      const doneNotice = (await page.textContent("#loop-status"))?.trim() ?? "";
+      eq(doneNotice, "Reply complete", "sr-only completion notice after turn");
     });
 
     // -- 9. reconnect / replay ---------------------------------------------------
@@ -1624,7 +1655,9 @@ async function main() {
         label: el.getAttribute("aria-label") ?? "",
       })));
       assert(chips.length >= 1 && chips.every((c) => c.label.includes("completed")), `completed rounds kept: ${JSON.stringify(chips)}`);
-      const chipHidden = await page.locator("#loop-status").evaluate((el) => el.hidden);
+      const chipHidden = await page
+        .locator("#loop-status")
+        .evaluate((el) => el.classList.contains("sr-only"));
       eq(chipHidden, true, "chip hidden after terminal failure");
     });
 

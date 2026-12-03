@@ -945,7 +945,7 @@ pub fn m3_wave3_sidebar_cards_focus_and_live_ages_test() {
       <> "  #app #show-archived, #app .thread-main, #app .row-menu button,\n"
       <> "  #app #archive-undo-btn, #app #archive-undo-dismiss,\n"
       <> "  #app .settings-tab, #app .ch, #app .combo-list button,\n"
-      <> "  #app .env-row button.mini, #app .pair-url-row button.pair-copy,\n"
+      <> "  #app .env-row button.mini, #app .pair-url-row button.pair-copy, #app .code-copy,\n"
       <> "  #app .tool-pop .close, #app .info-pop .close,\n"
       <> "  #app .filter-box #filter-clear, #app #jump-latest {\n"
       <> "    min-height: max(44px, 2.75rem);\n"
@@ -1113,7 +1113,7 @@ pub fn m3_bot_chip_css_test() {
   let css = nexus_page.html(None)
   should.be_true(string.contains(
     css,
-    "details.turn.bot { margin: 0; align-self: flex-start; max-width: 46rem; padding: .1rem .5rem; border-radius: 10px;",
+    "details.turn.bot { margin: 0; align-self: flex-start; max-width: min(46rem, 100%); padding: .1rem .5rem; border-radius: 10px;",
   ))
   should.be_true(string.contains(
     css,
@@ -1129,10 +1129,76 @@ pub fn m3_bot_chip_css_test() {
   ))
   // Tool chips share the same --nexus-text-meta (.72rem) / 1rem line box and
   // .1rem .5rem padding as the <details> chip summaries, so all three chip
-  // kinds render at the exact same height.
+  // kinds render at the exact same height (inline-flex pairs the status glyph
+  // cleanly beside the tool name).
   should.be_true(string.contains(
     css,
-    "#app .turn.tool { display: inline-block; align-self: flex-start; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;\n  font-size: var(--nexus-text-meta); line-height: 1rem; padding: .1rem .5rem; margin: 0; border-radius: 10px;",
+    "#app .turn.tool { display: inline-flex; align-items: center; gap: .3rem; align-self: flex-start;\n  max-width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;\n  font-size: var(--nexus-text-meta); line-height: 1rem; padding: .1rem .5rem; margin: 0; border-radius: 10px;",
+  ))
+}
+
+/// Wave 4 (nexus-o384) transcript, markdown, and composer shell contract:
+/// status glyphs on tool chips (F2), horizontal table scrolling and narrow-
+/// viewport bubble clamping (F14), fenced code block header + delegated copy
+/// script (F22), vertically centered empty state + inline Open Settings button
+/// (F27), and bottom-aligned composer CTA (F31).
+pub fn m3_wave4_transcript_markdown_and_composer_test() {
+  let html = nexus_page.html(None)
+  // F2: status glyph colors & error text styling
+  should.be_true(string.contains(
+    html,
+    "#app .tool.running .tool-status, #app .tool.running .tool-glyph { color: var(--nexus-status-warn); }",
+  ))
+  should.be_true(string.contains(
+    html,
+    "#app .tool.done .tool-status, #app .tool.done .tool-glyph { color: var(--nexus-status-ok); }",
+  ))
+  should.be_true(string.contains(
+    html,
+    "#app .tool.failed .tool-status, #app .tool.failed .tool-glyph, #app .tool.failed .tool-err { color: var(--nexus-status-err); }",
+  ))
+  // F14: bubble max-width clamp & scrollable table container
+  should.be_true(string.contains(html, ".turn { max-width: min(46rem, 100%);"))
+  should.be_true(string.contains(
+    html,
+    "#app .turn.md .overflow-auto, #app .turn.bot .md .overflow-auto {\n  max-width: 100%; overflow-x: auto; margin: .4rem 0; }",
+  ))
+  // F22: code block header styling, coarse touch target, and delegated copy JS
+  should.be_true(string.contains(
+    html,
+    "#app .turn.md .code-block, #app .turn.bot .md .code-block {",
+  ))
+  should.be_true(string.contains(html, "#app .code-copy {"))
+  should.be_true(string.contains(
+    html,
+    "#app .env-row button.mini, #app .pair-url-row button.pair-copy, #app .code-copy,",
+  ))
+  should.be_true(string.contains(html, "el.closest('[data-code-copy]')"))
+  should.be_true(string.contains(html, "block.querySelector('pre > code')"))
+  should.be_false(string.contains(html, "innerHTML"))
+  // F27: vertically centered empty state & inline Open Settings button
+  should.be_true(string.contains(
+    html,
+    ".conversation { width: 100%; max-width: 52rem; margin-inline: auto; flex: 1 0 auto;",
+  ))
+  should.be_true(string.contains(
+    html,
+    ".note.empty-state { margin-block: auto; text-align: center;",
+  ))
+  should.be_true(string.contains(html, "#app .open-settings-btn {"))
+  // F10/OCR: #loop-status hides visually via .sr-only while staying mounted
+  should.be_true(string.contains(
+    html,
+    "#loop-status.sr-only { position: absolute; width: 1px; height: 1px;",
+  ))
+  // F31: bottom-aligned composer CTA
+  should.be_true(string.contains(
+    html,
+    "#composer { display: flex; align-items: flex-end; gap: .5rem;",
+  ))
+  should.be_true(string.contains(
+    html,
+    ".buttons { display: flex; flex-direction: column; justify-content: flex-end; align-self: flex-end;",
   ))
 }
 
