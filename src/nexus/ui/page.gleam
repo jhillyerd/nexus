@@ -1691,7 +1691,7 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
   #app .infobtn .info-dot.live { animation: none; opacity: 1; }
 }
 #app .infobtn .n { font-size: var(--nexus-text-label); background: var(--pico-primary-background);
-  color: #fff; border-radius: 999px; padding: .05rem .45rem; line-height: 1.4; }
+  color: var(--pico-primary-inverse); border-radius: 999px; padding: .05rem .45rem; line-height: 1.4; }
 #app .infobtn .n.idle { background: color-mix(in srgb, currentColor 8%, transparent);
   color: var(--pico-muted-color); border: 1px solid color-mix(in srgb, currentColor 22%, transparent); }
 /* The breadcrumb back to the parent (viewing a channel): reads as a
@@ -1782,7 +1782,7 @@ textarea { flex: 1; resize: none; }
   background: color-mix(in srgb, currentColor 8%, transparent);
   border-color: color-mix(in srgb, currentColor 40%, transparent); }
 #app button#send { background: var(--pico-primary-background);
-  border-color: var(--pico-primary-border); color: #fff; }
+  border-color: var(--pico-primary-border); color: var(--pico-primary-inverse); }
 #app button#send:hover:not(:disabled) { background: var(--pico-primary-hover-background);
   border-color: var(--pico-primary-hover-border); }
 #app button:disabled { opacity: .45; cursor: default; }
@@ -1809,6 +1809,7 @@ textarea { flex: 1; resize: none; }
   #app details.turn.reasoning > summary,
   #app details.turn.bot > summary,
   #app details.turn.compaction > summary {
+    min-height: max(44px, 2.75rem);
     padding-block: .45rem;
   }
   #app .chip-row { gap: .45rem .5rem; }

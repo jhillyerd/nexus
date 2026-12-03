@@ -1769,7 +1769,8 @@ async function main() {
         `Settings clipped off-screen at 390px: ${JSON.stringify(mobileBox)}`,
       );
       assert(
-        mobileBox.chatTop <= mobileBox.headerBottom + 2 &&
+        mobileBox.chatTop >= mobileBox.headerBottom - 2 &&
+          mobileBox.chatTop <= mobileBox.headerBottom + 2 &&
           mobileBox.chatHeight >= mobileBox.innerHeight - mobileBox.headerBottom - 2 &&
           mobileBox.chatTop + mobileBox.chatHeight >= mobileBox.composerBottom - 2 &&
           mobileBox.composerBottom <= mobileBox.innerHeight + 1,

@@ -8,7 +8,7 @@ tags:
     - ui
     - wave-6
 created_at: 2026-12-02T22:14:38Z
-updated_at: 2026-12-02T22:14:38Z
+updated_at: 2026-12-03T00:07:13Z
 parent: nexus-y7m6
 blocked_by:
     - nexus-yv21
@@ -26,5 +26,5 @@ Complete cross-cutting resilience (offline/error banners, in-flight states, glob
 - [ ] **F12 — Upgrade `TurnFailed` & operational errors into actionable alerts:** Style `.note.err` as a clear bordered alert (`role="alert"`) that states when partial output was rolled back, adds an `"Open Settings"` button on provider/bot errors, and offers a clean retry affordance where applicable.
 - [ ] **F13 — Surface Settings mutation errors inside `SettingsView`:** Render `ui_settings.OpFailed` inside a visible alert banner in `SettingsView` (or at `#app` shell level) instead of writing into the hidden chat `#log`.
 - [ ] **F20 (turn lifecycle) — Fill missing in-flight loading states:** Show `"Waiting for model…"` during prefill (`streaming && loop == None && bubble == None && thinking == None`), switch `#send` to `"Starting…"` during `create_pending`, and show `"Stopping…"` while awaiting worker cancellation.
-- [ ] **F19 — Add global operator keyboard shortcuts + compact legend:** Add a minimal static `shortcuts_js()` helper (`/` or `Mod+K` to focus `#tag-filter`, `Escape` to close dialogs or stop streaming when appropriate, non-input shortcuts for New/Info) with a discoverable shortcut legend.
+- [ ] **F19 — Add global operator keyboard shortcuts + compact legend:** Add a minimal static `shortcuts_js()` helper (`/` or `Mod+K` to focus `#tag-filter`, `Escape` to close dialogs, dismiss the mobile sidebar drawer (restoring focus to `#drawer-toggle`), or stop streaming when appropriate, non-input shortcuts for New/Info) with a discoverable shortcut legend.
 - [ ] **Final Verification & Re-Critique:** Run `gleam test`, Playwright `e2e/` suite, visual checks (desktop + 390px mobile, light + dark), and re-run `/impeccable critique` on `src/nexus/ui.gleam` to record trend improvement and close the baseline snapshot.

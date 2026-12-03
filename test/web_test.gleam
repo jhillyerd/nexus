@@ -953,6 +953,10 @@ pub fn m3_layout_column_and_mobile_cap_css_test() {
     desktop,
     "#model { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }",
   ))
+  should.be_true(string.contains(
+    desktop,
+    "#app .crumb { border: none; background: none; color: var(--pico-primary); padding: .28rem 0;\n  font-size: var(--nexus-text-sm); cursor: pointer; text-align: left;\n  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;\n  flex: 0 1 auto; max-width: 14rem; }",
+  ))
   // COMPOSE-NEW (the create panel is gone): the bot picker bar sits
   // directly above the entry field — its layout rules are the
   // replacement for the old panel separator pins.
@@ -1043,7 +1047,7 @@ pub fn m3_bot_chip_css_test() {
   // kinds render at the exact same height.
   should.be_true(string.contains(
     css,
-    "font-size: var(--nexus-text-meta); line-height: 1rem; padding: .1rem .5rem; margin: 0; border-radius: 10px;",
+    "#app .turn.tool { display: inline-block; align-self: flex-start; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;\n  font-size: var(--nexus-text-meta); line-height: 1rem; padding: .1rem .5rem; margin: 0; border-radius: 10px;",
   ))
 }
 
@@ -1056,6 +1060,7 @@ pub fn m3_wave1_tokens_contrast_and_touch_css_test() {
   let css = nexus_page.html(None)
   // Light & dark primary + muted + status tokens
   should.be_true(string.contains(css, "--pico-primary: #2563eb;"))
+  should.be_true(string.contains(css, "--pico-primary: #60a5fa;"))
   should.be_true(string.contains(css, "--pico-primary-background: #2563eb;"))
   should.be_true(string.contains(css, "--pico-muted-color: #555c6a;"))
   should.be_true(string.contains(css, "--pico-muted-color: #959fb1;"))
@@ -1070,12 +1075,19 @@ pub fn m3_wave1_tokens_contrast_and_touch_css_test() {
   should.be_false(string.contains(css, "#2e9e5b"))
   should.be_false(string.contains(css, "#b8860b"))
   should.be_false(string.contains(css, "#c0392b"))
-  // Base button + Send hover feedback
+  // Base button + Send hover feedback (contiguous declarations) and tool border preservation
   should.be_true(string.contains(
     css,
-    "#app button:where(:hover:not(:disabled))",
+    "#app button:where(:hover:not(:disabled)) {\n  background: color-mix(in srgb, currentColor 8%, transparent);\n  border-color: color-mix(in srgb, currentColor 40%, transparent); }",
   ))
-  should.be_true(string.contains(css, "#app button#send:hover:not(:disabled)"))
+  should.be_true(string.contains(
+    css,
+    "#app button#send:hover:not(:disabled) { background: var(--pico-primary-hover-background);\n  border-color: var(--pico-primary-hover-border); }",
+  ))
+  should.be_true(string.contains(
+    css,
+    "#app .tool.done { border-color: color-mix(in srgb, var(--nexus-status-ok) 45%, transparent); }",
+  ))
   // Coarse-pointer touch targets
   should.be_true(string.contains(css, "@media (pointer: coarse)"))
   should.be_true(string.contains(css, "min-height: max(44px, 2.75rem);"))

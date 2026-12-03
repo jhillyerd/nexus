@@ -6421,9 +6421,11 @@ pub fn mobile_sidebar_drawer_lifecycle_test() {
   view_string(opened)
   |> should_contain("aria-controls=\"sidebar\" aria-expanded=\"true\"")
 
-  // Sidebar controls (archived toggle) keep the drawer open
+  // Sidebar controls (archived toggle, tag filter) keep the drawer open
   let toggled_arch = step(opened, ui.ArchivedToggled)
   toggled_arch.drawer_open |> should.equal(True)
+  let filtered = step(opened, ui.TagFilterChanged("nix"))
+  filtered.drawer_open |> should.equal(True)
 
   // Selecting another thread auto-closes the drawer
   let switched = step(opened, ui.Select("s2"))
