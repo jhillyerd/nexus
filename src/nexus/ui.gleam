@@ -529,8 +529,14 @@ pub type Model {
     compacting: Bool,
     /// True after `StopRequested` while awaiting worker cancellation (Wave 6
     /// F20): disables `#stop` with `"Stopping…"` and surfaces `"Stopping…"`
-    /// in `#loop-status` until the turn or compaction settles.
+    /// in `#loop-status` until the turn or compaction settles. The stop
+    /// watchdog (`stop_watchdog_effect`, OCR Wave 6) self-settles a stop the
+    /// worker never answers, so the flag cannot wedge on a hung stream.
     stopping: Bool,
+    /// Generation of the current `StopRequested` arm (OCR Wave 6): bumped on
+    /// every arm so a late `StopSettled` (watchdog or missed lookup) from an
+    /// EARLIER stop can never clear a LATER one's `stopping` flag.
+    stop_gen: Int,
     /// Terminal polite announcement surfaced in the visually-hidden
     /// `#loop-status` live region when a turn or manual compaction completes
     /// (`"Reply complete"`, `"Reply stopped"`, `"Context compacted"`), so
@@ -623,9 +629,11 @@ pub type Msg {
   PaneCompactRequested
   CompactRejected(String)
   StopRequested
-  /// Safety settlement when `stop_effect` finds the target thread already gone,
-  /// ensuring `stopping` never wedges.
-  StopSettled
+  /// Safety settlement for `stop_effect`'s missed-lookup path and the stop
+  /// watchdog (`stop_watchdog_effect`, OCR Wave 6), ensuring `stopping` never
+  /// wedges. `gen` must match the armed `stop_gen`, so a stale settlement
+  /// never clears a newer stop.
+  StopSettled(gen: Int)
   Hello(model: String, usage: thread.ContextUsage)
   /// A committed user line. `at` is its display stamp — wall-clock epoch
   /// seconds from the thread's echo (live and replay carry the same
@@ -934,6 +942,7 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       usage: None,
       compacting: False,
       stopping: False,
+      stop_gen: 0,
       turn_notice: None,
     )
   #(model, events_effect())
@@ -1012,14 +1021,8 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
 
     // ---- Providers: metadata only (P5; CRUD lives in ui_settings) ----
     ProvidersLoaded(providers) -> {
-      let settings_error = case model.settings_error {
-        Some(err) ->
-          case string.starts_with(err, "could not load providers:") {
-            True -> None
-            False -> Some(err)
-          }
-        None -> None
-      }
+      let settings_error =
+        clear_surface_error(model.settings_error, "could not load providers:")
       let model =
         Model(..model, provider_list: providers, settings_error: settings_error)
       let enabled = list.any(providers, fn(p) { p.enabled })
@@ -1095,29 +1098,29 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           Model(..model, settings_error: Some(text)),
           effect.none(),
         )
-        ChatView -> #(
-          Model(..model, log: [
+        ChatView -> {
+          // Repeated failures while a retry is in flight refresh the one
+          // card instead of stacking duplicates (`replace_alert`, OCR Wave 6).
+          let alert =
             AlertLine(text: text, detail: None, actions: [
               AlertRetryProviders,
               AlertOpenSettings(Some(ui_settings.ProvidersTab)),
-            ]),
-            ..model.log
-          ]),
-          effect.none(),
-        )
+            ])
+          #(
+            Model(
+              ..model,
+              log: replace_alert(model.log, "could not load providers:", alert),
+            ),
+            effect.none(),
+          )
+        }
       }
     }
 
     // ---- Bots (bots plan P1) ----
     BotsLoaded(bots) -> {
-      let settings_error = case model.settings_error {
-        Some(err) ->
-          case string.starts_with(err, "could not load bots:") {
-            True -> None
-            False -> Some(err)
-          }
-        None -> None
-      }
+      let settings_error =
+        clear_surface_error(model.settings_error, "could not load bots:")
       // The composer's picker re-aims (the pick_provider rule, bot
       // edition): a bot deleted elsewhere must not stay selected, and a
       // fresh or deselected picker falls to the FIRST bot — compose-new
@@ -1166,16 +1169,20 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           Model(..model, settings_error: Some(text)),
           effect.none(),
         )
-        ChatView -> #(
-          Model(..model, log: [
+        ChatView -> {
+          let alert =
             AlertLine(text: text, detail: None, actions: [
               AlertRetryBots,
               AlertOpenSettings(Some(ui_settings.BotsTab)),
-            ]),
-            ..model.log
-          ]),
-          effect.none(),
-        )
+            ])
+          #(
+            Model(
+              ..model,
+              log: replace_alert(model.log, "could not load bots:", alert),
+            ),
+            effect.none(),
+          )
+        }
       }
     }
 
@@ -1297,11 +1304,26 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             let #(model, effs) = acc
             case signal {
               ui_settings.ProvidersChanged -> #(
-                Model(..model, settings_error: None),
+                // A successful provider mutation clears only a
+                // PROVIDER-surface banner: a still-relevant "could not load
+                // bots: …" must survive it (`clear_surface_error`, OCR Wave 6).
+                Model(
+                  ..model,
+                  settings_error: clear_surface_error(
+                    model.settings_error,
+                    "could not load providers:",
+                  ),
+                ),
                 [providers_effect(model), ..effs],
               )
               ui_settings.BotsChanged -> #(
-                Model(..model, settings_error: None),
+                Model(
+                  ..model,
+                  settings_error: clear_surface_error(
+                    model.settings_error,
+                    "could not load bots:",
+                  ),
+                ),
                 [bots_effect(model), ..effs],
               )
               ui_settings.BotRemoved(id) -> #(model, [
@@ -1341,17 +1363,21 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         False -> apply_threads_loaded(model, summaries)
       }
 
-    ThreadsFailed(reason) -> #(
-      Model(..model, log: [
+    ThreadsFailed(reason) -> {
+      let alert =
         AlertLine(
           text: "could not load threads: " <> reason,
           detail: None,
           actions: [AlertRetryThreads],
+        )
+      #(
+        Model(
+          ..model,
+          log: replace_alert(model.log, "could not load threads:", alert),
         ),
-        ..model.log
-      ]),
-      effect.none(),
-    )
+        effect.none(),
+      )
+    }
 
     Select(id) ->
       case model.selected {
@@ -1450,9 +1476,13 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       // to fix Settings or retry. The stashed draft clears with it (the
       // visible draft in the untouched textarea survives — no re-key
       // happened — so the user can just send again once the problem is fixed).
-      let tab = case string.contains(string.lowercase(reason), "provider") {
-        True -> ui_settings.ProvidersTab
-        False -> ui_settings.BotsTab
+      // The tab pick reads only the reason's own tokens: a bot-shaped
+      // refusal targets BotsTab; every generic reason ("thread unavailable:
+      // …", crash text) lands on ProvidersTab — the most common
+      // misconfiguration — instead of presuming a bot problem (OCR Wave 6).
+      let tab = case string.contains(string.lowercase(reason), "bot") {
+        True -> ui_settings.BotsTab
+        False -> ui_settings.ProvidersTab
       }
       #(
         Model(..model, create_pending: False, pending_send: None, log: [
@@ -1641,11 +1671,26 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
 
     StopRequested ->
       case { model.streaming || model.compacting } && !model.stopping {
-        True -> #(Model(..model, stopping: True), stop_effect(model))
+        True -> {
+          // A worker hung past every cancel path (a stream honoring neither
+          // the cancel signal nor any read timeout) never emits a terminal
+          // event: the watchdog self-settles the arm after a few seconds so
+          // `#stop` re-arms, and `stop_gen` keeps a stale settlement from
+          // clearing a LATER stop's flag (OCR Wave 6).
+          let gen = model.stop_gen + 1
+          #(
+            Model(..model, stopping: True, stop_gen: gen),
+            effect.batch([stop_effect(model, gen), stop_watchdog_effect(gen)]),
+          )
+        }
         False -> #(model, effect.none())
       }
 
-    StopSettled -> #(Model(..model, stopping: False), effect.none())
+    StopSettled(gen) ->
+      case model.stopping && gen == model.stop_gen {
+        True -> #(Model(..model, stopping: False), effect.none())
+        False -> #(model, effect.none())
+      }
 
     Hello(name, usage) -> #(
       Model(
@@ -2786,25 +2831,53 @@ fn finish_turn(model: Model, policy: BubblePolicy) -> Model {
 }
 
 /// True when a `TurnFailed` reason indicates a provider, auth, endpoint,
-/// model, or transport configuration issue where opening Settings is an
-/// actionable recovery path (Wave 6 F12). Pure.
+/// or transport configuration issue where opening Settings is an
+/// actionable recovery path (Wave 6 F12). Matches the STRUCTURED prefixes
+/// `thread`/`loop` actually emit (`"non-200 response: …"`,
+/// `"transport error: …"`, `"decode error: …"`) plus reasons naming
+/// providers or bots outright — never free-text body tokens like
+/// `"model"` or `"404"`, which also appear inside arbitrary provider
+/// error bodies and would silently misroute operators to Settings when
+/// an emitter format drifts (OCR Wave 6). Pure.
 pub fn is_provider_or_bot_error(reason: String) -> Bool {
   let lower = string.lowercase(reason)
-  string.contains(lower, "provider")
+  string.starts_with(lower, "non-200 response:")
+  || string.starts_with(lower, "transport error:")
+  || string.starts_with(lower, "decode error:")
+  || string.contains(lower, "provider")
   || string.contains(lower, "bot")
-  || string.contains(lower, "non-200")
-  || string.contains(lower, "http ")
-  || string.contains(lower, "401")
-  || string.contains(lower, "403")
-  || string.contains(lower, "404")
-  || string.contains(lower, "unauthorized")
-  || string.contains(lower, "forbidden")
-  || string.contains(lower, "api key")
-  || string.contains(lower, "model")
-  || string.contains(lower, "transport error")
-  || string.contains(lower, "econnrefused")
-  || string.contains(lower, "nxdomain")
-  || string.contains(lower, "upstream")
+}
+
+/// Clear a surface-scoped settings error only when it belongs to the same
+/// surface (`prefix`): a successful provider mutation must not wipe a
+/// still-relevant `"could not load bots: …"` banner (OCR Wave 6). Pure and
+/// public so the offline test suite can pin the surface scoping.
+pub fn clear_surface_error(
+  err: Option(String),
+  prefix: String,
+) -> Option(String) {
+  case err {
+    Some(text) ->
+      case string.starts_with(text, prefix) {
+        True -> None
+        False -> err
+      }
+    None -> None
+  }
+}
+
+/// Prepend `alert` while removing any existing alert from the same surface
+/// (`prefix`): repeated load failures while a retry is in flight refresh the
+/// one card instead of stacking duplicates (OCR Wave 6). Pure.
+fn replace_alert(log: List(Line), prefix: String, alert: Line) -> List(Line) {
+  let kept =
+    list.filter(log, fn(line) {
+      case line {
+        AlertLine(text, _, _) -> !string.starts_with(text, prefix)
+        _ -> True
+      }
+    })
+  [alert, ..kept]
 }
 
 /// Settle a pending delta-time flush: give the line the delta arm
@@ -3738,7 +3811,7 @@ fn send_into_subject(
   }
 }
 
-fn stop_effect(model: Model) -> Effect(Msg) {
+fn stop_effect(model: Model, gen: Int) -> Effect(Msg) {
   let registry = model.registry
   let id = model.selected
   effect.from(fn(dispatch) {
@@ -3748,8 +3821,30 @@ fn stop_effect(model: Model) -> Effect(Msg) {
     }
     case resolved {
       Ok(subject) -> thread.stop(subject)
-      Error(_) -> dispatch(StopSettled)
+      Error(_) -> dispatch(StopSettled(gen))
     }
+  })
+}
+
+/// How long a stop arm may outwait its terminal event (`StopSettled`
+/// watchdog, OCR Wave 6). Long enough that any honest cancel path — worker
+/// crash, `TurnStopped`, compaction settlement — lands first; short enough
+/// that `#stop` comes back while the operator is still watching it.
+const stop_watchdog_ms = 5000
+
+/// The stop watchdog (OCR Wave 6): every terminal path clears `stopping`
+/// (`TurnDone`/`TurnStopped`/`TurnFailed`/`CompactionFinished`/thread
+/// switch), but a worker hung past every cancel path never emits one —
+/// after `stop_watchdog_ms` this self-settles the arm so `#stop` re-arms.
+/// Spawned UNLINKED so a watchdog crash can never take the runtime down,
+/// and `gen`-tagged so a late settlement is ignored by `StopSettled`.
+fn stop_watchdog_effect(gen: Int) -> Effect(Msg) {
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      process.sleep(stop_watchdog_ms)
+      dispatch(StopSettled(gen))
+    })
+    Nil
   })
 }
 
@@ -4173,6 +4268,11 @@ pub fn view(model: Model) -> Element(Msg) {
           drawer_backdrop(),
           sidebar(model),
           chat(model),
+          // Settings mutations ride the same paused socket, so the offline
+          // cue must exist OUTSIDE the hidden chat pane: a static, inert
+          // copy of the banner, revealed by CSS on `data-offline` and kept
+          // out of the layout grid via `position: fixed` (OCR Wave 6).
+          offline_banner("offline-banner-settings", None),
           element.map(
             ui_settings.view(
               model.settings,
@@ -5832,7 +5932,7 @@ fn chat(model: Model) -> Element(Msg) {
       True -> archived_bar(model)
       False -> bot_picker_bar(model)
     },
-    offline_banner(),
+    offline_banner("offline-banner", Some("offline-reload")),
     composer(model, has_thread),
     // The composer hints (the mock): the channel view names the parent
     // it hangs off; a thread WITH channels points at the pane, so the
@@ -5841,16 +5941,19 @@ fn chat(model: Model) -> Element(Msg) {
   ])
 }
 
-/// High-contrast WebSocket disconnect/reconnect banner rendered directly
-/// above `#composer` (Wave 6 F11). Hidden via CSS while online and revealed
-/// whenever `indicator_js` sets `data-offline="true"` on `#app` upon
-/// `lustre:close` (cleared on `lustre:connect`). Static, inert markup —
+/// High-contrast WebSocket disconnect/reconnect banner (Wave 6 F11). Hidden
+/// via CSS while online and revealed whenever `indicator_js` sets
+/// `data-offline="true"` on `#app` upon `lustre:close` (cleared on
+/// `lustre:connect`). The chat view mounts it above `#composer` with the
+/// `#offline-reload` anchor; the Settings view mounts an inert copy
+/// (`offline-banner-settings`, no reload id — the chat copy owns it) because
+/// mutations there ride the same paused socket (OCR Wave 6). Static markup —
 /// `indicator_js` delegates `[data-offline-reload]` to `location.reload()`
 /// and `href=""` stays a valid no-JS fallback keeping `?token=`.
-fn offline_banner() -> Element(Msg) {
+fn offline_banner(id: String, reload_id: Option(String)) -> Element(Msg) {
   html.div(
     [
-      attr.id("offline-banner"),
+      attr.id(id),
       attr.class("offline-banner"),
       attr.role("alert"),
       attr.aria("live", "assertive"),
@@ -5865,10 +5968,13 @@ fn offline_banner() -> Element(Msg) {
       ]),
       html.a(
         [
-          attr.id("offline-reload"),
           attr.class("offline-reload"),
           attr.href(""),
           attr.attribute("data-offline-reload", "true"),
+          ..case reload_id {
+            Some(name) -> [attr.id(name)]
+            None -> []
+          }
         ],
         [html.text("Reload")],
       ),
@@ -6555,6 +6661,7 @@ fn alert_action_button(
         [
           attr.type_("button"),
           attr.class("note-action retry-btn"),
+          attr.disabled(retry_disabled),
           event.on_click(RetryLoadProviders),
         ],
         [html.text("Retry")],
@@ -6564,6 +6671,7 @@ fn alert_action_button(
         [
           attr.type_("button"),
           attr.class("note-action retry-btn"),
+          attr.disabled(retry_disabled),
           event.on_click(RetryLoadBots),
         ],
         [html.text("Retry")],
@@ -6573,6 +6681,7 @@ fn alert_action_button(
         [
           attr.type_("button"),
           attr.class("note-action retry-btn"),
+          attr.disabled(retry_disabled),
           event.on_click(RetryLoadThreads),
         ],
         [html.text("Retry")],

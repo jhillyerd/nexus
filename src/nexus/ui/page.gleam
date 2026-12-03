@@ -98,10 +98,17 @@ pub fn html(token: Option(String)) -> String {
 /// host element — onto the `#status` dot inside its (open) shadow root, its
 /// text twin `#status-label` (ui-polish F8: "connected"/"offline"), and
 /// `#app[data-offline="true"]` (Wave 6 F11: reveals `#offline-banner` above
-/// `#composer` and visually indicates sends are paused). A reconnect remounts
-/// the full server view, which resets all three to truth. Also delegates
-/// `[data-offline-reload]` clicks to `location.reload()`. The script is
-/// static and token-free; auth still rides the query string.
+/// `#composer` and visually indicates sends are paused). Offline also
+/// STANDS THE COMPOSER DOWN: `#send` is disabled (flagged
+/// `data-offline-send` so a reconnect restores it only if the flag survived
+/// the remount — a mid-stream button the server rendered disabled is left
+/// alone) and the composer's `submit` is blocked at capture phase INSIDE
+/// the shadow root — `submit` is not composed, so a document-level listener
+/// can never observe the composer (OCR Wave 6); keyboard-Enter into `#input`
+/// keeps its document-level guard (keydown IS composed). A reconnect
+/// remounts the full server view, which resets all of it to truth. Also
+/// delegates `[data-offline-reload]` clicks to `location.reload()`. The
+/// script is static and token-free; auth still rides the query string.
 fn indicator_js() -> String {
   "(function () {\n"
   <> "  'use strict';\n"
@@ -112,6 +119,7 @@ fn indicator_js() -> String {
   <> "    var app = root && root.getElementById('app');\n"
   <> "    var dot = root && root.getElementById('status');\n"
   <> "    var label = root && root.getElementById('status-label');\n"
+  <> "    var send = root && root.getElementById('send');\n"
   <> "    if (app) {\n"
   <> "      if (live) app.removeAttribute('data-offline');\n"
   <> "      else app.setAttribute('data-offline', 'true');\n"
@@ -122,6 +130,17 @@ fn indicator_js() -> String {
   <> "    }\n"
   <> "    if (label) {\n"
   <> "      label.textContent = live ? 'connected' : 'offline';\n"
+  <> "    }\n"
+  <> "    if (send) {\n"
+  <> "      if (live) {\n"
+  <> "        if (send.getAttribute('data-offline-send') === 'true') {\n"
+  <> "          send.removeAttribute('data-offline-send');\n"
+  <> "          send.disabled = false;\n"
+  <> "        }\n"
+  <> "      } else if (!send.disabled) {\n"
+  <> "        send.disabled = true;\n"
+  <> "        send.setAttribute('data-offline-send', 'true');\n"
+  <> "      }\n"
   <> "    }\n"
   <> "  };\n"
   <> "  var isOffline = function () {\n"
@@ -145,10 +164,17 @@ fn indicator_js() -> String {
   <> "      e.stopImmediatePropagation();\n"
   <> "    }\n"
   <> "  }, true);\n"
-  <> "  document.addEventListener('submit', function (e) {\n"
+  <> "  // 'submit' is NOT composed — it never crosses the shadow boundary — so\n"
+  <> "  // the guard must live INSIDE the root (the same convention as the\n"
+  <> "  // keydown guards): a document-level listener can never observe the\n"
+  <> "  // composer's submission, leaving button-activated and IME submits to\n"
+  <> "  // slip through while offline (OCR Wave 6). Capture on the root also\n"
+  <> "  // preempts lustre's own element-level bubble listener.\n"
+  <> "  var shadow = host.shadowRoot;\n"
+  <> "  if (shadow) shadow.addEventListener('submit', function (e) {\n"
   <> "    if (!isOffline()) return;\n"
-  <> "    var el = e.composedPath ? e.composedPath()[0] : e.target;\n"
-  <> "    if (el && el.id === 'composer') {\n"
+  <> "    var form = e.target;\n"
+  <> "    if (form && form.id === 'composer') {\n"
   <> "      e.preventDefault();\n"
   <> "      e.stopImmediatePropagation();\n"
   <> "    }\n"
@@ -1222,18 +1248,19 @@ fn shortcuts_js() -> String {
   <> "    );\n"
   <> "  };\n"
   <> "  var toggleLegend = function (root) {\n"
-  <> "    waitForVisible(\n"
-  <> "      root,\n"
-  <> "      function () { return root.getElementById('shortcuts-legend'); },\n"
-  <> "      function (legend) {\n"
-  <> "        legend.open = !legend.open;\n"
-  <> "        if (legend.open && typeof legend.scrollIntoView === 'function') {\n"
-  <> "          legend.scrollIntoView({ block: 'nearest' });\n"
-  <> "        }\n"
-  <> "        var summary = legend.querySelector('summary');\n"
-  <> "        if (summary && typeof summary.focus === 'function') summary.focus();\n"
-  <> "      },\n"
-  <> "    );\n"
+  <> "    var legend = root.getElementById('shortcuts-legend');\n"
+  <> "    // Direct toggle: the legend lives in the always-rendered sidebar, so\n"
+  <> "    // when it is not visible (mobile drawer closed) `?` no-ops — it must\n"
+  <> "    // not force the drawer open as a side effect, and no deferred\n"
+  <> "    // MutationObserver window can fire after the user has moved on\n"
+  <> "    // (OCR Wave 6).\n"
+  <> "    if (!legend || !isVisible(legend)) return;\n"
+  <> "    legend.open = !legend.open;\n"
+  <> "    if (legend.open && typeof legend.scrollIntoView === 'function') {\n"
+  <> "      legend.scrollIntoView({ block: 'nearest' });\n"
+  <> "    }\n"
+  <> "    var summary = legend.querySelector('summary');\n"
+  <> "    if (summary && typeof summary.focus === 'function') summary.focus();\n"
   <> "  };\n"
   <> "  document.addEventListener('keydown', function (e) {\n"
   <> "    if (e.isComposing || e.defaultPrevented) return;\n"
@@ -2322,14 +2349,22 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
 .note-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .1rem; }
 #app .note-actions button { font-size: var(--nexus-text-meta); padding: .22rem .6rem; }
 /* Wave 6 (F11): high-contrast WebSocket disconnect/reconnect banner above
-   #composer, revealed when indicator_js sets data-offline=\"true\" on #app. */
-#offline-banner { display: none; align-items: center; justify-content: space-between;
+   #composer (and an inert fixed copy across the Settings view, OCR),
+   revealed when indicator_js sets data-offline=\"true\" on #app. */
+.offline-banner { display: none; align-items: center; justify-content: space-between;
   gap: .75rem; padding: .55rem .85rem; font-size: var(--nexus-text-sm);
   border-top: 1px solid color-mix(in srgb, var(--nexus-status-err) 55%, transparent);
   border-bottom: 1px solid color-mix(in srgb, var(--nexus-status-err) 35%, transparent);
   background: color-mix(in srgb, var(--nexus-status-err) 10%, transparent);
   color: var(--pico-color); }
 #app[data-offline=\"true\"] #offline-banner { display: flex; }
+/* Settings hides the chat pane (peeking must not cost a draft), taking the
+   banner with it — but Settings mutations ride the same paused socket, so
+   data-offline re-reveals the banner copy as a fixed bar across the top of
+   the view. `position: fixed` keeps it out of the layout grid, so the
+   settings page keeps its clamped scroll row; z-index clears the drawer. */
+#app[data-offline=\"true\"] #offline-banner-settings { display: flex;
+  position: fixed; top: 0; left: 0; right: 0; z-index: 40; border-top: none; }
 .offline-banner-text { display: inline-flex; align-items: center; gap: .45rem;
   min-width: 0; overflow-wrap: anywhere; }
 .offline-banner-glyph { color: var(--nexus-status-err); font-weight: 700; flex-shrink: 0; }

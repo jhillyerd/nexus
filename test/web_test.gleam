@@ -1246,9 +1246,30 @@ pub fn m3_wave6_offline_alerts_shortcuts_page_test() {
   ))
   should.be_true(string.contains(html, "app.removeAttribute('data-offline')"))
   should.be_true(string.contains(html, "el.closest('[data-offline-reload]')"))
+  // OCR Wave 6: the offline submit guard lives INSIDE the shadow root
+  // ('submit' is not composed — a document-level listener can never observe
+  // the composer), and indicator_js stands #send down while offline,
+  // restoring it on reconnect only when its own flag survived the remount.
+  should.be_true(string.contains(
+    html,
+    "if (shadow) shadow.addEventListener('submit', function (e) {",
+  ))
+  should.be_false(string.contains(html, "document.addEventListener('submit'"))
+  should.be_true(string.contains(
+    html,
+    "send.setAttribute('data-offline-send', 'true');",
+  ))
+  should.be_true(string.contains(
+    html,
+    "send.removeAttribute('data-offline-send');",
+  ))
   should.be_true(string.contains(
     html,
     "#app[data-offline=\"true\"] #offline-banner { display: flex; }",
+  ))
+  should.be_true(string.contains(
+    html,
+    "#app[data-offline=\"true\"] #offline-banner-settings { display: flex;",
   ))
   should.be_true(string.contains(
     html,
@@ -1289,6 +1310,12 @@ pub fn m3_wave6_offline_alerts_shortcuts_page_test() {
   should.be_true(string.contains(after_shortcuts, "e.key === 'n'"))
   should.be_true(string.contains(after_shortcuts, "e.key === 'i'"))
   should.be_true(string.contains(after_shortcuts, "e.key === '?'"))
+  // OCR Wave 6: `?` toggles the legend DIRECTLY — no force-opening the
+  // mobile drawer as a side effect, no deferred MutationObserver window.
+  should.be_true(string.contains(
+    after_shortcuts,
+    "if (!legend || !isVisible(legend)) return;",
+  ))
   should.be_true(string.contains(html, "#app .shortcuts-legend {"))
   should.be_false(string.contains(html, "innerHTML"))
 }

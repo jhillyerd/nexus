@@ -3087,11 +3087,13 @@ pub fn failed_turn_rolls_back_reasoning_test() {
     |> step(ui.UserEcho("hi", None, None))
     |> step(ui.Reasoning("doomed"))
     |> step(ui.Token("partial"))
-    |> step(ui.TurnFailed("non-200", None))
+    // The reason shape the loop actually emits (OCR Wave 6 classification
+    // reads the structured prefix).
+    |> step(ui.TurnFailed("non-200 response: 500: upstream exploded", None))
   model.log
   |> should.equal([
     ui.AlertLine(
-      text: "turn failed: non-200",
+      text: "turn failed: non-200 response: 500: upstream exploded",
       detail: Some("Partial output was rolled back."),
       actions: [
         ui.AlertRetrySend("hi"),
@@ -8723,12 +8725,12 @@ pub fn wave6_turn_failed_actionable_alerts_rollback_and_recovery_test() {
     base
     |> step(ui.UserEcho("explain caches", None, None))
     |> step(ui.Token("partial"))
-    |> step(ui.TurnFailed("HTTP 401 <script>bad</script>", None))
+    |> step(ui.TurnFailed("non-200 response: 401: <script>bad</script>", None))
   let rollback_html = view_string(with_rollback)
   should_contain(rollback_html, "class=\"note err\" role=\"alert\"")
   should_contain(
     rollback_html,
-    "turn failed: HTTP 401 &lt;script&gt;bad&lt;/script&gt;",
+    "turn failed: non-200 response: 401: &lt;script&gt;bad&lt;/script&gt;",
   )
   should_not_contain(rollback_html, "<script>")
   should_contain(rollback_html, "Partial output was rolled back.")
@@ -8917,7 +8919,7 @@ pub fn wave6_in_flight_prefill_starting_and_stopping_states_test() {
   step(stopping, ui.TurnStopped(None)).stopping |> should.be_false
   step(stopping, ui.TurnDone(None)).stopping |> should.be_false
   step(stopping, ui.TurnFailed("boom", None)).stopping |> should.be_false
-  step(stopping, ui.StopSettled).stopping |> should.be_false
+  step(stopping, ui.StopSettled(1)).stopping |> should.be_false
   step(stopping, ui.Select("s2")).stopping |> should.be_false
 
   // Stopping during manual compaction also shows Stopping… and clears on finish.
@@ -8958,4 +8960,128 @@ pub fn wave6_shortcuts_legend_and_discoverability_test() {
   should_contain(html, "Start a new thread (n)")
   should_contain(html, "title=\"Thread info (i)\"")
   should_contain(html, "title=\"Stop generating (Esc)\"")
+}
+
+/// OCR Wave 6 review fixes: the stop settlement is generation-guarded so a
+/// stale watchdog/missed-lookup settlement can never clear a LATER stop's
+/// `stopping` flag, and the load-failure alerts dedupe per surface with
+/// busy-guarded Retry buttons.
+pub fn wave6_stop_settled_generation_guard_test() {
+  let base =
+    new_model()
+    |> step(ui.ThreadsLoaded([summary("s1", False)]))
+    |> step(ui.Select("s1"))
+    |> step(ui.SendAccepted)
+  let armed = step(base, ui.StopRequested)
+  armed.stopping |> should.be_true
+  // A settlement from BEFORE this arm (gen 0) is ignored…
+  step(armed, ui.StopSettled(0)).stopping |> should.be_true
+  // …and the matching generation settles it.
+  let settled = step(armed, ui.StopSettled(1))
+  settled.stopping |> should.be_false
+  // A re-arm bumps the generation: only the newest settlement counts.
+  let rearmed = step(settled, ui.StopRequested)
+  rearmed.stopping |> should.be_true
+  step(rearmed, ui.StopSettled(1)).stopping |> should.be_true
+  step(rearmed, ui.StopSettled(2)).stopping |> should.be_false
+}
+
+pub fn wave6_load_failure_alerts_dedupe_and_retry_guard_test() {
+  let base =
+    new_model()
+    |> step(ui.ThreadsLoaded([summary("s1", False)]))
+    |> step(ui.Select("s1"))
+  // Repeated failures for one surface refresh the single card instead of
+  // stacking duplicates while a retry is in flight (OCR Wave 6).
+  let twice =
+    base
+    |> step(ui.ProvidersFailed("timeout"))
+    |> step(ui.ProvidersFailed("still down"))
+    |> step(ui.BotsFailed("db down"))
+    |> step(ui.ThreadsFailed("rpc one"))
+    |> step(ui.ThreadsFailed("rpc two"))
+  let html = view_string(twice)
+  should_contain(html, "could not load providers: still down")
+  should_not_contain(html, "could not load providers: timeout")
+  should_contain(html, "could not load threads: rpc two")
+  should_not_contain(html, "could not load threads: rpc one")
+  // Exactly one Retry button per failed surface — three alerts, three Retry
+  // buttons (plus no extra from the actionable chat alerts in this model).
+  should.equal(count_occurrences(html, ">Retry</button>"), 3)
+
+  // Every load-retry Retry button stands down while a turn is busy.
+  let busy = step(twice, ui.SendAccepted)
+  should.equal(
+    count_occurrences(
+      view_string(busy),
+      "class=\"note-action retry-btn\" disabled type=\"button\">Retry</button>",
+    ),
+    3,
+  )
+}
+
+/// OCR Wave 6: `is_provider_or_bot_error` matches the STRUCTURED prefixes the
+/// loop actually emits (including `decode error:`, the classic misconfigured
+/// endpoint) — never free-text body tokens like "model"/"404", which must not
+/// silently misroute operators to Settings when an emitter format drifts.
+pub fn wave6_provider_error_structured_classification_test() {
+  ui.is_provider_or_bot_error("non-200 response: 401: bad api key")
+  |> should.be_true
+  ui.is_provider_or_bot_error(
+    "transport error: failed to start stream: Other(Econnrefused)",
+  )
+  |> should.be_true
+  ui.is_provider_or_bot_error("decode error: unexpected content type")
+  |> should.be_true
+  ui.is_provider_or_bot_error("provider registry unavailable")
+  |> should.be_true
+  ui.is_provider_or_bot_error("custom failure mentioning model 404 http quota")
+  |> should.be_false
+  ui.is_provider_or_bot_error("iteration guard: reached max 8")
+  |> should.be_false
+
+  // The classification drives the alert's affordance: decode errors surface
+  // Open Settings, free-text body tokens do not.
+  let base =
+    new_model()
+    |> step(ui.ThreadsLoaded([summary("s1", False)]))
+    |> step(ui.Select("s1"))
+  view_string(step(base, ui.TurnFailed("decode error: not openai", None)))
+  |> should_contain(">Open Settings</button>")
+  view_string(step(base, ui.TurnFailed("model quota exhausted (404)", None)))
+  |> should_not_contain(">Open Settings</button>")
+}
+
+/// OCR Wave 6: surface-scoped error clearing — a successful provider
+/// mutation must not wipe a still-relevant bots banner.
+pub fn wave6_clear_surface_error_scopes_to_surface_test() {
+  ui.clear_surface_error(
+    Some("could not load providers: x"),
+    "could not load providers:",
+  )
+  |> should.equal(None)
+  ui.clear_surface_error(
+    Some("could not load bots: x"),
+    "could not load providers:",
+  )
+  |> should.equal(Some("could not load bots: x"))
+  ui.clear_surface_error(None, "could not load providers:")
+  |> should.equal(None)
+}
+
+/// OCR Wave 6: the Settings view mounts an inert offline-banner copy outside
+/// the hidden chat pane (Settings mutations ride the same paused socket),
+/// while the chat copy keeps the reload anchor id exactly once.
+pub fn wave6_settings_offline_banner_test() {
+  // Entering Settings keeps the chat pane mounted but hidden; the banner
+  // copy rides the SettingsView branch of the layout.
+  let html = new_model() |> step(ui.SettingsToggled) |> view_string
+  should_contain(html, "id=\"offline-banner-settings\"")
+  should.equal(count_occurrences(html, "id=\"offline-reload\""), 1)
+  // Both copies stay inert: no handlers of their own, reload rides the
+  // static [data-offline-reload] delegate in indicator_js.
+  should.equal(count_occurrences(html, "data-offline-reload=\"true\""), 2)
+  // And the chat view renders only the original banner (one copy, one id).
+  let chat_html = new_model() |> view_string
+  should_not_contain(chat_html, "offline-banner-settings")
 }

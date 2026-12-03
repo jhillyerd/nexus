@@ -1459,8 +1459,22 @@ async function main() {
     });
 
     // -- 8. loop chip appeared during tool turns -------------------------------
-    await test("loop: iteration chip visible while streaming, hidden after", async () => {
-      // Trigger another tool turn and catch the chip mid-flight.
+    await test("loop: iteration chip visible while streaming, sr-only after", async () => {
+      // Wave 4 F10: the chip is never `hidden`/display:none — while idle it
+      // stands down visually via .sr-only (keeping the completion notice in
+      // the accessibility tree), while streaming it renders visibly.
+      // Trigger another tool turn and catch the chip mid-flight — but only
+      // once test 7's turn has settled, or the send would be refused busy
+      // and no chip would ever appear.
+      await poll(
+        async () =>
+          (await page.locator("#send").evaluate((el) => !el.disabled)) &&
+          (await
+            page
+              .locator("#loop-status")
+              .evaluate((el) => el.classList.contains("sr-only"))),
+        { timeout: 90_000, message: "previous turn settled" },
+      );
       await page.fill("#input", "case:fetch fetch http://127.0.0.1:" + services.docPort + "/doc.json");
       await page.press("#input", "Enter");
       // `#loop-status` stays mounted as an always-exposed polite live region
@@ -1478,12 +1492,13 @@ async function main() {
           }
           return false;
         },
-        { timeout: 60_000, message: "loop chip visible" },
+        // A 50ms interval stays inside the scripted fetch round-trip window.
+        { timeout: 60_000, interval: 50, message: "loop chip visible" },
       );
       // The scripted model streams fast, so the chip may already have moved
       // past iteration 1 — assert the humanized shape and cap, not the exact step.
       assert(
-        /Step \d+\/8 · (Waiting for model|Running tools)/.test(chip),
+        /Step \d+\/8 · (Waiting for model|Running tools|Limit reached|Working)/.test(chip),
         `chip text: ${chip}`,
       );
       await poll(
@@ -1655,10 +1670,12 @@ async function main() {
         label: el.getAttribute("aria-label") ?? "",
       })));
       assert(chips.length >= 1 && chips.every((c) => c.label.includes("completed")), `completed rounds kept: ${JSON.stringify(chips)}`);
-      const chipHidden = await page
+      // Wave 4 F10: idle/completed chips stand down via .sr-only (never the
+      // hidden attribute — screen readers keep the completion notice).
+      const chipSrOnly = await page
         .locator("#loop-status")
         .evaluate((el) => el.classList.contains("sr-only"));
-      eq(chipHidden, true, "chip hidden after terminal failure");
+      eq(chipSrOnly, true, "chip sr-only after terminal failure");
     });
 
     // -- 11. byte-identical prefixes (controlled evidence) -------------------------
@@ -2290,8 +2307,8 @@ async function main() {
       assert(assistant.some((t) => t.includes("Plain answer")), `assistant turn via ui-made: ${assistant}`);
 
       // Guard rail: deleting a provider its thread pins is refused (the
-      // 409 semantics) — the refusal note lands in the chat log, so the
-      // row-survival is asserted in Settings and the note back in chat.
+      // 409 semantics) — the row survives, and Wave 6 F13 surfaces the
+      // refusal right where the action happened: the Settings banner.
       await openSettings(page);
       await settingsTab(page, "providers");
       await madeRow.getByRole("button", { name: "Delete", exact: true }).click();
@@ -2300,20 +2317,19 @@ async function main() {
         timeout: 10_000,
         message: "pinned provider row survives refused delete",
       });
-      // The refusal is ALSO visible right where the action happened:
-      // the settings page renders the mutation error inline.
       await poll(
         async () =>
           (await page.locator(".settings-error").textContent())
             ?.includes("provider is still pinned by threads"),
         { timeout: 15_000, message: "409 guard error visible in settings" },
       );
+      // Wave 6 F13: the refusal lives ONLY in the Settings banner — nothing
+      // is written into the (hidden) chat log, and returning to chat clears
+      // the stale error with it.
       await backToChat(page);
       await poll(
-        async () =>
-          (await page.locator(".note.err").last().textContent())
-            ?.includes("provider is still pinned by threads"),
-        { timeout: 15_000, message: "409 guard note after pinned delete" },
+        async () => (await page.locator("#settings-alert").count()) === 0,
+        { timeout: 15_000, message: "stale settings error cleared on back to chat" },
       );
 
       // Disable: the row badges as disabled (in Settings). A bot is a
