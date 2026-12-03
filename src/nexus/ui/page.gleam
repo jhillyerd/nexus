@@ -1072,13 +1072,22 @@ fn css() -> String {
   --pico-border-radius: 8px;
   --pico-form-element-spacing-vertical: .3rem;
   --pico-form-element-spacing-horizontal: .6rem;
-  --pico-primary: #3b82f6;
-  --pico-primary-background: #3b82f6;
-  --pico-primary-border: #3b82f6;
-  --pico-primary-hover: #60a5fa;
-  --pico-primary-hover-background: #2563eb;
-  --pico-primary-hover-border: #2563eb;
-  --pico-primary-focus: color-mix(in srgb, #3b82f6 35%, transparent);
+  --pico-primary: #2563eb;
+  --pico-primary-background: #2563eb;
+  --pico-primary-border: #2563eb;
+  --pico-primary-hover: #1d4ed8;
+  --pico-primary-hover-background: #1d4ed8;
+  --pico-primary-hover-border: #1d4ed8;
+  --pico-primary-focus: color-mix(in srgb, #2563eb 35%, transparent);
+  --pico-muted-color: #555c6a;
+  --nexus-status-ok: #1b7a43;
+  --nexus-status-warn: #8a6200;
+  --nexus-status-err: #b82d20;
+  --nexus-text-title: 1.15rem;
+  --nexus-text-brand: 1.05rem;
+  --nexus-text-sm: .8rem;
+  --nexus-text-meta: .72rem;
+  --nexus-text-label: .7rem;
 }
 
 /* The bot forms' model combobox (ui_settings): the select-style chevron
@@ -1107,7 +1116,7 @@ fn css() -> String {
 .combo-list.empty { display: none; }
 #app .combo-list button { display: block; width: 100%; margin: 0;
   padding: .3rem .55rem; border: 0; border-radius: 7px; background: none;
-  color: inherit; font-size: .82rem; text-align: left; cursor: pointer;
+  color: inherit; font-size: var(--nexus-text-sm); text-align: left; cursor: pointer;
   overflow-wrap: anywhere; }
 #app .combo-list button:hover { background:
   color-mix(in srgb, currentColor 10%, transparent); }
@@ -1121,11 +1130,29 @@ fn css() -> String {
     --pico-primary-background: #2563eb;
     --pico-primary-border: #2563eb;
     --pico-primary-hover: #93c5fd;
-    --pico-primary-hover-background: #3b82f6;
-    --pico-primary-hover-border: #3b82f6;
+    --pico-primary-hover-background: #1d4ed8;
+    --pico-primary-hover-border: #1d4ed8;
     --pico-primary-focus: color-mix(in srgb, #60a5fa 40%, transparent);
+    --pico-muted-color: #959fb1;
+    --nexus-status-ok: #4cc37b;
+    --nexus-status-warn: #e0a82e;
+    --nexus-status-err: #f06a5e;
   }
 }
+:root[data-theme=dark], :host([data-theme=dark]) {
+  --pico-primary: #60a5fa;
+  --pico-primary-background: #2563eb;
+  --pico-primary-border: #2563eb;
+  --pico-primary-hover: #93c5fd;
+  --pico-primary-hover-background: #1d4ed8;
+  --pico-primary-hover-border: #1d4ed8;
+  --pico-primary-focus: color-mix(in srgb, #60a5fa 40%, transparent);
+  --pico-muted-color: #959fb1;
+  --nexus-status-ok: #4cc37b;
+  --nexus-status-warn: #e0a82e;
+  --nexus-status-err: #f06a5e;
+}
+::selection { background: color-mix(in srgb, var(--pico-primary) 24%, transparent); }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
 /* Font comes from Pico's tokens (--pico-font-size/-line-height/-font-family);
@@ -1133,30 +1160,34 @@ html, body { height: 100%; }
 body { margin: 0; display: flex; }
 lustre-server-component { display: contents; }
 #app { min-width: 100%; height: 100dvh; display: flex; flex-direction: column; }
-header { display: flex; align-items: baseline; gap: .75rem; padding: .6rem 1rem;
-  border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent); }
-header h1 { font-size: 1.05rem; margin: 0; }
-#app header button { font-size: .8rem; padding: .28rem .7rem; }
-.muted { opacity: .6; font-size: .85rem; }
+header { display: flex; align-items: center; gap: .6rem; padding: .5rem 1rem;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent); min-width: 0; }
+header h1 { font-size: var(--nexus-text-brand); margin: 0; flex-shrink: 0; }
+.header-context { display: flex; align-items: center; gap: .5rem; flex: 1 1 auto; min-width: 0; }
+#model { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
+#app header button { font-size: var(--nexus-text-sm); padding: .28rem .7rem; flex-shrink: 0; }
+#app #drawer-toggle, #app #drawer-close, .drawer-backdrop { display: none; }
+.muted { color: var(--pico-muted-color); font-size: var(--nexus-text-sm); }
 /* ui-polish F8: the connection state is one labelled group — dot + text
    twin — pushed right as a unit (the auto margin used to sit on the dot). */
-.conn { margin-left: auto; display: inline-flex; align-items: baseline; gap: .4rem; }
+.conn { margin-left: auto; display: inline-flex; align-items: center; gap: .35rem; flex-shrink: 0; }
 /* Context-usage pill (context-compaction Phase 1): quiet muted pill beside
    the info button, shifting to an amber warning tint at >= 80% of the
    thread's configured context window. */
-#app #context-usage.usage-pill { font-size: .74rem; padding: .15rem .5rem;
+#app #context-usage.usage-pill { font-size: var(--nexus-text-meta); padding: .15rem .5rem;
   border-radius: 999px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums; color: var(--pico-muted-color);
   border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
-  background: color-mix(in srgb, currentColor 5%, transparent); opacity: .78;
-  white-space: nowrap; }
-#app #context-usage.usage-pill.warn { opacity: 1; color: #b8860b;
-  border-color: color-mix(in srgb, #b8860b 55%, transparent);
-  background: color-mix(in srgb, #b8860b 12%, transparent); }
-.dot { font-size: 1.2rem; }
-.dot.live { color: #2e9e5b; }
-.dot.off { color: #c0392b; }
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  white-space: nowrap; flex-shrink: 0; }
+#app #context-usage.usage-pill.warn { color: var(--nexus-status-warn);
+  border-color: color-mix(in srgb, var(--nexus-status-warn) 55%, transparent);
+  background: color-mix(in srgb, var(--nexus-status-warn) 12%, transparent); }
+.dot { font-size: var(--nexus-text-brand); }
+.dot.live { color: var(--nexus-status-ok); }
+.dot.off { color: var(--nexus-status-err); }
 #layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 17rem minmax(0,1fr);
-  grid-template-rows: minmax(0,1fr); }
+  grid-template-rows: minmax(0,1fr); position: relative; }
   /* ^ the explicit row is not cosmetic: without it the single implicit row
      is content-sized, so a long #log grows the row past the viewport and
      the whole page scrolls instead of #log (measured on desktop; the
@@ -1164,11 +1195,13 @@ header h1 { font-size: 1.05rem; margin: 0; }
      it). minmax(0,1fr) keeps the row exactly the container height, so
      #chat -> #log-wrap -> #log clamp in sequence and #log scrolls. */
 #layout.settings-mode { grid-template-columns: minmax(0,1fr); }
-#layout.settings-mode > aside, #layout.settings-mode > main { display: none; }
+#layout.settings-mode > aside, #layout.settings-mode > main,
+#layout.settings-mode > .drawer-backdrop { display: none; }
 aside { overflow-y: auto; padding: .8rem; border-right: 1px solid
   color-mix(in srgb, currentColor 15%, transparent); }
-aside h2 { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; margin: 0; }
+aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-spacing: .06em; margin: 0; }
 .section-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: .6rem; }
+.section-actions { display: inline-flex; align-items: center; gap: .3rem; }
 .filter-row { display: flex; margin-bottom: .45rem; }
 /* The clear × floats INSIDE the input (#107) instead of dangling beside
    it: `.filter-box` is the positioning context, the input reserves the
@@ -1182,19 +1215,22 @@ aside h2 { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; 
 .filter-box input { width: 100%; padding-right: 1.9rem; }
 #app .filter-box #filter-clear { position: absolute; top: 50%; right: .3rem;
   transform: translateY(-50%); padding: 0 .3rem; min-height: 0; width: auto;
-  border: none; background: none; font-size: .9rem; line-height: 1.4; opacity: .55; }
-#app .filter-box #filter-clear:hover { opacity: 1; }
+  border: none; background: none; font-size: var(--pico-font-size); line-height: 1.4;
+  color: var(--pico-muted-color); }
+#app .filter-box #filter-clear:hover { color: var(--pico-color); }
 .archive-toggle-row { margin: .6rem 0; }
-#app .toggle { font-size: .78rem; padding: .28rem .6rem; opacity: .8; }
-#app .toggle.on { opacity: 1; border-color: #3b82f6; color: #3b82f6; }
+#app .toggle { font-size: var(--nexus-text-sm); padding: .28rem .6rem;
+  color: var(--pico-muted-color); }
+#app .toggle.on { border-color: var(--pico-primary); color: var(--pico-primary); }
 .thread-list { display: flex; flex-direction: column; gap: .55rem; }
 .thread-group { display: flex; flex-direction: column; gap: .3rem; }
-.group-label { font-size: .68rem; text-transform: uppercase; letter-spacing: .07em; opacity: .55;
-  margin: .5rem 0 .1rem; }
-.pinned-group .group-label { opacity: .9; }
+.group-label { font-size: var(--nexus-text-label); text-transform: uppercase; letter-spacing: .07em;
+  color: var(--pico-muted-color); margin: .5rem 0 .1rem; }
+.pinned-group .group-label { color: var(--pico-color); }
 .thread-row { display: flex; flex-direction: column; gap: .25rem; border: 1px solid transparent;
   border-radius: 10px; padding: .3rem; }
-.thread-row.selected { border-color: #3b82f6; background: color-mix(in srgb, #3b82f6 12%, transparent); }
+.thread-row.selected { border-color: var(--pico-primary);
+  background: color-mix(in srgb, var(--pico-primary) 12%, transparent); }
 /* Soft hover (#107): the selected tint WITHOUT the border — the blue
    border stays exclusive to selection — plus the title unwrap's hover
    arm, both in the media block below with .row-controls' guard, so a
@@ -1215,15 +1251,15 @@ aside h2 { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; 
 .thread-row.selected .thread-title,
 .thread-row:focus-within .thread-title { white-space: normal; overflow-wrap: anywhere; }
 @media (hover: hover) {
-  .thread-row:hover { background: color-mix(in srgb, #3b82f6 12%, transparent); }
+  .thread-row:hover { background: color-mix(in srgb, var(--pico-primary) 12%, transparent); }
   .thread-row:hover .thread-title { white-space: normal; overflow-wrap: anywhere; }
 }
-.thread-sub { font-size: .72rem; opacity: .6; overflow-wrap: anywhere; }
+.thread-sub { font-size: var(--nexus-text-meta); color: var(--pico-muted-color); overflow-wrap: anywhere; }
 .tag-chips { display: flex; flex-wrap: wrap; gap: .25rem; }
 /* Quiet chip (ui-polish F2): no border by default, so a tagged row reads
    as content rather than as five more buttons; the outline returns on
    hover so the chip is still recognizably clickable. */
-#app .tag-chip { font-size: .68rem; padding: .1rem .45rem; border-radius: 999px;
+#app .tag-chip { font-size: var(--nexus-text-label); padding: .1rem .45rem; border-radius: 999px;
   border-color: transparent; background:
   color-mix(in srgb, currentColor 6%, transparent); }
 #app .tag-chip:hover { border-color: color-mix(in srgb, currentColor 35%, transparent); }
@@ -1245,27 +1281,32 @@ aside h2 { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; 
 @media (hover: hover) {
   .thread-row:hover .row-controls { display: flex; }
 }
-#app .ctl { font-size: .7rem; padding: .18rem .5rem; opacity: .75; }
+#app .ctl { font-size: var(--nexus-text-label); padding: .18rem .5rem; color: var(--pico-muted-color); }
 /* :not(:disabled) keeps the hover brighten from outranking the
    #app button:disabled dim below ((1,2,0) would beat its (1,1,1) on
    class count): a hovered disabled control — the provider Test button
    mid-test — must stay dimmed, exactly like before the prefix went on. */
-#app .ctl:hover:not(:disabled) { opacity: 1; }
-#app .ctl.danger, #app button.danger { color: #c0392b; border-color: color-mix(in srgb, #c0392b 45%, transparent); }
+#app .ctl:hover:not(:disabled) { color: var(--pico-color); }
+#app .ctl.danger, #app button.danger { color: var(--nexus-status-err);
+  border-color: color-mix(in srgb, var(--nexus-status-err) 45%, transparent); }
+#app .ctl.danger:hover:not(:disabled), #app button.danger:hover:not(:disabled) {
+  color: var(--nexus-status-err); border-color: var(--nexus-status-err);
+  background: color-mix(in srgb, var(--nexus-status-err) 10%, transparent); }
 .inline-editor { display: flex; flex-wrap: wrap; gap: .3rem; }
 .inline-editor input { flex: 1; min-width: 0; }
-#app .inline-editor button { font-size: .72rem; padding: .2rem .55rem; flex-shrink: 0; }
+#app .inline-editor button { font-size: var(--nexus-text-meta); padding: .2rem .55rem; flex-shrink: 0; }
 .inline-editor[hidden], .confirm-delete[hidden] { display: none; }
-.confirm-delete { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; font-size: .74rem;
-  color: #c0392b; }
-#app .confirm-delete button { font-size: .72rem; padding: .2rem .55rem; }
+.confirm-delete { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem;
+  font-size: var(--nexus-text-meta); color: var(--nexus-status-err); }
+#app .confirm-delete button { font-size: var(--nexus-text-meta); padding: .2rem .55rem; }
 .thread-item { display: block; width: 100%; text-align: left; overflow-wrap: anywhere; }
-.thread-item[aria-current='true'] { border-color: #3b82f6; background: color-mix(in srgb, #3b82f6 16%, transparent); }
+.thread-item[aria-current='true'] { border-color: var(--pico-primary);
+  background: color-mix(in srgb, var(--pico-primary) 16%, transparent); }
 /* COMPOSE-NEW: the bot picker bar sits directly above the entry field
    (the create panel is gone — the bot is picked beside the composer).
    Pico styles the label and select; the bar only needs its layout. */
 #composer-bot { display: flex; align-items: center; gap: .6rem; padding: .55rem .75rem 0; }
-#composer-bot label { font-size: .78rem; opacity: .7; margin: 0; }
+#composer-bot label { font-size: var(--nexus-text-sm); color: var(--pico-muted-color); margin: 0; }
 #composer-bot select { max-width: 18rem; margin: 0; height: auto; padding: .3rem .6rem; }
 /* ui-polish F7, extended with the tab rail: the page is a narrow left
    rail (one button per settings category) beside a body column, and the
@@ -1279,18 +1320,18 @@ aside h2 { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; 
   align-self: flex-start; }
 .settings-body { display: flex; flex-direction: column; gap: 1rem; flex: 1; min-width: 0; }
 .settings-page section[hidden] { display: none; }
-#app .settings-tab { text-align: left; font-size: .85rem; padding: .32rem .6rem; border-color: transparent;
-  background: transparent; opacity: .75; }
-#app .settings-tab.on { opacity: 1; border-color: #3b82f6; color: #3b82f6; background:
-  color-mix(in srgb, #3b82f6 12%, transparent); }
+#app .settings-tab { text-align: left; font-size: var(--nexus-text-sm); padding: .32rem .6rem;
+  border-color: transparent; background: transparent; color: var(--pico-muted-color); }
+#app .settings-tab.on { border-color: var(--pico-primary); color: var(--pico-primary);
+  background: color-mix(in srgb, var(--pico-primary) 8%, transparent); }
 .settings-page section { display: flex; flex-direction: column; gap: .7rem; width: 100%;
   max-width: 46rem; margin-inline: auto; }
-#app .settings-page h2 { margin: 0; font-size: 1.15rem; }
-.models-status { font-size: .74rem; overflow-wrap: anywhere; }
-.models-status.loading { opacity: .6; }
-.models-status.ok { color: #2e9e5b; }
-.models-status.failed { color: #c0392b; }
-.settings-error { font-size: .78rem; color: #c0392b; overflow-wrap: anywhere; }
+#app .settings-page h2 { margin: 0; font-size: var(--nexus-text-title); }
+.models-status { font-size: var(--nexus-text-meta); overflow-wrap: anywhere; }
+.models-status.loading { color: var(--pico-muted-color); }
+.models-status.ok { color: var(--nexus-status-ok); }
+.models-status.failed { color: var(--nexus-status-err); }
+.settings-error { font-size: var(--nexus-text-sm); color: var(--nexus-status-err); overflow-wrap: anywhere; }
 /* ui-polish F7: the row is a card — the visible hairline border is the
    .turn.tool recipe; it used to be transparent (invisible), so rows
    read as bare text plus a button row. */
@@ -1300,7 +1341,7 @@ aside h2 { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; 
 /* The row head: name and badges on one line (F7), base URL below. */
 .provider-head { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
 .provider-name { overflow-wrap: anywhere; }
-.provider-sub { font-size: .72rem; opacity: .6; overflow-wrap: anywhere; }
+.provider-sub { font-size: var(--nexus-text-meta); color: var(--pico-muted-color); overflow-wrap: anywhere; }
 /* Bot rows are cards too — same recipe as .provider-row above. They had
    no rules at all and rendered as bare text plus a button row beside
    the styled provider cards on the neighbouring tab. */
@@ -1310,10 +1351,11 @@ aside h2 { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; 
 /* Badges ride the .provider-head row now (F7): align-self center keeps
    the pill vertically centered against the name instead of stretching
    (default) or pinning to the row's top edge (flex-start). */
-.badge { font-size: .68rem; padding: .05rem .4rem; border-radius: 999px; align-self: center;
+.badge { font-size: var(--nexus-text-label); padding: .05rem .4rem; border-radius: 999px; align-self: center;
   border: 1px solid color-mix(in srgb, currentColor 35%, transparent); background:
   color-mix(in srgb, currentColor 6%, transparent); }
-.badge.off { color: #b8860b; border-color: color-mix(in srgb, #b8860b 45%, transparent); }
+.badge.off { color: var(--nexus-status-warn);
+  border-color: color-mix(in srgb, var(--nexus-status-warn) 45%, transparent); }
 /* The add/edit form is a bordered card with a heading (F7) — the add
    form used to be three bare stacked inputs. The heading mirrors the
    sidebar's label language (tiny caps) instead of Pico's h3 scale;
@@ -1321,8 +1363,8 @@ aside h2 { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; 
 .provider-form { display: flex; flex-direction: column; gap: .45rem; border: 1px solid
   color-mix(in srgb, currentColor 15%, transparent); border-radius: 10px; padding: .6rem .8rem; }
 .provider-form[hidden] { display: none; }
-#app .provider-form h3 { margin: 0; font-size: .7rem; font-weight: 600; text-transform: uppercase;
-  letter-spacing: .07em; opacity: .55; }
+#app .provider-form h3 { margin: 0; font-size: var(--nexus-text-label); font-weight: 600;
+  text-transform: uppercase; letter-spacing: .07em; color: var(--pico-muted-color); }
 .provider-form input { min-width: 0; }
 /* Field margins inside the cards are already zero: the app-wide
    `#app select, #app textarea, #app input, #app label { margin: 0 }`
@@ -1339,7 +1381,7 @@ aside h2 { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; 
 #app .provider-form small.field-error { color: var(--pico-del-color); }
 #app .provider-form p.settings-error { margin: 0; }
 .provider-form-buttons { display: flex; gap: .3rem; }
-#app .provider-form-buttons button { font-size: .75rem; padding: .25rem .6rem; }
+#app .provider-form-buttons button { font-size: var(--nexus-text-meta); padding: .25rem .6rem; }
 /* The bot forms' tool picker (issues #121, #162): a Pico fieldset holding
    a controls row (All/None + an optional unavailable note) over a stacked
    scrollable list of tool options — each showing its checkbox, monospace
@@ -1350,17 +1392,17 @@ aside h2 { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; 
 .tool-picker { display: flex; flex-direction: column; gap: .35rem; margin: 0;
   padding: .45rem .55rem; border-radius: 10px; }
 #app .tool-picker[aria-invalid='true'] { border: 1px solid var(--pico-form-element-invalid-border-color); }
-.tool-picker legend { font-size: .7rem; font-weight: 600; text-transform: uppercase;
-  letter-spacing: .07em; opacity: .55; padding: 0 .25rem; }
+.tool-picker legend { font-size: var(--nexus-text-label); font-weight: 600; text-transform: uppercase;
+  letter-spacing: .07em; color: var(--pico-muted-color); padding: 0 .25rem; }
 .tool-picker-controls { display: flex; align-items: center; gap: .3rem; flex-wrap: wrap; }
-#app .tool-picker-controls button { font-size: .7rem; padding: .15rem .5rem; margin: 0; }
+#app .tool-picker-controls button { font-size: var(--nexus-text-label); padding: .15rem .5rem; margin: 0; }
 /* The Custom switch's row (fold control, issue #121): flex so the
    Pico switch track and its label sit on one line. */
 .tool-picker-switch { display: flex; align-items: center; gap: .45rem; }
 .tool-picker-list { display: flex; flex-direction: column; gap: .35rem;
   max-height: 15rem; overflow-y: auto; }
-.tool-picker-group-label { font-size: .68rem; font-weight: 600; text-transform: uppercase;
-  letter-spacing: .06em; opacity: .55; margin-top: .35rem; }
+.tool-picker-group-label { font-size: var(--nexus-text-label); font-weight: 600; text-transform: uppercase;
+  letter-spacing: .06em; color: var(--pico-muted-color); margin-top: .35rem; }
 .tool-picker-group-label:first-child { margin-top: 0; }
 /* overflow-wrap: anywhere lets a long qualified MCP/plugin name or title
    break cleanly inside the list instead of triggering horizontal scroll. */
@@ -1368,16 +1410,17 @@ aside h2 { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; 
   gap: .45rem; min-width: 0; overflow-wrap: anywhere; }
 #app .tool-picker-list .tool-option input[type='checkbox'] { flex: 0 0 auto; margin-top: .18rem; }
 .tool-option-body { display: flex; flex-direction: column; gap: .08rem; min-width: 0; }
-.tool-option-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .8rem;
+.tool-option-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--nexus-text-sm);
   line-height: 1.3; }
-.tool-option-title { font-size: .75rem; line-height: 1.3; }
-.tool-picker-list .muted, .tool-picker-controls .muted { font-size: .75rem; }
+.tool-option-title { font-size: var(--nexus-text-meta); line-height: 1.3; }
+.tool-picker-list .muted, .tool-picker-controls .muted { font-size: var(--nexus-text-meta); }
 /* Form visuals (borders, focus rings, filled backgrounds, dark mode) are
    Pico's, driven by the tokens above. Only the layout leftovers are
    patched: every form here is a flex row/column with explicit gaps, so
    Pico's stacked-form margins (fields and labels) are noise, and form
    elements must keep inheriting the 15px base. */
 #app select, #app textarea, #app input, #app label { margin: 0; font: inherit; }
+#app input, #app textarea { caret-color: var(--pico-primary); }
 #chat { min-width: 0; display: flex; flex-direction: column; }
 #log-wrap { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
 #log { flex: 1; min-height: 0; overflow-y: auto; padding: 1rem; display: flex; flex-direction: column; }
@@ -1400,35 +1443,35 @@ aside h2 { font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; 
    the chrome rendered at full CTA size (ui-polish F1). New compact button
    rules: prefix them. */
 #app #jump-latest { position: absolute; right: 1rem; bottom: .8rem; width: 2.2rem; height: 2.2rem;
-  padding: 0; border-radius: 50%; font-size: 1.1rem; line-height: 1; opacity: .85; }
-#app #jump-latest:hover { opacity: 1; }
+  padding: 0; border-radius: 50%; font-size: var(--nexus-text-title); line-height: 1;
+  background: var(--pico-card-background-color); }
 #app #jump-latest[hidden] { display: none; }
 .turn { max-width: 46rem; padding: .55rem .8rem; border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.turn.user { align-self: flex-end; background: color-mix(in srgb, #3b82f6 18%, transparent); }
+.turn.user { align-self: flex-end; background: color-mix(in srgb, var(--pico-primary) 16%, transparent); }
 .turn.assistant { align-self: flex-start; background: color-mix(in srgb, currentColor 8%, transparent); }
 /* Roster messages (environments plan Phase 1): a user-role row whose
    display-only author sidecar is `system` renders as a muted status
    line, not a chat bubble — same inert text nodes, smaller type, no
    pill. #app-prefix per the cascade traps above. */
 #app .turn.status { align-self: center; max-width: 92%; background: none;
-  border: none; padding: .1rem 0; font-size: .72rem; opacity: .7;
+  border: none; padding: .1rem 0; font-size: var(--nexus-text-meta); color: var(--pico-muted-color);
   text-align: center; }
-#app .turn.status time { font-size: .72rem; }
+#app .turn.status time { font-size: var(--nexus-text-meta); }
 /* Context compaction divider (context-compaction Phase 2): Pico-native
    <details>/<summary> rendered inline at its chronological cutoff_index,
    centered as a quiet hairline divider with expandable verbatim summary. */
 details.turn.compaction { margin: 0; align-self: center; width: 100%; max-width: 46rem;
-  padding: .25rem .7rem; border-radius: 10px; font-size: .8rem;
+  padding: .25rem .7rem; border-radius: 10px; font-size: var(--nexus-text-sm);
   border: 1px dashed color-mix(in srgb, currentColor 24%, transparent);
   background: color-mix(in srgb, currentColor 3%, transparent); }
 details.turn.compaction > summary { cursor: pointer; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: .72rem; opacity: .78; margin: 0; white-space: normal; }
+  font-size: var(--nexus-text-meta); color: var(--pico-muted-color); margin: 0; white-space: normal; }
 #app details.turn.compaction > summary time.ts { display: inline; margin-top: 0; margin-left: .45rem; }
 details.turn.compaction .compaction-body { padding: .4rem 0 .15rem; }
-details.turn.compaction .compaction-focus { margin: 0 0 .35rem; font-size: .75rem; opacity: .75;
-  white-space: pre-wrap; overflow-wrap: anywhere; }
+details.turn.compaction .compaction-focus { margin: 0 0 .35rem; font-size: var(--nexus-text-meta);
+  color: var(--pico-muted-color); white-space: pre-wrap; overflow-wrap: anywhere; }
 details.turn.compaction .compaction-summary { white-space: pre-wrap; overflow-wrap: anywhere;
-  font-size: .82rem; max-height: 45vh; overflow-y: auto; }
+  font-size: var(--nexus-text-sm); max-height: 45vh; overflow-y: auto; }
 /* Inbound bot message chip (issue #122, nexus/ui bot_turn): a
    bot-delivered user line folds up like a thinking chip instead of
    reading as the user's own bubble — collapsed, the summary names the
@@ -1447,11 +1490,11 @@ details.turn.compaction .compaction-summary { white-space: pre-wrap; overflow-wr
    and `details[open]>summary` another 1rem under the label (class count
    on `details.turn.bot > summary` beats Pico's `details[open]>summary`). */
 details.turn.bot { margin: 0; align-self: flex-start; max-width: 46rem; padding: .1rem .5rem; border-radius: 10px;
-  font-size: .8rem; border: 1px dashed color-mix(in srgb, currentColor 22%, transparent);
+  font-size: var(--nexus-text-sm); border: 1px dashed color-mix(in srgb, currentColor 22%, transparent);
   background: color-mix(in srgb, currentColor 4%, transparent); }
 details.turn.bot[open] { padding: .35rem .7rem; }
 details.turn.bot > summary { cursor: pointer; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: .72rem; opacity: .75; margin: 0; white-space: normal; }
+  font-size: var(--nexus-text-meta); color: var(--pico-muted-color); margin: 0; white-space: normal; }
 #app details.turn.bot > summary time.ts { display: inline; margin-top: 0; margin-left: .45rem; }
 details.turn.bot .bot-body { padding: .3rem 0 .1rem; }
 /* Per-message timestamp (nexus/ui time_stamp): a small muted line under
@@ -1460,8 +1503,8 @@ details.turn.bot .bot-body { padding: .3rem 0 .1rem; }
    pre-wrap so the label wraps as a normal short line. The server label is
    the no-JS fallback — `timestamps_js` re-ages it and localizes `title`.
    User bubbles right-align the stamp to hug the pill's anchored edge. */
-#app .turn time.ts { display: block; margin-top: .3rem; font-size: .72rem; opacity: .62;
-  white-space: normal; }
+#app .turn time.ts { display: block; margin-top: .3rem; font-size: var(--nexus-text-meta);
+  font-variant-numeric: tabular-nums; color: var(--pico-muted-color); white-space: normal; }
 #app .turn.user time.ts { text-align: right; }
 #app .turn.md > time.ts:last-child { margin-bottom: 0; }
 /* Markdown turns (.md, see nexus/ui/markdown): the renderer emits block
@@ -1482,12 +1525,12 @@ details.turn.bot .bot-body { padding: .3rem 0 .1rem; }
 #app .turn.md table, #app .turn.bot .md table { margin: .4rem 0; font-size: .9em; }
 #app .turn.md blockquote, #app .turn.bot .md blockquote { margin: .4rem 0; }
 details.turn.reasoning { align-self: flex-start; max-width: 46rem; padding: .35rem .7rem; border-radius: 10px;
-  font-size: .8rem; color: color-mix(in srgb, currentColor 80%, transparent);
+  font-size: var(--nexus-text-sm); color: var(--pico-muted-color);
   border: 1px dashed color-mix(in srgb, currentColor 22%, transparent);
   background: color-mix(in srgb, currentColor 4%, transparent); }
-details.turn.reasoning > summary { cursor: pointer; font-style: italic; opacity: .75; font-size: .72rem;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-details.turn.reasoning.live > summary { color: color-mix(in srgb, currentColor 85%, #b8860b); opacity: 1; }
+details.turn.reasoning > summary { cursor: pointer; font-style: italic; color: var(--pico-muted-color);
+  font-size: var(--nexus-text-meta); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
 .reasoning-body { white-space: pre-wrap; overflow-wrap: anywhere; padding: .3rem 0 .1rem;
   max-height: 40vh; overflow-y: auto; }
 /* Tool chips are real buttons (nexus/ui tool_card / pending_card): one
@@ -1499,7 +1542,7 @@ details.turn.reasoning.live > summary { color: color-mix(in srgb, currentColor 8
    reset). Chip look matches the old collapsed card: transparent
    background, hairline tinted border, mono face, shrink-wrapped. */
 #app .turn.tool { display: inline-block; align-self: flex-start; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: .72rem; line-height: 1rem; padding: .1rem .5rem; margin: 0; border-radius: 10px;
+  font-size: var(--nexus-text-meta); line-height: 1rem; padding: .1rem .5rem; margin: 0; border-radius: 10px;
   border: 1px solid color-mix(in srgb, currentColor 15%, transparent); background: transparent;
   color: inherit; text-align: left; }
 /* Hover/focus affordance is a box-shadow ring, NOT a border-color
@@ -1510,14 +1553,14 @@ details.turn.reasoning.live > summary { color: color-mix(in srgb, currentColor 8
   box-shadow: 0 0 0 1px color-mix(in srgb, currentColor 30%, transparent); }
 .tool-meta { display: flex; align-items: baseline; gap: .5rem; min-width: 0; flex-wrap: wrap; }
 .tool-name { overflow-wrap: anywhere; }
-.call-id { opacity: .55; font-size: .7rem; overflow-wrap: anywhere; }
-.tool-status { margin-left: auto; font-size: .68rem; text-transform: uppercase; letter-spacing: .05em; opacity: .8; }
-#app .tool.running { border-color: color-mix(in srgb, #b8860b 55%, transparent); }
-#app .tool.running .tool-status { color: #b8860b; }
-#app .tool.done { border-color: color-mix(in srgb, #2e9e5b 45%, transparent); }
-#app .tool.done .tool-status { color: #2e9e5b; }
-#app .tool.failed { border-color: color-mix(in srgb, #c0392b 55%, transparent); }
-#app .tool.failed .tool-status { color: #c0392b; }
+.call-id { color: var(--pico-muted-color); font-size: var(--nexus-text-label); overflow-wrap: anywhere; }
+.tool-status { margin-left: auto; font-size: var(--nexus-text-label); text-transform: uppercase; letter-spacing: .05em; }
+#app .tool.running { border-color: color-mix(in srgb, var(--nexus-status-warn) 55%, transparent); }
+#app .tool.running .tool-status { color: var(--nexus-status-warn); }
+#app .tool.done { border-color: color-mix(in srgb, var(--nexus-status-ok) 45%, transparent); }
+#app .tool.done .tool-status { color: var(--nexus-status-ok); }
+#app .tool.failed { border-color: color-mix(in srgb, var(--nexus-status-err) 55%, transparent); }
+#app .tool.failed .tool-status { color: var(--nexus-status-err); }
 /* Full-call popup (nexus/ui tool_pop): Pico styles <dialog open> as the
    centered overlay — backdrop blur and dim included, no script — and its
    article child as the card. These rules only carry the app's chip
@@ -1536,13 +1579,13 @@ details.turn.reasoning.live > summary { color: color-mix(in srgb, currentColor 8
    the ✕'s anchor (replacing the article-relative position on .tool-pop). */
 #app .tool-pop > header { position: sticky; top: 0; padding-right: 2.4rem; margin: 0;
   background: var(--pico-card-background-color); }
-#app .tool-pop h3 { margin: .8rem 0 0; font-size: .7rem; font-weight: 600; text-transform: uppercase;
-  letter-spacing: .07em; opacity: .55; }
+#app .tool-pop h3 { margin: .8rem 0 0; font-size: var(--nexus-text-label); font-weight: 600;
+  text-transform: uppercase; letter-spacing: .07em; color: var(--pico-muted-color); }
 /* pre-wrap + anywhere, not Pico's scrolling pre: a codemode script
    decodes to real newlines but can still carry long lines, and raw JSON
    arguments are one giant line — wrap them inside the card instead of
    scrolling horizontally. */
-#app .tool-pop pre { margin: .3rem 0 0; font-size: .78rem; white-space: pre-wrap;
+#app .tool-pop pre { margin: .3rem 0 0; font-size: var(--nexus-text-sm); white-space: pre-wrap;
   overflow-wrap: anywhere; }
 #app .tool-pop .tool-meta { margin-top: .2rem; }
 /* The close X: a text glyph pinned to the card's corner, out of the
@@ -1551,20 +1594,20 @@ details.turn.reasoning.live > summary { color: color-mix(in srgb, currentColor 8
    #app button reset out-ranks Pico's .close rule and strips the icon
    background — the glyph replaces it. */
 #app .tool-pop .close { position: absolute; top: .35rem; right: .55rem; background-image: none;
-  width: auto; height: auto; padding: 0 .3rem; margin: 0; border: none; font-size: 1.4rem;
-  line-height: 1.3; opacity: .55; }
-#app .tool-pop .close:hover, #app .tool-pop .close:focus { opacity: 1; }
+  width: auto; height: auto; padding: 0 .3rem; margin: 0; border: none; font-size: var(--nexus-text-title);
+  line-height: 1.3; color: var(--pico-muted-color); }
+#app .tool-pop .close:hover, #app .tool-pop .close:focus { color: var(--pico-color); }
 /* The backdrop click-catcher (nexus/ui tool_pop): an invisible inset-0
    layer inside the dialog, BELOW the card in paint order (later sibling
    wins, both positioned), carrying the close handler — clicks outside
    the card hit it, clicks on the card never reach it. */
 #app .tool-pop-hit { position: absolute; inset: 0; }
-#app .tool-pop.running { border-color: color-mix(in srgb, #b8860b 55%, transparent); }
-#app .tool-pop.running .tool-status { color: #b8860b; }
-#app .tool-pop.done { border-color: color-mix(in srgb, #2e9e5b 45%, transparent); }
-#app .tool-pop.done .tool-status { color: #2e9e5b; }
-#app .tool-pop.failed { border-color: color-mix(in srgb, #c0392b 55%, transparent); }
-#app .tool-pop.failed .tool-status { color: #c0392b; }
+#app .tool-pop.running { border-color: color-mix(in srgb, var(--nexus-status-warn) 55%, transparent); }
+#app .tool-pop.running .tool-status { color: var(--nexus-status-warn); }
+#app .tool-pop.done { border-color: color-mix(in srgb, var(--nexus-status-ok) 45%, transparent); }
+#app .tool-pop.done .tool-status { color: var(--nexus-status-ok); }
+#app .tool-pop.failed { border-color: color-mix(in srgb, var(--nexus-status-err) 55%, transparent); }
+#app .tool-pop.failed .tool-status { color: var(--nexus-status-err); }
 
 /* Thread info pane (bot-channels Phase 2, nexus/ui info_pane): the
    tool_pop overlay pattern again — Pico styles <dialog open> as the
@@ -1578,33 +1621,34 @@ details.turn.reasoning.live > summary { color: color-mix(in srgb, currentColor 8
 #app .info-pop > header { display: flex; align-items: baseline; gap: .6rem;
   position: sticky; top: 0; padding-right: 2.4rem; margin: 0;
   background: var(--pico-card-background-color); }
-#app .info-pop > header h2 { font-size: .85rem; margin: 0; }
+#app .info-pop > header h2 { font-size: var(--nexus-text-brand); margin: 0; }
 #app .info-pop .close { position: absolute; top: .35rem; right: .55rem; background-image: none;
-  width: auto; height: auto; padding: 0 .3rem; margin: 0; border: none; font-size: 1.4rem;
-  line-height: 1.3; opacity: .55; }
-#app .info-pop .close:hover, #app .info-pop .close:focus { opacity: 1; }
+  width: auto; height: auto; padding: 0 .3rem; margin: 0; border: none; font-size: var(--nexus-text-title);
+  line-height: 1.3; color: var(--pico-muted-color); }
+#app .info-pop .close:hover, #app .info-pop .close:focus { color: var(--pico-color); }
 #app .info-pop-hit { position: absolute; inset: 0; }
 #app .info-pop .sec { margin: 0; padding: .55rem 1rem .6rem; border-top: 1px solid
   color-mix(in srgb, currentColor 12%, transparent); }
-#app .info-pop h3 { margin: 0 0 .4rem; font-size: .7rem; font-weight: 600; text-transform: uppercase;
-  letter-spacing: .07em; opacity: .55; }
-#app .info-pop .sec-none { margin: 0; font-size: .8rem; opacity: .6; }
+#app .info-pop h3 { margin: 0 0 .4rem; font-size: var(--nexus-text-label); font-weight: 600;
+  text-transform: uppercase; letter-spacing: .07em; color: var(--pico-muted-color); }
+#app .info-pop .sec-none { margin: 0; font-size: var(--nexus-text-sm); color: var(--pico-muted-color); }
 /* Channels rows: full-width buttons reading as one list (the mock's
    `.ch`): dot, `↳ name`, archive badge, age, chevron. */
 #app .ch-list { display: flex; flex-direction: column; gap: .15rem; }
 #app .ch { display: flex; align-items: baseline; gap: .5rem; width: 100%;
   padding: .3rem .45rem; border: none; border-radius: 7px; background: none;
-  color: inherit; font-size: .84rem; text-align: left; cursor: pointer; }
+  color: inherit; font-size: var(--nexus-text-sm); text-align: left; cursor: pointer; }
 #app .ch:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
 #app .ch .nm { flex: 1; overflow-wrap: anywhere; text-align: left; }
-#app .ch .age { font-size: .74rem; opacity: .6; }
-#app .ch .chev { opacity: .5; }
-#app .ch .badge { font-size: .66rem; border: 1px solid
+#app .ch .age { font-size: var(--nexus-text-meta); font-variant-numeric: tabular-nums;
+  color: var(--pico-muted-color); }
+#app .ch .chev { color: var(--pico-muted-color); }
+#app .ch .badge { font-size: var(--nexus-text-label); border: 1px solid
   color-mix(in srgb, currentColor 25%, transparent); border-radius: 999px;
-  padding: .05rem .45rem; opacity: .75; }
+  padding: .05rem .45rem; color: var(--pico-muted-color); }
 /* Archived rows dim but keep their chevron: still navigable (reading is
    allowed), never hidden (the plan). */
-#app .ch.archived .nm, #app .ch.archived .age { opacity: .55; }
+#app .ch.archived .nm, #app .ch.archived .age { color: var(--pico-muted-color); }
 /* Environments section (tui-pairing Phase C): roster rows, grant rows,
    and the mint area share the channel row's baseline flex. The mini
    buttons need #app prefixes like the .close rule (Pico matches
@@ -1616,26 +1660,28 @@ details.turn.reasoning.live > summary { color: color-mix(in srgb, currentColor 8
 #app .env-unattached p { margin: 0; }
 #app .env-row { display: flex; align-items: baseline; gap: .5rem; width: 100%; }
 #app .env-row .nm { flex: 1; overflow-wrap: anywhere; text-align: left; }
-#app .env-row .age { font-size: .74rem; opacity: .6; }
-#app .env-row.unattached .nm { opacity: .7; }
+#app .env-row .age { font-size: var(--nexus-text-meta); font-variant-numeric: tabular-nums;
+  color: var(--pico-muted-color); }
+#app .env-row.unattached .nm { color: var(--pico-muted-color); }
 #app .env-row button.mini, #app .pair-url-row button.pair-copy {
-  padding: .05rem .5rem; margin: 0; font-size: .68rem; width: auto; }
+  padding: .05rem .5rem; margin: 0; font-size: var(--nexus-text-label); width: auto; }
 #app .pair-area { display: flex; flex-direction: column; gap: .3rem; margin-top: .4rem; }
 #app .pair-area p { margin: 0; }
-#app .pair-note { font-size: .74rem; opacity: .6; }
+#app .pair-note { font-size: var(--nexus-text-meta); color: var(--pico-muted-color); }
 #app .pair-url-row { display: flex; align-items: center; gap: .4rem; }
-#app .pair-url-row code { flex: 1; overflow-wrap: anywhere; font-size: .72rem;
+#app .pair-url-row code { flex: 1; overflow-wrap: anywhere; font-size: var(--nexus-text-meta);
   padding: .25rem .45rem; margin: 0; }
-#app .env-err { color: #c0392b; }
-#app .ch-dot { font-size: .7rem; }
-#app .ch-dot.idle { opacity: .35; }
-#app .ch-dot.run { color: #3b82f6; }
-/* The header badge (the mock's .infobtn): dot + word + running count.
-   The dot pulses only while a channel is actually running. */
-#app .infobtn { display: inline-flex; align-items: baseline; gap: .45rem;
-  font-size: .8rem; padding: .28rem .7rem; }
-#app .infobtn .info-dot { font-size: .8rem; opacity: .45; }
-#app .infobtn .info-dot.live { color: #3b82f6; opacity: 1;
+#app .env-err { color: var(--nexus-status-err); }
+#app .ch-dot { font-size: var(--nexus-text-label); }
+#app .ch-dot.idle { color: var(--pico-muted-color); }
+#app .ch-dot.run { color: var(--pico-primary); }
+/* The header badge (the mock's .infobtn): dot + word + channel count.
+   The dot pulses and the chip shifts to Signal Blue only while a channel
+   is actually running; idle channels render a quiet muted count chip. */
+#app .infobtn { display: inline-flex; align-items: center; gap: .4rem;
+  font-size: var(--nexus-text-sm); padding: .28rem .7rem; }
+#app .infobtn .info-dot { font-size: var(--nexus-text-sm); color: var(--pico-muted-color); }
+#app .infobtn .info-dot.live { color: var(--pico-primary);
   animation: info-pulse 1.6s ease-in-out infinite; }
 @keyframes info-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
 /* Vestibular safety: the badge dot is the shell's only infinite
@@ -1644,37 +1690,42 @@ details.turn.reasoning.live > summary { color: color-mix(in srgb, currentColor 8
 @media (prefers-reduced-motion: reduce) {
   #app .infobtn .info-dot.live { animation: none; opacity: 1; }
 }
-#app .infobtn .n { font-size: .7rem; background: #3b82f6; color: #fff;
-  border-radius: 999px; padding: .05rem .45rem; line-height: 1.4; }
+#app .infobtn .n { font-size: var(--nexus-text-label); background: var(--pico-primary-background);
+  color: var(--pico-primary-inverse); border-radius: 999px; padding: .05rem .45rem; line-height: 1.4; }
+#app .infobtn .n.idle { background: color-mix(in srgb, currentColor 8%, transparent);
+  color: var(--pico-muted-color); border: 1px solid color-mix(in srgb, currentColor 22%, transparent); }
 /* The breadcrumb back to the parent (viewing a channel): reads as a
-   link, not a CTA. */
-#app .crumb { border: none; background: none; color: #3b82f6; padding: .28rem 0;
-  font-size: .8rem; cursor: pointer; overflow-wrap: anywhere; text-align: left; }
-#app .crumb:hover { text-decoration: underline; }
+   link, not a CTA, and truncates cleanly so long parent titles never
+   wrap 1 word per line or push header controls off-screen. */
+#app .crumb { border: none; background: none; color: var(--pico-primary); padding: .28rem 0;
+  font-size: var(--nexus-text-sm); cursor: pointer; text-align: left;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  flex: 0 1 auto; max-width: 14rem; }
+#app .crumb:hover { text-decoration: underline; text-underline-offset: .16em; }
 /* The archived chip beside the header title while any archived thread or
    channel is viewed — the same chip language as the pane's badge. */
-#app .ch-archived-chip { font-size: .66rem; border: 1px solid
+#app .ch-archived-chip { font-size: var(--nexus-text-label); border: 1px solid
   color-mix(in srgb, currentColor 25%, transparent); border-radius: 999px;
-  padding: .1rem .5rem; opacity: .75; }
+  padding: .1rem .5rem; color: var(--pico-muted-color); flex-shrink: 0; }
 /* Inline restore bar shown above the disabled composer when viewing an
    archived thread or channel. */
 #archived-bar { display: flex; align-items: center; justify-content: space-between;
-  gap: .75rem; padding: .5rem .85rem; font-size: .82rem;
+  gap: .75rem; padding: .5rem .85rem; font-size: var(--nexus-text-sm);
   border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent);
   background: color-mix(in srgb, currentColor 4%, transparent); }
-#archived-bar span { opacity: .8; }
-#app #restore-thread { padding: .28rem .7rem; font-size: .78rem; flex-shrink: 0; }
+#archived-bar span { color: var(--pico-muted-color); }
+#app #restore-thread { padding: .28rem .7rem; font-size: var(--nexus-text-sm); flex-shrink: 0; }
 /* Details key-value rows (the mock's .kv): tiny-caps label, value text. */
 #app .kv-list { display: flex; flex-direction: column; gap: .2rem; }
-#app .info-pop .kv { display: flex; gap: .6rem; font-size: .82rem; }
-#app .info-pop .kv .k { min-width: 8.5rem; opacity: .55;
-  text-transform: uppercase; font-size: .66rem; letter-spacing: .05em;
+#app .info-pop .kv { display: flex; gap: .6rem; font-size: var(--nexus-text-sm); }
+#app .info-pop .kv .k { min-width: 8.5rem; color: var(--pico-muted-color);
+  text-transform: uppercase; font-size: var(--nexus-text-label); letter-spacing: .05em;
   padding-top: .15rem; }
 #app .info-pop .kv span:last-child { overflow-wrap: anywhere; }
 /* Composer hints (the mock's .hint lines): muted, under the composer. */
 #composer-hints { display: flex; flex-direction: column; gap: .15rem;
   padding: .2rem 1rem .5rem; }
-#app .hint { font-size: .74rem; opacity: .55; }
+#app .hint { font-size: var(--nexus-text-meta); color: var(--pico-muted-color); }
 /* Collapsed chips flow like spans, not blocks: consecutive collapsible
    lines (committed reasoning + tool chips) render inside one .chip-row —
    a wrapping flex line, so each chip sizes to its label on a shared row
@@ -1699,13 +1750,14 @@ details.turn.reasoning.live > summary { color: color-mix(in srgb, currentColor 8
 .chip-row > details[open] { flex: 1 1 100%; }
 .chip-row > details.turn.reasoning[open] { padding: .35rem .7rem; }
 .chip-row > details > summary { margin: 0; }
-#loop-status { padding: .3rem 1rem; font-size: .72rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  border-top: 1px dashed color-mix(in srgb, currentColor 15%, transparent); opacity: .75; }
+#loop-status { padding: .3rem 1rem; font-size: var(--nexus-text-meta);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums;
+  border-top: 1px dashed color-mix(in srgb, currentColor 15%, transparent); color: var(--pico-muted-color); }
 #loop-status[hidden] { display: none; }
-#loop-status.guard { color: #c0392b; opacity: 1; }
-#loop-status.compacting { color: var(--pico-primary); opacity: 1; }
-.note { align-self: center; font-size: .75rem; opacity: .55; max-width: 46rem; }
-.note.err { opacity: .85; color: #c0392b; }
+#loop-status.guard { color: var(--nexus-status-err); }
+#loop-status.compacting { color: var(--pico-primary); }
+.note { align-self: center; font-size: var(--nexus-text-meta); color: var(--pico-muted-color); max-width: 46rem; }
+.note.err { color: var(--nexus-status-err); }
 #composer { display: flex; gap: .5rem; padding: .75rem; border-top: 1px solid
   color-mix(in srgb, currentColor 15%, transparent); }
 textarea { flex: 1; resize: none; }
@@ -1722,20 +1774,71 @@ textarea { flex: 1; resize: none; }
   /* Pico's button defaults are for full-width form CTAs; the shell's
      chrome buttons are inline-sized, self-spaced, and flat. */
   width: auto; margin: 0; }
-button#send { background: var(--pico-primary-background);
-  border-color: var(--pico-primary-border); color: #fff; }
+/* :where() keeps hover at (1,0,1) — same as #app button — so it beats
+   Pico's [type=button]:hover (0,2,0) without overriding specialized
+   #app .<class> borders/backgrounds (.turn.tool status tints, .crumb,
+   .ch, .close, .toggle.on, .settings-tab.on, .ctl.danger). */
+#app button:where(:hover:not(:disabled)) {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  border-color: color-mix(in srgb, currentColor 40%, transparent); }
+#app button#send { background: var(--pico-primary-background);
+  border-color: var(--pico-primary-border); color: var(--pico-primary-inverse); }
+#app button#send:hover:not(:disabled) { background: var(--pico-primary-hover-background);
+  border-color: var(--pico-primary-hover-border); }
 #app button:disabled { opacity: .45; cursor: default; }
+@media (pointer: coarse) {
+  #app button, #app .turn.tool, #app .tag-chip, #app .ctl, #app .toggle,
+  #app .settings-tab, #app .ch, #app .combo-list button,
+  #app .env-row button.mini, #app .pair-url-row button.pair-copy,
+  #app .tool-pop .close, #app .info-pop .close,
+  #app .filter-box #filter-clear, #app #jump-latest {
+    min-height: max(44px, 2.75rem);
+  }
+  #app .tool-pop .close, #app .info-pop .close,
+  #app .filter-box #filter-clear, #app #jump-latest {
+    min-width: max(44px, 2.75rem);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  #app .filter-box input { padding-right: 2.95rem; }
+  #app .turn.tool, #app .tag-chip, #app .ctl {
+    display: inline-flex;
+    align-items: center;
+  }
+  #app details.turn.reasoning > summary,
+  #app details.turn.bot > summary,
+  #app details.turn.compaction > summary {
+    min-height: max(44px, 2.75rem);
+    padding-block: .45rem;
+  }
+  #app .chip-row { gap: .45rem .5rem; }
+  #app .row-controls, #app .tag-chips { gap: .4rem; }
+}
 @media (max-width: 900px) {
-  #layout { grid-template-columns: 1fr; grid-template-rows: auto minmax(0,1fr); }
+  header { flex-wrap: wrap; gap: .35rem .5rem; padding: .45rem .65rem; }
+  #app #drawer-toggle { display: inline-flex; align-items: center; order: 1; }
+  header h1 { order: 1; }
+  header .conn { order: 1; margin-left: auto; }
+  #app #settings { order: 1; }
+  .header-context { order: 2; flex: 1 0 100%; min-width: 0; gap: .4rem; }
+  #app .crumb { max-width: 45%; }
+  #app #info-btn { margin-left: auto; }
+  #layout { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr); }
   #layout.settings-mode { grid-template-rows: minmax(0,1fr); }
-  aside { border: 0; border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent); }
-  /* ui-polish F3(a): stacked, `aside` used to take its natural height, so
-     three threads pushed the transcript into a ~100px sliver clipped under
-     the composer. Capping the list at 40dvh keeps the composer on screen and
-     gives the transcript the rest; the list scrolls inside `aside` (already
-     `overflow-y: auto`). A real collapse toggle/drawer (options b/c) stays
-     parked until this cap proves too tight against a 20+ thread list. */
-  aside { max-height: 40dvh; }
+  /* Wave 2 (F7): hide the sidebar behind a slide-over drawer below 900px
+     so `#chat` gets full viewport height while reading and composing. */
+  aside { display: none; position: absolute; top: 0; bottom: 0; left: 0;
+    width: min(19rem, 86vw); max-width: 100%; z-index: 30;
+    background: var(--pico-background-color); border: 0;
+    border-right: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+    box-shadow: 0 .35rem 1rem rgba(0, 0, 0, .25); }
+  #layout.drawer-open > aside { display: block; }
+  #layout.drawer-open > .drawer-backdrop { display: block; position: absolute;
+    inset: 0; z-index: 25; background: var(--pico-modal-overlay-background-color); }
+  #app #drawer-close { display: inline-flex; align-items: center; justify-content: center;
+    padding: .2rem .55rem; min-width: 2.2rem; font-size: var(--nexus-text-title);
+    line-height: 1; color: var(--pico-muted-color); }
   /* Tab rail stacks above the section on mobile: the tabs become a
      horizontal row of equal-width buttons along the top of the page. */
   .settings-page { padding: .8rem .8rem 2rem; flex-direction: column; gap: .8rem; }

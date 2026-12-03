@@ -5737,21 +5737,24 @@ pub fn pane_renders_channel_rows_test() {
   should_contain(html, "data-thread-id=\"s-ch-2\"")
 }
 
-/// The header badge counts RUNNING channels. Since Phase C (tui-pairing)
-/// the button renders for EVERY selected thread — the pane is the
-/// Environments/mint surface and must be reachable on a channel-less
-/// thread — but the count chip hides at zero and the dot stays gray
-/// there (the ambient signal still exists only where channels exist).
+/// The header `Info` button surfaces idle channel count quietly at rest
+/// (`<span class="n idle">N</span>`) and shifts to the live Signal Blue
+/// badge (`<span class="n">R</span>` + `info-dot live`) while any channel
+/// is running. Zero channels omit both the count chip and "— 0 running".
 pub fn badge_counts_running_channels_test() {
   let model =
     new_model()
     |> step(ui.ThreadsLoaded([summary("s-parent", False)]))
     |> step(ui.Select("s-parent"))
-  // No channels: the button renders (reachability), but carries no
-  // count chip and no live dot.
+  // No channels: the button renders (reachability), capitalized "Info",
+  // no count chip, no live dot, and clean aria-label without "0 running".
   let idle_html = view_string(model)
   should_contain(idle_html, "id=\"info-btn\"")
+  should_contain(idle_html, ">Info<")
+  should_contain(idle_html, "aria-label=\"Thread info\"")
+  should_not_contain(idle_html, "0 running")
   should_not_contain(idle_html, "class=\"n\"")
+  should_not_contain(idle_html, "class=\"n idle\"")
   should_not_contain(idle_html, "info-dot live")
   let with_idle =
     model
@@ -5762,7 +5765,9 @@ pub fn badge_counts_running_channels_test() {
     )
   let idle_rows_html = view_string(with_idle)
   should_contain(idle_rows_html, "id=\"info-btn\"")
-  should_not_contain(idle_rows_html, "class=\"n\"")
+  should_contain(idle_rows_html, "<span class=\"n idle\">1</span>")
+  should_contain(idle_rows_html, "aria-label=\"Thread info — 1 channel\"")
+  should_not_contain(idle_rows_html, "0 running")
   should_not_contain(idle_rows_html, "info-dot live")
   let running =
     model
@@ -5774,6 +5779,7 @@ pub fn badge_counts_running_channels_test() {
     )
   let running_html = view_string(running)
   should_contain(running_html, "<span class=\"n\">1</span>")
+  should_contain(running_html, "aria-label=\"Thread info — 1 running\"")
   should_contain(running_html, "info-dot live")
 }
 
@@ -6232,8 +6238,9 @@ pub fn deleted_bot_label_falls_back_to_title_test() {
     |> step(ui.PaneToggled)
   let html = view_string(model)
   should_contain(html, "↳ RelayBeta")
-  // The header badge's aria label never shows a raw bot pointer either.
-  should_contain(html, "aria-label=\"Thread info — 0 running\"")
+  // The header badge's aria label never shows a raw bot pointer or "0 running".
+  should_contain(html, "aria-label=\"Thread info — 1 channel\"")
+  should_not_contain(html, "0 running")
 }
 
 /// An archived channel renders dimmed WITH its archive badge and stays
@@ -6364,9 +6371,9 @@ pub fn pane_closes_on_selection_change_and_settings_test() {
   model.pane_open |> should.be_false
 }
 
-/// The composer hints say something true or nothing at all: the channel
-/// hint exactly while a channel is viewed, the pane hint while the
-/// selected thread actually has channels.
+/// The composer contextual hint renders only while viewing a child bot
+/// channel; parent threads surface their channel count on `#info-btn`
+/// instead of repeating permanent boilerplate under the composer (F24).
 pub fn composer_hints_follow_context_test() {
   let plain =
     new_model()
@@ -6381,14 +6388,69 @@ pub fn composer_hints_follow_context_test() {
         channel_info("s-ch-1", Some("RelayBeta"), False, False),
       ]),
     )
-  view_string(with_rows) |> should_contain("hint-parent")
+  view_string(with_rows) |> should_not_contain("hint-parent")
   view_string(with_rows) |> should_not_contain("hint-child")
+  view_string(with_rows) |> should_contain("<span class=\"n idle\">1</span>")
   let in_channel = with_rows |> with_ctx
   let html = view_string(in_channel)
   should_contain(html, "hint-child")
   // Text nodes are HTML-escaped (the apostrophe rides as &#39;): the
   // assert stops before the quoted title.
   should_contain(html, "bot channel of")
+}
+
+/// Mobile sidebar drawer state (Wave 2, F7): `#drawer-toggle` toggles
+/// `drawer-open` on `#layout`, backdrop/close button dismisses it, and
+/// thread selection (even re-selecting the open thread), `New`, `Settings`,
+/// and `Info` auto-close it while sidebar filtering/toggling keeps it open.
+pub fn mobile_sidebar_drawer_lifecycle_test() {
+  let base =
+    new_model()
+    |> step(ui.ThreadsLoaded([summary("s1", False), summary("s2", False)]))
+    |> step(ui.Select("s1"))
+  base.drawer_open |> should.equal(False)
+  view_string(base) |> should_contain("id=\"drawer-toggle\"")
+  view_string(base)
+  |> should_contain("aria-controls=\"sidebar\" aria-expanded=\"false\"")
+  view_string(base) |> should_not_contain("class=\"drawer-open\"")
+
+  // Open the drawer
+  let opened = step(base, ui.DrawerToggled)
+  opened.drawer_open |> should.equal(True)
+  view_string(opened) |> should_contain("class=\"drawer-open\"")
+  view_string(opened)
+  |> should_contain("aria-controls=\"sidebar\" aria-expanded=\"true\"")
+
+  // Sidebar controls (archived toggle, tag filter) keep the drawer open
+  let toggled_arch = step(opened, ui.ArchivedToggled)
+  toggled_arch.drawer_open |> should.equal(True)
+  let filtered = step(opened, ui.TagFilterChanged("nix"))
+  filtered.drawer_open |> should.equal(True)
+
+  // Selecting another thread auto-closes the drawer
+  let switched = step(opened, ui.Select("s2"))
+  switched.drawer_open |> should.equal(False)
+  switched.selected |> should.equal(Some("s2"))
+
+  // Re-selecting the already-selected thread still closes the drawer
+  let reopened = step(switched, ui.DrawerToggled)
+  let same_pick = step(reopened, ui.Select("s2"))
+  same_pick.drawer_open |> should.equal(False)
+
+  // Clicking New auto-closes the drawer (both from selected and from compose-new)
+  let after_new = step(step(base, ui.DrawerToggled), ui.NewThreadToggled)
+  after_new.drawer_open |> should.equal(False)
+  after_new.selected |> should.equal(None)
+  let after_new_again =
+    step(step(after_new, ui.DrawerToggled), ui.NewThreadToggled)
+  after_new_again.drawer_open |> should.equal(False)
+
+  // Backdrop/close button, Settings, and Info pane all close the drawer
+  step(opened, ui.DrawerClosed).drawer_open |> should.equal(False)
+  step(opened, ui.PaneToggled).drawer_open |> should.equal(False)
+  let in_settings = step(opened, ui.SettingsToggled)
+  in_settings.drawer_open |> should.equal(False)
+  view_string(in_settings) |> should_not_contain("id=\"drawer-toggle\"")
 }
 
 /// The Details section renders the selected thread's metadata: an

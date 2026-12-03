@@ -433,6 +433,10 @@ pub type Model {
     /// The popover's visibility. Pure display state — like `pop`, closed
     /// by any selection change and by entering Settings.
     pane_open: Bool,
+    /// Mobile sidebar drawer visibility (below 900px, `#sidebar` hides
+    /// behind a collapsible overlay drawer triggered by `#drawer-toggle`).
+    /// Auto-closes on thread selection, New, Settings, or opening Info.
+    drawer_open: Bool,
     // ---- Thread info pane: Environments (tui-pairing plan Phase C) ----
     /// Node + grant rows as of the pane's last open/refresh. Loaded by
     /// the pane-open effect (store reads in an unlinked worker — see
@@ -641,8 +645,12 @@ pub type Msg {
   /// note in the log instead of failing silently.
   ThreadOpFailed(String)
   // ---- Thread info pane (bot-channels plan Phase 2, #123) ----
-  /// The header's `info ▸ N` button toggled the popover.
+  /// The header's `Info` button toggled the popover.
   PaneToggled
+  /// Mobile sidebar drawer toggled from the header's `Threads` button.
+  DrawerToggled
+  /// Mobile sidebar drawer dismissed (backdrop click or drawer close button).
+  DrawerClosed
   /// A channel row in the pane's Channels section was clicked: the
   /// channel becomes the selection (selection-without-listing — the
   /// sidebar stays human-shaped and the parent's row highlights). The
@@ -812,6 +820,7 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       // — Ok or Error alike: the window is over either way.
       channel_pending: None,
       pane_open: False,
+      drawer_open: False,
       env_nodes: [],
       env_grants: [],
       env_generation: 0,
@@ -1029,6 +1038,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           view: next_view,
           settings_manual: True,
           pane_open: False,
+          drawer_open: False,
           // Settings closes the pane: the mint display retires with it
           // (the same "shown once" rule the toggle close carries).
           grant_minted: None,
@@ -1116,7 +1126,10 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
 
     Select(id) ->
       case model.selected {
-        Some(current) if current == id -> #(model, effect.none())
+        Some(current) if current == id -> #(
+          Model(..model, drawer_open: False),
+          effect.none(),
+        )
         _ -> select_with_primary(model, id, join_effect)
       }
 
@@ -1133,7 +1146,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       // sidebar reflect any additions from another session.
       case model.selected {
         Some(current) -> {
-          let next = deselect(model, "new thread")
+          let next = Model(..deselect(model, "new thread"), drawer_open: False)
           #(
             next,
             effect.batch([
@@ -1148,7 +1161,8 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         // deliberate mark so the arriving list cannot auto-select over
         // the compose-new state.
         None -> {
-          let next = Model(..model, suppress_autoselect: True)
+          let next =
+            Model(..model, suppress_autoselect: True, drawer_open: False)
           #(
             next,
             effect.batch([
@@ -1804,10 +1818,18 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     )
 
     // ---- Thread info pane (bot-channels plan Phase 2, #123) ----
+    DrawerToggled -> #(
+      Model(..model, drawer_open: !model.drawer_open),
+      effect.none(),
+    )
+
+    DrawerClosed -> #(Model(..model, drawer_open: False), effect.none())
+
     PaneToggled -> #(
       Model(
         ..model,
         pane_open: !model.pane_open,
+        drawer_open: False,
         // Closing retires the one-time mint display (the "shown once"
         // promise): the URL is a LIVE credential, and this server-
         // component model outlives the pane — without the clear, the
@@ -2868,6 +2890,7 @@ fn select_with_primary(
       },
       channels: [],
       pane_open: False,
+      drawer_open: False,
       // Pane state is per-selection (the same rule the channel
       // rows above follow): the fresh selection's rows load on
       // its next pane open, and a minted URL belongs to the
@@ -3242,41 +3265,68 @@ pub fn view(model: Model) -> Element(Msg) {
   // runtime's own lustre:close/lustre:connect transport events.
   html.div([attr.id("app")], [
     html.header([], [
-      html.h1([], [html.text("nexus")]),
-      // Viewing a channel: the breadcrumb back to the parent (the mock's
-      // `‹ <parent title>`). A plain Select — the parent is an ordinary
-      // thread in the list — nothing new in the event path. Renders as a
-      // text node; hostile titles stay inert.
-      case model.channel_ctx, model.view {
-        Some(ctx), ChatView ->
+      // Mobile sidebar drawer toggle (hidden on desktop >900px, shown
+      // below 900px in ChatView). Keeps the sidebar off-canvas at rest
+      // so the transcript and composer keep full viewport height.
+      case model.view {
+        ChatView ->
           html.button(
             [
-              attr.id("crumb"),
-              attr.class("crumb"),
+              attr.id("drawer-toggle"),
+              attr.class("drawer-toggle"),
               attr.type_("button"),
-              attr.title("Back to the parent thread"),
-              attr.aria("label", "Back to " <> parent_title(model)),
-              event.on_click(Select(ctx.parent_id)),
+              attr.aria("controls", "sidebar"),
+              attr.aria("expanded", bool_aria(model.drawer_open)),
+              attr.aria("label", case model.drawer_open {
+                True -> "Close threads"
+                False -> "Open threads"
+              }),
+              event.on_click(DrawerToggled),
             ],
-            [html.text("‹ " <> parent_title(model))],
+            [html.text("Threads")],
           )
-        _, _ -> element.none()
+        SettingsView -> element.none()
       },
-      html.span([attr.id("model"), attr.class("muted")], [
-        html.text(header_title(model)),
+      html.h1([], [html.text("nexus")]),
+      // Thread context group: inline between brand and status on desktop,
+      // wrapping onto a clean second header row below 900px so `Settings`
+      // and `#drawer-toggle` never clip off-screen at 390px.
+      html.div([attr.class("header-context")], [
+        // Viewing a channel: the breadcrumb back to the parent (the mock's
+        // `‹ <parent title>`). A plain Select — the parent is an ordinary
+        // thread in the list — nothing new in the event path. Renders as a
+        // text node; hostile titles stay inert.
+        case model.channel_ctx, model.view {
+          Some(ctx), ChatView ->
+            html.button(
+              [
+                attr.id("crumb"),
+                attr.class("crumb"),
+                attr.type_("button"),
+                attr.title("Back to the parent thread"),
+                attr.aria("label", "Back to " <> parent_title(model)),
+                event.on_click(Select(ctx.parent_id)),
+              ],
+              [html.text("‹ " <> parent_title(model))],
+            )
+          _, _ -> element.none()
+        },
+        html.span([attr.id("model"), attr.class("muted")], [
+          html.text(header_title(model)),
+        ]),
+        // The archived chip rides the header while any archived thread or
+        // channel is viewed: the actor refuses Sends and the composer stands
+        // down, so the state is legible at a glance.
+        case selected_archived(model), model.view {
+          True, ChatView ->
+            html.span([attr.class("ch-archived-chip")], [
+              html.text("archived"),
+            ])
+          _, _ -> element.none()
+        },
+        info_button(model),
+        usage_pill(model),
       ]),
-      // The archived chip rides the header while any archived thread or
-      // channel is viewed: the actor refuses Sends and the composer stands
-      // down, so the state is legible at a glance.
-      case selected_archived(model), model.view {
-        True, ChatView ->
-          html.span([attr.class("ch-archived-chip")], [
-            html.text("archived"),
-          ])
-        _, _ -> element.none()
-      },
-      info_button(model),
-      usage_pill(model),
       // The connection state is a labelled group, not a bare dot
       // (ui-polish F8): the dot plus a text twin, so the state stays
       // legible without color. The label flips with the dot via the
@@ -3286,7 +3336,12 @@ pub fn view(model: Model) -> Element(Msg) {
       // dot's green render above.
       html.span([attr.class("conn")], [
         html.span(
-          [attr.id("status"), attr.class("dot live"), attr.title("connection")],
+          [
+            attr.id("status"),
+            attr.class("dot live"),
+            attr.title("connection"),
+            attr.aria("hidden", "true"),
+          ],
           [html.text("●")],
         ),
         html.span([attr.id("status-label"), attr.class("muted")], [
@@ -3320,9 +3375,10 @@ pub fn view(model: Model) -> Element(Msg) {
       [
         attr.id("layout"),
         ..list.append(
-          case model.view {
-            SettingsView -> [attr.class("settings-mode")]
-            ChatView -> []
+          case model.view, model.drawer_open {
+            SettingsView, _ -> [attr.class("settings-mode")]
+            ChatView, True -> [attr.class("drawer-open")]
+            ChatView, False -> []
           },
           [attr.attribute("data-selected", option.unwrap(model.selected, ""))],
         )
@@ -3331,12 +3387,12 @@ pub fn view(model: Model) -> Element(Msg) {
       // CSS, `#layout.settings-mode`): the composer's textarea is
       // uncontrolled, so unmounting it would destroy an unsent draft —
       // peeking at settings must not cost the user their message. The
-      // settings page renders as an extra child; the diff only ever
-      // appends/removes it, so the chat subtree's element identity
-      // (including the keyed composer) survives both directions.
+      // backdrop stays fixed at slot 0 so toggling the mobile drawer
+      // never shifts child indices of sidebar or chat.
       case model.view {
-        ChatView -> [sidebar(model), chat(model)]
+        ChatView -> [drawer_backdrop(), sidebar(model), chat(model)]
         SettingsView -> [
+          drawer_backdrop(),
           sidebar(model),
           chat(model),
           element.map(
@@ -3361,18 +3417,35 @@ pub fn view(model: Model) -> Element(Msg) {
   ])
 }
 
-/// The header's `info ▸ N` button: a dot + the word + the count of
-/// RUNNING channels. Renders for EVERY selected thread since Phase C
-/// (tui-pairing): the pane is the Environments/mint surface, so it must
-/// be reachable on a channel-less thread too — the count chip hides at
-/// zero and the dot stays gray there (the AMBIENT signal still exists
-/// only where channels exist, and the sidebar stays human-shaped; the
-/// bot-channels Phase 2 rule, amended for reachability). The dot
-/// pulses only while something is actually running (a pulse with
-/// nothing behind it would lie).
+fn drawer_backdrop() -> Element(Msg) {
+  html.div(
+    [
+      attr.id("drawer-backdrop"),
+      attr.class("drawer-backdrop"),
+      attr.aria("hidden", "true"),
+      event.on_click(DrawerClosed),
+    ],
+    [],
+  )
+}
+
+/// The header's `Info` button: a dot + the word + channel count chip.
+/// Renders for EVERY selected thread since Phase C (tui-pairing): the
+/// pane is the Environments/mint surface, so it must be reachable on a
+/// channel-less thread too. At rest with channels it carries a quiet
+/// total-channel count chip (replacing the old permanent composer footer
+/// hint); while any channel is running, the dot pulses and the chip
+/// shifts to the live Signal Blue running count.
 fn info_button(model: Model) -> Element(Msg) {
+  let total = list.length(model.channels)
   let running =
     model.channels |> list.filter(fn(info) { info.running }) |> list.length
+  let aria_label = case running > 0, total {
+    True, _ -> "Thread info — " <> int.to_string(running) <> " running"
+    False, 0 -> "Thread info"
+    False, 1 -> "Thread info — 1 channel"
+    False, n -> "Thread info — " <> int.to_string(n) <> " channels"
+  }
   case model.view, model.selected {
     ChatView, Some(_) ->
       html.button(
@@ -3381,10 +3454,7 @@ fn info_button(model: Model) -> Element(Msg) {
           attr.class("infobtn"),
           attr.type_("button"),
           attr.aria("expanded", bool_aria(model.pane_open)),
-          attr.aria(
-            "label",
-            "Thread info — " <> int.to_string(running) <> " running",
-          ),
+          attr.aria("label", aria_label),
           event.on_click(PaneToggled),
         ],
         [
@@ -3394,14 +3464,19 @@ fn info_button(model: Model) -> Element(Msg) {
                 True -> "info-dot live"
                 False -> "info-dot"
               }),
+              attr.aria("hidden", "true"),
             ],
             [html.text("●")],
           ),
-          html.span([], [html.text("info")]),
-          case running > 0 {
-            True ->
+          html.span([], [html.text("Info")]),
+          case running > 0, total > 0 {
+            True, _ ->
               html.span([attr.class("n")], [html.text(int.to_string(running))])
-            False -> element.none()
+            False, True ->
+              html.span([attr.class("n idle")], [
+                html.text(int.to_string(total)),
+              ])
+            False, False -> element.none()
           },
         ],
       )
@@ -3967,15 +4042,27 @@ fn sidebar(model: Model) -> Element(Msg) {
     html.section([], [
       html.div([attr.class("section-head")], [
         html.h2([], [html.text("Threads")]),
-        html.button(
-          [
-            attr.id("new-thread"),
-            attr.type_("button"),
-            attr.title("Start a new thread — pick a bot beside the composer"),
-            event.on_click(NewThreadToggled),
-          ],
-          [html.text("New")],
-        ),
+        html.div([attr.class("section-actions")], [
+          html.button(
+            [
+              attr.id("new-thread"),
+              attr.type_("button"),
+              attr.title("Start a new thread — pick a bot beside the composer"),
+              event.on_click(NewThreadToggled),
+            ],
+            [html.text("New")],
+          ),
+          html.button(
+            [
+              attr.id("drawer-close"),
+              attr.class("drawer-close"),
+              attr.type_("button"),
+              attr.aria("label", "Close threads"),
+              event.on_click(DrawerClosed),
+            ],
+            [html.text("×")],
+          ),
+        ]),
       ]),
       tag_filter_row(model),
       html.div(
@@ -4484,32 +4571,21 @@ fn chat(model: Model) -> Element(Msg) {
   ])
 }
 
-/// The muted lines under the composer (the mock's `.hint`s). Rendered
-/// only when they say something true: the channel hint exactly while a
-/// channel is viewed, the pane hint while the selected thread actually
-/// has channels.
+/// The muted contextual line under the composer: shown only while viewing
+/// a child bot channel so the operator knows which parent owns it. Parent
+/// threads surface their channel count directly on `#info-btn` instead of
+/// repeating permanent boilerplate beneath the composer.
 fn composer_hints(model: Model) -> Element(Msg) {
-  let child = case model.channel_ctx, model.view {
-    Some(_), ChatView -> [
-      html.div([attr.id("hint-child"), attr.class("hint")], [
-        html.text(
-          "You're viewing a bot channel of \"" <> parent_title(model) <> "\"",
-        ),
-      ]),
-    ]
-    _, _ -> []
-  }
-  let parent = case model.channels, model.view {
-    [_, ..], ChatView -> [
-      html.div([attr.id("hint-parent"), attr.class("hint")], [
-        html.text("Channels are hidden from the sidebar — they live under info"),
-      ]),
-    ]
-    _, _ -> []
-  }
-  case list.append(child, parent) {
-    [] -> element.none()
-    hints -> html.div([attr.id("composer-hints")], hints)
+  case model.channel_ctx, model.view {
+    Some(_), ChatView ->
+      html.div([attr.id("composer-hints")], [
+        html.div([attr.id("hint-child"), attr.class("hint")], [
+          html.text(
+            "You're viewing a bot channel of \"" <> parent_title(model) <> "\"",
+          ),
+        ]),
+      ])
+    _, _ -> element.none()
   }
 }
 

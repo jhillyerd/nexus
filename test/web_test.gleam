@@ -917,25 +917,46 @@ pub fn m3_layout_column_and_mobile_cap_css_test() {
   // `align-self` on `.turn.user`/`.turn.assistant` overrides it per child,
   // so it would look like a fix and change nothing.
   should.be_false(string.contains(css, "#log { align-items: center"))
-  // F3(a): stacked layout caps the sidebar, so the transcript keeps the
-  // rest of the viewport instead of collapsing to a sliver. The mobile
-  // block is asserted as one contiguous fragment (the convention the F2
-  // reveal test uses) — but that alone does not prove CONTAINMENT: the cap
-  // could drift out of the media query and become a desktop-wide height
-  // limit on the sidebar, which is the opposite bug. So split the sheet at
-  // the breakpoint and check each side: no `max-height` anywhere above it,
-  // the cap present inside it.
+  // F7 (Wave 2): below 900px, the sidebar hides behind a slide-over drawer
+  // (`#layout.drawer-open > aside`) instead of eating 40dvh of vertical space,
+  // giving `#chat` full viewport height while reading and composing. Split the
+  // sheet at the breakpoint so mobile-only drawer hiding never drifts onto desktop.
   should.be_true(string.contains(
     css,
     "@media (max-width: 900px) {\n"
-      <> "  #layout { grid-template-columns: 1fr; grid-template-rows: auto minmax(0,1fr); }\n"
-      <> "  #layout.settings-mode { grid-template-rows: minmax(0,1fr); }\n"
-      <> "  aside { border: 0; border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent); }",
+      <> "  header { flex-wrap: wrap; gap: .35rem .5rem; padding: .45rem .65rem; }\n"
+      <> "  #app #drawer-toggle { display: inline-flex; align-items: center; order: 1; }",
   ))
   let assert Ok(#(desktop, mobile)) =
     string.split_once(css, "@media (max-width: 900px) {")
   should.be_false(string.contains(desktop, "max-height: 40dvh"))
-  should.be_true(string.contains(mobile, "aside { max-height: 40dvh; }"))
+  should.be_false(string.contains(mobile, "max-height: 40dvh"))
+  should.be_false(string.contains(desktop, "aside { display: none;"))
+  should.be_true(string.contains(
+    mobile,
+    "aside { display: none; position: absolute;",
+  ))
+  should.be_true(string.contains(
+    mobile,
+    "#layout.drawer-open > aside { display: block; }",
+  ))
+  should.be_true(string.contains(
+    mobile,
+    "#layout { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr); }",
+  ))
+  // F3: centered header alignment and single-line ellipsis truncation on #model/#crumb
+  should.be_true(string.contains(
+    desktop,
+    "header { display: flex; align-items: center;",
+  ))
+  should.be_true(string.contains(
+    desktop,
+    "#model { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }",
+  ))
+  should.be_true(string.contains(
+    desktop,
+    "#app .crumb { border: none; background: none; color: var(--pico-primary); padding: .28rem 0;\n  font-size: var(--nexus-text-sm); cursor: pointer; text-align: left;\n  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;\n  flex: 0 1 auto; max-width: 14rem; }",
+  ))
   // COMPOSE-NEW (the create panel is gone): the bot picker bar sits
   // directly above the entry field — its layout rules are the
   // replacement for the old panel separator pins.
@@ -1015,19 +1036,61 @@ pub fn m3_bot_chip_css_test() {
   ))
   should.be_true(string.contains(
     css,
-    "details.turn.bot > summary { cursor: pointer; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;\n  font-size: .72rem; opacity: .75; margin: 0; white-space: normal; }",
+    "details.turn.bot > summary { cursor: pointer; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;\n  font-size: var(--nexus-text-meta); color: var(--pico-muted-color); margin: 0; white-space: normal; }",
   ))
   should.be_true(string.contains(
     css,
     "#app details.turn.bot > summary time.ts { display: inline; margin-top: 0; margin-left: .45rem; }",
   ))
-  // Tool chips share the same .72rem / 1rem line box and .1rem .5rem
-  // padding as the <details> chip summaries, so all three chip kinds
-  // render at the exact same height.
+  // Tool chips share the same --nexus-text-meta (.72rem) / 1rem line box and
+  // .1rem .5rem padding as the <details> chip summaries, so all three chip
+  // kinds render at the exact same height.
   should.be_true(string.contains(
     css,
-    "font-size: .72rem; line-height: 1rem; padding: .1rem .5rem; margin: 0; border-radius: 10px;",
+    "#app .turn.tool { display: inline-block; align-self: flex-start; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;\n  font-size: var(--nexus-text-meta); line-height: 1rem; padding: .1rem .5rem; margin: 0; border-radius: 10px;",
   ))
+}
+
+/// Wave 1 design-token & WCAG AA contrast contract: light/dark primary,
+/// muted, and semantic status tokens live in CSS custom properties (no
+/// legacy low-contrast hex literals leaking into rules), base buttons
+/// carry hover feedback without clobbering specialized borders, and
+/// coarse-pointer devices receive 44px minimum touch targets.
+pub fn m3_wave1_tokens_contrast_and_touch_css_test() {
+  let css = nexus_page.html(None)
+  // Light & dark primary + muted + status tokens
+  should.be_true(string.contains(css, "--pico-primary: #2563eb;"))
+  should.be_true(string.contains(css, "--pico-primary: #60a5fa;"))
+  should.be_true(string.contains(css, "--pico-primary-background: #2563eb;"))
+  should.be_true(string.contains(css, "--pico-muted-color: #555c6a;"))
+  should.be_true(string.contains(css, "--pico-muted-color: #959fb1;"))
+  should.be_true(string.contains(css, "--nexus-status-ok: #1b7a43;"))
+  should.be_true(string.contains(css, "--nexus-status-ok: #4cc37b;"))
+  should.be_true(string.contains(css, "--nexus-status-warn: #8a6200;"))
+  should.be_true(string.contains(css, "--nexus-status-warn: #e0a82e;"))
+  should.be_true(string.contains(css, "--nexus-status-err: #b82d20;"))
+  should.be_true(string.contains(css, "--nexus-status-err: #f06a5e;"))
+  // Legacy low-contrast hex literals are gone from the stylesheet
+  should.be_false(string.contains(css, "#3b82f6"))
+  should.be_false(string.contains(css, "#2e9e5b"))
+  should.be_false(string.contains(css, "#b8860b"))
+  should.be_false(string.contains(css, "#c0392b"))
+  // Base button + Send hover feedback (contiguous declarations) and tool border preservation
+  should.be_true(string.contains(
+    css,
+    "#app button:where(:hover:not(:disabled)) {\n  background: color-mix(in srgb, currentColor 8%, transparent);\n  border-color: color-mix(in srgb, currentColor 40%, transparent); }",
+  ))
+  should.be_true(string.contains(
+    css,
+    "#app button#send:hover:not(:disabled) { background: var(--pico-primary-hover-background);\n  border-color: var(--pico-primary-hover-border); }",
+  ))
+  should.be_true(string.contains(
+    css,
+    "#app .tool.done { border-color: color-mix(in srgb, var(--nexus-status-ok) 45%, transparent); }",
+  ))
+  // Coarse-pointer touch targets
+  should.be_true(string.contains(css, "@media (pointer: coarse)"))
+  should.be_true(string.contains(css, "min-height: max(44px, 2.75rem);"))
 }
 
 /// No-CDN guard: the UI must render fully offline, so the shell may not

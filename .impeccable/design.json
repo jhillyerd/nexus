@@ -7,21 +7,6 @@
       "signal-blue": {
         "role": "primary",
         "displayName": "Signal Blue",
-        "canonical": "#3b82f6",
-        "tonalRamp": [
-          "oklch(24% 0.08 260)",
-          "oklch(34% 0.13 260)",
-          "oklch(45% 0.18 260)",
-          "oklch(55% 0.21 260)",
-          "oklch(62% 0.21 260)",
-          "oklch(72% 0.16 258)",
-          "oklch(84% 0.09 255)",
-          "oklch(94% 0.03 255)"
-        ]
-      },
-      "signal-blue-deep": {
-        "role": "primary",
-        "displayName": "Deep Focus Blue",
         "canonical": "#2563eb",
         "tonalRamp": [
           "oklch(22% 0.09 262)",
@@ -32,6 +17,21 @@
           "oklch(73% 0.14 258)",
           "oklch(85% 0.08 255)",
           "oklch(95% 0.02 255)"
+        ]
+      },
+      "signal-blue-hover": {
+        "role": "primary",
+        "displayName": "Deep Focus Blue",
+        "canonical": "#1d4ed8",
+        "tonalRamp": [
+          "oklch(20% 0.09 263)",
+          "oklch(30% 0.15 263)",
+          "oklch(42% 0.21 263)",
+          "oklch(50% 0.22 263)",
+          "oklch(60% 0.19 260)",
+          "oklch(72% 0.14 258)",
+          "oklch(84% 0.08 255)",
+          "oklch(94% 0.02 255)"
         ]
       },
       "signal-blue-soft": {
@@ -66,47 +66,92 @@
       },
       "pine-live": {
         "role": "status",
-        "displayName": "Pine Live",
-        "canonical": "#2e9e5b",
+        "displayName": "Pine Live (Light)",
+        "canonical": "#1b7a43",
         "tonalRamp": [
           "oklch(22% 0.05 152)",
           "oklch(32% 0.09 152)",
           "oklch(44% 0.12 152)",
-          "oklch(54% 0.14 152)",
-          "oklch(62% 0.15 152)",
+          "oklch(51% 0.13 152)",
+          "oklch(62% 0.14 152)",
           "oklch(73% 0.12 152)",
+          "oklch(85% 0.07 152)",
+          "oklch(95% 0.02 152)"
+        ]
+      },
+      "pine-live-dark": {
+        "role": "status",
+        "displayName": "Pine Live (Dark)",
+        "canonical": "#4cc37b",
+        "tonalRamp": [
+          "oklch(22% 0.05 152)",
+          "oklch(32% 0.09 152)",
+          "oklch(44% 0.12 152)",
+          "oklch(55% 0.14 152)",
+          "oklch(66% 0.15 152)",
+          "oklch(74% 0.14 152)",
           "oklch(85% 0.07 152)",
           "oklch(95% 0.02 152)"
         ]
       },
       "ochre-running": {
         "role": "status",
-        "displayName": "Ochre Running",
-        "canonical": "#b8860b",
+        "displayName": "Ochre Running (Light)",
+        "canonical": "#8a6200",
         "tonalRamp": [
           "oklch(24% 0.05 85)",
           "oklch(35% 0.08 85)",
           "oklch(47% 0.11 85)",
-          "oklch(58% 0.13 85)",
+          "oklch(53% 0.12 85)",
           "oklch(65% 0.14 85)",
           "oklch(76% 0.11 85)",
           "oklch(87% 0.07 85)",
           "oklch(95% 0.02 85)"
         ]
       },
+      "ochre-running-dark": {
+        "role": "status",
+        "displayName": "Ochre Running (Dark)",
+        "canonical": "#e0a82e",
+        "tonalRamp": [
+          "oklch(24% 0.05 85)",
+          "oklch(35% 0.08 85)",
+          "oklch(47% 0.11 85)",
+          "oklch(58% 0.13 85)",
+          "oklch(68% 0.14 85)",
+          "oklch(77% 0.14 85)",
+          "oklch(87% 0.07 85)",
+          "oklch(95% 0.02 85)"
+        ]
+      },
       "crimson-alert": {
         "role": "status",
-        "displayName": "Crimson Alert",
-        "canonical": "#c0392b",
+        "displayName": "Crimson Alert (Light)",
+        "canonical": "#b82d20",
         "tonalRamp": [
           "oklch(22% 0.06 27)",
           "oklch(32% 0.11 27)",
           "oklch(43% 0.15 27)",
-          "oklch(54% 0.18 27)",
+          "oklch(50% 0.18 27)",
           "oklch(62% 0.16 27)",
           "oklch(73% 0.12 27)",
           "oklch(85% 0.07 27)",
           "oklch(95% 0.02 27)"
+        ]
+      },
+      "crimson-alert-dark": {
+        "role": "status",
+        "displayName": "Crimson Alert (Dark)",
+        "canonical": "#f06a5e",
+        "tonalRamp": [
+          "oklch(22% 0.06 27)",
+          "oklch(32% 0.11 27)",
+          "oklch(43% 0.15 27)",
+          "oklch(55% 0.17 27)",
+          "oklch(68% 0.17 25)",
+          "oklch(76% 0.12 25)",
+          "oklch(85% 0.07 25)",
+          "oklch(95% 0.02 25)"
         ]
       },
       "canvas-light": {
@@ -157,7 +202,7 @@
       "muted-light": {
         "role": "neutral",
         "displayName": "Muted Slate",
-        "canonical": "#646b79",
+        "canonical": "#555c6a",
         "tonalRamp": [
           "oklch(20% 0.014 260)",
           "oklch(32% 0.016 260)",
@@ -247,7 +292,7 @@
       "muted-dark": {
         "role": "neutral",
         "displayName": "Dark Muted Slate",
-        "canonical": "#7b8495",
+        "canonical": "#959fb1",
         "tonalRamp": [
           "oklch(20% 0.015 262)",
           "oklch(32% 0.018 262)",
@@ -287,6 +332,10 @@
       "body": {
         "displayName": "Conversation & UI Body",
         "purpose": "Primary reading text for chat turns, markdown blocks, settings descriptions, and form fields."
+      },
+      "ui-sm": {
+        "displayName": "UI Small",
+        "purpose": "Header chrome buttons, secondary copy, dialog rows, trace bodies, and compact settings controls."
       },
       "label": {
         "displayName": "Micro-Caps Label",
@@ -335,7 +384,7 @@
       "refersTo": "button-primary",
       "description": "Primary action button used to submit the active chat composer.",
       "html": "<button class=\"ds-btn-primary\" type=\"button\">Send</button>",
-      "css": ".ds-btn-primary { font-family: system-ui, sans-serif; font-size: 15px; line-height: 1.45; padding: 0.42rem 0.8rem; border-radius: var(--pico-border-radius, 8px); border: 1px solid var(--pico-primary-border, #3b82f6); background: var(--pico-primary-background, #3b82f6); color: #fff; cursor: pointer; transition: background-color 0.2s ease-in-out, border-color 0.2s ease-in-out, box-shadow 0.2s ease-in-out; } .ds-btn-primary:hover { background: var(--pico-primary-hover-background, #2563eb); border-color: var(--pico-primary-hover-border, #2563eb); } .ds-btn-primary:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--pico-primary-focus, rgba(59, 130, 246, 0.35)); }"
+      "css": ".ds-btn-primary { font-family: system-ui, sans-serif; font-size: 15px; line-height: 1.45; padding: 0.42rem 0.8rem; border-radius: var(--pico-border-radius, 8px); border: 1px solid var(--pico-primary-border, #2563eb); background: var(--pico-primary-background, #2563eb); color: var(--pico-primary-inverse, #fff); cursor: pointer; transition: background-color 0.2s ease-in-out, border-color 0.2s ease-in-out, box-shadow 0.2s ease-in-out; } .ds-btn-primary:hover { background: var(--pico-primary-hover-background, #1d4ed8); border-color: var(--pico-primary-hover-border, #1d4ed8); } .ds-btn-primary:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--pico-primary-focus, rgba(37, 99, 235, 0.35)); }"
     },
     {
       "name": "Ghost Chrome Button",
@@ -343,7 +392,7 @@
       "refersTo": "button-chrome",
       "description": "Default inline-sized flat button for shell chrome and secondary actions (header buttons tighten padding to 0.28rem 0.7rem).",
       "html": "<button class=\"ds-btn-chrome\" type=\"button\">Settings</button>",
-      "css": ".ds-btn-chrome { font-family: system-ui, sans-serif; font-size: 15px; line-height: 1.45; padding: 0.42rem 0.8rem; border-radius: var(--pico-border-radius, 8px); border: 1px solid color-mix(in srgb, currentColor 25%, transparent); background: transparent; color: var(--pico-color, #373c44); cursor: pointer; transition: border-color 0.2s ease-in-out, background-color 0.2s ease-in-out; } .ds-btn-chrome:hover { background: color-mix(in srgb, currentColor 8%, transparent); } .ds-btn-chrome:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--pico-primary-focus, rgba(59, 130, 246, 0.35)); }"
+      "css": ".ds-btn-chrome { font-family: system-ui, sans-serif; font-size: 15px; line-height: 1.45; padding: 0.42rem 0.8rem; border-radius: var(--pico-border-radius, 8px); border: 1px solid color-mix(in srgb, currentColor 25%, transparent); background: transparent; color: var(--pico-color, #373c44); cursor: pointer; transition: border-color 0.2s ease-in-out, background-color 0.2s ease-in-out; } .ds-btn-chrome:hover { background: color-mix(in srgb, currentColor 8%, transparent); border-color: color-mix(in srgb, currentColor 40%, transparent); } .ds-btn-chrome:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--pico-primary-focus, rgba(37, 99, 235, 0.35)); }"
     },
     {
       "name": "Danger Control Button",
@@ -351,7 +400,7 @@
       "refersTo": "button-danger",
       "description": "Compact destructive action button for deleting threads, bots, or providers.",
       "html": "<button class=\"ds-btn-danger\" type=\"button\">Delete</button>",
-      "css": ".ds-btn-danger { font-family: system-ui, sans-serif; font-size: 0.7rem; line-height: 1.45; padding: 0.18rem 0.5rem; border-radius: var(--pico-border-radius, 8px); border: 1px solid color-mix(in srgb, #c0392b 45%, transparent); background: transparent; color: #c0392b; opacity: 0.75; cursor: pointer; transition: opacity 0.2s ease-in-out, background-color 0.2s ease-in-out; } .ds-btn-danger:hover { opacity: 1; background: color-mix(in srgb, #c0392b 8%, transparent); } .ds-btn-danger:focus-visible { outline: none; opacity: 1; box-shadow: 0 0 0 2px color-mix(in srgb, #c0392b 35%, transparent); }"
+      "css": ".ds-btn-danger { font-family: system-ui, sans-serif; font-size: 0.7rem; line-height: 1.45; padding: 0.18rem 0.5rem; border-radius: var(--pico-border-radius, 8px); border: 1px solid color-mix(in srgb, var(--nexus-status-err, #b82d20) 45%, transparent); background: transparent; color: var(--nexus-status-err, #b82d20); cursor: pointer; transition: background-color 0.2s ease-in-out, border-color 0.2s ease-in-out; } .ds-btn-danger:hover { background: color-mix(in srgb, var(--nexus-status-err, #b82d20) 10%, transparent); border-color: var(--nexus-status-err, #b82d20); } .ds-btn-danger:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--nexus-status-err, #b82d20) 35%, transparent); }"
     },
     {
       "name": "Tool-Call Status Chip",
@@ -359,7 +408,7 @@
       "refersTo": "chip-tool",
       "description": "Clickable inline monospace chip showing tool name and execution status; opens the full-call inspection dialog.",
       "html": "<div class=\"ds-chip-row\"><button class=\"ds-tool-chip ds-tool-done\" type=\"button\">read_file <span class=\"ds-tool-status\">done</span></button><button class=\"ds-tool-chip ds-tool-running\" type=\"button\">bash <span class=\"ds-tool-status\">running</span></button><button class=\"ds-tool-chip ds-tool-failed\" type=\"button\">web_search <span class=\"ds-tool-status\">failed</span></button></div>",
-      "css": ".ds-chip-row { display: flex; flex-wrap: wrap; gap: 0.3rem 0.5rem; } .ds-tool-chip { display: inline-flex; align-items: baseline; gap: 0.45rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.72rem; line-height: 1rem; padding: 0.1rem 0.5rem; border-radius: 10px; border: 1px solid color-mix(in srgb, currentColor 15%, transparent); background: transparent; color: var(--pico-color, #373c44); cursor: pointer; } .ds-tool-chip:hover, .ds-tool-chip:focus-visible { outline: none; box-shadow: 0 0 0 1px color-mix(in srgb, currentColor 30%, transparent); } .ds-tool-status { font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.05em; opacity: 0.85; } .ds-tool-done { border-color: color-mix(in srgb, #2e9e5b 45%, transparent); } .ds-tool-done .ds-tool-status { color: #2e9e5b; } .ds-tool-running { border-color: color-mix(in srgb, #b8860b 55%, transparent); } .ds-tool-running .ds-tool-status { color: #b8860b; } .ds-tool-failed { border-color: color-mix(in srgb, #c0392b 55%, transparent); } .ds-tool-failed .ds-tool-status { color: #c0392b; }"
+      "css": ".ds-chip-row { display: flex; flex-wrap: wrap; gap: 0.3rem 0.5rem; } .ds-tool-chip { display: inline-flex; align-items: baseline; gap: 0.45rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.72rem; line-height: 1rem; padding: 0.1rem 0.5rem; border-radius: 10px; border: 1px solid color-mix(in srgb, currentColor 15%, transparent); background: transparent; color: var(--pico-color, #373c44); cursor: pointer; } .ds-tool-chip:hover, .ds-tool-chip:focus-visible { outline: none; box-shadow: 0 0 0 1px color-mix(in srgb, currentColor 30%, transparent); } .ds-tool-status { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; } .ds-tool-done { border-color: color-mix(in srgb, var(--nexus-status-ok, #1b7a43) 45%, transparent); } .ds-tool-done .ds-tool-status { color: var(--nexus-status-ok, #1b7a43); } .ds-tool-running { border-color: color-mix(in srgb, var(--nexus-status-warn, #8a6200) 55%, transparent); } .ds-tool-running .ds-tool-status { color: var(--nexus-status-warn, #8a6200); } .ds-tool-failed { border-color: color-mix(in srgb, var(--nexus-status-err, #b82d20) 55%, transparent); } .ds-tool-failed .ds-tool-status { color: var(--nexus-status-err, #b82d20); }"
     },
     {
       "name": "Quiet Tag Chip & Usage Pill",
@@ -367,7 +416,7 @@
       "refersTo": "chip-tag",
       "description": "Borderless pill for sidebar thread tags (outline appears on hover) and monospace context-window usage telemetry.",
       "html": "<div class=\"ds-pill-row\"><button class=\"ds-tag-chip\" type=\"button\">nixos</button><span class=\"ds-usage-pill\">14k / 32k</span><span class=\"ds-usage-pill ds-usage-warn\">28k / 32k</span></div>",
-      "css": ".ds-pill-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; font-family: system-ui, sans-serif; color: var(--pico-color, #373c44); } .ds-tag-chip { font-size: 0.68rem; padding: 0.1rem 0.45rem; border-radius: 999px; border: 1px solid transparent; background: color-mix(in srgb, currentColor 6%, transparent); color: inherit; cursor: pointer; } .ds-tag-chip:hover, .ds-tag-chip:focus-visible { outline: none; border-color: color-mix(in srgb, currentColor 35%, transparent); } .ds-usage-pill { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.74rem; padding: 0.15rem 0.5rem; border-radius: 999px; border: 1px solid color-mix(in srgb, currentColor 20%, transparent); background: color-mix(in srgb, currentColor 5%, transparent); opacity: 0.78; } .ds-usage-warn { opacity: 1; color: #b8860b; border-color: color-mix(in srgb, #b8860b 55%, transparent); background: color-mix(in srgb, #b8860b 12%, transparent); }"
+      "css": ".ds-pill-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; font-family: system-ui, sans-serif; color: var(--pico-color, #373c44); } .ds-tag-chip { font-size: 0.7rem; padding: 0.1rem 0.45rem; border-radius: 999px; border: 1px solid transparent; background: color-mix(in srgb, currentColor 6%, transparent); color: inherit; cursor: pointer; } .ds-tag-chip:hover, .ds-tag-chip:focus-visible { outline: none; border-color: color-mix(in srgb, currentColor 35%, transparent); } .ds-usage-pill { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.72rem; font-variant-numeric: tabular-nums; padding: 0.15rem 0.5rem; border-radius: 999px; border: 1px solid color-mix(in srgb, currentColor 20%, transparent); background: color-mix(in srgb, currentColor 5%, transparent); color: var(--pico-muted-color, #555c6a); } .ds-usage-warn { color: var(--nexus-status-warn, #8a6200); border-color: color-mix(in srgb, var(--nexus-status-warn, #8a6200) 55%, transparent); background: color-mix(in srgb, var(--nexus-status-warn, #8a6200) 12%, transparent); }"
     },
     {
       "name": "Collapsible Reasoning Trace",
@@ -375,7 +424,7 @@
       "refersTo": "chip-tool",
       "description": "Dashed inline disclosure block for model chain-of-thought, inbound bot messages, or compaction summaries.",
       "html": "<details class=\"ds-reasoning\"><summary>Reasoning (142 chars)</summary><div class=\"ds-reasoning-body\">Checking workspace root constraints before running git status.</div></details>",
-      "css": ".ds-reasoning { max-width: 32rem; padding: 0.35rem 0.7rem; border-radius: 10px; font-family: system-ui, sans-serif; font-size: 0.8rem; color: color-mix(in srgb, var(--pico-color, #373c44) 80%, transparent); border: 1px dashed color-mix(in srgb, var(--pico-color, #373c44) 22%, transparent); background: color-mix(in srgb, var(--pico-color, #373c44) 4%, transparent); } .ds-reasoning > summary { cursor: pointer; font-style: italic; opacity: 0.75; font-size: 0.72rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; } .ds-reasoning > summary:hover { opacity: 1; } .ds-reasoning-body { padding: 0.3rem 0 0.1rem; line-height: 1.45; }"
+      "css": ".ds-reasoning { max-width: 32rem; padding: 0.35rem 0.7rem; border-radius: 10px; font-family: system-ui, sans-serif; font-size: 0.8rem; color: var(--pico-muted-color, #555c6a); border: 1px dashed color-mix(in srgb, var(--pico-color, #373c44) 22%, transparent); background: color-mix(in srgb, var(--pico-color, #373c44) 4%, transparent); } .ds-reasoning > summary { cursor: pointer; font-style: italic; color: var(--pico-muted-color, #555c6a); font-size: 0.72rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; } .ds-reasoning > summary:hover { color: var(--pico-color, #373c44); } .ds-reasoning-body { padding: 0.3rem 0 0.1rem; line-height: 1.45; }"
     },
     {
       "name": "Compact Input & Model Combobox",
@@ -383,7 +432,7 @@
       "refersTo": "input-field",
       "description": "Compact Pico-styled text input tuned to 15px base and 8px radius, used in composer, filter, and settings forms.",
       "html": "<input class=\"ds-input\" type=\"text\" value=\"qwen3:8b\" placeholder=\"Model alias\" />",
-      "css": ".ds-input { font-family: system-ui, sans-serif; font-size: 15px; line-height: 1.45; width: 100%; max-width: 20rem; padding: 0.3rem 0.6rem; border-radius: var(--pico-border-radius, 8px); border: 1px solid var(--pico-form-element-border-color, #cfd5e2); background: var(--pico-form-element-background-color, #fbfbfc); color: var(--pico-form-element-color, #23262c); transition: border-color 0.2s ease-in-out, box-shadow 0.2s ease-in-out; } .ds-input:focus { outline: none; border-color: var(--pico-primary-border, #3b82f6); box-shadow: 0 0 0 1px var(--pico-primary-border, #3b82f6); background: var(--pico-form-element-active-background-color, #fff); }"
+      "css": ".ds-input { font-family: system-ui, sans-serif; font-size: 15px; line-height: 1.45; width: 100%; max-width: 20rem; padding: 0.3rem 0.6rem; border-radius: var(--pico-border-radius, 8px); border: 1px solid var(--pico-form-element-border-color, #cfd5e2); background: var(--pico-form-element-background-color, #fbfbfc); color: var(--pico-form-element-color, #23262c); transition: border-color 0.2s ease-in-out, box-shadow 0.2s ease-in-out; } .ds-input:focus { outline: none; border-color: var(--pico-primary-border, #2563eb); box-shadow: 0 0 0 1px var(--pico-primary-border, #2563eb); background: var(--pico-form-element-active-background-color, #fff); }"
     },
     {
       "name": "Sidebar Thread Row",
@@ -391,7 +440,7 @@
       "refersTo": "nav-thread-row",
       "description": "Thread navigation item with single-line title truncation at rest and Signal Blue border + 12% tint when selected.",
       "html": "<div class=\"ds-thread-row ds-selected\"><div class=\"ds-thread-title\">NixOS bwrap sandbox check</div><div class=\"ds-thread-sub\">local-coder · 12 msgs · 4m ago</div></div>",
-      "css": ".ds-thread-row { max-width: 17rem; display: flex; flex-direction: column; gap: 0.15rem; font-family: system-ui, sans-serif; font-size: 15px; padding: 0.3rem; border-radius: 10px; border: 1px solid transparent; color: var(--pico-color, #373c44); cursor: pointer; } .ds-thread-row:hover { background: color-mix(in srgb, #3b82f6 12%, transparent); } .ds-thread-row.ds-selected { border-color: #3b82f6; background: color-mix(in srgb, #3b82f6 12%, transparent); } .ds-thread-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .ds-thread-sub { font-size: 0.72rem; opacity: 0.6; }"
+      "css": ".ds-thread-row { max-width: 17rem; display: flex; flex-direction: column; gap: 0.15rem; font-family: system-ui, sans-serif; font-size: 15px; padding: 0.3rem; border-radius: 10px; border: 1px solid transparent; color: var(--pico-color, #373c44); cursor: pointer; } .ds-thread-row:hover { background: color-mix(in srgb, var(--pico-primary, #2563eb) 12%, transparent); } .ds-thread-row.ds-selected { border-color: var(--pico-primary, #2563eb); background: color-mix(in srgb, var(--pico-primary, #2563eb) 12%, transparent); } .ds-thread-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .ds-thread-sub { font-size: 0.72rem; color: var(--pico-muted-color, #555c6a); }"
     },
     {
       "name": "Settings Provider / Bot Card",
@@ -399,7 +448,7 @@
       "refersTo": "card-settings",
       "description": "Flat hairline-bordered card for provider endpoints and bot templates inside the centered Settings lane.",
       "html": "<div class=\"ds-settings-card\"><div class=\"ds-card-head\"><strong>ollama-local</strong><span class=\"ds-badge\">default</span></div><div class=\"ds-card-sub\">http://127.0.0.1:11434/v1</div></div>",
-      "css": ".ds-settings-card { max-width: 28rem; display: flex; flex-direction: column; gap: 0.25rem; font-family: system-ui, sans-serif; font-size: 15px; padding: 0.55rem 0.8rem; border-radius: 10px; border: 1px solid color-mix(in srgb, currentColor 15%, transparent); color: var(--pico-color, #373c44); } .ds-card-head { display: flex; align-items: center; gap: 0.4rem; } .ds-badge { font-size: 0.68rem; padding: 0.05rem 0.4rem; border-radius: 999px; border: 1px solid color-mix(in srgb, currentColor 35%, transparent); background: color-mix(in srgb, currentColor 6%, transparent); } .ds-card-sub { font-size: 0.72rem; opacity: 0.6; }"
+      "css": ".ds-settings-card { max-width: 28rem; display: flex; flex-direction: column; gap: 0.25rem; font-family: system-ui, sans-serif; font-size: 15px; padding: 0.55rem 0.8rem; border-radius: 10px; border: 1px solid color-mix(in srgb, currentColor 15%, transparent); color: var(--pico-color, #373c44); } .ds-card-head { display: flex; align-items: center; gap: 0.4rem; } .ds-badge { font-size: 0.7rem; padding: 0.05rem 0.4rem; border-radius: 999px; border: 1px solid color-mix(in srgb, currentColor 35%, transparent); background: color-mix(in srgb, currentColor 6%, transparent); } .ds-card-sub { font-size: 0.72rem; color: var(--pico-muted-color, #555c6a); }"
     }
   ],
   "narrative": {
