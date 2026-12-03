@@ -84,6 +84,7 @@ fn summary(id: String, streaming: Bool) -> thread.ThreadSummary {
     tags: [],
     archived: False,
     bot_id: None,
+    toolset: [],
     message_count: 0,
     streaming: streaming,
     created_at: 0,
@@ -1722,6 +1723,7 @@ fn meta_summary(
     tags: tags,
     archived: archived,
     bot_id: None,
+    toolset: [],
     message_count: 2,
     streaming: False,
     created_at: last_active_at,
@@ -9097,4 +9099,45 @@ pub fn wave6_settings_offline_banner_test() {
   // And the chat view renders only the original banner (one copy, one id).
   let chat_html = new_model() |> view_string
   should_not_contain(chat_html, "offline-banner-settings")
+}
+
+/// nexus-vrba: Thread Info Details surfaces the frozen thread toolset as
+/// read-only monospace chips (escaped as inert text nodes), or "None (chat
+/// only)" for chat-only threads with an empty toolset.
+pub fn info_details_displays_frozen_toolset_chips_test() {
+  let with_tools =
+    thread.ThreadSummary(..summary("s-tools", False), title: "Coding", toolset: [
+      "bash",
+      "read_file",
+      "<script>evil</script>",
+    ])
+  let chat_only =
+    thread.ThreadSummary(..summary("s-chat", False), title: "Chat", toolset: [])
+  let base =
+    new_model()
+    |> step(ui.ThreadsLoaded([with_tools, chat_only]))
+    |> step(ui.Select("s-tools"))
+    |> step(ui.PaneToggled)
+  let html = view_string(base)
+  should_contain(html, "<span class=\"k\">Tools</span>")
+  should_contain(html, "<div class=\"info-tools\">")
+  should_contain(html, "<span class=\"tool-chip\">bash</span>")
+  should_contain(html, "<span class=\"tool-chip\">read_file</span>")
+  should_contain(
+    html,
+    "<span class=\"tool-chip\">&lt;script&gt;evil&lt;/script&gt;</span>",
+  )
+  should_not_contain(html, "<script>evil</script>")
+  should_not_contain(html, "None (chat only)")
+
+  // Chat-only thread (empty frozen toolset) renders muted "None (chat only)".
+  let chat_open =
+    base
+    |> step(ui.Select("s-chat"))
+    |> step(ui.PaneToggled)
+  let chat_html = view_string(chat_open)
+  should_contain(chat_html, "<span class=\"k\">Tools</span>")
+  should_contain(chat_html, "<span class=\"muted\">None (chat only)</span>")
+  should_not_contain(chat_html, "class=\"info-tools\"")
+  should_not_contain(chat_html, "class=\"tool-chip\"")
 }

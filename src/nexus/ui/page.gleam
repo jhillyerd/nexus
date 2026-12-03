@@ -2294,7 +2294,11 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
   padding-top: .15rem; }
 #app .info-pop .kv .kv-val { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 #app .info-pop .kv time.ts { display: inline; font-variant-numeric: tabular-nums; }
-#app .info-tags { display: flex; flex-wrap: wrap; gap: .3rem; }
+#app .info-tags, #app .info-tools { display: flex; flex-wrap: wrap; gap: .3rem; }
+#app .info-tools .tool-chip { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--nexus-text-meta); line-height: 1.35; padding: .1rem .45rem;
+  border-radius: 7px; border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  background: color-mix(in srgb, currentColor 5%, transparent); overflow-wrap: anywhere; }
 #app .context-detail { display: flex; flex-direction: column; gap: .3rem; min-width: 0; }
 #app .telemetry-line { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: var(--nexus-text-meta); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
