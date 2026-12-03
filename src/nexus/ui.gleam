@@ -1423,7 +1423,10 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     PaneCompactRequested ->
       case
         selected_archived(model),
-        model.streaming || model.compacting || model.create_pending,
+        model.streaming
+        || model.compacting
+        || model.create_pending
+        || model.grant_minting,
         model.selected
       {
         False, False, Some(thread_id) -> #(
@@ -2118,32 +2121,43 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
 
     DrawerClosed -> #(Model(..model, drawer_open: False), effect.none())
 
-    PaneToggled -> #(
-      Model(
-        ..model,
-        pane_open: !model.pane_open,
-        drawer_open: False,
-        pop: case model.pane_open {
-          False -> None
-          True -> model.pop
-        },
-        // Closing retires the one-time mint display (the "shown once"
-        // promise): the URL is a LIVE credential, and this server-
-        // component model outlives the pane — without the clear, the
-        // plaintext would re-render on every reopen for the whole /ws
-        // connection. Reopening answers with the mint button; a lost
-        // URL is re-minted.
-        grant_minted: case model.pane_open {
-          True -> None
-          False -> model.grant_minted
-        },
-        env_loading: case model.pane_open, model.selected {
-          False, Some(_) -> True
-          _, _ -> False
-        },
-        confirm_revoke: None,
-      ),
-      {
+    PaneToggled -> {
+      let opening = !model.pane_open
+      let should_load =
+        opening
+        && option.is_some(model.selected)
+        && option.is_none(model.env_revoking)
+      let next =
+        Model(
+          ..model,
+          pane_open: opening,
+          drawer_open: False,
+          pop: case opening {
+            True -> None
+            False -> model.pop
+          },
+          // Closing retires the one-time mint display (the "shown once"
+          // promise): the URL is a LIVE credential, and this server-
+          // component model outlives the pane — without the clear, the
+          // plaintext would re-render on every reopen for the whole /ws
+          // connection. Reopening answers with the mint button; a lost
+          // URL is re-minted.
+          grant_minted: case opening {
+            False -> None
+            True -> model.grant_minted
+          },
+          // Bumping `env_generation` on each fresh load invalidates any
+          // slower read from an earlier open. When a revoke is already in
+          // flight, skip spawning a competing read so it cannot clear
+          // `env_revoking` before the delete worker's own refresh lands.
+          env_generation: case should_load {
+            True -> model.env_generation + 1
+            False -> model.env_generation
+          },
+          env_loading: should_load,
+          confirm_revoke: None,
+        )
+      #(next, {
         // Opening re-asks: the badge refreshes on the usual events, but
         // the moment the user opens the pane is when freshness matters —
         // a channel that finished while the thread sat idle must not
@@ -2155,22 +2169,25 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         // (that would put a store read behind every commit bump); it
         // refreshes on open and after each mint/revoke instead — the
         // same freshness contract, scoped to when the section is used.
-        let registry = model.registry
-        case model.pane_open, model.selected {
-          False, Some(id) ->
-            effect.batch([
+        let registry = next.registry
+        case opening, next.selected {
+          True, Some(id) -> {
+            let channels_eff =
               effect.from(fn(dispatch) {
                 dispatch(ChannelsLoaded(
                   id,
                   thread_registry.channels(registry, id),
                 ))
-              }),
-              env_load_effect(model),
-            ])
+              })
+            case should_load {
+              True -> effect.batch([channels_eff, env_load_effect(next)])
+              False -> channels_eff
+            }
+          }
           _, _ -> effect.none()
         }
-      },
-    )
+      })
+    }
 
     ChannelsLoaded(parent_id, rows) -> {
       let confirm_delete_channels = case model.confirm_delete {
@@ -2339,30 +2356,33 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       }
 
     NodeRevokeArmed(id) ->
-      case model.env_revoking {
-        None -> #(
+      case model.env_revoking, model.grant_minting {
+        None, False -> #(
           Model(..model, confirm_revoke: Some(RevokeNode(id))),
           effect.none(),
         )
-        Some(_) -> #(model, effect.none())
+        _, _ -> #(model, effect.none())
       }
 
     GrantRevokeArmed(id) ->
-      case model.env_revoking {
-        None -> #(
+      case model.env_revoking, model.grant_minting {
+        None, False -> #(
           Model(..model, confirm_revoke: Some(RevokeGrant(id))),
           effect.none(),
         )
-        Some(_) -> #(model, effect.none())
+        _, _ -> #(model, effect.none())
       }
 
     RevokeCancelled -> #(Model(..model, confirm_revoke: None), effect.none())
 
-    NodeRevokeRequested(id) ->
-      case model.env_revoking {
-        Some(_) -> #(model, effect.none())
-        None -> {
-          let target = RevokeNode(id)
+    NodeRevokeRequested(id) -> {
+      let target = RevokeNode(id)
+      case
+        model.env_revoking,
+        model.grant_minting,
+        model.confirm_revoke == Some(target)
+      {
+        None, False, True -> {
           // A mutation: the generation bumps, so any read already in flight
           // is stale; the revoke worker's own re-read spawns with the NEW
           // generation and applies cleanly.
@@ -2376,13 +2396,18 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             )
           #(next, env_revoke_effect(next, target))
         }
+        _, _, _ -> #(model, effect.none())
       }
+    }
 
-    GrantRevokeRequested(id) ->
-      case model.env_revoking {
-        Some(_) -> #(model, effect.none())
-        None -> {
-          let target = RevokeGrant(id)
+    GrantRevokeRequested(id) -> {
+      let target = RevokeGrant(id)
+      case
+        model.env_revoking,
+        model.grant_minting,
+        model.confirm_revoke == Some(target)
+      {
+        None, False, True -> {
           let next =
             Model(
               ..model,
@@ -2393,7 +2418,9 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             )
           #(next, env_revoke_effect(next, target))
         }
+        _, _, _ -> #(model, effect.none())
       }
+    }
 
     ChannelRowSelected(info) ->
       case model.selected {
@@ -2451,6 +2478,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               // navigated-to channel's rows load on its next pane open.
               env_nodes: [],
               env_grants: [],
+              env_generation: model.env_generation + 1,
               grant_minted: None,
               env_error: None,
               env_loading: False,
@@ -2765,6 +2793,7 @@ fn deselect(model: Model, label: String) -> Model {
     pane_open: False,
     env_nodes: [],
     env_grants: [],
+    env_generation: model.env_generation + 1,
     grant_minted: None,
     env_error: None,
     env_loading: False,
@@ -2972,6 +3001,10 @@ fn after_threads(model: Model, summaries: List(thread.ThreadSummary)) -> Model {
     env_grants: case ended || switched {
       True -> []
       False -> model.env_grants
+    },
+    env_generation: case ended || switched {
+      True -> model.env_generation + 1
+      False -> model.env_generation
     },
     grant_minted: case ended || switched {
       True -> None
@@ -3310,6 +3343,7 @@ fn select_with_primary(
       // thread it was minted for.
       env_nodes: [],
       env_grants: [],
+      env_generation: model.env_generation + 1,
       grant_minted: None,
       env_error: None,
       env_loading: False,
@@ -4332,8 +4366,12 @@ fn revoke_control(
       GrantRevokeRequested(id),
     )
   }
-  case model.env_revoking, model.confirm_revoke == Some(target) {
-    Some(active), _ if active == target ->
+  case
+    model.env_revoking,
+    model.grant_minting,
+    model.confirm_revoke == Some(target)
+  {
+    Some(active), _, _ if active == target ->
       html.button(
         [
           attr.type_("button"),
@@ -4345,7 +4383,7 @@ fn revoke_control(
         ],
         [html.text("Revoking…")],
       )
-    Some(_), _ ->
+    Some(_), _, _ | _, True, _ ->
       html.button(
         [
           attr.type_("button"),
@@ -4356,7 +4394,7 @@ fn revoke_control(
         ],
         [html.text("Revoke")],
       )
-    None, True ->
+    None, False, True ->
       html.span([attr.class("confirm-revoke")], [
         html.span([], [html.text("Revoke?")]),
         case active_rostered {
@@ -4386,7 +4424,7 @@ fn revoke_control(
           [html.text("Cancel")],
         ),
       ])
-    None, False ->
+    None, False, False ->
       html.button(
         [
           attr.type_("button"),
@@ -4773,6 +4811,7 @@ fn context_detail_view(
     || model.streaming
     || model.compacting
     || model.create_pending
+    || model.grant_minting
     || option.is_none(model.selected)
   html.div([attr.class("context-detail")], [
     html.span(

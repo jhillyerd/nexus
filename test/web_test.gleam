@@ -946,6 +946,7 @@ pub fn m3_wave3_sidebar_cards_focus_and_live_ages_test() {
       <> "  #app #archive-undo-btn, #app #archive-undo-dismiss,\n"
       <> "  #app .settings-tab, #app .ch, #app .combo-list button,\n"
       <> "  #app .env-row button.mini, #app .pair-url-row button.pair-copy, #app .code-copy,\n"
+      <> "  #app #context-usage.usage-pill, #app .context-actions button.mini,\n"
       <> "  #app .tool-pop .close, #app .info-pop .close,\n"
       <> "  #app .filter-box #filter-clear, #app #jump-latest {\n"
       <> "    min-height: max(44px, 2.75rem);\n"

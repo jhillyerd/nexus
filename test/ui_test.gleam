@@ -5901,6 +5901,14 @@ fn env_grant(thread_id: String, use_count: Int, expires_in: Int) -> node.Grant {
   )
 }
 
+fn load_env(
+  model: ui.Model,
+  nodes: List(node.Node),
+  grants: List(node.Grant),
+) -> ui.Model {
+  step(model, ui.EnvLoaded(model.env_generation, model.selected, nodes, grants))
+}
+
 /// An env-carrying thread (a roster row in the log) renders the roster
 /// with the joined node rows: last-seen ages and revokes. Everything is
 /// a text node — target names are transcript text.
@@ -5914,14 +5922,7 @@ pub fn env_section_renders_roster_test() {
     |> step(ui.Select("s1"))
     |> step(ui.UserEcho(roster_text, Some(now), Some("system")))
     |> step(ui.PaneToggled)
-    |> step(
-      ui.EnvLoaded(
-        0,
-        Some("s1"),
-        [env_node("s1", "proxmox-2", Some(now - 120))],
-        [],
-      ),
-    )
+    |> load_env([env_node("s1", "proxmox-2", Some(now - 120))], [])
   let html = view_string(model)
   should_contain(html, "workspace")
   should_contain(html, "local workspace")
@@ -5949,7 +5950,7 @@ pub fn env_section_unpaired_and_never_connected_test() {
       Some("system"),
     ))
     |> step(ui.PaneToggled)
-    |> step(ui.EnvLoaded(0, Some("s1"), [env_node("s1", "fresh", None)], []))
+    |> load_env([env_node("s1", "fresh", None)], [])
   let html = view_string(model)
   should_contain(html, "Credentials revoked")
   should_not_contain(html, "data-revoke-node=\"n-ghost\"")
@@ -5976,9 +5977,7 @@ pub fn env_section_unattached_ghost_rows_test() {
       Some("system"),
     ))
     |> step(ui.PaneToggled)
-    |> step(ui.EnvLoaded(
-      0,
-      Some("s1"),
+    |> load_env(
       [
         env_node("s1", "proxmox-2", Some(now - 120)),
         env_node("s1", "plastic", Some(now - 60)),
@@ -5987,7 +5986,7 @@ pub fn env_section_unattached_ghost_rows_test() {
         env_node("s-other", "laptop", Some(now)),
       ],
       [],
-    ))
+    )
   let html = view_string(model)
   should_contain(html, "Paired (disconnected)")
   should_contain(html, "data-revoke-node=\"n-plastic\"")
@@ -6012,14 +6011,7 @@ pub fn env_plain_thread_has_no_mint_test() {
     |> step(ui.ThreadsLoaded([summary("s1", False)]))
     |> step(ui.Select("s1"))
     |> step(ui.PaneToggled)
-    |> step(
-      ui.EnvLoaded(
-        0,
-        Some("s1"),
-        [env_node("s1", "ghost-pair", Some(now - 30))],
-        [],
-      ),
-    )
+    |> load_env([env_node("s1", "ghost-pair", Some(now - 30))], [])
   let html = view_string(model)
   should_contain(html, "no environment")
   should_not_contain(html, "id=\"pair-tui\"")
@@ -6042,7 +6034,7 @@ pub fn env_mint_shows_url_once_test() {
     |> step(ui.Select("s1"))
     |> step(ui.UserEcho(roster_text, Some(0), Some("system")))
     |> step(ui.PaneToggled)
-    |> step(ui.EnvLoaded(0, Some("s1"), [], []))
+    |> load_env([], [])
   let pending = step(model, ui.GrantMintRequested)
   pending.grant_minting |> should.be_true
   let grant = env_grant("s1", 0, 3540)
@@ -6077,7 +6069,7 @@ pub fn env_mint_url_retired_when_pane_closes_test() {
     |> step(ui.Select("s1"))
     |> step(ui.UserEcho(roster_text, Some(0), Some("system")))
     |> step(ui.PaneToggled)
-    |> step(ui.EnvLoaded(0, Some("s1"), [], []))
+    |> load_env([], [])
     |> step(ui.GrantMintRequested)
     |> step(ui.GrantMinted("CODE123", env_grant("s1", 0, 3540)))
   view_string(minted) |> should_contain("CODE123")
@@ -6089,7 +6081,7 @@ pub fn env_mint_url_retired_when_pane_closes_test() {
   let reopened =
     closed
     |> step(ui.PaneToggled)
-    |> step(ui.EnvLoaded(1, Some("s1"), [], []))
+    |> load_env([], [])
   reopened.grant_minted |> should.equal(None)
   let html = view_string(reopened)
   should_not_contain(html, "CODE123")
@@ -6134,7 +6126,7 @@ pub fn env_mint_stamps_to_selection_test() {
     |> step(ui.Select("s1"))
     |> step(ui.UserEcho(roster_text, Some(0), Some("system")))
     |> step(ui.PaneToggled)
-    |> step(ui.EnvLoaded(0, Some("s1"), [], []))
+    |> load_env([], [])
   let pending = step(model, ui.GrantMintRequested)
   let switched = step(pending, ui.Select("s2"))
   switched.selected |> should.equal(Some("s2"))
@@ -6156,14 +6148,12 @@ pub fn env_grants_filter_and_expire_label_test() {
     |> step(ui.ThreadsLoaded([summary("s1", False), summary("s2", False)]))
     |> step(ui.Select("s1"))
     |> step(ui.UserEcho(roster_text, Some(now), Some("system")))
-    |> step(
-      ui.EnvLoaded(0, Some("s1"), [], [
-        env_grant("s1", 2, 1800),
-        env_grant("s2", 1, 1800),
-        env_grant("s1", 0, -60),
-      ]),
-    )
     |> step(ui.PaneToggled)
+    |> load_env([], [
+      env_grant("s1", 2, 1800),
+      env_grant("s2", 1, 1800),
+      env_grant("s1", 0, -60),
+    ])
   let html = view_string(model)
   // The active row's minute count is wall-clock live (fixture and
   // renderer read the clock separately), so pin the stable parts: the
@@ -6193,14 +6183,14 @@ pub fn env_revoke_reply_clears_display_test() {
     |> step(ui.Select("s1"))
     |> step(ui.UserEcho(roster_text, Some(0), Some("system")))
     |> step(ui.PaneToggled)
-    |> step(ui.EnvLoaded(0, Some("s1"), [], [grant]))
+    |> load_env([], [grant])
     |> step(ui.GrantMintRequested)
     |> step(ui.GrantMinted("CODE123", grant))
   // A re-read lands WITHOUT the revoked grant: the display drops with
   // it (a revoked URL must not linger). The re-read carries the mint
   // request's generation (the bump proves the drop is CONTENT-based,
   // not a generation mismatch).
-  let refreshed = step(model, ui.EnvLoaded(1, Some("s1"), [], []))
+  let refreshed = load_env(model, [], [])
   refreshed.grant_minted |> should.equal(None)
   let html = view_string(refreshed)
   should_not_contain(html, "CODE123")
@@ -6208,25 +6198,40 @@ pub fn env_revoke_reply_clears_display_test() {
 }
 
 /// Selection change clears the section's per-selection state (the pane
-/// rule the channel rows already follow).
+/// rule the channel rows already follow) and bumps `env_generation` so a
+/// delayed read from an earlier visit to the same thread is dropped.
 pub fn env_state_is_per_selection_test() {
   let roster_text = workspace.roster_attach_text("proxmox-2", ["workspace"])
   let now = timing.wall_now_s()
-  let model =
+  let opened =
     new_model()
     |> step(ui.ThreadsLoaded([summary("s1", False), summary("s2", False)]))
     |> step(ui.Select("s1"))
     |> step(ui.UserEcho(roster_text, Some(now), Some("system")))
-    |> step(
-      ui.EnvLoaded(0, Some("s1"), [env_node("s1", "proxmox-2", Some(now))], []),
-    )
     |> step(ui.PaneToggled)
+  let visit1_gen = opened.env_generation
+  let model =
+    opened
+    |> load_env([env_node("s1", "proxmox-2", Some(now))], [])
     |> step(ui.GrantMinted("CODE123", env_grant("s1", 0, 3540)))
     |> step(ui.Select("s2"))
   model.env_nodes |> should.equal([])
   model.env_grants |> should.equal([])
   model.grant_minted |> should.equal(None)
   model.env_error |> should.equal(None)
+  // Revisiting s1 drops a delayed EnvLoaded from visit 1.
+  let revisited = step(model, ui.Select("s1"))
+  let after_stale =
+    step(
+      revisited,
+      ui.EnvLoaded(
+        visit1_gen,
+        Some("s1"),
+        [env_node("s1", "stale-node", Some(now))],
+        [],
+      ),
+    )
+  after_stale.env_nodes |> should.equal([])
 }
 
 /// Hostile text: a crafted roster row (transcript text — a hostile
@@ -6241,8 +6246,8 @@ pub fn env_roster_row_is_hostile_text_test() {
     |> step(ui.ThreadsLoaded([summary("s1", False)]))
     |> step(ui.Select("s1"))
     |> step(ui.UserEcho(payload, Some(now), Some("system")))
-    |> step(ui.EnvLoaded(0, Some("s1"), [], []))
     |> step(ui.PaneToggled)
+    |> load_env([], [])
   let html = view_string(model)
   should_not_contain(html, "<script>")
   should_contain(html, "&lt;script&gt;alert(1)&lt;/script&gt;")
@@ -8434,22 +8439,19 @@ pub fn wave5_revoke_two_step_confirmation_and_pending_state_test() {
     new_model()
     |> step(ui.ThreadsLoaded([summary("s1", False)]))
     |> step(ui.Select("s1"))
+    |> step(ui.Hello("gpt-5", empty_usage()))
     |> step(ui.UserEcho(
       workspace.roster_attach_text("proxmox-2", ["workspace", "proxmox-2"]),
       Some(now),
       Some("system"),
     ))
     |> step(ui.PaneToggled)
-    |> step(
-      ui.EnvLoaded(
-        0,
-        Some("s1"),
-        [
-          env_node("s1", "proxmox-2", Some(now - 120)),
-          env_node("s1", "laptop", Some(now - 60)),
-        ],
-        [grant],
-      ),
+    |> load_env(
+      [
+        env_node("s1", "proxmox-2", Some(now - 120)),
+        env_node("s1", "laptop", Some(now - 60)),
+      ],
+      [grant],
     )
 
   // Idle: Revoke buttons carry .danger styling.
@@ -8462,6 +8464,30 @@ pub fn wave5_revoke_two_step_confirmation_and_pending_state_test() {
     idle_html,
     "aria-label=\"Revoke pairing link\" class=\"mini danger\" data-revoke-grant=\"g-s1\"",
   )
+
+  // Unarmed revoke requests cannot bypass 2-step confirmation.
+  let unarmed_node = step(base, ui.NodeRevokeRequested("n-proxmox-2"))
+  unarmed_node.env_revoking |> should.equal(None)
+  unarmed_node.env_generation |> should.equal(base.env_generation)
+  let unarmed_grant = step(base, ui.GrantRevokeRequested("g-s1"))
+  unarmed_grant.env_revoking |> should.equal(None)
+  unarmed_grant.env_generation |> should.equal(base.env_generation)
+
+  // While Pairing… is in flight, both Revoke and Compact context are disabled
+  // and rejected so mutations cannot race or drop the one-time pairing URL.
+  let minting = step(base, ui.GrantMintRequested)
+  minting.grant_minting |> should.be_true
+  let minting_html = view_string(minting)
+  should_contain(minting_html, "disabled id=\"compact-context\"")
+  should_contain(
+    minting_html,
+    "aria-label=\"Revoke proxmox-2\" class=\"mini danger\" data-revoke-node=\"n-proxmox-2\" disabled",
+  )
+  let compact_during_mint = step(minting, ui.PaneCompactRequested)
+  compact_during_mint.compacting |> should.be_false
+  compact_during_mint.pane_open |> should.be_true
+  let arm_during_mint = step(minting, ui.NodeRevokeArmed("n-proxmox-2"))
+  arm_during_mint.confirm_revoke |> should.equal(None)
 
   // Step 1 on active rostered node: inline confirm + "Takes effect on next disconnect".
   let armed_active = step(base, ui.NodeRevokeArmed("n-proxmox-2"))
@@ -8506,6 +8532,15 @@ pub fn wave5_revoke_two_step_confirmation_and_pending_state_test() {
     "aria-label=\"Revoke laptop\" class=\"mini danger\" data-revoke-node=\"n-laptop\" disabled",
   )
 
+  // Closing and reopening the pane while revoking skips spawning a competing
+  // env load so the in-flight revoke guard cannot be cleared prematurely.
+  let reopened_mid_revoke =
+    revoking |> step(ui.PaneToggled) |> step(ui.PaneToggled)
+  reopened_mid_revoke.env_revoking
+  |> should.equal(Some(ui.RevokeNode("n-proxmox-2")))
+  reopened_mid_revoke.env_loading |> should.be_false
+  reopened_mid_revoke.env_generation |> should.equal(revoking.env_generation)
+
   // Duplicate/concurrent revoke, arm, or mint while revoking is a no-op.
   let dup = step(revoking, ui.NodeRevokeRequested("n-proxmox-2"))
   dup.env_generation |> should.equal(revoking.env_generation)
@@ -8521,8 +8556,7 @@ pub fn wave5_revoke_two_step_confirmation_and_pending_state_test() {
   blocked_mint.grant_minting |> should.be_false
 
   // Matching EnvLoaded clears env_revoking.
-  let settled =
-    step(revoking, ui.EnvLoaded(revoking.env_generation, Some("s1"), [], []))
+  let settled = load_env(revoking, [], [])
   settled.env_revoking |> should.equal(None)
   view_string(settled) |> should_not_contain("Revoking…")
 }
@@ -8601,7 +8635,7 @@ pub fn wave5_details_created_just_now_and_env_loading_copy_test() {
   blocked_mint.env_generation |> should.equal(model.env_generation)
 
   // Once EnvLoaded arrives, env_loading clears and normalized copy renders.
-  let loaded = step(model, ui.EnvLoaded(0, Some("s1"), [], []))
+  let loaded = load_env(model, [], [])
   loaded.env_loading |> should.be_false
   let loaded_html = view_string(loaded)
   should_not_contain(loaded_html, "Loading environments…")
