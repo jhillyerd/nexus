@@ -337,10 +337,11 @@ fn safe_link_children(
   }
 }
 
-/// Anchor attributes for an allowed href. External `http:`/`https:` links
-/// open in a new tab with `rel="noopener noreferrer"` so clicking a link in
-/// a chat reply never drops the `/ws` session or unsent composer draft;
-/// relative paths, `#anchors`, and `mailto:` stay in-page.
+/// Anchor attributes for an allowed href. External `http:`/`https:` and
+/// network-path (`//`, `\\`, `/\`, `\/`) links open in a new tab with
+/// `rel="noopener noreferrer"` so clicking an external link in a chat reply
+/// never drops the `/ws` session or unsent composer draft; relative paths,
+/// `#anchors`, and `mailto:` stay in-page.
 fn link_attrs(
   href: String,
   title: Option(String),
@@ -362,12 +363,16 @@ fn link_attrs(
 
 fn is_external_href(href: String) -> Bool {
   let lower = string.lowercase(href)
-  // Protocol-relative destinations (`//host/path`) carry no scheme, so
-  // `safe_href` hands them through as `Relative`, but browsers resolve them
-  // cross-origin — treat them as external so clicks never drop `/ws`.
+  // Network-path destinations (`//`, `\\`, `/\`, `\/`) carry no scheme, so
+  // `safe_href` hands them through as `Relative`, but browsers normalize
+  // leading slash/backslash pairs to a cross-origin authority for HTTP(S)
+  // pages — treat all four forms as external so clicks never drop `/ws`.
   string.starts_with(lower, "http:")
   || string.starts_with(lower, "https:")
   || string.starts_with(lower, "//")
+  || string.starts_with(lower, "\\\\")
+  || string.starts_with(lower, "/\\")
+  || string.starts_with(lower, "\\/")
 }
 
 /// Destination-string for image-src labels. Scheme filtering happens in

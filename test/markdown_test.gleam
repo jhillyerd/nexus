@@ -56,6 +56,21 @@ pub fn fenced_code_hostile_lang_is_escaped_test() {
     out,
     "<span class=\"code-lang\">&lt;script&gt;alert(1)&lt;/script&gt;</span>",
   ))
+  should.be_true(string.contains(
+    out,
+    "aria-label=\"Copy &lt;script&gt;alert(1)&lt;/script&gt; code\"",
+  ))
+
+  let quoted = rendered("```a\"onclick=x\nputs 1\n```\n")
+  should.be_false(string.contains(quoted, "\"onclick=x"))
+  should.be_true(string.contains(
+    quoted,
+    "<span class=\"code-lang\">a&quot;onclick=x</span>",
+  ))
+  should.be_true(string.contains(
+    quoted,
+    "aria-label=\"Copy a&quot;onclick=x code\"",
+  ))
 }
 
 pub fn tight_list_renders_bare_items_test() {
@@ -102,6 +117,24 @@ pub fn links_render_with_href_test() {
   should.be_true(string.contains(
     proto_rel_out,
     "<a href=\"//example.com/d\" rel=\"noopener noreferrer\" target=\"_blank\">cdn</a>",
+  ))
+  // Backslash network-path pairs (browsers normalize `\` to `/` in HTTP(S)
+  // URLs, resolving these cross-origin). CommonMark unescapes `\\` in link
+  // destinations, so four backslashes yield literal `\\` in the href.
+  let bs_pair = rendered("[bs1](\\\\\\\\example.com/e)\n")
+  should.be_true(string.contains(
+    bs_pair,
+    "<a href=\"\\\\example.com/e\" rel=\"noopener noreferrer\" target=\"_blank\">bs1</a>",
+  ))
+  let slash_bs = rendered("[bs2](/\\\\example.com/f)\n")
+  should.be_true(string.contains(
+    slash_bs,
+    "<a href=\"/\\example.com/f\" rel=\"noopener noreferrer\" target=\"_blank\">bs2</a>",
+  ))
+  let bs_slash = rendered("[bs3](\\\\/example.com/g)\n")
+  should.be_true(string.contains(
+    bs_slash,
+    "<a href=\"\\/example.com/g\" rel=\"noopener noreferrer\" target=\"_blank\">bs3</a>",
   ))
 }
 

@@ -8149,10 +8149,11 @@ pub fn wave4_aria_live_scoping_and_composer_label_test() {
   should_contain(html, "<div id=\"log\">")
   should_not_contain(html, "aria-live=\"polite\" id=\"log\"")
 
-  // F10: .conn carries role="status" aria-live="assertive".
+  // F10: .conn carries role="status" aria-live="polite" (matching role="status"'s
+  // implicit politeness without conflicting with assertive).
   should_contain(
     html,
-    "<span aria-live=\"assertive\" class=\"conn\" role=\"status\">",
+    "<span aria-live=\"polite\" class=\"conn\" role=\"status\">",
   )
 
   // F10: #loop-status stays exposed in every state (`.sr-only` when idle or

@@ -3642,7 +3642,7 @@ pub fn view(model: Model) -> Element(Msg) {
         [
           attr.class("conn"),
           attr.role("status"),
-          attr.aria("live", "assertive"),
+          attr.aria("live", "polite"),
         ],
         [
           html.span(
