@@ -654,8 +654,12 @@ pub type Msg {
   /// Clicked Undo on the inline banner shown after archiving the open thread.
   ArchiveUndoRequested(id: String)
   /// Follow-up after `ArchiveUndoRequested` succeeded in the registry: re-opens
-  /// the restored thread if the user has not selected another thread meanwhile.
+  /// the restored thread only if the Undo banner is still armed for this id
+  /// (so intervening New/Select/Dismiss/Send cancels auto-re-open).
   ArchiveUndoRestored(id: String)
+  /// Follow-up if `ArchiveUndoRequested` failed in the registry: clears the
+  /// banner for this id and surfaces the failure note.
+  ArchiveUndoFailed(id: String, reason: String)
   /// Dismissed the inline archive Undo banner without restoring.
   ArchiveUndoDismissed
   DeleteRequested(id: String)
@@ -1870,16 +1874,44 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       }
     }
 
-    ArchiveUndoRequested(id) -> {
-      let next = Model(..model, archived_undo: None)
-      #(next, undo_archive_effect(next, id))
+    ArchiveUndoRequested(id) -> #(model, undo_archive_effect(model, id))
+
+    ArchiveUndoRestored(id) -> {
+      // Only re-open if the Undo banner is still armed for this exact id,
+      // nothing else has been selected, and the refreshed thread list still
+      // contains the restored row (prevents hijacking compose-new after an
+      // intervening New/Dismiss/Send or selecting a concurrently vanished id).
+      let still_armed = case model.archived_undo {
+        Some(#(undo_id, _)) if undo_id == id -> True
+        _ -> False
+      }
+      let next = case still_armed {
+        True -> Model(..model, archived_undo: None)
+        False -> model
+      }
+      case
+        still_armed,
+        model.selected,
+        list.any(model.threads, fn(s) { s.id == id })
+      {
+        True, None, True -> update(next, Select(id))
+        _, _, _ -> #(next, effect.none())
+      }
     }
 
-    ArchiveUndoRestored(id) ->
-      case model.selected {
-        None -> update(model, Select(id))
-        Some(_) -> #(model, effect.none())
+    ArchiveUndoFailed(id, reason) -> {
+      let archived_undo = case model.archived_undo {
+        Some(#(undo_id, _)) if undo_id == id -> None
+        other -> other
       }
+      #(
+        Model(..model, archived_undo: archived_undo, log: [
+          NoteLine(True, "thread update failed: " <> reason),
+          ..model.log
+        ]),
+        effect.none(),
+      )
+    }
 
     ArchiveUndoDismissed -> #(
       Model(..model, archived_undo: None),
@@ -3430,7 +3462,7 @@ fn undo_archive_effect(model: Model, id: String) -> Effect(Msg) {
       }
       False -> {
         load_threads_asks(registry, selected, gen, dispatch)
-        dispatch(ThreadOpFailed("thread could not be restored"))
+        dispatch(ArchiveUndoFailed(id, "thread could not be restored"))
       }
     }
   })
@@ -4403,6 +4435,7 @@ fn thread_rows(model: Model) -> List(Element(Msg)) {
             html.ul(
               [
                 attr.class("thread-group-list"),
+                attr.role("list"),
                 attr.aria("labelledby", "group-pinned"),
               ],
               list.map(rows, thread_row(model, _)),
@@ -4435,6 +4468,7 @@ fn archived_rows(model: Model) -> Element(Msg) {
             html.ul(
               [
                 attr.class("thread-group-list"),
+                attr.role("list"),
                 attr.aria("labelledby", "group-archived"),
               ],
               list.map(rows, thread_row(model, _)),
@@ -4492,6 +4526,7 @@ fn bucket_groups(
       html.ul(
         [
           attr.class("thread-group-list"),
+          attr.role("list"),
           attr.aria("labelledby", heading_id),
         ],
         list.map(rows, thread_row(model, _)),

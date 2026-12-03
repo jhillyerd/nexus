@@ -488,7 +488,7 @@ async function openRowMenu(row) {
   await revealRowControls(row);
   const menu = row.locator(".row-menu");
   if (await menu.isVisible()) return;
-  await row.locator(".row-more-btn").click();
+  await row.getByRole("button", { name: /^More actions for / }).click();
   await poll(async () => await menu.isVisible(), {
     timeout: 5000,
     message: "row overflow menu opened",
@@ -824,7 +824,9 @@ async function main() {
 
       // Manual rename through the inline editor pins the title.
       await revealRowControls(smartRow);
-      await smartRow.locator(".row-controls button.ctl", { hasText: /^Rename$/ }).click();
+      await smartRow
+        .getByRole("button", { name: "Rename hello organize world", exact: true })
+        .click();
       await smartRow.locator('input[name="title"]').fill("Renamed thread");
       await smartRow
         .locator(".inline-editor:not([hidden])")
@@ -852,7 +854,9 @@ async function main() {
 
       // Tags through the overflow menu + inline editor render as chips.
       await openRowMenu(smartRow);
-      await smartRow.locator(".row-menu button.ctl", { hasText: /^Tags$/ }).click();
+      await smartRow
+        .getByRole("button", { name: "Edit tags for Renamed thread", exact: true })
+        .click();
       // Regression check: the open editor (input + Save + Cancel) must fit
       // inside the sidebar — the input shrinks (flex/min-width) instead of
       // pushing the buttons past the border.
@@ -899,7 +903,9 @@ async function main() {
 
       // Pin: the row moves into the global pinned section.
       await revealRowControls(smartRow);
-      await smartRow.locator(".row-controls button.ctl", { hasText: /^Pin$/ }).click();
+      await smartRow
+        .getByRole("button", { name: "Pin Renamed thread", exact: true })
+        .click();
       await poll(
         async () => {
           const pinned = page.locator(".pinned-group .thread-row");
@@ -914,7 +920,9 @@ async function main() {
       // Archive: the row soft-hides; the Undo banner appears; the toggle
       // reveals the archived row; Restore works.
       await revealRowControls(smartRow);
-      await smartRow.locator(".row-controls button.ctl", { hasText: /^Archive$/ }).click();
+      await smartRow
+        .getByRole("button", { name: "Archive Renamed thread", exact: true })
+        .click();
       await poll(
         async () => (await smartRow.count()) === 0 || !(await smartRow.isVisible()),
         { timeout: 10_000, message: "archived row hidden" },
@@ -938,12 +946,16 @@ async function main() {
       // the pin and the archived row carries no pin control at all.
       eq(s.pinned, false, "archiving cleared the pin in API");
       eq(
-        await smartRow.locator(".row-controls button.ctl", { hasText: /^(Pin|Unpin)$/ }).count(),
+        await smartRow
+          .getByRole("button", { name: /^(Pin|Unpin) / })
+          .count(),
         0,
         "no pin control on archived row",
       );
       await revealRowControls(smartRow);
-      await smartRow.locator(".row-controls button.ctl", { hasText: /^Restore$/ }).click();
+      await smartRow
+        .getByRole("button", { name: "Restore Renamed thread", exact: true })
+        .click();
       await poll(async () => await smartRow.locator(".thread-main").isVisible(), {
         timeout: 10_000,
         message: "restored row back in the list",
@@ -971,15 +983,19 @@ async function main() {
       // pin itself stays cleared until re-pinned).
       await poll(
         async () =>
-          await smartRow.locator(".row-controls button.ctl", { hasText: /^Pin$/ }).isVisible(),
+          await smartRow
+            .getByRole("button", { name: "Pin Renamed thread", exact: true })
+            .isVisible(),
         { timeout: 10_000, message: "pin control back after restore" },
       );
 
       // Delete the fast thread: overflow menu -> Delete -> two-step confirm.
       await openRowMenu(fastRow);
-      await fastRow.locator(".row-menu button.ctl.danger", { hasText: /^Delete$/ }).click();
       await fastRow
-        .locator(".confirm-delete button.danger", { hasText: /^Delete forever$/ })
+        .getByRole("button", { name: "Delete Untitled thread", exact: true })
+        .click();
+      await fastRow
+        .getByRole("button", { name: "Delete Untitled thread forever", exact: true })
         .click();
       await poll(async () => (await fastRow.count()) === 0, {
         timeout: 10_000,

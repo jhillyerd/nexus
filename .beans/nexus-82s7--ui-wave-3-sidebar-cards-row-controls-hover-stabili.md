@@ -8,7 +8,7 @@ tags:
     - ui
     - wave-3
 created_at: 2026-12-02T22:14:38Z
-updated_at: 2026-12-03T00:38:46Z
+updated_at: 2026-12-03T00:53:34Z
 parent: nexus-y7m6
 blocked_by:
     - nexus-kgf1
@@ -41,3 +41,9 @@ Overhaul `#sidebar` and `.thread-row` in a single pass to eliminate layout jitte
 - **ARIA list semantics & accessible names (F18):** Replaced broken outer `role="list"` with semantic per-bucket `<ul class="thread-group-list" aria-labelledby="group-...">` and `<li class="thread-row">`, replaced raw thread IDs with display titles in inline Rename/Tags/control `aria-label`s, marked `#show-archived` with `aria-pressed`, and wrapped decorative `📌` glyphs in `aria-hidden="true"`.
 - **Inline editor focus & live-age sidebar timestamps (F28):** Added `autofocus` on open inline editors paired with static `inline_focus_js()` (focus/select on hidden→visible transitions + Escape-to-cancel) and switched `.thread-sub` ages to `<time class="ts-compact" data-epoch data-compact="true">` kept fresh by `timestamps_js()`.
 - **Tests & Docs:** Updated existing sidebar/CSS assertions and added offline Wave 3 test suites in `test/ui_test.gleam` and `test/web_test.gleam` (1250 passed, 0 failures), updated `e2e/browser.spec.mjs` and `.impeccable/design-full.md`.
+
+### OCR Review Fixes
+- Guarded `ArchiveUndoRestored` on `archived_undo` still naming the restored thread (plus list membership) and added `ArchiveUndoFailed` so intervening `New`/`Dismiss`/`Select`/`Send` never gets hijacked by a late Undo reply.
+- Added explicit `role="list"` on per-bucket `<ul class="thread-group-list">` elements so WebKit/Safari VoiceOver preserves list announcements under `list-style: none`.
+- Scoped `inline_focus_js()` focus/select to only fire when focus is not already deliberately inside the form or on another row/composer, preventing focus theft across unkeyed DOM re-parents.
+- Restored live-DOM accessible-name queries (`getByRole("button", { name: ... })`) in `e2e/browser.spec.mjs` and tightened Wave 3 unit assertions.

@@ -1833,11 +1833,12 @@ pub fn view_renders_archived_only_when_shown_test() {
   should.be_true(string.contains(shown, "Archived"))
   should.be_true(string.contains(shown, "Shelved"))
   should.be_true(string.contains(shown, "Restore"))
-  // The archive group uses semantic <ul>/<li> paired with its heading via
-  // aria-labelledby (Wave 3 F18).
+  // The archive group uses semantic <ul role="list">/<li> paired with its
+  // heading via aria-labelledby (Wave 3 F18; explicit role="list" preserves
+  // VoiceOver list announcements when list-style: none is applied).
   should.be_true(string.contains(
     shown,
-    "id=\"group-archived\">Archived</h3><ul aria-labelledby=\"group-archived\" class=\"thread-group-list\"><li class=\"thread-row\"",
+    "id=\"group-archived\">Archived</h3><ul aria-labelledby=\"group-archived\" class=\"thread-group-list\" role=\"list\"><li class=\"thread-row\"",
   ))
   // Invariant: archived rows carry no pin control (archiving unpins;
   // the registry refuses pins on archived threads).
@@ -7763,15 +7764,16 @@ pub fn wave3_sidebar_list_aria_and_labels_test() {
     |> view_string
 
   // F18: outer #thread-list is NOT a broken role="list" over group divs;
-  // each bucket pairs a heading id with a semantic <ul>/<li> list.
+  // each bucket pairs a heading id with a semantic <ul role="list">/<li> list
+  // (explicit role="list" keeps Safari VoiceOver list semantics under list-style: none).
   should_not_contain(html, "id=\"thread-list\" role=\"list\"")
   should_contain(
     html,
-    "id=\"group-pinned\">Pinned</h3><ul aria-labelledby=\"group-pinned\" class=\"thread-group-list\"><li class=\"thread-row",
+    "id=\"group-pinned\">Pinned</h3><ul aria-labelledby=\"group-pinned\" class=\"thread-group-list\" role=\"list\"><li class=\"thread-row selected\"",
   )
   should_contain(
     html,
-    "id=\"group-older\">Older</h3><ul aria-labelledby=\"group-older\" class=\"thread-group-list\"><li class=\"thread-row",
+    "id=\"group-older\">Older</h3><ul aria-labelledby=\"group-older\" class=\"thread-group-list\" role=\"list\"><li class=\"thread-row\"",
   )
 
   // F18: decorative pin glyph is hidden from assistive technology.
@@ -7894,18 +7896,32 @@ pub fn wave3_archive_undo_banner_and_restore_flow_test() {
   dismissed.selected |> should.be_none
   should_not_contain(view_string(dismissed), "id=\"archive-undo\"")
 
-  // Clicking Undo clears the banner immediately; ArchiveUndoRestored re-selects
-  // the thread only while no other thread was selected meanwhile.
+  // Clicking Undo keeps the banner armed until ArchiveUndoRestored lands,
+  // then clears it and re-selects the thread.
   let undoing = step(archived, ui.ArchiveUndoRequested("s-1"))
-  undoing.archived_undo |> should.be_none
+  undoing.archived_undo |> should.equal(Some(#("s-1", "<b>Release</b>")))
   let restored = step(undoing, ui.ArchiveUndoRestored("s-1"))
+  restored.archived_undo |> should.be_none
   restored.selected |> should.equal(Some("s-1"))
+
+  // If the user clicks New (entering deliberate compose-new) or dismisses
+  // before ArchiveUndoRestored lands, the reply must NOT hijack compose-new.
+  let clicked_new = step(undoing, ui.NewThreadToggled)
+  clicked_new.archived_undo |> should.be_none
+  let late_after_new = step(clicked_new, ui.ArchiveUndoRestored("s-1"))
+  late_after_new.selected |> should.be_none
 
   // If the user already selected another thread before ArchiveUndoRestored
   // lands, keep their newer selection.
   let switched = step(undoing, ui.Select("s-2"))
   let late_restore = step(switched, ui.ArchiveUndoRestored("s-1"))
   late_restore.selected |> should.equal(Some("s-2"))
+
+  // If Undo fails in the registry, clear the banner and log the failure.
+  let failed =
+    step(undoing, ui.ArchiveUndoFailed("s-1", "thread could not be restored"))
+  failed.archived_undo |> should.be_none
+  should_contain(view_string(failed), "thread could not be restored")
 }
 
 pub fn wave3_archive_undo_restores_in_real_registry_test() {

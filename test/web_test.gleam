@@ -953,6 +953,7 @@ pub fn m3_wave3_sidebar_cards_focus_and_live_ages_test() {
     "root.querySelectorAll('form.inline-editor')",
   ))
   should.be_true(string.contains(html, "attributeFilter: ['hidden']"))
+  should.be_true(string.contains(html, "row.contains(ae) && !form.contains(ae)"))
 }
 
 /// Layout contract (ui-polish P3): the wide-screen conversation column and
