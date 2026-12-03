@@ -804,6 +804,10 @@ pub type ThreadSummary {
     /// bot-name subtitle). The name resolves against the caller's bot
     /// list; a bot deleted since creation leaves nothing to resolve.
     bot_id: Option(String),
+    /// The frozen toolset names resolved for this thread at creation
+    /// (display-only projection of `ThreadSpec.toolset.names` / stored
+    /// `thread_toolset` manifest). Empty list means chat-only (no tools).
+    toolset: List(String),
     message_count: Int,
     streaming: Bool,
     created_at: Int,

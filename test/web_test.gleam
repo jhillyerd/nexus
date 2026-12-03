@@ -83,6 +83,7 @@ pub fn threads_json_test() {
       tags: ["work", "notes"],
       archived: False,
       bot_id: None,
+      toolset: ["bash", "read_file"],
       message_count: 4,
       streaming: True,
       created_at: 1_729_000_000,
@@ -119,9 +120,12 @@ pub fn threads_json_test() {
   // Bots plan P1: provenance rides the same wire shape — null for plain
   // creates, the bot id when the thread was started from one.
   should.be_true(string.contains(data, "\"bot_id\":null"))
-  let from_bot = thread.ThreadSummary(..summary, id: "s-3", bot_id: Some("b1"))
+  should.be_true(string.contains(data, "\"toolset\":[\"bash\",\"read_file\"]"))
+  let from_bot =
+    thread.ThreadSummary(..summary, id: "s-3", bot_id: Some("b1"), toolset: [])
   let bot_data = json.to_string(web.threads_json([from_bot]))
   should.be_true(string.contains(bot_data, "\"bot_id\":\"b1\""))
+  should.be_true(string.contains(bot_data, "\"toolset\":[]"))
 }
 
 pub fn thread_state_json_test() {
@@ -346,6 +350,7 @@ fn summary_with_archived(id: String, archived: Bool) -> thread.ThreadSummary {
     tags: [],
     archived: archived,
     bot_id: None,
+    toolset: [],
     message_count: 0,
     streaming: False,
     created_at: 0,

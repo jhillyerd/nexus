@@ -5135,14 +5135,13 @@ fn channel_row(info: thread_registry.ChannelInfo) -> Element(Msg) {
   )
 }
 
-/// The Details section: the SELECTED thread's metadata, tags, and live
-/// Context & Cache telemetry + manual Compact context action (Wave 5 F5 +
-/// F25 + F23). An ordinary selection reads the summary (bot, provider·model,
-/// live-aging created timestamp, tags); a channel selection reads the context
-/// (bot, parent). Both surface Context & Cache telemetry whenever `usage` is
-/// populated. Frozen toolset display is tracked separately (`nexus-vrba`) so
-/// Wave 5 keeps `ThreadSummary` / store schemas untouched. All values render
-/// as Lustre text nodes.
+/// The Details section: the SELECTED thread's metadata, frozen toolset, tags,
+/// and live Context & Cache telemetry + manual Compact context action (Wave 5
+/// F5 + F25 + F23, completed by `nexus-vrba`). An ordinary selection reads the
+/// summary (bot, provider·model, live-aging created timestamp, frozen toolset
+/// chips, tags); a channel selection reads the context (bot, parent). Both
+/// surface Context & Cache telemetry whenever `usage` is populated. All values
+/// render as Lustre text nodes.
 fn details_section(model: Model) -> Element(Msg) {
   let base_rows = case model.selected, model.channel_ctx {
     None, _ -> []
@@ -5166,6 +5165,7 @@ fn details_section(model: Model) -> Element(Msg) {
                   <> summary.model,
               ),
               kv_row("Created", time_stamp(Some(summary.created_at))),
+              kv_row("Tools", toolset_chips_view(summary.toolset)),
             ],
             case summary.tags {
               [] -> []
@@ -5195,6 +5195,19 @@ fn details_section(model: Model) -> Element(Msg) {
     html.h3([], [html.text("Details")]),
     html.div([attr.class("kv-list")], list.append(base_rows, context_rows)),
   ])
+}
+
+fn toolset_chips_view(toolset: List(String)) -> Element(Msg) {
+  case toolset {
+    [] -> html.span([attr.class("muted")], [html.text("None (chat only)")])
+    names ->
+      html.div(
+        [attr.class("info-tools")],
+        list.map(names, fn(name) {
+          html.span([attr.class("tool-chip")], [html.text(name)])
+        }),
+      )
+  }
 }
 
 fn kv_text_row(label: String, value: String) -> Element(Msg) {

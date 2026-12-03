@@ -3393,3 +3393,67 @@ pub fn shared_bot_workspace_and_frozen_net_policy_across_hydration_test() {
     |> list.find(fn(w) { w.kind == store.BotWorkspace })
   should.not_equal(bot_ws_after_s2.deleted_at, None)
 }
+
+/// nexus-vrba: `ThreadSummary.toolset` carries the frozen toolset names across
+/// fresh creates, live listings/lookups, and dormant listings/lookups without
+/// waking dormant threads.
+pub fn thread_summary_carries_frozen_toolset_live_and_dormant_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  store_mock.ensure_fixture_provider(seam)
+  store_mock.ensure_fixture_bot(seam)
+  let assert Ok(Nil) =
+    seam.insert_thread(
+      stored_with_toolset("dormant-tools", ["http_fetch", "web_fetch"]),
+      "prompt",
+    )
+  let assert Ok(Nil) =
+    seam.insert_thread(stored_with_toolset("dormant-empty", []), "prompt")
+
+  let spec_captor = process.new_subject()
+  let Boot(registry) = boot(seam, spec_captor)
+
+  // Dormant threads report their persisted frozen toolset names without waking.
+  let dormant_list = thread_registry.list_threads(registry)
+  let assert Ok(dormant_tools) =
+    list.find(dormant_list, fn(s) { s.id == "dormant-tools" })
+  dormant_tools.toolset |> should.equal(["http_fetch", "web_fetch"])
+  let assert Ok(dormant_empty) =
+    list.find(dormant_list, fn(s) { s.id == "dormant-empty" })
+  dormant_empty.toolset |> should.equal([])
+  let assert Ok(dormant_of) =
+    thread_registry.summary_of(registry, "dormant-tools")
+  dormant_of.toolset |> should.equal(["http_fetch", "web_fetch"])
+  // Listing and inspecting dormant summaries never wakes the actor.
+  process.receive(spec_captor, 50) |> should.equal(Error(Nil))
+
+  // Freshly created threads carry their frozen toolset on the create reply,
+  // live list_threads, and summary_of (both non-empty and chat-only).
+  let base_req = new_thread(store_mock.fixture_provider_id, "alpha")
+  let assert Ok(created_tools) =
+    thread_registry.create(
+      registry,
+      thread_registry.NewThread(
+        ..base_req,
+        toolset: Some(["codemode", "http_fetch"]),
+      ),
+    )
+  created_tools.toolset |> should.equal(["codemode", "http_fetch"])
+  let assert Ok(created_empty) =
+    thread_registry.create(
+      registry,
+      thread_registry.NewThread(..base_req, toolset: Some([])),
+    )
+  created_empty.toolset |> should.equal([])
+
+  let live_list = thread_registry.list_threads(registry)
+  let assert Ok(live_tools) =
+    list.find(live_list, fn(s) { s.id == created_tools.id })
+  live_tools.toolset |> should.equal(["codemode", "http_fetch"])
+  let assert Ok(live_empty) =
+    list.find(live_list, fn(s) { s.id == created_empty.id })
+  live_empty.toolset |> should.equal([])
+  let assert Ok(live_of) =
+    thread_registry.summary_of(registry, created_tools.id)
+  live_of.toolset |> should.equal(["codemode", "http_fetch"])
+}

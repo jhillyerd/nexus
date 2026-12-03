@@ -1952,6 +1952,7 @@ pub fn thread_summary_json(summary: thread.ThreadSummary) -> Json {
       Some(bot_id) -> json.string(bot_id)
       None -> json.null()
     }),
+    #("toolset", json.array(summary.toolset, json.string)),
     #("message_count", json.int(summary.message_count)),
     #("streaming", json.bool(summary.streaming)),
     // Epoch ints are what clients sort and bucket on; the RFC3339 twin is
