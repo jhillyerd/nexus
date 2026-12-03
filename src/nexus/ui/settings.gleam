@@ -1492,7 +1492,11 @@ fn bot_row(
         "Edit this bot",
         BotEditToggled(id, b.provider_id, b.model, b.tools),
       ),
-      control("Delete", "Delete this bot forever", BotDeleteRequested(id)),
+      danger_control(
+        "Delete",
+        "Delete this bot forever",
+        BotDeleteRequested(id),
+      ),
     ]),
     // Inline editor: prefilled name/model/prompt; the provider select
     // offers every provider (a bot's provider can be disabled — it only
@@ -2389,7 +2393,11 @@ fn provider_row(state: State, p: Provider) -> Element(Msg) {
         ],
         [html.text("Test")],
       ),
-      control("Delete", "Delete this provider forever", DeleteRequested(id)),
+      danger_control(
+        "Delete",
+        "Delete this provider forever",
+        DeleteRequested(id),
+      ),
     ]),
     // Inline editor: name and base URL start from the stored values;
     // the key field is blank by construction — blank keeps the stored
@@ -2520,6 +2528,58 @@ pub fn control(label: String, title: String, msg: a) -> Element(a) {
       attr.class("ctl"),
       attr.type_("button"),
       attr.title(title),
+      event.on_click(msg),
+    ],
+    [html.text(label)],
+  )
+}
+
+/// One compact row-control button with an explicit accessible name so
+/// screen readers hear which row the action targets (e.g. "Rename Deploy notes").
+pub fn control_labeled(
+  label: String,
+  title: String,
+  aria_label: String,
+  msg: a,
+) -> Element(a) {
+  html.button(
+    [
+      attr.class("ctl"),
+      attr.type_("button"),
+      attr.title(title),
+      attr.aria("label", aria_label),
+      event.on_click(msg),
+    ],
+    [html.text(label)],
+  )
+}
+
+/// One destructive compact row-control button styled with `.ctl.danger`.
+pub fn danger_control(label: String, title: String, msg: a) -> Element(a) {
+  html.button(
+    [
+      attr.class("ctl danger"),
+      attr.type_("button"),
+      attr.title(title),
+      event.on_click(msg),
+    ],
+    [html.text(label)],
+  )
+}
+
+/// Destructive compact row-control button with an explicit accessible name.
+pub fn danger_control_labeled(
+  label: String,
+  title: String,
+  aria_label: String,
+  msg: a,
+) -> Element(a) {
+  html.button(
+    [
+      attr.class("ctl danger"),
+      attr.type_("button"),
+      attr.title(title),
+      attr.aria("label", aria_label),
       event.on_click(msg),
     ],
     [html.text(label)],

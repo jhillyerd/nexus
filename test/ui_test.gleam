@@ -1833,9 +1833,13 @@ pub fn view_renders_archived_only_when_shown_test() {
   should.be_true(string.contains(shown, "Archived"))
   should.be_true(string.contains(shown, "Shelved"))
   should.be_true(string.contains(shown, "Restore"))
-  // The group keeps list semantics next to #thread-list — it moved
-  // below the toggle, not out of the thread list.
-  should.be_true(string.contains(shown, "archive-group\" role=\"list\""))
+  // The archive group uses semantic <ul role="list">/<li> paired with its
+  // heading via aria-labelledby (Wave 3 F18; explicit role="list" preserves
+  // VoiceOver list announcements when list-style: none is applied).
+  should.be_true(string.contains(
+    shown,
+    "id=\"group-archived\">Archived</h3><ul aria-labelledby=\"group-archived\" class=\"thread-group-list\" role=\"list\"><li class=\"thread-row\"",
+  ))
   // Invariant: archived rows carry no pin control (archiving unpins;
   // the registry refuses pins on archived threads).
   should.be_false(string.contains(shown, ">Pin<"))
@@ -2174,18 +2178,18 @@ pub fn view_thread_subtitle_omits_provider_model_test() {
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
     |> step(ui.ThreadsLoaded([summary("s-1", False)]))
     |> view_string
-  // #107: the bot-less subtitle IS the age alone — compared whole against
-  // rel_time at (nearly) the same instant. The gap from epoch 0 is
-  // year-granular, so a second boundary between the render and this
-  // check cannot change the label. A subtitle that dropped its age or
-  // grew a provider/model prefix fails either way; the id fallback the
-  // old test pinned (`p1/smart`) has no render to exist in.
-  should.equal(first_thread_sub(html), ui.rel_time(timing.wall_now_s(), 0))
+  let expected_time =
+    "<time class=\"ts-compact\" data-compact=\"true\" data-epoch=\"0\" datetime=\"1970-01-01T00:00:00Z\" title=\"1970-01-01T00:00:00Z\">"
+    <> ui.rel_time(timing.wall_now_s(), 0)
+    <> "</time>"
+  // #107 + Wave 3 F28: the bot-less subtitle IS the live-aging compact <time>
+  // alone — compared whole against rel_time at (nearly) the same instant.
+  should.equal(first_thread_sub(html), expected_time)
   let lagging =
     new_model()
     |> step(ui.ThreadsLoaded([summary("s-1", False)]))
     |> view_string
-  should.equal(first_thread_sub(lagging), ui.rel_time(timing.wall_now_s(), 0))
+  should.equal(first_thread_sub(lagging), expected_time)
 }
 
 // ---------------------------------------------------------------------------
@@ -3339,18 +3343,13 @@ pub fn send_moves_previous_day_row_into_today_immediately_test() {
   |> lustre.send(to: runtime)
 
   // The connect cascade settles with the old row under Yesterday — its
-  // subtitle age reads "1d". #107 made the bare age the whole bot-less
-  // subtitle, so the middot is gone, and the log's age stamp ("1d ago",
-  // inside a <time>) makes plain "1d" ambiguous — these payloads are
-  // Lustre element JSON, not HTML, so the anchor pins the age to its
-  // span by the encoder's shape: a text node reading exactly "1d" as the
-  // sole child of a span whose first attribute is class thread-sub. No
-  // other node pairs that text with that class.
+  // subtitle age reads "1d" inside a compact `<time class="ts-compact">`
+  // child of `.thread-sub` (Wave 3 F28).
   let before = collect_until_quiet(client, 10, 10, "")
   should.be_true(string.contains(before, "Yesterday"))
   should.be_true(string.contains(
     before,
-    "\"1d\",\"kind\":2}],\"attributes\":[{\"value\":\"thread-sub\"",
+    "\"1d\",\"kind\":2}],\"attributes\":[{\"value\":\"ts-compact\"",
   ))
 
   lustre.send(
@@ -3359,19 +3358,14 @@ pub fn send_moves_previous_day_row_into_today_immediately_test() {
   )
 
   // While the reply is still parked, the row re-buckets into Today: its
-  // subtitle age flips to "just now" — written by nothing but the
-  // send-time refresh (the user echo proves the cascade itself flowed).
-  // Same adjacency anchor as `before`: the log's stamp for the new
-  // message also reads "just now" (inside a <time>), so bare text can't
-  // carry the claim. The created today-thread's subtitle shares the
-  // text — so did the old middot anchor.
+  // subtitle age flips to "just now" inside `<time class="ts-compact">`
+  // beside the bot provenance prefix.
   let after = collect_until_quiet(client, 10, 10, "")
   should.be_true(string.contains(after, "hello again"))
-  // The today row's subtitle flipped to just-now — bot-sourced threads
-  // lead with the provenance name, so the whole subtitle text anchors.
+  should.be_true(string.contains(after, "\"Fixture · \""))
   should.be_true(string.contains(
     after,
-    "Fixture · just now\",\"kind\":2}],\"attributes\":[{\"value\":\"thread-sub\"",
+    "\"just now\",\"kind\":2}],\"attributes\":[{\"value\":\"ts-compact\"",
   ))
 }
 
@@ -4816,11 +4810,15 @@ pub fn view_thread_subtitle_shows_bot_provenance_test() {
       ]),
     )
     |> view_string
-  // Subtitle compared whole: bot name (escaped) + middot + age, nothing
-  // else — provider/model has no way back in.
+  let expected_time =
+    "<time class=\"ts-compact\" data-compact=\"true\" data-epoch=\"0\" datetime=\"1970-01-01T00:00:00Z\" title=\"1970-01-01T00:00:00Z\">"
+    <> ui.rel_time(timing.wall_now_s(), 0)
+    <> "</time>"
+  // Subtitle compared whole: bot name (escaped) + middot + live-aging <time>,
+  // nothing else — provider/model has no way back in.
   should.equal(
     first_thread_sub(html),
-    "&lt;b&gt;Writer&lt;/b&gt; · " <> ui.rel_time(timing.wall_now_s(), 0),
+    "&lt;b&gt;Writer&lt;/b&gt; · " <> expected_time,
   )
   // The escaped name is what rendered: raw markup never reaches the DOM.
   should_not_contain(html, "<b>Writer</b>")
@@ -4838,7 +4836,7 @@ pub fn view_thread_subtitle_shows_bot_provenance_test() {
     |> view_string
   // Deleted bot: the pointer resolves to nothing, the subtitle is
   // age-only — no `b-gone · ` echo, no provider/model rescue.
-  should.equal(first_thread_sub(gone), ui.rel_time(timing.wall_now_s(), 0))
+  should.equal(first_thread_sub(gone), expected_time)
 }
 
 /// The composer picker re-aims on load (the pick_provider rule, bot
@@ -7741,4 +7739,350 @@ pub fn bot_forms_stay_open_and_highlight_invalid_field_test() {
   edit_ok.settings.bot_edit |> should.be_none
   edit_ok.settings.bot_last_error |> should.be_none
   edit_ok.settings.bot_invalid_field |> should.be_none
+}
+
+// ---------------------------------------------------------------------------
+// UI Wave 3 (nexus-82s7): sidebar cards, row controls, hover stability,
+// archive Undo, CASCADE delete warning, ARIA list semantics, and live ages
+// ---------------------------------------------------------------------------
+
+pub fn wave3_sidebar_list_aria_and_labels_test() {
+  let now = timing.wall_now_s()
+  let pinned = meta_summary("s-pin", "Deploy notes", True, ["ops"], False, now)
+  let xss =
+    meta_summary(
+      "s-xss",
+      "<script>alert(1)</script>",
+      False,
+      [],
+      False,
+      now - 30 * 86_400,
+    )
+  let html =
+    new_model()
+    |> step(ui.ThreadsLoaded([pinned, xss]))
+    |> view_string
+
+  // F18: outer #thread-list is NOT a broken role="list" over group divs;
+  // each bucket pairs a heading id with a semantic <ul role="list">/<li> list
+  // (explicit role="list" keeps Safari VoiceOver list semantics under list-style: none).
+  should_not_contain(html, "id=\"thread-list\" role=\"list\"")
+  should_contain(
+    html,
+    "id=\"group-pinned\">Pinned</h3><ul aria-labelledby=\"group-pinned\" class=\"thread-group-list\" role=\"list\"><li class=\"thread-row selected\"",
+  )
+  should_contain(
+    html,
+    "id=\"group-older\">Older</h3><ul aria-labelledby=\"group-older\" class=\"thread-group-list\" role=\"list\"><li class=\"thread-row\"",
+  )
+
+  // F18: decorative pin glyph is hidden from assistive technology.
+  should_contain(
+    html,
+    "<span aria-hidden=\"true\" class=\"pin-glyph\">📌 </span>",
+  )
+
+  // F18: inline Rename/Tags inputs and controls use the thread title, never
+  // raw thread IDs like "s-pin".
+  should_contain(html, "aria-label=\"New title for Deploy notes\"")
+  should_contain(html, "aria-label=\"Tags for Deploy notes\"")
+  should_contain(html, "aria-label=\"Unpin Deploy notes\"")
+  should_contain(html, "aria-label=\"Rename Deploy notes\"")
+  should_contain(html, "aria-label=\"Archive Deploy notes\"")
+  should_contain(html, "aria-label=\"More actions for Deploy notes\"")
+  should_contain(html, "aria-label=\"Edit tags for Deploy notes\"")
+  should_contain(html, "aria-label=\"Delete Deploy notes\"")
+  should_not_contain(html, "New title for s-pin")
+  should_not_contain(html, "Tags for s-pin")
+
+  // Hostile title text stays escaped in text nodes and attributes alike.
+  should_not_contain(html, "<script>alert(1)</script>")
+  should_contain(html, "&lt;script&gt;alert(1)&lt;/script&gt;")
+}
+
+pub fn wave3_row_overflow_menu_and_danger_delete_test() {
+  let now = timing.wall_now_s()
+  let active = meta_summary("s-1", "Ops runbook", False, [], False, now)
+  let archived = meta_summary("s-2", "Old log", False, [], True, now)
+  let model =
+    new_model()
+    |> step(ui.ThreadsLoaded([active, archived]))
+    |> step(ui.ArchivedToggled)
+
+  let closed_html = view_string(model)
+  // F16: primary .row-controls has <=4 buttons (Pin, Rename, Archive, More);
+  // Tags and Delete live in the hidden .row-menu overflow container.
+  should_contain(
+    closed_html,
+    "aria-controls=\"row-menu-s-1\" aria-expanded=\"false\"",
+  )
+  should_contain(closed_html, "class=\"row-menu\" hidden id=\"row-menu-s-1\"")
+  // Delete carries `.ctl.danger` on thread rows.
+  should_contain(
+    closed_html,
+    "aria-label=\"Delete Ops runbook\" class=\"ctl danger\"",
+  )
+
+  // Opening More sets menu_open, marks row-active, expands aria-expanded,
+  // and un-hides #row-menu-s-1.
+  let opened = step(model, ui.MenuToggled("s-1"))
+  opened.menu_open |> should.equal(Some("s-1"))
+  let opened_html = view_string(opened)
+  should_contain(opened_html, "thread-row selected row-active")
+  should_contain(opened_html, "class=\"ctl row-more-btn on\"")
+  should_contain(
+    opened_html,
+    "aria-controls=\"row-menu-s-1\" aria-expanded=\"true\"",
+  )
+  should_contain(opened_html, "class=\"row-menu\" id=\"row-menu-s-1\"")
+
+  // Opening Tags, Rename, or Delete closes the overflow menu cleanly.
+  let tags = step(opened, ui.TagsToggled("s-1"))
+  tags.menu_open |> should.be_none
+  tags.tags_open |> should.equal(Some("s-1"))
+
+  let del = step(opened, ui.DeleteRequested("s-1"))
+  del.menu_open |> should.be_none
+  del.confirm_delete |> should.equal(Some("s-1"))
+
+  // Settings bot and provider Delete buttons also carry `.ctl.danger`.
+  let settings_html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_row("b1", "Helper", "", None)]))
+    |> step(ui.SettingsToggled)
+    |> view_string
+  should_contain(
+    settings_html,
+    "class=\"ctl danger\" title=\"Delete this bot forever\"",
+  )
+  should_contain(
+    settings_html,
+    "class=\"ctl danger\" title=\"Delete this provider forever\"",
+  )
+}
+
+pub fn wave3_archive_undo_banner_and_restore_flow_test() {
+  let now = timing.wall_now_s()
+  let a = meta_summary("s-1", "<b>Release</b>", False, [], False, now)
+  let b = meta_summary("s-2", "Other", False, [], False, now)
+  let base =
+    new_model()
+    |> step(ui.ThreadsLoaded([a, b]))
+    |> step(ui.DrawerToggled)
+  base.selected |> should.equal(Some("s-1"))
+
+  // Archiving an UNSELECTED thread does not open the Undo banner.
+  let arch_other = step(base, ui.Archived("s-2", True))
+  arch_other.archived_undo |> should.be_none
+  should_not_contain(view_string(arch_other), "id=\"archive-undo\"")
+
+  // Archiving the OPEN thread deselects, closes the mobile drawer, and
+  // shows the inline "Thread archived — [Undo]" banner with escaped title.
+  let archived = step(base, ui.Archived("s-1", True))
+  archived.selected |> should.be_none
+  archived.drawer_open |> should.be_false
+  archived.archived_undo |> should.equal(Some(#("s-1", "<b>Release</b>")))
+  let html = view_string(archived)
+  should_contain(html, "id=\"archive-undo\"")
+  should_contain(html, "Thread archived — &lt;b&gt;Release&lt;/b&gt;")
+  should_not_contain(html, "<b>Release</b>")
+  should_contain(html, "id=\"archive-undo-btn\"")
+  should_contain(html, "id=\"archive-undo-dismiss\"")
+
+  // Dismissing clears the banner without selecting anything.
+  let dismissed = step(archived, ui.ArchiveUndoDismissed)
+  dismissed.archived_undo |> should.be_none
+  dismissed.selected |> should.be_none
+  should_not_contain(view_string(dismissed), "id=\"archive-undo\"")
+
+  // Clicking Undo keeps the banner armed until ArchiveUndoRestored lands,
+  // then clears it and re-selects the thread.
+  let undoing = step(archived, ui.ArchiveUndoRequested("s-1"))
+  undoing.archived_undo |> should.equal(Some(#("s-1", "<b>Release</b>")))
+  let restored = step(undoing, ui.ArchiveUndoRestored("s-1"))
+  restored.archived_undo |> should.be_none
+  restored.selected |> should.equal(Some("s-1"))
+
+  // If the user clicks New (entering deliberate compose-new) or dismisses
+  // before ArchiveUndoRestored lands, the reply must NOT hijack compose-new.
+  let clicked_new = step(undoing, ui.NewThreadToggled)
+  clicked_new.archived_undo |> should.be_none
+  let late_after_new = step(clicked_new, ui.ArchiveUndoRestored("s-1"))
+  late_after_new.selected |> should.be_none
+
+  // If the user already selected another thread before ArchiveUndoRestored
+  // lands, keep their newer selection.
+  let switched = step(undoing, ui.Select("s-2"))
+  let late_restore = step(switched, ui.ArchiveUndoRestored("s-1"))
+  late_restore.selected |> should.equal(Some("s-2"))
+
+  // If Undo fails in the registry, clear the banner and log the failure.
+  let failed =
+    step(undoing, ui.ArchiveUndoFailed("s-1", "thread could not be restored"))
+  failed.archived_undo |> should.be_none
+  should_contain(view_string(failed), "thread could not be restored")
+
+  // A FAILED archive of the open thread must reconcile the optimistic
+  // state: the Undo banner claimed an archive that never happened, and
+  // the selection was cleared for nothing. ArchiveFailed clears the
+  // banner, logs the note, and re-opens the still-active row.
+  let failed_arch =
+    step(archived, ui.ArchiveFailed("s-1", "thread could not be archived"))
+  failed_arch.archived_undo |> should.be_none
+  failed_arch.selected |> should.equal(Some("s-1"))
+  should_contain(view_string(failed_arch), "thread could not be archived")
+  should_not_contain(view_string(failed_arch), "id=\"archive-undo\"")
+
+  // The re-open is guarded like ArchiveUndoRestored: a thread the user
+  // selected while the mutation was in flight is never hijacked, and a
+  // banner armed for a DIFFERENT id survives a foreign ArchiveFailed.
+  let switched_arch = step(archived, ui.Select("s-2"))
+  let late_arch_fail =
+    step(switched_arch, ui.ArchiveFailed("s-1", "thread could not be archived"))
+  late_arch_fail.selected |> should.equal(Some("s-2"))
+  let foreign =
+    step(archived, ui.ArchiveFailed("s-2", "thread could not be archived"))
+  foreign.archived_undo |> should.equal(Some(#("s-1", "<b>Release</b>")))
+  foreign.selected |> should.be_none
+}
+
+pub fn wave3_archive_undo_restores_in_real_registry_test() {
+  let #(registry, providers, bots) =
+    start_offline_registries_with_resolver(
+      fn(_) { Ok(Nil) },
+      fn(_endpoint) { Error(openai.Transport("offline test")) },
+      dead_resolver(),
+    )
+  let assert Ok(created) =
+    thread_registry.create(
+      registry,
+      new_thread(store_mock.fixture_provider_id, "smart"),
+    )
+  let _ = thread_registry.set_title(registry, created.id, "Keep me")
+
+  let #(runtime, client) = boot_create_runtime(registry, providers, bots)
+  let _ = wait_for_patch(client, "Keep me", 40)
+
+  // Archive the open thread: Undo banner appears and registry marks archived.
+  lustre.send(
+    to: runtime,
+    message: lustre.dispatch(ui.Archived(created.id, True)),
+  )
+  let undo_patch = wait_for_patch(client, "archive-undo", 40)
+  should_contain(undo_patch, "Thread archived — Keep me")
+  let assert Ok(after_arch) = thread_registry.summary_of(registry, created.id)
+  after_arch.archived |> should.be_true
+
+  // Click Undo: restores in registry and re-selects the thread.
+  lustre.send(
+    to: runtime,
+    message: lustre.dispatch(ui.ArchiveUndoRequested(created.id)),
+  )
+  let restored_patch = wait_for_patch(client, "data-selected", 40)
+  should_contain(restored_patch, created.id)
+  let assert Ok(after_undo) = thread_registry.summary_of(registry, created.id)
+  after_undo.archived |> should.be_false
+}
+
+pub fn wave3_delete_cascade_channel_warning_test() {
+  let now = timing.wall_now_s()
+  let parent = meta_summary("s-parent", "Coordinator", False, [], False, now)
+  let other = meta_summary("s-other", "Standalone", False, [], False, now)
+  let ch1 =
+    thread_registry.ChannelInfo(
+      thread_id: "ch-1",
+      bot_id: Some("b1"),
+      bot_name: Some("Coder"),
+      title: "Coder",
+      running: False,
+      archived: False,
+      last_active_s: now,
+    )
+  let ch2 =
+    thread_registry.ChannelInfo(
+      thread_id: "ch-2",
+      bot_id: Some("b2"),
+      bot_name: Some("Reviewer"),
+      title: "Reviewer",
+      running: False,
+      archived: False,
+      last_active_s: now,
+    )
+
+  // Open parent with 2 channels: DeleteRequested seeds count immediately.
+  let model =
+    new_model()
+    |> step(ui.ThreadsLoaded([parent, other]))
+    |> step(ui.ChannelsLoaded("s-parent", [ch1, ch2]))
+    |> step(ui.DeleteRequested("s-parent"))
+  model.confirm_delete_channels |> should.equal(Some(2))
+  should_contain(
+    view_string(model),
+    "Delete this thread and its 2 bot channels? This cannot be undone.",
+  )
+
+  // Singular channel count reads grammatically ("1 bot channel").
+  let one = step(model, ui.DeleteChannelsLoaded("s-parent", 1))
+  should_contain(
+    view_string(one),
+    "Delete this thread and its 1 bot channel? This cannot be undone.",
+  )
+
+  // Stale reply for another thread is ignored.
+  let stale = step(one, ui.DeleteChannelsLoaded("s-other", 5))
+  stale.confirm_delete_channels |> should.equal(Some(1))
+
+  // Zero channels falls back to the standard delete prompt.
+  let zero = step(one, ui.DeleteChannelsLoaded("s-parent", 0))
+  should_contain(
+    view_string(zero),
+    "Delete this thread? This cannot be undone.",
+  )
+  should_not_contain(view_string(zero), "bot channel")
+
+  // Cancelling clears both confirm_delete and confirm_delete_channels.
+  let cancelled = step(model, ui.DeleteCancelled)
+  cancelled.confirm_delete |> should.be_none
+  cancelled.confirm_delete_channels |> should.be_none
+}
+
+pub fn wave3_inline_editor_autofocus_and_live_age_time_test() {
+  let ts = 1_700_000_000
+  let row = meta_summary("s-1", "Deploy notes", False, ["ops"], False, ts)
+  let base = new_model() |> step(ui.ThreadsLoaded([row]))
+  let base_html = view_string(base)
+
+  // F28: sidebar .thread-sub renders `<time data-epoch data-compact="true">`.
+  should_contain(
+    base_html,
+    "<time class=\"ts-compact\" data-compact=\"true\" data-epoch=\"1700000000\" datetime=\"2023-11-14T22:13:20Z\" title=\"2023-11-14T22:13:20Z\">",
+  )
+
+  // F28: inline editor inputs carry autofocus ONLY when opened.
+  should_not_contain(
+    base_html,
+    "aria-label=\"New title for Deploy notes\" autofocus",
+  )
+  should_not_contain(
+    base_html,
+    "aria-label=\"Tags for Deploy notes\" autofocus",
+  )
+
+  let rename_html = base |> step(ui.RenameToggled("s-1")) |> view_string
+  should_contain(
+    rename_html,
+    "aria-label=\"New title for Deploy notes\" autofocus",
+  )
+  should_not_contain(
+    rename_html,
+    "aria-label=\"Tags for Deploy notes\" autofocus",
+  )
+
+  let tags_html = base |> step(ui.TagsToggled("s-1")) |> view_string
+  should_contain(tags_html, "aria-label=\"Tags for Deploy notes\" autofocus")
+  should_not_contain(
+    tags_html,
+    "aria-label=\"New title for Deploy notes\" autofocus",
+  )
 }

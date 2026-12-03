@@ -869,31 +869,116 @@ pub fn pico_asset_served_from_priv_test() {
   |> should.equal(Ok("private, max-age=86400"))
 }
 
-/// Sidebar-density contract (ui-polish F2): thread-row controls are
-/// hidden until the row is hovered, keyboard-focused, or selected, and
-/// the rule must stay scoped to `.thread-row` — Settings' provider rows
-/// share `.row-controls` and must never lose their controls. The touch
-/// guard (`@media (hover: hover)`) keeps the hover half off devices with
-/// no pointer, where `:focus-within`/`.selected` carry the reveal.
+/// Sidebar hover-stability and density contract (Wave 3 F9): thread-row
+/// controls and title unwrapping NEVER trigger on `:hover` (preventing
+/// 35-60px vertical reflow jitter as the pointer moves down the list).
+/// Hover applies a subtle background tint only inside `@media (hover: hover)`,
+/// while `.row-controls` reveals on `.selected`, `:focus-within`, or
+/// `.row-active` — scoped to `.thread-row` so Settings rows keep their
+/// controls visible at all times.
 pub fn m3_thread_row_controls_reveal_css_test() {
   let css = nexus_page.html(None)
-  // Hidden by default, revealed on the three reachable states. The whole
-  // block is asserted as ONE contiguous fragment: checking the media
-  // query and the hover selector separately stays green if the hover
-  // rule drifts out of the guard, which would re-expose hover on touch.
   should.be_true(string.contains(
     css,
     ".thread-row .row-controls { display: none; }\n"
       <> ".thread-row.selected .row-controls,\n"
-      <> ".thread-row:focus-within .row-controls { display: flex; }\n"
-      <> "@media (hover: hover) {\n"
-      <> "  .thread-row:hover .row-controls { display: flex; }\n"
+      <> ".thread-row:focus-within .row-controls,\n"
+      <> ".thread-row.row-active .row-controls { display: flex; }",
+  ))
+  // Hover must NEVER flip .row-controls or unwrap .thread-title (F9). The
+  // guards reject the BROAD descendant patterns, not one exact spelling: a
+  // `:not(...)`-decorated or `#app`-prefixed hover selector (`.thread-row
+  // :not(.x):hover .row-controls`) re-enables the flip and must fail here too.
+  should.be_false(string.contains(css, ":hover .row-controls"))
+  should.be_false(string.contains(css, ":hover .thread-title"))
+  should.be_true(string.contains(
+    css,
+    "@media (hover: hover) {\n"
+      <> "  .thread-row:not(.selected):hover { background: color-mix(in srgb, var(--pico-primary) 8%, transparent); }\n"
       <> "}",
   ))
   // Scoped: a bare `.row-controls` reveal would also hide the provider
   // rows' Disable/Enable/Edit/Test/Delete. The rule may never appear at
   // the start of a line without the `.thread-row` prefix in front.
   should.be_false(string.contains(css, "\n.row-controls { display: none; }"))
+}
+
+/// Wave 3 (nexus-82s7) sidebar card CSS and shell scripts contract:
+/// unified single border (F30), comfortable gaps and coarse-pointer 44px
+/// targets (F8), overflow menu & archive Undo banner styling (F16/F17),
+/// inline editor auto-focus script, and compact live-aging timestamps (F28).
+pub fn m3_wave3_sidebar_cards_focus_and_live_ages_test() {
+  let html = nexus_page.html(None)
+  // F30: borderless .thread-main inside unified .thread-row; dead .thread-item gone
+  should.be_true(string.contains(
+    html,
+    "#app .thread-main { display: flex; flex-direction: column; gap: .12rem; width: 100%;\n  padding: .2rem .25rem; border: none; border-radius: 7px; background: transparent;",
+  ))
+  should.be_false(string.contains(html, ".thread-item"))
+  should.be_true(string.contains(
+    html,
+    "#app .thread-group-list { list-style: none; margin: 0; padding: 0;",
+  ))
+  // F16 + F8: .row-menu, .4rem gaps, and coarse-pointer 44px sidebar targets.
+  // The 44px rule is pinned from the media opening through the sidebar
+  // selectors and the min-height declaration as ONE contiguous fragment, so
+  // the touch-target list cannot silently drift out of `@media (pointer:
+  // coarse)` and become a desktop-wide rule (the same convention the mobile
+  // cap block below pins); the split guard at the end of this test enforces
+  // it for EVERY max(44px…) rule, not just this one.
+  should.be_true(string.contains(
+    html,
+    ".row-menu { display: flex; flex-wrap: wrap; gap: .4rem;",
+  ))
+  should.be_true(string.contains(
+    html,
+    ".row-controls { display: flex; flex-wrap: wrap; gap: .4rem; }",
+  ))
+  should.be_true(string.contains(
+    html,
+    ".tag-chips { display: flex; flex-wrap: wrap; gap: .4rem; }",
+  ))
+  should.be_true(string.contains(
+    html,
+    "@media (pointer: coarse) {\n"
+      <> "  #app button, #app .turn.tool, #app .tag-chip, #app .ctl, #app .toggle,\n"
+      <> "  #app #show-archived, #app .thread-main, #app .row-menu button,\n"
+      <> "  #app #archive-undo-btn, #app #archive-undo-dismiss,\n"
+      <> "  #app .settings-tab, #app .ch, #app .combo-list button,\n"
+      <> "  #app .env-row button.mini, #app .pair-url-row button.pair-copy,\n"
+      <> "  #app .tool-pop .close, #app .info-pop .close,\n"
+      <> "  #app .filter-box #filter-clear, #app #jump-latest {\n"
+      <> "    min-height: max(44px, 2.75rem);\n"
+      <> "  }",
+  ))
+  should.be_true(string.contains(
+    html,
+    "#app .filter-box input { min-height: max(44px, 2.75rem); padding-right: 2.95rem; }",
+  ))
+  // Containment for the whole coarse-pointer block: split the sheet at the
+  // breakpoint — a 44px rule hoisted above it (desktop sheet) fails here
+  // even though the contiguous fragment above stays green.
+  let assert Ok(#(desktop, coarse)) =
+    string.split_once(html, "@media (pointer: coarse) {")
+  should.be_false(string.contains(desktop, "max(44px"))
+  should.be_true(string.contains(coarse, "max(44px"))
+  // F17: inline archive Undo banner styling
+  should.be_true(string.contains(
+    html,
+    "#archive-undo { display: flex; align-items: center; justify-content: space-between;",
+  ))
+  should.be_true(string.contains(
+    html,
+    "#app #archive-undo-btn { padding: .28rem .7rem;",
+  ))
+  // F28: compact live-aging timestamps & inline editor focus/Escape helper
+  should.be_true(string.contains(html, "el.hasAttribute('data-compact')"))
+  should.be_true(string.contains(
+    html,
+    "root.querySelectorAll('form.inline-editor')",
+  ))
+  should.be_true(string.contains(html, "attributeFilter: ['hidden']"))
+  should.be_true(string.contains(html, "row.contains(ae) && !form.contains(ae)"))
 }
 
 /// Layout contract (ui-polish P3): the wide-screen conversation column and
@@ -1075,6 +1160,14 @@ pub fn m3_wave1_tokens_contrast_and_touch_css_test() {
   should.be_false(string.contains(css, "#2e9e5b"))
   should.be_false(string.contains(css, "#b8860b"))
   should.be_false(string.contains(css, "#c0392b"))
+  // Base button resets Pico's button-scoped `--pico-color` (#fff) back to the
+  // inherited theme text color so button `:hover`/`:focus` rules referencing
+  // `var(--pico-color)` never vanish white-on-white in light mode.
+  let assert Ok(#(_, after_app_button)) =
+    string.split_once(css, "#app button {")
+  let assert Ok(#(app_button_body, _)) =
+    string.split_once(after_app_button, "}")
+  should.be_true(string.contains(app_button_body, "--pico-color: inherit;"))
   // Base button + Send hover feedback (contiguous declarations) and tool border preservation
   should.be_true(string.contains(
     css,

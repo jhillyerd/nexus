@@ -470,19 +470,28 @@ async function selectedId(p) {
   return await p.locator("#layout").evaluate((el) => el.getAttribute("data-selected") || "");
 }
 
-/// Reveal a thread row's hover controls (ui-polish F2) before driving
-/// them. Playwright's `click()` waits for visibility *before* hovering,
-/// so a control that only exists on `:hover`/`:focus-within` must be
-/// revealed first — the same thing a real pointer user does by moving
-/// onto the row. Selecting the row is the always-visible path; hover is
-/// the desktop path, and it doubles as the reachability proof.
+/// Reveal a thread row's controls before driving them (Wave 3 F9): hover
+/// deliberately keeps row height stable and does NOT reveal `.row-controls`;
+/// controls reveal when the row is selected or keyboard-focused.
 async function revealRowControls(row) {
   const controls = row.locator(".row-controls");
   if (await controls.isVisible()) return;
-  await row.hover();
+  await row.locator(".thread-main").focus();
   await poll(async () => await controls.isVisible(), {
     timeout: 5000,
-    message: "row controls revealed by hover",
+    message: "row controls revealed by focus",
+  });
+}
+
+/// Reveal a thread row's secondary overflow menu (`More`: Tags, Delete).
+async function openRowMenu(row) {
+  await revealRowControls(row);
+  const menu = row.locator(".row-menu");
+  if (await menu.isVisible()) return;
+  await row.getByRole("button", { name: /^More actions for / }).click();
+  await poll(async () => await menu.isVisible(), {
+    timeout: 5000,
+    message: "row overflow menu opened",
   });
 }
 
@@ -763,33 +772,24 @@ async function main() {
       const smartRow = page.locator(`.thread-row[data-thread-id="${smart.id}"]`);
       const fastRow = page.locator(`.thread-row[data-thread-id="${fast.id}"]`);
 
-      // Sidebar density (ui-polish F2): an unselected row keeps its five
-      // controls out of the way until you actually want them. Pinned here
-      // so the pass cannot regress in either direction — permanently
-      // hidden (controls unreachable) or permanently shown (no density
-      // win). `fastRow` is the unselected one right now, so it is the
-      // honest subject.
+      // Sidebar density & hover stability (Wave 3 F9): an unselected row
+      // keeps its controls hidden both at rest AND on pointer hover (0px
+      // vertical reflow jitter as you sweep across rows), revealing them on
+      // selection or keyboard focus (`:focus-within`).
       {
         const controls = fastRow.locator(".row-controls");
-        // Park the pointer off the list first: an earlier test's row click
-        // can leave the mouse sitting on a row, and hover-revealed controls
-        // must not leak into the at-rest assertion.
         await page.mouse.move(0, 0);
         eq(await controls.isVisible(), false, "unselected row hides its controls");
-        // Pointer path.
+        const boxBefore = await fastRow.boundingBox();
         await fastRow.hover();
-        await poll(async () => await controls.isVisible(), {
-          timeout: 5000,
-          message: "hover reveals the row controls",
-        });
+        eq(await controls.isVisible(), false, "hover does not pop row controls");
+        const boxAfter = await fastRow.boundingBox();
+        eq(
+          Math.round(boxAfter.height),
+          Math.round(boxBefore.height),
+          "hover keeps row height stable (0px reflow)",
+        );
         // Keyboard path: real sequential Tab navigation, not `focus()`.
-        // `focus()` would pass even if the row's controls fell out of the
-        // tab order entirely, which is the regression worth catching. The
-        // sidebar's `#tag-filter` input is the last focusable before the
-        // list (the `#show-archived` toggle moved BELOW the list, #107),
-        // so starting there and pressing Tab walks the actual order: every
-        // hidden control is out of the order until its row has focus, so
-        // the row's `.thread-main` is the stop that opens it.
         await page.mouse.move(0, 0); // leave the list: no hover help
         const reached = await tab_to_row_main(page, fastRow);
         assert(
@@ -822,12 +822,11 @@ async function main() {
         { timeout: 10_000, message: "auto title in row" },
       );
 
-      // Manual rename through the inline editor pins the title. Row
-      // controls are hover-revealed (ui-polish F2), so every control
-      // drive starts with a reveal — that also proves the controls are
-      // reachable, not merely present in the DOM.
+      // Manual rename through the inline editor pins the title.
       await revealRowControls(smartRow);
-      await smartRow.getByRole("button", { name: "Rename", exact: true }).click();
+      await smartRow
+        .getByRole("button", { name: "Rename hello organize world", exact: true })
+        .click();
       await smartRow.locator('input[name="title"]').fill("Renamed thread");
       await smartRow
         .locator(".inline-editor:not([hidden])")
@@ -853,9 +852,11 @@ async function main() {
         { timeout: 10_000, message: "header shows the thread title" },
       );
 
-      // Tags through the inline editor render as chips.
-      await revealRowControls(smartRow);
-      await smartRow.getByRole("button", { name: "Tags", exact: true }).click();
+      // Tags through the overflow menu + inline editor render as chips.
+      await openRowMenu(smartRow);
+      await smartRow
+        .getByRole("button", { name: "Edit tags for Renamed thread", exact: true })
+        .click();
       // Regression check: the open editor (input + Save + Cancel) must fit
       // inside the sidebar — the input shrinks (flex/min-width) instead of
       // pushing the buttons past the border.
@@ -902,7 +903,9 @@ async function main() {
 
       // Pin: the row moves into the global pinned section.
       await revealRowControls(smartRow);
-      await smartRow.getByRole("button", { name: "Pin", exact: true }).click();
+      await smartRow
+        .getByRole("button", { name: "Pin Renamed thread", exact: true })
+        .click();
       await poll(
         async () => {
           const pinned = page.locator(".pinned-group .thread-row");
@@ -914,13 +917,20 @@ async function main() {
         { timeout: 10_000, message: "pinned section" },
       );
 
-      // Archive: the row soft-hides; the toggle reveals it; Restore works.
+      // Archive: the row soft-hides; the Undo banner appears; the toggle
+      // reveals the archived row; Restore works.
       await revealRowControls(smartRow);
-      await smartRow.getByRole("button", { name: "Archive", exact: true }).click();
+      await smartRow
+        .getByRole("button", { name: "Archive Renamed thread", exact: true })
+        .click();
       await poll(
         async () => (await smartRow.count()) === 0 || !(await smartRow.isVisible()),
         { timeout: 10_000, message: "archived row hidden" },
       );
+      await poll(async () => await page.locator("#archive-undo").isVisible(), {
+        timeout: 10_000,
+        message: "archive Undo banner visible",
+      });
       await page.locator("#show-archived").click();
       await poll(
         async () =>
@@ -936,12 +946,16 @@ async function main() {
       // the pin and the archived row carries no pin control at all.
       eq(s.pinned, false, "archiving cleared the pin in API");
       eq(
-        await smartRow.getByRole("button", { name: "Pin", exact: true }).count(),
+        await smartRow
+          .getByRole("button", { name: /^(Pin|Unpin) / })
+          .count(),
         0,
         "no pin control on archived row",
       );
       await revealRowControls(smartRow);
-      await smartRow.getByRole("button", { name: "Restore", exact: true }).click();
+      await smartRow
+        .getByRole("button", { name: "Restore Renamed thread", exact: true })
+        .click();
       await poll(async () => await smartRow.locator(".thread-main").isVisible(), {
         timeout: 10_000,
         message: "restored row back in the list",
@@ -969,15 +983,19 @@ async function main() {
       // pin itself stays cleared until re-pinned).
       await poll(
         async () =>
-          await smartRow.getByRole("button", { name: "Pin", exact: true }).isVisible(),
+          await smartRow
+            .getByRole("button", { name: "Pin Renamed thread", exact: true })
+            .isVisible(),
         { timeout: 10_000, message: "pin control back after restore" },
       );
 
-      // Delete the fast thread: two-step confirm, hard removal.
-      await revealRowControls(fastRow);
-      await fastRow.getByRole("button", { name: "Delete", exact: true }).click();
+      // Delete the fast thread: overflow menu -> Delete -> two-step confirm.
+      await openRowMenu(fastRow);
       await fastRow
-        .getByRole("button", { name: "Delete forever", exact: true })
+        .getByRole("button", { name: "Delete Untitled thread", exact: true })
+        .click();
+      await fastRow
+        .getByRole("button", { name: "Delete Untitled thread forever", exact: true })
         .click();
       await poll(async () => (await fastRow.count()) === 0, {
         timeout: 10_000,
