@@ -1480,7 +1480,9 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       // refusal targets BotsTab; every generic reason ("thread unavailable:
       // …", crash text) lands on ProvidersTab — the most common
       // misconfiguration — instead of presuming a bot problem (OCR Wave 6).
-      let tab = case string.contains(string.lowercase(reason), "bot") {
+      // Whole-token match, so "both"/"bottleneck" never pick BotsTab
+      // (cubic PR review).
+      let tab = case contains_word(string.lowercase(reason), "bot") {
         True -> ui_settings.BotsTab
         False -> ui_settings.ProvidersTab
       }
@@ -2838,14 +2840,59 @@ fn finish_turn(model: Model, policy: BubblePolicy) -> Model {
 /// providers or bots outright — never free-text body tokens like
 /// `"model"` or `"404"`, which also appear inside arbitrary provider
 /// error bodies and would silently misroute operators to Settings when
-/// an emitter format drifts (OCR Wave 6). Pure.
+/// an emitter format drifts (OCR Wave 6). The provider/bot mentions are
+/// matched as WHOLE tokens, so "both" or "bottleneck" never read as a bot
+/// mention (cubic PR review). Pure.
 pub fn is_provider_or_bot_error(reason: String) -> Bool {
   let lower = string.lowercase(reason)
   string.starts_with(lower, "non-200 response:")
   || string.starts_with(lower, "transport error:")
   || string.starts_with(lower, "decode error:")
-  || string.contains(lower, "provider")
-  || string.contains(lower, "bot")
+  || contains_word(lower, "provider")
+  || contains_word(lower, "bot")
+}
+
+/// Whole-token containment: `needle` must appear as one alphanumeric run
+/// bounded by non-word characters (or the string edges), so `"bot"`
+/// matches `"bot required"` but not `"both"` or `"bottleneck"` (cubic PR
+/// review). `haystack` is expected pre-lowercased; `needle` lowercase.
+/// Pure.
+fn contains_word(haystack: String, needle: String) -> Bool {
+  words(haystack)
+  |> list.contains(needle)
+}
+
+/// Split a lowercase string into its alphanumeric word tokens.
+fn words(lower: String) -> List(String) {
+  words_loop(string.to_graphemes(lower), [], [])
+}
+
+fn words_loop(
+  graphemes: List(String),
+  current: List(String),
+  acc: List(String),
+) -> List(String) {
+  case graphemes {
+    [] ->
+      case current {
+        [] -> list.reverse(acc)
+        _ -> list.reverse([string.concat(list.reverse(current)), ..acc])
+      }
+    [g, ..rest] ->
+      case is_word_grapheme(g) {
+        True -> words_loop(rest, [g, ..current], acc)
+        False ->
+          case current {
+            [] -> words_loop(rest, [], acc)
+            _ ->
+              words_loop(rest, [], [string.concat(list.reverse(current)), ..acc])
+          }
+      }
+  }
+}
+
+fn is_word_grapheme(g: String) -> Bool {
+  string.contains("abcdefghijklmnopqrstuvwxyz0123456789", g)
 }
 
 /// Clear a surface-scoped settings error only when it belongs to the same
@@ -6651,6 +6698,12 @@ fn alert_action_button(
         [
           attr.type_("button"),
           attr.class("note-action retry-btn"),
+          // The ONLY retry guard: resending a prompt must wait for the turn
+          // state the shared signal tracks. The load retries below stay
+          // enabled while a turn is busy or the thread archived — provider/
+          // bot/thread reloads are independent of turn state, and
+          // `replace_alert` already keeps repeated failures to one card
+          // (cubic PR review).
           attr.disabled(retry_disabled),
           event.on_click(SendRequested(prompt)),
         ],
@@ -6661,7 +6714,6 @@ fn alert_action_button(
         [
           attr.type_("button"),
           attr.class("note-action retry-btn"),
-          attr.disabled(retry_disabled),
           event.on_click(RetryLoadProviders),
         ],
         [html.text("Retry")],
@@ -6671,7 +6723,6 @@ fn alert_action_button(
         [
           attr.type_("button"),
           attr.class("note-action retry-btn"),
-          attr.disabled(retry_disabled),
           event.on_click(RetryLoadBots),
         ],
         [html.text("Retry")],
@@ -6681,7 +6732,6 @@ fn alert_action_button(
         [
           attr.type_("button"),
           attr.class("note-action retry-btn"),
-          attr.disabled(retry_disabled),
           event.on_click(RetryLoadThreads),
         ],
         [html.text("Retry")],

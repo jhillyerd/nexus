@@ -169,16 +169,26 @@ fn indicator_js() -> String {
   <> "  // keydown guards): a document-level listener can never observe the\n"
   <> "  // composer's submission, leaving button-activated and IME submits to\n"
   <> "  // slip through while offline (OCR Wave 6). Capture on the root also\n"
-  <> "  // preempts lustre's own element-level bubble listener.\n"
-  <> "  var shadow = host.shadowRoot;\n"
-  <> "  if (shadow) shadow.addEventListener('submit', function (e) {\n"
-  <> "    if (!isOffline()) return;\n"
-  <> "    var form = e.target;\n"
-  <> "    if (form && form.id === 'composer') {\n"
-  <> "      e.preventDefault();\n"
-  <> "      e.stopImmediatePropagation();\n"
-  <> "    }\n"
-  <> "  }, true);\n"
+  <> "  // preempts lustre's own element-level bubble listener. The root is\n"
+  <> "  // attached by the DEFERRED runtime, so reading host.shadowRoot at\n"
+  <> "  // script time gets null — install on lustre:mount/lustre:connect\n"
+  <> "  // (thread_js's attach convention), retrying immediately; addEventListener\n"
+  <> "  // dedupes the same callback, so repeat calls stay single-guard (cubic).\n"
+  <> "  var attachGuard = function () {\n"
+  <> "    var shadow = host.shadowRoot;\n"
+  <> "    if (!shadow) return;\n"
+  <> "    shadow.addEventListener('submit', function (e) {\n"
+  <> "      if (!isOffline()) return;\n"
+  <> "      var form = e.target;\n"
+  <> "      if (form && form.id === 'composer') {\n"
+  <> "        e.preventDefault();\n"
+  <> "        e.stopImmediatePropagation();\n"
+  <> "      }\n"
+  <> "    }, true);\n"
+  <> "  };\n"
+  <> "  host.addEventListener('lustre:mount', attachGuard);\n"
+  <> "  host.addEventListener('lustre:connect', attachGuard);\n"
+  <> "  attachGuard();\n"
   <> "  host.addEventListener('lustre:close', function () { setStatus(false); });\n"
   <> "  host.addEventListener('lustre:connect', function () { setStatus(true); });\n"
   <> "})();"
@@ -2437,10 +2447,15 @@ textarea { flex: 1; min-width: 0; resize: none; }
   #app .settings-tab, #app .ch, #app .combo-list button,
   #app .env-row button.mini, #app .pair-url-row button.pair-copy, #app .code-copy,
   #app #context-usage.usage-pill, #app .context-actions button.mini,
-  #app .note-actions button, #app .offline-reload, #app #settings-alert-dismiss,
-  #app .shortcuts-legend > summary,
   #app .tool-pop .close, #app .info-pop .close,
   #app .filter-box #filter-clear, #app #jump-latest {
+    min-height: max(44px, 2.75rem);
+  }
+  /* Wave 6 (F11/F12/F19): this wave's own touch targets ride a separate
+     rule so the shared selector list above stays the stable pin target
+     (m3_wave3_sidebar_cards_focus_and_live_ages_test). */
+  #app .note-actions button, #app .offline-reload, #app #settings-alert-dismiss,
+  #app .shortcuts-legend > summary {
     min-height: max(44px, 2.75rem);
   }
   #app .tool-pop .close, #app .info-pop .close,

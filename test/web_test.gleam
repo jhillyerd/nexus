@@ -1250,9 +1250,20 @@ pub fn m3_wave6_offline_alerts_shortcuts_page_test() {
   // ('submit' is not composed — a document-level listener can never observe
   // the composer), and indicator_js stands #send down while offline,
   // restoring it on reconnect only when its own flag survived the remount.
+  // The root is attached by the deferred runtime, so the guard installs via
+  // the mount/connect attach pattern, never a one-shot script-time read
+  // (cubic PR review).
   should.be_true(string.contains(
     html,
-    "if (shadow) shadow.addEventListener('submit', function (e) {",
+    "shadow.addEventListener('submit', function (e) {",
+  ))
+  should.be_true(string.contains(
+    html,
+    "host.addEventListener('lustre:mount', attachGuard);",
+  ))
+  should.be_true(string.contains(
+    html,
+    "host.addEventListener('lustre:connect', attachGuard);",
   ))
   should.be_false(string.contains(html, "document.addEventListener('submit'"))
   should.be_true(string.contains(

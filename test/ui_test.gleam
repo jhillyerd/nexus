@@ -9009,14 +9009,19 @@ pub fn wave6_load_failure_alerts_dedupe_and_retry_guard_test() {
   // buttons (plus no extra from the actionable chat alerts in this model).
   should.equal(count_occurrences(html, ">Retry</button>"), 3)
 
-  // Every load-retry Retry button stands down while a turn is busy.
+  // The load retries stay ENABLED while a turn is busy (cubic PR review):
+  // provider/bot/thread reloads are independent of turn state — the shared
+  // busy guard applies only to `AlertRetrySend`, and `replace_alert` already
+  // keeps repeated failures to one card.
   let busy = step(twice, ui.SendAccepted)
+  let busy_html = view_string(busy)
+  should.equal(count_occurrences(busy_html, ">Retry</button>"), 3)
   should.equal(
     count_occurrences(
-      view_string(busy),
+      busy_html,
       "class=\"note-action retry-btn\" disabled type=\"button\">Retry</button>",
     ),
-    3,
+    0,
   )
 }
 
@@ -9035,6 +9040,14 @@ pub fn wave6_provider_error_structured_classification_test() {
   |> should.be_true
   ui.is_provider_or_bot_error("provider registry unavailable")
   |> should.be_true
+  ui.is_provider_or_bot_error("bot required")
+  |> should.be_true
+  // The provider/bot mentions are WHOLE tokens: "both" and "bottleneck"
+  // never read as a bot mention (cubic PR review).
+  ui.is_provider_or_bot_error("both bands saturated")
+  |> should.be_false
+  ui.is_provider_or_bot_error("bottleneck exceeded upstream")
+  |> should.be_false
   ui.is_provider_or_bot_error("custom failure mentioning model 404 http quota")
   |> should.be_false
   ui.is_provider_or_bot_error("iteration guard: reached max 8")
