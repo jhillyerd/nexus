@@ -4513,7 +4513,7 @@ pub fn usage_pill_tooltip(usage: thread.ContextUsage) -> String {
 }
 
 /// Exact token-occupancy summary for Thread Info `Details` (Wave 5 F5):
-/// `"42,180 / 128,000 tokens (33%)"` (with `"~"` prefix and `" · estimated"`
+/// `"42,180 / 128,000 tokens (33%)"` (with `"~"` prefix and `" (estimated)"`
 /// suffix when estimated), or `"42,180 tokens"` when unconfigured. Pure.
 pub fn context_usage_detail(usage: thread.ContextUsage) -> String {
   let prefix = case usage.source {
@@ -4522,7 +4522,7 @@ pub fn context_usage_detail(usage: thread.ContextUsage) -> String {
   }
   let source_note = case usage.source {
     thread.Measured -> ""
-    thread.Estimated -> " · estimated"
+    thread.Estimated -> " (estimated)"
   }
   case usage.context_window {
     Some(limit) if limit > 0 -> {
@@ -6391,6 +6391,18 @@ fn composer(model: Model, has_thread: Bool) -> Element(Msg) {
             // the element, so edits made meanwhile would be silently lost.
             attr.disabled(!can_send || model.create_pending),
             enter_key(),
+            ..case archived, has_thread {
+              True, _ -> []
+              False, True -> [
+                attr.attribute("data-mobile-placeholder", "Send a message…"),
+              ]
+              False, False -> [
+                attr.attribute(
+                  "data-mobile-placeholder",
+                  "Send a message to start the thread…",
+                ),
+              ]
+            }
           ],
           "",
         ),

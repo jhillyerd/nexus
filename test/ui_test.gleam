@@ -7330,6 +7330,7 @@ pub fn archived_ordinary_thread_disables_composer_and_shows_restore_bar_test() {
   should_contain(html, "id=\"restore-thread\"")
   should_contain(html, ">Restore</button>")
   should_contain(html, "Archived — restore to send messages")
+  should_not_contain(html, "data-mobile-placeholder")
   // Both textarea and Send button are disabled while archived.
   should_contain(html, "disabled id=\"input\"")
   should_contain(html, "disabled id=\"send\"")
@@ -7363,6 +7364,7 @@ pub fn archived_ordinary_thread_disables_composer_and_shows_restore_bar_test() {
     active_html,
     "Send a message… (Enter · Shift+Enter for a new line)",
   )
+  should_contain(active_html, "data-mobile-placeholder=\"Send a message…\"")
 }
 
 pub fn archived_channel_shows_appropriate_restore_bar_test() {
@@ -8392,7 +8394,7 @@ pub fn wave5_context_usage_interactive_telemetry_tags_and_compact_test() {
       bytes_per_token: 4.0,
     )
   ui.context_usage_detail(uncached)
-  |> should.equal("~1,200 tokens · estimated")
+  |> should.equal("~1,200 tokens (estimated)")
   ui.cache_telemetry_detail(uncached)
   |> should.equal(Some("Last prompt: 1,200 · KV cache: not reported"))
 
@@ -8426,6 +8428,14 @@ pub fn wave5_context_usage_interactive_telemetry_tags_and_compact_test() {
   should_contain(pane_html, "Context &amp; Cache")
   should_contain(pane_html, "42,180 / 128,000 tokens (32%)")
   should_contain(pane_html, "Last prompt: 42,180 · KV cache: 38,400 (91% hit)")
+  let estimated_pane_html =
+    open_pane
+    |> step(ui.UsageUpdated(uncached))
+    |> view_string
+  should_contain(
+    estimated_pane_html,
+    "<span class=\"telemetry-line\">~1,200 tokens (estimated)</span>",
+  )
   should_contain(pane_html, "<span class=\"badge\">ops</span>")
   should_contain(
     pane_html,

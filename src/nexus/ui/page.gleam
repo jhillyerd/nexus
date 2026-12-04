@@ -84,6 +84,8 @@ pub fn html(token: Option(String)) -> String {
     dialog_js(),
     "\n",
     shortcuts_js(),
+    "\n",
+    composer_placeholder_js(),
     "\n</script>\n</body>\n</html>\n",
   ])
 }
@@ -263,6 +265,18 @@ fn thread_js() -> String {
   <> "    return url.searchParams.get('thread') || '';\n"
   <> "  };\n"
   <> "  var urlId = threadFromLocation();\n"
+  <> "  // Normalize the server-rendered relative route (`/ws`) to an explicit\n"
+  <> "  // `ws:`/`wss:` URL before Lustre's runtime upgrades the custom element.\n"
+  <> "  // Lustre resolves relative routes via `new URL(next, location.href)` and\n"
+  <> "  // passes that `http:`/`https:` URL straight to `new WebSocket(...)` for\n"
+  <> "  // the default `ws` method; Chrome <= 113 and older WebViews/Safari throw\n"
+  <> "  // DOMException on `http:`/`https:` WebSocket schemes.\n"
+  <> "  var wsUrl = function (raw) {\n"
+  <> "    var u = new URL(raw, location.href);\n"
+  <> "    if (u.protocol === 'https:') u.protocol = 'wss:';\n"
+  <> "    else if (u.protocol === 'http:') u.protocol = 'ws:';\n"
+  <> "    return u;\n"
+  <> "  };\n"
   <> "  // Pre-connect: append this tab's chosen thread to the ws route —\n"
   <> "  // the page url's param when present (shareable links, and a\n"
   <> "  // reload of an address-bar url), else the stored last-selected\n"
@@ -271,14 +285,12 @@ fn thread_js() -> String {
   <> "  // attribute is final before the element upgrades, so the runtime\n"
   <> "  // connects once, with the thread in hand.\n"
   <> "  var wanted = urlId || read();\n"
-  <> "  if (wanted) {\n"
-  <> "    write(wanted);\n"
-  <> "    var route = host.getAttribute('route');\n"
-  <> "    if (route) {\n"
-  <> "      var bootUrl = new URL(route, location.href);\n"
-  <> "      bootUrl.searchParams.set('thread', wanted);\n"
-  <> "      host.setAttribute('route', bootUrl.pathname + bootUrl.search);\n"
-  <> "    }\n"
+  <> "  if (wanted) write(wanted);\n"
+  <> "  var route = host.getAttribute('route');\n"
+  <> "  if (route) {\n"
+  <> "    var bootUrl = wsUrl(route);\n"
+  <> "    if (wanted) bootUrl.searchParams.set('thread', wanted);\n"
+  <> "    host.setAttribute('route', bootUrl.href);\n"
   <> "  }\n"
   <> "  // Stamp the load's history entry so the FIRST url write REWRITES\n"
   <> "  // it (replaceState) instead of stacking a duplicate: the boot\n"
@@ -462,12 +474,12 @@ fn thread_js() -> String {
   <> "    write(id);\n"
   <> "    var route = host.getAttribute('route');\n"
   <> "    if (!route) return;\n"
-  <> "    var url = new URL(route, location.href);\n"
+  <> "    var url = wsUrl(route);\n"
   <> "    var carried = url.searchParams.get('thread') || '';\n"
-  <> "    if (carried === id) return;\n"
+  <> "    if (carried === id && url.href === route) return;\n"
   <> "    if (id) url.searchParams.set('thread', id);\n"
   <> "    else url.searchParams.delete('thread');\n"
-  <> "    host.setAttribute('route', url.pathname + url.search);\n"
+  <> "    host.setAttribute('route', url.href);\n"
   <> "  };\n"
   <> "  var watch = function () {\n"
   <> "    if (!host.shadowRoot || host.__nexusSel) return;\n"
@@ -1362,6 +1374,62 @@ fn shortcuts_js() -> String {
   <> "})();"
 }
 
+/// Mobile/touch composer placeholder swap: the server-rendered placeholder
+/// carries desktop keyboard hints (`Enter · Shift+Enter for a new line`,
+/// `(Enter to send)`), while `#input` carries its concise mobile copy in
+/// `data-mobile-placeholder` (set alongside `placeholder` in `nexus/ui`,
+/// avoiding cross-module string matching). On narrow or coarse-pointer
+/// viewports this static helper swaps to `data-mobile-placeholder` and
+/// restores the original text if the viewport widens back to desktop.
+fn composer_placeholder_js() -> String {
+  "(function () {\n"
+  <> "  'use strict';\n"
+  <> "  var host = document.querySelector('lustre-server-component');\n"
+  <> "  if (!host || !window.matchMedia) return;\n"
+  <> "  var mq = window.matchMedia('(max-width: 900px), (pointer: coarse)');\n"
+  <> "  var sync = function () {\n"
+  <> "    var root = host.shadowRoot;\n"
+  <> "    var input = root && root.getElementById('input');\n"
+  <> "    if (!input) return;\n"
+  <> "    var mobile = input.getAttribute('data-mobile-placeholder');\n"
+  <> "    var cur = input.getAttribute('placeholder') || '';\n"
+  <> "    if (mq.matches && mobile !== null) {\n"
+  <> "      if (cur !== mobile) {\n"
+  <> "        if (cur !== input.__nexusMobilePlaceholder) {\n"
+  <> "          input.setAttribute('data-desktop-placeholder', cur);\n"
+  <> "        }\n"
+  <> "        input.__nexusMobilePlaceholder = mobile;\n"
+  <> "        input.setAttribute('placeholder', mobile);\n"
+  <> "      }\n"
+  <> "    } else {\n"
+  <> "      var orig = input.getAttribute('data-desktop-placeholder');\n"
+  <> "      if (orig !== null) {\n"
+  <> "        if (cur === input.__nexusMobilePlaceholder) {\n"
+  <> "          input.setAttribute('placeholder', orig);\n"
+  <> "        }\n"
+  <> "        input.removeAttribute('data-desktop-placeholder');\n"
+  <> "      }\n"
+  <> "      input.__nexusMobilePlaceholder = null;\n"
+  <> "    }\n"
+  <> "  };\n"
+  <> "  var attach = function () {\n"
+  <> "    var root = host.shadowRoot;\n"
+  <> "    if (!root || host.__nexusPlaceholder) return;\n"
+  <> "    host.__nexusPlaceholder = true;\n"
+  <> "    new MutationObserver(sync).observe(root, {\n"
+  <> "      subtree: true,\n"
+  <> "      childList: true,\n"
+  <> "      attributeFilter: ['placeholder', 'data-mobile-placeholder'],\n"
+  <> "    });\n"
+  <> "    sync();\n"
+  <> "  };\n"
+  <> "  if (mq.addEventListener) mq.addEventListener('change', sync);\n"
+  <> "  host.addEventListener('lustre:mount', attach);\n"
+  <> "  host.addEventListener('lustre:connect', attach);\n"
+  <> "  attach();\n"
+  <> "})();"
+}
+
 /// The bot forms' model combobox (ui_settings): the server renders the
 /// suggestion list inside the field's `.combo-wrap`; this script gives it
 /// native-picker behaviour WITHOUT the browser's datalist popup — open on
@@ -1694,8 +1762,9 @@ header h1 { font-size: var(--nexus-text-brand); margin: 0; flex-shrink: 0; }
 aside { overflow-y: auto; padding: .8rem; border-right: 1px solid
   color-mix(in srgb, currentColor 15%, transparent); }
 aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-spacing: .06em; margin: 0; }
-.section-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: .6rem; }
-.section-actions { display: inline-flex; align-items: center; gap: .3rem; }
+.section-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .6rem; }
+.section-actions { display: inline-flex; align-items: center; gap: .25rem; }
+#app #new-thread { font-size: var(--nexus-text-sm); padding: .28rem .7rem; }
 .filter-row { display: flex; margin-bottom: .45rem; }
 /* The clear × floats INSIDE the input (#107) instead of dangling beside
    it: `.filter-box` is the positioning context, the input reserves the
@@ -1798,7 +1867,7 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
    (the create panel is gone — the bot is picked above the composer).
    When no bots exist, it renders an inline Open Settings button instead
    of a fake <select> option (Wave 4 F27). */
-#composer-bot { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; padding: .55rem .75rem 0; }
+#composer-bot { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; padding: .55rem .75rem; }
 #composer-bot label { font-size: var(--nexus-text-sm); color: var(--pico-muted-color); margin: 0; }
 #composer-bot select { max-width: 18rem; margin: 0; height: auto; padding: .3rem .6rem; }
 #app .open-settings-btn { font-size: var(--nexus-text-sm); padding: .28rem .7rem;
@@ -2510,8 +2579,9 @@ textarea { flex: 1; min-width: 0; resize: none; }
   #layout.drawer-open > .drawer-backdrop { display: block; position: absolute;
     inset: 0; z-index: 25; background: var(--pico-modal-overlay-background-color); }
   #app #drawer-close { display: inline-flex; align-items: center; justify-content: center;
-    padding: .2rem .55rem; min-width: 2.2rem; font-size: var(--nexus-text-title);
-    line-height: 1; color: var(--pico-muted-color); }
+    border: none; background: none; padding: .2rem .4rem; min-width: 1.9rem;
+    font-size: var(--nexus-text-title); line-height: 1; color: var(--pico-muted-color); }
+  #app #drawer-close:hover, #app #drawer-close:focus { color: var(--pico-color); }
   /* Tab rail stacks above the section on mobile: the tabs become a
      horizontal row of equal-width buttons along the top of the page. */
   .settings-page { padding: .8rem .8rem 2rem; flex-direction: column; gap: .8rem; }
