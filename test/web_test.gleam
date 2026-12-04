@@ -1520,3 +1520,75 @@ pub fn m3_android_chrome_ws_scheme_and_mobile_polish_test() {
   should.be_true(string.contains(html, "data-mobile-placeholder"))
   should.be_true(string.contains(html, "data-desktop-placeholder"))
 }
+
+/// Settings Wave 2 (nexus-3cw0, F5/F7/F11) page-shell pins:
+/// - `indicator_js` blocks Settings `.provider-form` / `#settings-page` submits
+///   while offline and disables/restores Settings buttons via `data-offline-disabled`.
+/// - `#offline-banner-settings` renders in-flow (no `position: fixed`) and dims
+///   Settings controls while offline; `#settings-status` styles polite notices.
+/// - `inline_focus_js` manages focus-on-open (Keep button), focus restoration,
+///   and Escape dismissal for inline `.confirm-delete`.
+/// - `thread_js` guards `popstate`, retry expiry, and `persist` while in
+///   `SettingsView` (`settings-mode`).
+pub fn m3_settings_wave2_page_shell_test() {
+  let html = nexus_page.html(None)
+  // F7: offline submit guard covers Settings forms + disables Settings buttons
+  should.be_true(string.contains(
+    html,
+    "form.classList && form.classList.contains('provider-form')",
+  ))
+  should.be_true(string.contains(
+    html,
+    "form.closest && form.closest('#settings-page')",
+  ))
+  should.be_true(string.contains(
+    html,
+    "root.querySelectorAll('#settings-page button, #settings-page input, #settings-page select, #settings-page textarea')",
+  ))
+  should.be_true(string.contains(
+    html,
+    "ctl.setAttribute('data-offline-disabled', 'true');",
+  ))
+  should.be_true(string.contains(
+    html,
+    "ctl.removeAttribute('data-offline-disabled');",
+  ))
+  // F7: #offline-banner-settings is in-flow (NOT position: fixed) and dims controls
+  let assert Ok(#(_, after_offline_settings)) =
+    string.split_once(
+      html,
+      "#app[data-offline=\"true\"] #offline-banner-settings {",
+    )
+  let assert Ok(#(offline_settings_rule, _)) =
+    string.split_once(after_offline_settings, "}")
+  should.be_false(string.contains(offline_settings_rule, "position: fixed"))
+  should.be_true(string.contains(
+    html,
+    "#app[data-offline=\"true\"] #settings-page button,",
+  ))
+  // F5: polite role="status" always-mounted live region + banner styles + coarse-pointer dismiss
+  should.be_true(string.contains(html, ".settings-status-region:empty {"))
+  should.be_true(string.contains(html, "#app .settings-status {"))
+  should.be_true(string.contains(html, "#app #settings-status-dismiss"))
+  // F11: inline .confirm-delete focus management and row/idle-scoped Escape dismissal
+  should.be_true(string.contains(
+    html,
+    "root.querySelectorAll('.confirm-delete')",
+  ))
+  should.be_true(string.contains(
+    html,
+    "box.querySelector('[data-confirm-cancel], button:not(.danger)')",
+  ))
+  should.be_true(string.contains(html, "if (isTextInput(t)) return;"))
+  should.be_true(string.contains(
+    html,
+    "root.querySelectorAll('.confirm-delete:not([hidden])')",
+  ))
+  // F11: thread_js guards popstate, retry expiry, and persist in SettingsView
+  should.be_true(string.contains(html, "var inSettings = function () {"))
+  should.be_true(string.contains(html, "if (inSettings()) return;"))
+  should.be_true(string.contains(
+    html,
+    "if (id === null || inSettings()) return;",
+  ))
+}

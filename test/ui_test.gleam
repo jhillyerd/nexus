@@ -4592,6 +4592,7 @@ pub fn bot_picker_submit_roundtrip_test() {
       )),
     ),
   )
+  let _ = wait_for_patch(client, "Picker A", 40)
 
   // B: the switch still ON — None clears every tick, and saving with
   // nothing ticked is chat-only, Some([]).
@@ -4622,6 +4623,7 @@ pub fn bot_picker_submit_roundtrip_test() {
       )),
     ),
   )
+  let _ = wait_for_patch(client, "Picker B", 40)
   // C: the switch flips OFF — the default set, regardless of any ticks
   // the folded picker still holds.
   lustre.send(
@@ -4645,6 +4647,7 @@ pub fn bot_picker_submit_roundtrip_test() {
       )),
     ),
   )
+  let _ = wait_for_patch(client, "Picker C", 40)
 
   let rows = poll_bots(bots, 40)
   let assert [a, b, c] =
@@ -7138,13 +7141,15 @@ pub fn bot_settings_form_shows_provider_context_hint_and_validates_int_test() {
   should_contain(html, "name=\"context_window\"")
   should_contain(html, "Provider reports 131,072 tokens")
 
-  // Switching tabs and reopening Add Bot preserves the hint for the still-mounted input.
+  // Switching tabs stands down the open Add Bot dialog and resets its
+  // generation key + draft so reopening starts clean (Settings Wave 2 F2).
   let reopened =
     model
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
     |> step(ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
-  reopened |> view_string |> should_contain("Provider reports 131,072 tokens")
+  reopened.settings.add_bot_form_gen |> should.equal(1)
+  reopened |> view_string |> should_not_contain("Provider reports")
 
   // Model with no reported context length hides the helper text.
   let no_hint =
@@ -9386,4 +9391,398 @@ pub fn settings_wave1_provider_dialogs_and_zero_provider_bots_cta_test() {
     step(edit_open, ui.Settings(ui_settings.EditToggled("p1")))
     |> view_string
   should_not_contain(edit_closed_html, "id=\"edit-provider-p1-dialog\" open")
+}
+
+/// Settings Wave 2 (nexus-3cw0, F2): generation keys (`edit_provider_gen`,
+/// `edit_bot_gen`, plus Add dialog gens) bump on dialog cancel/close/save/
+/// tab-switch so Cancel guarantees a clean DOM reset while validation failures
+/// preserve typed inputs.
+pub fn settings_wave2_generation_keys_reset_on_cancel_save_and_tab_switch_test() {
+  let base =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_row("b1", "Helper", "daily", None)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
+
+  // Edit Provider: open keeps gen 0; failed submit keeps gen 0; Cancel bumps
+  // gen to 1; Save bumps gen to 2; blank no-op close bumps gen to 3;
+  // tab-switch while open bumps gen to 4.
+  let p_open = step(base, ui.Settings(ui_settings.EditToggled("p1")))
+  p_open.settings.edit_provider_gen |> should.equal(0)
+  let p_failed =
+    p_open
+    |> step(
+      ui.Settings(ui_settings.EditSubmitted("p1", "bad", "http://bad", "")),
+    )
+    |> step(
+      ui.Settings(ui_settings.MutateFailed(
+        "invalid url",
+        Some(ui_settings.ProviderBaseUrlField),
+      )),
+    )
+  p_failed.settings.edit_provider_gen |> should.equal(0)
+  let p_cancelled = step(p_failed, ui.Settings(ui_settings.EditToggled("p1")))
+  p_cancelled.settings.edit |> should.be_none
+  p_cancelled.settings.edit_provider_gen |> should.equal(1)
+
+  let p_saved =
+    p_cancelled
+    |> step(ui.Settings(ui_settings.EditToggled("p1")))
+    |> step(
+      ui.Settings(ui_settings.EditSubmitted(
+        "p1",
+        "bifrost-2",
+        "http://x/v1",
+        "",
+      )),
+    )
+    |> step(ui.Settings(ui_settings.ProviderEdited("p1")))
+  p_saved.settings.edit_provider_gen |> should.equal(2)
+
+  let p_noop =
+    p_saved
+    |> step(ui.Settings(ui_settings.EditToggled("p1")))
+    |> step(ui.Settings(ui_settings.EditSubmitted("p1", "  ", "", "")))
+  p_noop.settings.edit |> should.be_none
+  p_noop.settings.edit_provider_gen |> should.equal(3)
+
+  let p_tabbed =
+    p_noop
+    |> step(ui.Settings(ui_settings.EditToggled("p1")))
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
+  p_tabbed.settings.edit |> should.be_none
+  p_tabbed.settings.edit_provider_gen |> should.equal(4)
+
+  // Add Provider: Cancel bumps add_provider_form_gen too.
+  let add_p_cancelled =
+    base
+    |> step(ui.Settings(ui_settings.AddToggled))
+    |> step(ui.Settings(ui_settings.AddToggled))
+  add_p_cancelled.settings.open |> should.be_false
+  add_p_cancelled.settings.add_provider_form_gen |> should.equal(1)
+
+  // Edit Bot: open keeps gen 0; model draft + failed submit keeps gen 0;
+  // Cancel bumps gen to 1 and drops the cancelled model draft; Save bumps
+  // gen to 2; tab-switch while open bumps gen to 3 and drops draft.
+  let b_open =
+    p_tabbed
+    |> step(ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)))
+    |> step(ui.Settings(ui_settings.BotModelChanged("draft-model")))
+  b_open.settings.edit_bot_gen |> should.equal(0)
+  dict.get(b_open.settings.bot_edit_model_drafts, "b1")
+  |> should.equal(Ok("draft-model"))
+  let b_failed =
+    b_open
+    |> step(
+      ui.Settings(ui_settings.BotEditSubmitted(
+        "b1",
+        "Helper",
+        "",
+        "p1",
+        "draft-model",
+        "",
+        "",
+        "100",
+        "thread",
+        "none",
+        "",
+      )),
+    )
+    |> step(
+      ui.Settings(ui_settings.BotMutateFailed(
+        "context window too small",
+        Some(ui_settings.BotContextWindowField),
+      )),
+    )
+  b_failed.settings.edit_bot_gen |> should.equal(0)
+  let b_cancelled =
+    step(
+      b_failed,
+      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)),
+    )
+  b_cancelled.settings.bot_edit |> should.be_none
+  b_cancelled.settings.edit_bot_gen |> should.equal(1)
+  dict.get(b_cancelled.settings.bot_edit_model_drafts, "b1")
+  |> should.be_error
+
+  let b_saved =
+    b_cancelled
+    |> step(ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)))
+    |> step(
+      ui.Settings(ui_settings.BotEditSubmitted(
+        "b1",
+        "Helper",
+        "",
+        "p1",
+        "smart",
+        "",
+        "",
+        "",
+        "thread",
+        "none",
+        "",
+      )),
+    )
+    |> step(ui.Settings(ui_settings.BotEdited("b1")))
+  b_saved.settings.edit_bot_gen |> should.equal(2)
+
+  let b_tabbed =
+    b_saved
+    |> step(ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)))
+    |> step(ui.Settings(ui_settings.BotModelChanged("abandoned")))
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
+  b_tabbed.settings.bot_edit |> should.be_none
+  b_tabbed.settings.edit_bot_gen |> should.equal(3)
+  dict.get(b_tabbed.settings.bot_edit_model_drafts, "b1")
+  |> should.be_error
+
+  // Add Bot: Cancel bumps add_bot_form_gen and clears bot_add_model_draft.
+  let add_b_cancelled =
+    p_tabbed
+    |> step(ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
+    |> step(ui.Settings(ui_settings.BotModelChanged("unsaved")))
+    |> step(
+      ui.Settings(ui_settings.BotDialogTabSelected(ui_settings.BotWorkspaceTab)),
+    )
+    |> step(ui.Settings(ui_settings.BotWorkspaceNetPicked(bot.NetHost)))
+    |> step(ui.Settings(ui_settings.BotAddToggled(None)))
+  add_b_cancelled.settings.bots_open |> should.be_false
+  add_b_cancelled.settings.add_bot_form_gen |> should.equal(1)
+  add_b_cancelled.settings.bot_add_model_draft |> should.equal("")
+  add_b_cancelled.settings.bot_dialog_tab
+  |> should.equal(ui_settings.BotGeneralTab)
+  add_b_cancelled.settings.bot_workspace_net_draft |> should.be_none
+
+  // Shared stand_down_forms resets bot_dialog_tab & workspace drafts even when
+  // standing down via another dialog/confirm (e.g. DeleteRequested).
+  let stood_down =
+    p_tabbed
+    |> step(ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)))
+    |> step(
+      ui.Settings(ui_settings.BotDialogTabSelected(ui_settings.BotWorkspaceTab)),
+    )
+    |> step(ui.Settings(ui_settings.BotWorkspaceNetPicked(bot.NetProxy)))
+    |> step(ui.Settings(ui_settings.BotDeleteRequested("b1")))
+  stood_down.settings.bot_edit |> should.be_none
+  stood_down.settings.bot_dialog_tab |> should.equal(ui_settings.BotGeneralTab)
+  stood_down.settings.bot_workspace_net_draft |> should.be_none
+}
+
+/// Settings Wave 2 (nexus-3cw0, F5): `pending_op` disables duplicate submits
+/// with `aria-busy="true"` and `"Saving…"` / `"Deleting…"`, and successful
+/// CRUD replies render a dismissible polite `role="status"` notice (hostile-text
+/// escaped).
+pub fn settings_wave2_pending_op_and_status_notices_test() {
+  let base =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_row("b1", "Helper", "daily", None)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
+
+  // Always-mounted polite live region is present even before any notice lands.
+  should_contain(
+    view_string(base),
+    "aria-atomic=\"true\" aria-live=\"polite\" class=\"settings-status-region\" role=\"status\"></div>",
+  )
+
+  // Add Provider in-flight: disabled, aria-busy="true", "Saving…", and
+  // duplicate submit / dialog close while saving are ignored.
+  let adding_p =
+    base
+    |> step(ui.Settings(ui_settings.AddToggled))
+    |> step(ui.Settings(ui_settings.Submitted("new", "http://x/v1", "")))
+  adding_p.settings.pending_op |> should.equal(Some(ui_settings.AddingProvider))
+  let adding_p_html = view_string(adding_p)
+  should_contain(
+    adding_p_html,
+    "aria-busy=\"true\" disabled type=\"submit\">Saving…</button>",
+  )
+  // Row Test button also disables while a CRUD mutation is in flight.
+  should_contain(
+    adding_p_html,
+    "class=\"ctl\" disabled title=\"Test this provider (fetch its live model list)\" type=\"button\">Test</button>",
+  )
+  // Close while saving is ignored.
+  step(adding_p, ui.Settings(ui_settings.AddToggled)).settings.open
+  |> should.be_true
+
+  // Created settles pending_op and shows polite status notice (XSS-escaped).
+  let created_p =
+    step(
+      adding_p,
+      ui.Settings(
+        ui_settings.Created(prov("p2", "<script>x</script>", True, False)),
+      ),
+    )
+  created_p.settings.pending_op |> should.be_none
+  let created_p_html = view_string(created_p)
+  should_contain(
+    created_p_html,
+    "aria-atomic=\"true\" aria-live=\"polite\" class=\"settings-status-region\" role=\"status\"><div class=\"settings-status\" id=\"settings-status\">",
+  )
+  should_contain(
+    created_p_html,
+    "Provider &quot;&lt;script&gt;x&lt;/script&gt;&quot; added.",
+  )
+  should_not_contain(created_p_html, "<script>x</script>")
+
+  // StatusDismissed clears the polite status notice while keeping the live region mounted.
+  let dismissed_html =
+    step(created_p, ui.Settings(ui_settings.StatusDismissed))
+    |> view_string
+  should_not_contain(dismissed_html, "id=\"settings-status\"")
+  should_contain(
+    dismissed_html,
+    "class=\"settings-status-region\" role=\"status\"></div>",
+  )
+
+  // Provider delete in-flight keeps confirm-delete open with "Deleting…",
+  // marks the row Delete button aria-busy="true", ignores DeleteCancelled
+  // while deleting, and settles with "Provider deleted.".
+  let deleting_p =
+    base
+    |> step(ui.Settings(ui_settings.DeleteRequested("p1")))
+    |> step(ui.Settings(ui_settings.DeleteConfirmed("p1")))
+  deleting_p.settings.confirm |> should.equal(Some("p1"))
+  deleting_p.settings.pending_op
+  |> should.equal(Some(ui_settings.DeletingProvider("p1")))
+  let deleting_p_html = view_string(deleting_p)
+  should_contain(
+    deleting_p_html,
+    "aria-busy=\"true\" class=\"ctl danger\" disabled title=\"Delete this provider forever\" type=\"button\">Delete</button>",
+  )
+  should_contain(
+    deleting_p_html,
+    "aria-busy=\"true\" class=\"danger\" disabled type=\"button\">Deleting…</button>",
+  )
+  step(deleting_p, ui.Settings(ui_settings.DeleteCancelled)).settings.confirm
+  |> should.equal(Some("p1"))
+
+  // Watchdog: stale gen is ignored; matching gen releases pending_op & confirm
+  // and surfaces a retryable error.
+  let stale_timeout =
+    step(
+      deleting_p,
+      ui.Settings(ui_settings.PendingOpTimedOut(
+        deleting_p.settings.pending_op_gen - 1,
+      )),
+    )
+  stale_timeout.settings.pending_op
+  |> should.equal(Some(ui_settings.DeletingProvider("p1")))
+  let timed_out =
+    step(
+      deleting_p,
+      ui.Settings(ui_settings.PendingOpTimedOut(
+        deleting_p.settings.pending_op_gen,
+      )),
+    )
+  timed_out.settings.pending_op |> should.be_none
+  timed_out.settings.confirm |> should.be_none
+  timed_out.settings.last_error
+  |> should.equal(Some("operation timed out — please retry"))
+
+  // Late Settled reply from the timed-out op must NOT clear a newer armed op.
+  let rearmed =
+    timed_out
+    |> step(ui.Settings(ui_settings.AddToggled))
+    |> step(ui.Settings(ui_settings.Submitted("retry", "http://x/v1", "")))
+  let after_stale_reply =
+    step(
+      rearmed,
+      ui.Settings(ui_settings.Settled(
+        deleting_p.settings.pending_op_gen,
+        ui_settings.Mutated,
+      )),
+    )
+  after_stale_reply.settings.pending_op
+  |> should.equal(Some(ui_settings.AddingProvider))
+  after_stale_reply.settings.open |> should.be_true
+  after_stale_reply.settings.status_notice |> should.be_none
+
+  let deleted_p = step(deleting_p, ui.Settings(ui_settings.Mutated))
+  deleted_p.settings.pending_op |> should.be_none
+  deleted_p.settings.confirm |> should.be_none
+  view_string(deleted_p) |> should_contain("Provider deleted.")
+
+  // Failed delete clears confirm + pending_op + status_notice.
+  let failed_del_p =
+    step(deleting_p, ui.Settings(ui_settings.MutateFailed("pinned", None)))
+  failed_del_p.settings.pending_op |> should.be_none
+  failed_del_p.settings.confirm |> should.be_none
+  failed_del_p.settings.status_notice |> should.be_none
+
+  // Bot edit / inbound toggle / delete follow the same pending + status rules.
+  let bots_tab =
+    step(base, ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
+  let toggling_b =
+    step(bots_tab, ui.Settings(ui_settings.BotInboundToggled("b1", False)))
+  toggling_b.settings.pending_op
+  |> should.equal(Some(ui_settings.TogglingBotInbound("b1")))
+  view_string(toggling_b)
+  |> should_contain("aria-busy=\"true\" class=\"ctl\" disabled")
+  view_string(toggling_b) |> should_contain(">Saving…</button>")
+  let toggled_b = step(toggling_b, ui.Settings(ui_settings.BotMutated))
+  toggled_b.settings.pending_op |> should.be_none
+  view_string(toggled_b) |> should_contain("Bot updated.")
+
+  let deleting_b =
+    bots_tab
+    |> step(ui.Settings(ui_settings.BotDeleteRequested("b1")))
+    |> step(ui.Settings(ui_settings.BotDeleteConfirmed("b1")))
+  deleting_b.settings.bot_confirm |> should.equal(Some("b1"))
+  deleting_b.settings.pending_op
+  |> should.equal(Some(ui_settings.DeletingBot("b1")))
+  view_string(deleting_b)
+  |> should_contain(
+    "aria-busy=\"true\" class=\"danger\" disabled type=\"button\">Deleting…</button>",
+  )
+  let deleted_b = step(deleting_b, ui.Settings(ui_settings.BotDeletedOk("b1")))
+  deleted_b.settings.pending_op |> should.be_none
+  deleted_b.settings.bot_confirm |> should.be_none
+  view_string(deleted_b) |> should_contain("Bot deleted.")
+
+  // Leaving SettingsView clears the transient status notice, AND entering
+  // SettingsView (via SettingsToggled or OpenSettings) also clears any notice
+  // that arrived late while in ChatView so it cannot leak into the next visit.
+  let back_to_chat = step(deleted_b, ui.SettingsToggled)
+  back_to_chat.settings.status_notice |> should.be_none
+  let late_reply_in_chat =
+    step(back_to_chat, ui.Settings(ui_settings.BotMutated))
+  late_reply_in_chat.settings.status_notice
+  |> should.equal(Some("Bot updated."))
+  step(late_reply_in_chat, ui.SettingsToggled).settings.status_notice
+  |> should.be_none
+  step(late_reply_in_chat, ui.OpenSettings(None)).settings.status_notice
+  |> should.be_none
+}
+
+/// Settings Wave 2 (nexus-3cw0, F7 & F11): `#offline-banner-settings` renders
+/// in-flow inside `.settings-body` with Settings-specific copy, and inline
+/// `.confirm-delete` Keep buttons carry `data-confirm-cancel` for focus/Escape.
+pub fn settings_wave2_inflow_offline_banner_and_confirm_delete_test() {
+  let html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_row("b1", "Helper", "daily", None)]))
+    |> step(ui.SettingsToggled)
+    |> view_string
+
+  // `#offline-banner-settings` sits directly at the top of `.settings-body`
+  // with Settings-specific copy (distinct from chat's "Sends are paused.").
+  should_contain(
+    html,
+    "<div class=\"settings-body\"><div aria-live=\"assertive\" class=\"offline-banner settings-offline-banner\" id=\"offline-banner-settings\" role=\"alert\">",
+  )
+  should_contain(
+    html,
+    "Disconnected from nexus — reconnecting… Settings changes are paused.",
+  )
+  // Chat's `#offline-reload` remains unique; both copies keep `data-offline-reload`.
+  should.equal(count_occurrences(html, "id=\"offline-reload\""), 1)
+  should.equal(count_occurrences(html, "data-offline-reload=\"true\""), 2)
+  // Both bot and provider inline `.confirm-delete` Keep buttons carry
+  // `data-confirm-cancel` so `inline_focus_js` targets the safe action.
+  should.equal(count_occurrences(html, "data-confirm-cancel"), 2)
 }

@@ -1215,6 +1215,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         Model(
           ..model,
           view: next_view,
+          settings: ui_settings.clear_status(model.settings),
           settings_manual: True,
           settings_error: case next_view {
             ChatView -> None
@@ -1242,10 +1243,12 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     }
 
     OpenSettings(tab) -> {
-      let settings = case tab {
-        Some(target) -> ui_settings.select_tab(model.settings, target)
-        None -> model.settings
-      }
+      let settings =
+        case tab {
+          Some(target) -> ui_settings.select_tab(model.settings, target)
+          None -> model.settings
+        }
+        |> ui_settings.clear_status
       let next =
         Model(
           ..model,
@@ -4315,11 +4318,6 @@ pub fn view(model: Model) -> Element(Msg) {
           drawer_backdrop(),
           sidebar(model),
           chat(model),
-          // Settings mutations ride the same paused socket, so the offline
-          // cue must exist OUTSIDE the hidden chat pane: a static, inert
-          // copy of the banner, revealed by CSS on `data-offline` and kept
-          // out of the layout grid via `position: fixed` (OCR Wave 6).
-          offline_banner("offline-banner-settings", None),
           element.map(
             ui_settings.view(
               model.settings,
@@ -6005,9 +6003,9 @@ fn chat(model: Model) -> Element(Msg) {
 /// via CSS while online and revealed whenever `indicator_js` sets
 /// `data-offline="true"` on `#app` upon `lustre:close` (cleared on
 /// `lustre:connect`). The chat view mounts it above `#composer` with the
-/// `#offline-reload` anchor; the Settings view mounts an inert copy
-/// (`offline-banner-settings`, no reload id — the chat copy owns it) because
-/// mutations there ride the same paused socket (OCR Wave 6). Static markup —
+/// `#offline-reload` anchor; Settings mounts its own in-flow copy at the top
+/// of `.settings-body` (`nexus/ui/settings`, Wave 2 F7) with Settings-specific
+/// copy and no reload id so `#offline-reload` stays unique. Static markup —
 /// `indicator_js` delegates `[data-offline-reload]` to `location.reload()`
 /// and `href=""` stays a valid no-JS fallback keeping `?token=`.
 fn offline_banner(id: String, reload_id: Option(String)) -> Element(Msg) {
