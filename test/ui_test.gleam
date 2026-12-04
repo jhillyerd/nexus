@@ -9151,3 +9151,134 @@ pub fn info_details_displays_frozen_toolset_chips_test() {
   should_not_contain(chat_html, "class=\"info-tools\"")
   should_not_contain(chat_html, "class=\"tool-chip\"")
 }
+
+/// Settings Wave 1 (nexus-nb9x): Add/Edit Bot render in a tabbed `<dialog open>`
+/// (`General` · `Tools` · `Workspace`), auto-switch to the invalid field's tab,
+/// and conditionally show `Allowed domains` only for `Proxy` + warning for `Host`.
+pub fn settings_wave1_bot_tabbed_dialog_and_workspace_fields_test() {
+  let base =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_row("b1", "Helper", "daily", None)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
+    |> step(ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
+
+  let general_html = view_string(base)
+  should_contain(general_html, "id=\"add-bot-dialog\"")
+  should_contain(general_html, "class=\"settings-dialog\"")
+  should_contain(general_html, "role=\"tablist\"")
+  should_contain(general_html, "id=\"add-bot-tab-general\"")
+  should_contain(general_html, "id=\"add-bot-tab-tools\"")
+  should_contain(general_html, "id=\"add-bot-tab-workspace\"")
+  should_contain(
+    general_html,
+    "aria-selected=\"true\" class=\"dlg-tab\" id=\"add-bot-tab-general\" role=\"tab\" tabindex=\"0\"",
+  )
+  should_contain(
+    general_html,
+    "aria-selected=\"false\" class=\"dlg-tab\" id=\"add-bot-tab-tools\" role=\"tab\" tabindex=\"-1\"",
+  )
+  should_contain(general_html, "bifrost · default tools · isolated offline")
+  // Inactive panels stay mounted under `hidden` so FormData carries every tab.
+  should_not_contain(general_html, "hidden id=\"add-bot-panel-general\"")
+  should_contain(general_html, "hidden id=\"add-bot-panel-tools\"")
+  should_contain(general_html, "hidden id=\"add-bot-panel-workspace\"")
+
+  // Switching to Workspace tab reveals Workspace and hides General/Tools.
+  let ws_open =
+    step(
+      base,
+      ui.Settings(ui_settings.BotDialogTabSelected(ui_settings.BotWorkspaceTab)),
+    )
+  let ws_html = view_string(ws_open)
+  should_contain(ws_html, "hidden id=\"add-bot-panel-general\"")
+  should_not_contain(ws_html, "hidden id=\"add-bot-panel-workspace\"")
+  should_contain(ws_html, "<legend>Workspace</legend>")
+  // Under default Offline (`NetNone`), Allowed domains stays mounted-hidden
+  // and no Host warning renders.
+  should_contain(
+    ws_html,
+    "class=\"workspace-field workspace-domains-wrap\" hidden><label for=\"add-bot-ws-domains\">",
+  )
+  should_not_contain(ws_html, "workspace-host-warn")
+
+  // Switching network to Proxy reveals Allowed domains and updates summary.
+  let proxy_open =
+    step(ws_open, ui.Settings(ui_settings.BotWorkspaceNetPicked(bot.NetProxy)))
+  let proxy_html = view_string(proxy_open)
+  should_contain(
+    proxy_html,
+    "class=\"workspace-field workspace-domains-wrap\"><label for=\"add-bot-ws-domains\">",
+  )
+  should_contain(proxy_html, "bifrost · default tools · isolated proxy")
+
+  // Switching network to Host re-hides Allowed domains and shows warning.
+  let host_open =
+    step(
+      proxy_open,
+      ui.Settings(ui_settings.BotWorkspaceNetPicked(bot.NetHost)),
+    )
+  let host_html = view_string(host_open)
+  should_contain(
+    host_html,
+    "class=\"workspace-field workspace-domains-wrap\" hidden><label for=\"add-bot-ws-domains\">",
+  )
+  should_contain(host_html, "workspace-host-warn")
+  should_contain(host_html, "bifrost · default tools · isolated host")
+
+  // Validation error on Tools field auto-switches from Workspace to Tools tab
+  // and marks the Tools tab with `has-error`.
+  let tools_failed =
+    step(
+      host_open,
+      ui.Settings(ui_settings.BotMutateFailed(
+        "unknown tool: nope",
+        Some(ui_settings.BotToolsField),
+      )),
+    )
+  tools_failed.settings.bot_dialog_tab |> should.equal(ui_settings.BotToolsTab)
+  let err_html = view_string(tools_failed)
+  should_not_contain(err_html, "hidden id=\"add-bot-panel-tools\"")
+  should_contain(err_html, "class=\"dlg-tab has-error\"")
+}
+
+/// Settings Wave 1 (nexus-nb9x): Add/Edit Provider render in `<dialog open>`
+/// and Bots tab with 0 providers disables `#add-bot` and provides a direct
+/// `#go-to-providers` CTA.
+pub fn settings_wave1_provider_dialogs_and_zero_provider_bots_cta_test() {
+  // Zero providers on Bots tab: `#add-bot` disabled, `#go-to-providers` shown.
+  let empty_bots =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
+  let empty_html = view_string(empty_bots)
+  should_contain(empty_html, "disabled id=\"add-bot\"")
+  should_contain(empty_html, "title=\"Add a provider first\"")
+  should_contain(empty_html, "id=\"go-to-providers\"")
+  should_contain(empty_html, ">Go to Providers<")
+
+  // Provider Add and Edit open in `<dialog open>` with sticky header/footer.
+  let with_prov =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
+  let add_html =
+    with_prov
+    |> step(ui.Settings(ui_settings.AddToggled))
+    |> view_string
+  should_contain(add_html, "id=\"add-provider-dialog\"")
+  should_contain(add_html, "class=\"settings-pop provider-pop\"")
+  should_contain(add_html, "class=\"settings-pop-foot provider-form-buttons\"")
+
+  let edit_html =
+    with_prov
+    |> step(ui.Settings(ui_settings.EditToggled("p1")))
+    |> view_string
+  should_contain(edit_html, "id=\"edit-provider-p1-dialog\"")
+  should_contain(
+    edit_html,
+    "<span class=\"settings-pop-entity\">bifrost</span>",
+  )
+}
