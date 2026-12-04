@@ -9164,9 +9164,33 @@ pub fn settings_wave1_bot_tabbed_dialog_and_workspace_fields_test() {
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
     |> step(ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
 
+  let closed_html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_row("b1", "Helper", "daily", None)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
+    |> view_string
+  should_contain(
+    closed_html,
+    "class=\"settings-dialog\" hidden id=\"add-bot-dialog\"",
+  )
+  should_not_contain(closed_html, "id=\"add-bot-dialog\" open")
+  should_contain(
+    closed_html,
+    "class=\"settings-dialog\" hidden id=\"edit-bot-b1-dialog\"",
+  )
+  should_not_contain(closed_html, "id=\"edit-bot-b1-dialog\" open")
+
   let general_html = view_string(base)
-  should_contain(general_html, "id=\"add-bot-dialog\"")
-  should_contain(general_html, "class=\"settings-dialog\"")
+  should_contain(
+    general_html,
+    "class=\"settings-dialog\" id=\"add-bot-dialog\" open",
+  )
+  should_not_contain(
+    general_html,
+    "class=\"settings-dialog\" hidden id=\"add-bot-dialog\"",
+  )
   should_contain(general_html, "role=\"tablist\"")
   should_contain(general_html, "id=\"add-bot-tab-general\"")
   should_contain(general_html, "id=\"add-bot-tab-tools\"")
@@ -9241,6 +9265,64 @@ pub fn settings_wave1_bot_tabbed_dialog_and_workspace_fields_test() {
   let err_html = view_string(tools_failed)
   should_not_contain(err_html, "hidden id=\"add-bot-panel-tools\"")
   should_contain(err_html, "class=\"dlg-tab has-error\"")
+
+  // Closing the Add dialog drops `open` and restores `hidden`.
+  let after_close =
+    step(tools_failed, ui.Settings(ui_settings.BotAddToggled(None)))
+    |> view_string
+  should_contain(
+    after_close,
+    "class=\"settings-dialog\" hidden id=\"add-bot-dialog\"",
+  )
+  should_not_contain(after_close, "id=\"add-bot-dialog\" open")
+
+  // Edit Bot dialog: opens with `open`, switches tabs, toggles Proxy/Host
+  // workspace controls, and auto-switches to the invalid field's tab.
+  let edit_open =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_row("b1", "Helper", "daily", None)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
+    |> step(ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)))
+  let edit_html = view_string(edit_open)
+  should_contain(
+    edit_html,
+    "class=\"settings-dialog\" id=\"edit-bot-b1-dialog\" open",
+  )
+  should_contain(edit_html, "<span class=\"settings-pop-entity\">Helper</span>")
+  should_not_contain(edit_html, "hidden id=\"edit-bot-b1-panel-general\"")
+  should_contain(edit_html, "hidden id=\"edit-bot-b1-panel-workspace\"")
+
+  let edit_ws =
+    edit_open
+    |> step(
+      ui.Settings(ui_settings.BotDialogTabSelected(ui_settings.BotWorkspaceTab)),
+    )
+    |> step(ui.Settings(ui_settings.BotWorkspaceNetPicked(bot.NetProxy)))
+  let edit_ws_html = view_string(edit_ws)
+  should_not_contain(edit_ws_html, "hidden id=\"edit-bot-b1-panel-workspace\"")
+  should_contain(
+    edit_ws_html,
+    "class=\"workspace-field workspace-domains-wrap\"><label for=\"bot-ws-b1-domains\">",
+  )
+  should_contain(edit_ws_html, "bifrost · default tools · isolated proxy")
+
+  let edit_err =
+    step(
+      edit_ws,
+      ui.Settings(ui_settings.BotMutateFailed(
+        "bot name must be non-empty",
+        Some(ui_settings.BotNameField),
+      )),
+    )
+  edit_err.settings.bot_dialog_tab |> should.equal(ui_settings.BotGeneralTab)
+  let edit_err_html = view_string(edit_err)
+  should_not_contain(edit_err_html, "hidden id=\"edit-bot-b1-panel-general\"")
+  should_contain(
+    edit_err_html,
+    "aria-selected=\"true\" class=\"dlg-tab has-error\" id=\"edit-bot-b1-tab-general\"",
+  )
 }
 
 /// Settings Wave 1 (nexus-nb9x): Add/Edit Provider render in `<dialog open>`
@@ -9258,27 +9340,50 @@ pub fn settings_wave1_provider_dialogs_and_zero_provider_bots_cta_test() {
   should_contain(empty_html, "id=\"go-to-providers\"")
   should_contain(empty_html, ">Go to Providers<")
 
-  // Provider Add and Edit open in `<dialog open>` with sticky header/footer.
+  // Provider Add and Edit open in `<dialog open>` with sticky header/footer,
+  // and remain mounted without `open` while closed.
   let with_prov =
     new_model()
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
     |> step(ui.SettingsToggled)
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
-  let add_html =
-    with_prov
-    |> step(ui.Settings(ui_settings.AddToggled))
-    |> view_string
-  should_contain(add_html, "id=\"add-provider-dialog\"")
+  let closed_prov_html = view_string(with_prov)
+  should_contain(
+    closed_prov_html,
+    "class=\"settings-dialog\" hidden id=\"add-provider-dialog\"",
+  )
+  should_not_contain(closed_prov_html, "id=\"add-provider-dialog\" open")
+  should_contain(
+    closed_prov_html,
+    "class=\"settings-dialog\" hidden id=\"edit-provider-p1-dialog\"",
+  )
+  should_not_contain(closed_prov_html, "id=\"edit-provider-p1-dialog\" open")
+
+  let add_open = step(with_prov, ui.Settings(ui_settings.AddToggled))
+  let add_html = view_string(add_open)
+  should_contain(
+    add_html,
+    "class=\"settings-dialog\" id=\"add-provider-dialog\" open",
+  )
   should_contain(add_html, "class=\"settings-pop provider-pop\"")
   should_contain(add_html, "class=\"settings-pop-foot provider-form-buttons\"")
-
-  let edit_html =
-    with_prov
-    |> step(ui.Settings(ui_settings.EditToggled("p1")))
+  let add_closed_html =
+    step(add_open, ui.Settings(ui_settings.AddToggled))
     |> view_string
-  should_contain(edit_html, "id=\"edit-provider-p1-dialog\"")
+  should_not_contain(add_closed_html, "id=\"add-provider-dialog\" open")
+
+  let edit_open = step(with_prov, ui.Settings(ui_settings.EditToggled("p1")))
+  let edit_html = view_string(edit_open)
+  should_contain(
+    edit_html,
+    "class=\"settings-dialog\" id=\"edit-provider-p1-dialog\" open",
+  )
   should_contain(
     edit_html,
     "<span class=\"settings-pop-entity\">bifrost</span>",
   )
+  let edit_closed_html =
+    step(edit_open, ui.Settings(ui_settings.EditToggled("p1")))
+    |> view_string
+  should_not_contain(edit_closed_html, "id=\"edit-provider-p1-dialog\" open")
 }
