@@ -1095,6 +1095,16 @@ fn dialog_js() -> String {
   <> "    );\n"
   <> "  };\n"
   <> "  var focusDialog = function (dlg) {\n"
+  <> "    var preferred = dlg.querySelector('[data-dialog-autofocus]');\n"
+  <> "    if (\n"
+  <> "      preferred &&\n"
+  <> "      !preferred.hidden &&\n"
+  <> "      !preferred.disabled &&\n"
+  <> "      !(preferred.closest && preferred.closest('[hidden]'))\n"
+  <> "    ) {\n"
+  <> "      preferred.focus();\n"
+  <> "      return;\n"
+  <> "    }\n"
   <> "    var focusables = getFocusables(dlg);\n"
   <> "    if (focusables.length) {\n"
   <> "      focusables[0].focus();\n"
@@ -1141,10 +1151,42 @@ fn dialog_js() -> String {
   <> "    var dlg = topDialog(root);\n"
   <> "    if (!dlg) return;\n"
   <> "    if (e.key === 'Escape') {\n"
+  <> "      if (e.defaultPrevented || dlg.querySelector('.combo-list.open')) return;\n"
   <> "      e.preventDefault();\n"
   <> "      var closeBtn = dlg.querySelector('.close');\n"
   <> "      if (closeBtn) closeBtn.click();\n"
   <> "      return;\n"
+  <> "    }\n"
+  <> "    if (\n"
+  <> "      e.key === 'ArrowRight' ||\n"
+  <> "      e.key === 'ArrowLeft' ||\n"
+  <> "      e.key === 'Home' ||\n"
+  <> "      e.key === 'End'\n"
+  <> "    ) {\n"
+  <> "      var aeTab = root.activeElement;\n"
+  <> "      if (aeTab && aeTab.getAttribute && aeTab.getAttribute('role') === 'tab') {\n"
+  <> "        var list = aeTab.closest('[role=\"tablist\"]');\n"
+  <> "        if (list && dlg.contains(list)) {\n"
+  <> "          var tabs = Array.prototype.slice.call(\n"
+  <> "            list.querySelectorAll('[role=\"tab\"]:not([disabled])'),\n"
+  <> "          );\n"
+  <> "          var idx = tabs.indexOf(aeTab);\n"
+  <> "          if (idx !== -1 && tabs.length > 1) {\n"
+  <> "            e.preventDefault();\n"
+  <> "            var nextIdx =\n"
+  <> "              e.key === 'ArrowRight'\n"
+  <> "                ? (idx + 1) % tabs.length\n"
+  <> "                : e.key === 'ArrowLeft'\n"
+  <> "                  ? (idx - 1 + tabs.length) % tabs.length\n"
+  <> "                  : e.key === 'Home'\n"
+  <> "                    ? 0\n"
+  <> "                    : tabs.length - 1;\n"
+  <> "            tabs[nextIdx].click();\n"
+  <> "            tabs[nextIdx].focus();\n"
+  <> "            return;\n"
+  <> "          }\n"
+  <> "        }\n"
+  <> "      }\n"
   <> "    }\n"
   <> "    if (e.key === 'Tab') {\n"
   <> "      var focusables = getFocusables(dlg);\n"
@@ -1558,6 +1600,8 @@ fn combobox_js() -> String {
   <> "    var w = wrapOf(t);\n"
   <> "    if (!w) return;\n"
   <> "    if (e.key === 'Escape') {\n"
+  <> "      var openList = listOf(w);\n"
+  <> "      if (openList && openList.classList.contains('open')) e.preventDefault();\n"
   <> "      suppressed.add(w);\n"
   <> "      setOpen(w, false);\n"
   <> "      if (t !== fieldOf(w)) fieldOf(w).focus();\n"
@@ -1946,6 +1990,101 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 #app .provider-form h3 { margin: 0; font-size: var(--nexus-text-label); font-weight: 600;
   text-transform: uppercase; letter-spacing: .07em; color: var(--pico-muted-color); }
 .provider-form input { min-width: 0; }
+/* Settings empty-state action row (Bots tab with 0 providers). */
+.settings-empty-row { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+.settings-empty-row p { margin: 0; }
+/* Settings Wave 1 (nexus-nb9x): Add/Edit Bot & Provider <dialog open>
+   editors — reuses Pico's dialog backdrop and dialog_js() focus trap/Esc.
+   Sticky header (with optional ARIA tablist on Bot dialogs), independently
+   scrollable body, and sticky Save/Cancel footer with Signal Blue primary
+   submit CTA. #app-prefix per AGENTS.md cascade trap 2. */
+#app dialog.settings-dialog[hidden] { display: none; }
+#app .settings-pop-hit { position: absolute; inset: 0; }
+#app .settings-pop { position: relative; display: flex; flex-direction: column;
+  padding: 0; overflow: hidden; margin: 1rem; width: min(44rem, 94vw);
+  max-width: min(44rem, 94vw); max-height: min(88dvh, 46rem);
+  border: 1px solid color-mix(in srgb, currentColor 15%, transparent); border-radius: 10px; }
+#app .settings-pop.provider-pop { width: min(32rem, 94vw); max-width: min(32rem, 94vw); }
+#app .settings-pop-head { display: flex; flex-direction: column; align-items: stretch; gap: 0;
+  margin: 0; padding: .8rem 1rem .7rem;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  background: var(--pico-card-background-color); flex-shrink: 0; }
+#app .settings-pop-head.has-tabs { padding-bottom: 0; }
+#app .settings-pop-title-row { display: flex; align-items: center;
+  justify-content: space-between; gap: .6rem; width: 100%; }
+#app .settings-pop-head.has-tabs .settings-pop-title-row { margin-bottom: .5rem; }
+#app .settings-pop-title-wrap { display: flex; align-items: center; gap: .5rem; min-width: 0; }
+#app .settings-pop-head h3 { margin: 0; font-size: var(--nexus-text-brand); font-weight: 700;
+  text-transform: none; letter-spacing: normal; color: var(--pico-color); }
+#app .settings-pop-entity { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--nexus-text-meta); padding: .08rem .5rem; border-radius: 999px;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  background: color-mix(in srgb, currentColor 4%, transparent);
+  color: var(--pico-muted-color); overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; max-width: 18rem; }
+#app .settings-pop .close { position: static; float: none; background-image: none;
+  width: auto; height: auto; padding: .1rem .4rem; margin: 0; border: none;
+  font-size: var(--nexus-text-title); line-height: 1.2; color: var(--pico-muted-color);
+  flex-shrink: 0; }
+#app .settings-pop .close:hover, #app .settings-pop .close:focus { color: var(--pico-color); }
+#app .dlg-tablist { display: flex; align-items: center; gap: .15rem; overflow-x: auto;
+  scrollbar-width: none; margin-bottom: -1px; }
+#app .dlg-tablist::-webkit-scrollbar { display: none; }
+#app .dlg-tab { appearance: none; border: none; border-bottom: 2px solid transparent;
+  border-radius: 6px 6px 0 0; background: transparent; margin: 0;
+  padding: .42rem .72rem .48rem; font-size: var(--nexus-text-sm); font-weight: 500;
+  color: var(--pico-muted-color); display: inline-flex; align-items: center; gap: .38rem;
+  white-space: nowrap; }
+#app .dlg-tab:hover { color: var(--pico-color);
+  background: color-mix(in srgb, currentColor 5%, transparent); border-color: transparent;
+  border-bottom-color: transparent; }
+#app .dlg-tab[aria-selected='true'] { color: var(--pico-primary); font-weight: 600;
+  border-bottom-color: var(--pico-primary); }
+#app .dlg-tab[aria-selected='true']:hover { border-bottom-color: var(--pico-primary); }
+#app .dlg-tab:focus:not(:focus-visible) { box-shadow: none; }
+#app .dlg-tab-count { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--nexus-text-label); font-variant-numeric: tabular-nums;
+  padding: .02rem .38rem; border-radius: 999px;
+  background: color-mix(in srgb, currentColor 9%, transparent); }
+#app .dlg-tab-err { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--nexus-text-label); font-weight: 700; color: var(--nexus-status-err); }
+#app .settings-pop > form.provider-form { border: none; border-radius: 0; padding: 0; gap: 0;
+  flex: 1; min-height: 0; overflow: hidden; }
+#app .settings-pop-body { flex: 1; min-height: 0; overflow-y: auto; padding: .9rem 1rem;
+  display: flex; flex-direction: column; gap: .55rem; }
+#app .bot-pop .settings-pop-body { min-height: 22rem; }
+#app .dlg-tabpanel { display: flex; flex-direction: column; gap: .5rem; }
+#app .dlg-tabpanel[hidden] { display: none; }
+#app .settings-pop textarea { resize: vertical; min-height: 4.5rem; flex: 0 0 auto; }
+#app .workspace-fieldset { display: flex; flex-direction: column; gap: .6rem; margin: 0;
+  padding: .65rem .75rem .75rem; border-radius: 10px;
+  border: 1px solid color-mix(in srgb, currentColor 15%, transparent); }
+#app .workspace-fieldset legend { font-size: var(--nexus-text-label); font-weight: 600;
+  text-transform: uppercase; letter-spacing: .07em; color: var(--pico-muted-color);
+  padding: 0 .3rem; }
+#app .workspace-field { display: flex; flex-direction: column; gap: .25rem; }
+#app .workspace-domains-wrap[hidden] { display: none; }
+#app .workspace-host-warn { padding: .5rem .65rem; border-radius: 8px;
+  font-size: var(--nexus-text-sm); color: var(--pico-color);
+  border: 1px solid color-mix(in srgb, var(--nexus-status-warn) 45%, transparent);
+  background: color-mix(in srgb, var(--nexus-status-warn) 9%, transparent); }
+#app .workspace-host-warn strong { color: var(--nexus-status-warn); }
+#app .settings-pop-foot { display: flex; align-items: center; justify-content: space-between;
+  gap: .75rem; padding: .65rem 1rem; flex-shrink: 0;
+  border-top: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  background: color-mix(in srgb, currentColor 2.5%, var(--pico-card-background-color)); }
+#app .settings-pop-summary { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--nexus-text-meta); color: var(--pico-muted-color);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+#app .settings-pop-actions { display: flex; align-items: center; gap: .45rem;
+  margin-left: auto; flex-shrink: 0; }
+#app .settings-pop-foot button { font-size: var(--nexus-text-sm); padding: .36rem .8rem; }
+#app .settings-pop-foot button[type='submit'] { background: var(--pico-primary-background);
+  border-color: var(--pico-primary-border); color: var(--pico-primary-inverse);
+  font-weight: 600; }
+#app .settings-pop-foot button[type='submit']:hover:not(:disabled) {
+  background: var(--pico-primary-hover-background);
+  border-color: var(--pico-primary-hover-border); }
 /* Field margins inside the cards are already zero: the app-wide
    `#app select, #app textarea, #app input, #app label { margin: 0 }`
    rule below outranks Pico's. What still leaked into the cards were
@@ -2529,10 +2668,11 @@ textarea { flex: 1; min-width: 0; resize: none; }
      rule so the shared selector list above stays the stable pin target
      (m3_wave3_sidebar_cards_focus_and_live_ages_test). */
   #app .note-actions button, #app .offline-reload, #app #settings-alert-dismiss,
-  #app .shortcuts-legend > summary {
+  #app .shortcuts-legend > summary, #app .settings-pop .close, #app .dlg-tab,
+  #app #go-to-providers {
     min-height: max(44px, 2.75rem);
   }
-  #app .tool-pop .close, #app .info-pop .close,
+  #app .tool-pop .close, #app .info-pop .close, #app .settings-pop .close,
   #app .filter-box #filter-clear, #app #jump-latest,
   #app #archive-undo-dismiss, #app #settings-alert-dismiss, #app #drawer-close {
     min-width: max(44px, 2.75rem);
@@ -2588,6 +2728,11 @@ textarea { flex: 1; min-width: 0; resize: none; }
   .settings-page { padding: .8rem .8rem 2rem; flex-direction: column; gap: .8rem; }
   .settings-nav { flex-direction: row; width: auto; align-self: stretch; }
   #app .settings-tab { flex: 1; text-align: center; }
+  #app .settings-pop { margin: .5rem; max-height: 92dvh; }
+  #app .bot-pop .settings-pop-body { min-height: 16rem; }
+}
+@media (max-width: 560px) {
+  #app .settings-pop-summary { display: none; }
 }
 "
 }
