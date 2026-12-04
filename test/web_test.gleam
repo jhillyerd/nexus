@@ -1468,3 +1468,55 @@ pub fn bot_context_window_body_decoders_test() {
   web.parse_bot_patch_json("{\"context_window\":false}")
   |> should.equal(Error(Nil))
 }
+
+/// Android Chrome / mobile shell regressions (nexus-harq):
+/// - `thread_js` normalizes the relative `/ws` route to explicit `ws:`/`wss:`
+///   so Chrome <= 113 and older WebViews do not throw DOMException in `new WebSocket`.
+/// - Threads drawer header matches `#new-thread` to compact chrome buttons and
+///   renders `#drawer-close` borderless like modal close glyphs.
+/// - `#composer-bot` carries bottom padding above `#composer`'s top divider.
+/// - `composer_placeholder_js` swaps desktop key hints on narrow/touch screens.
+pub fn m3_android_chrome_ws_scheme_and_mobile_polish_test() {
+  let html = nexus_page.html(None)
+  // Explicit ws:/wss: scheme normalization before Lustre runtime upgrade + on syncRoute
+  should.be_true(string.contains(
+    html,
+    "if (u.protocol === 'https:') u.protocol = 'wss:';",
+  ))
+  should.be_true(string.contains(
+    html,
+    "else if (u.protocol === 'http:') u.protocol = 'ws:';",
+  ))
+  should.be_true(string.contains(
+    html,
+    "host.setAttribute('route', bootUrl.href);",
+  ))
+  should.be_true(string.contains(html, "host.setAttribute('route', url.href);"))
+  // Drawer header alignment: compact #new-thread + borderless #drawer-close
+  should.be_true(string.contains(
+    html,
+    "#app #new-thread { font-size: var(--nexus-text-sm); padding: .28rem .7rem; }",
+  ))
+  let assert Ok(#(_desktop, mobile)) =
+    string.split_once(html, "@media (max-width: 900px) {")
+  should.be_true(string.contains(
+    mobile,
+    "#app #drawer-close { display: inline-flex; align-items: center; justify-content: center;\n    border: none; background: none; padding: .2rem .4rem;\n    font-size: var(--nexus-text-title);",
+  ))
+  // Symmetric #composer-bot padding above #composer's top divider
+  should.be_true(string.contains(
+    html,
+    "#composer-bot { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; padding: .55rem .75rem; }",
+  ))
+  // Mobile/touch composer placeholder swapper (attribute-driven, no text matching)
+  should.be_true(string.contains(
+    html,
+    "window.matchMedia('(max-width: 900px), (pointer: coarse)')",
+  ))
+  should.be_true(string.contains(
+    html,
+    "else if (mq.addListener) mq.addListener(sync);",
+  ))
+  should.be_true(string.contains(html, "data-mobile-placeholder"))
+  should.be_true(string.contains(html, "data-desktop-placeholder"))
+}
