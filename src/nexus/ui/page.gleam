@@ -144,6 +144,19 @@ fn indicator_js() -> String {
   <> "        send.setAttribute('data-offline-send', 'true');\n"
   <> "      }\n"
   <> "    }\n"
+  <> "    var settingsBtns = root ? root.querySelectorAll('#settings-page button') : [];\n"
+  <> "    for (var i = 0; i < settingsBtns.length; i++) {\n"
+  <> "      var btn = settingsBtns[i];\n"
+  <> "      if (live) {\n"
+  <> "        if (btn.getAttribute('data-offline-disabled') === 'true') {\n"
+  <> "          btn.removeAttribute('data-offline-disabled');\n"
+  <> "          btn.disabled = false;\n"
+  <> "        }\n"
+  <> "      } else if (!btn.disabled) {\n"
+  <> "        btn.disabled = true;\n"
+  <> "        btn.setAttribute('data-offline-disabled', 'true');\n"
+  <> "      }\n"
+  <> "    }\n"
   <> "  };\n"
   <> "  var isOffline = function () {\n"
   <> "    var root = host.shadowRoot;\n"
@@ -178,11 +191,17 @@ fn indicator_js() -> String {
   <> "  // dedupes the same callback, so repeat calls stay single-guard (cubic).\n"
   <> "  var attachGuard = function () {\n"
   <> "    var shadow = host.shadowRoot;\n"
-  <> "    if (!shadow) return;\n"
+  <> "    if (!shadow || shadow.__nexusSubmitGuard) return;\n"
+  <> "    shadow.__nexusSubmitGuard = true;\n"
   <> "    shadow.addEventListener('submit', function (e) {\n"
   <> "      if (!isOffline()) return;\n"
   <> "      var form = e.target;\n"
-  <> "      if (form && form.id === 'composer') {\n"
+  <> "      if (\n"
+  <> "        form &&\n"
+  <> "        (form.id === 'composer' ||\n"
+  <> "          (form.classList && form.classList.contains('provider-form')) ||\n"
+  <> "          (form.closest && form.closest('#settings-page')))\n"
+  <> "      ) {\n"
   <> "        e.preventDefault();\n"
   <> "        e.stopImmediatePropagation();\n"
   <> "      }\n"
@@ -250,6 +269,10 @@ fn thread_js() -> String {
   <> "  var currentId = function () {\n"
   <> "    var layout = host.shadowRoot && host.shadowRoot.getElementById('layout');\n"
   <> "    return layout ? (layout.getAttribute('data-selected') || '') : null;\n"
+  <> "  };\n"
+  <> "  var inSettings = function () {\n"
+  <> "    var layout = host.shadowRoot && host.shadowRoot.getElementById('layout');\n"
+  <> "    return !!(layout && layout.classList.contains('settings-mode'));\n"
   <> "  };\n"
   <> "  // The thread id the address bar reflects right now, read from the\n"
   <> "  // page url: the RESTful /threads/<id> path is the primary form; a\n"
@@ -400,6 +423,7 @@ fn thread_js() -> String {
   <> "      // newer navigation can land on the same id for different reasons\n"
   <> "      // (the stale-expiry reload hit exactly this).\n"
   <> "      var current = currentId();\n"
+  <> "      if (inSettings()) return;\n"
   <> "      if (epoch !== navEpoch) return;\n"
   <> "      if (current !== null && current !== armedId) return;\n"
   <> "      location.assign(location.href);\n"
@@ -415,6 +439,7 @@ fn thread_js() -> String {
   <> "      // attempt is stale — stand down without fighting it, and never\n"
   <> "      // fire the expiry's reload against a newer navigation.\n"
   <> "      var current = currentId();\n"
+  <> "      if (inSettings()) { stopRetry(); return; }\n"
   <> "      if (epoch !== navEpoch) { stopRetry(); return; }\n"
   <> "      if (current !== null && current !== armedId) { stopRetry(); return; }\n"
   <> "      if (Date.now() > deadline) { giveUpOrReload(); return; }\n"
@@ -438,8 +463,10 @@ fn thread_js() -> String {
   <> "  var navEpoch = 0;\n"
   <> "  window.addEventListener('popstate', function () {\n"
   <> "    navEpoch += 1;\n"
+  <> "    stopRetry();\n"
   <> "    var id = threadFromLocation();\n"
   <> "    urlId = id; // the url is already the state — never rewrite it here\n"
+  <> "    if (inSettings()) return;\n"
   <> "    var current = currentId();\n"
   <> "    if (!id || id === current) return;\n"
   <> "    revealAndClick(id, navEpoch);\n"
@@ -453,7 +480,7 @@ fn thread_js() -> String {
   <> "  // tab's last thread.\n"
   <> "  var persist = function () {\n"
   <> "    var id = currentId();\n"
-  <> "    if (id === null) return;\n"
+  <> "    if (id === null || inSettings()) return;\n"
   <> "    write(id);\n"
   <> "    if (id !== '' && id !== urlId) {\n"
   <> "      writeUrl(id);\n"
@@ -994,16 +1021,37 @@ fn pairing_js() -> String {
 }
 
 /// Focuses the revealed `<input>` when an inline sidebar editor (Rename or
-/// Tags) transitions from `hidden` to visible (Wave 3 F28), and maps Escape
+/// Tags) transitions from `hidden` to visible (Wave 3 F28), maps Escape
 /// inside an open inline editor to its Cancel button while returning focus
-/// to the row's `.thread-main` button. Tracks per-form open state so later
-/// unrelated shadow-root mutations never steal focus while the user tabs to
-/// Save or Cancel. Static and token-free.
+/// to the row's `.thread-main` button, and provides symmetric focus
+/// management + Escape dismiss for inline `.confirm-delete` rows (Settings
+/// Wave 2 F11): opening focuses the non-destructive Keep button, and Escape
+/// or Keep dismissal returns focus to the row's Delete trigger (or
+/// `.thread-main`). Tracks per-element open state so later unrelated
+/// shadow-root mutations never steal focus while the user tabs between
+/// buttons. Static and token-free.
 fn inline_focus_js() -> String {
   "(function () {\n"
   <> "  'use strict';\n"
   <> "  var host = document.querySelector('lustre-server-component');\n"
   <> "  if (!host) return;\n"
+  <> "  var isVisible = function (el) {\n"
+  <> "    if (!el || el.hidden || (el.closest && el.closest('[hidden]'))) return false;\n"
+  <> "    var cs = getComputedStyle(el);\n"
+  <> "    if (cs.display === 'none' || cs.visibility === 'hidden') return false;\n"
+  <> "    return el.offsetWidth > 0 || el.offsetHeight > 0 || el.getClientRects().length > 0;\n"
+  <> "  };\n"
+  <> "  var keepButtonOf = function (box) {\n"
+  <> "    return box.querySelector('[data-confirm-cancel], button:not(.danger)');\n"
+  <> "  };\n"
+  <> "  var confirmReturnTarget = function (box) {\n"
+  <> "    var saved = box.__nexusReturnFocus;\n"
+  <> "    if (saved && saved.isConnected && !saved.disabled && isVisible(saved)) return saved;\n"
+  <> "    var row = box.closest('.bot-row, .provider-row, .thread-row');\n"
+  <> "    if (!row) return null;\n"
+  <> "    var trigger = row.querySelector('.row-controls .ctl.danger') || row.querySelector('.thread-main');\n"
+  <> "    return trigger && !trigger.disabled && isVisible(trigger) ? trigger : null;\n"
+  <> "  };\n"
   <> "  var sync = function () {\n"
   <> "    var root = host.shadowRoot;\n"
   <> "    if (!root) return;\n"
@@ -1026,7 +1074,75 @@ fn inline_focus_js() -> String {
   <> "        }\n"
   <> "      }\n"
   <> "    }\n"
+  <> "    var confirms = root.querySelectorAll('.confirm-delete');\n"
+  <> "    for (var j = 0; j < confirms.length; j++) {\n"
+  <> "      var box = confirms[j];\n"
+  <> "      var cOpen = !box.hidden && isVisible(box);\n"
+  <> "      var cWasOpen = !!box.__nexusConfirmOpen;\n"
+  <> "      box.__nexusConfirmOpen = cOpen;\n"
+  <> "      var cRow = box.closest('.bot-row, .provider-row, .thread-row');\n"
+  <> "      var cAe = root.activeElement;\n"
+  <> "      if (cOpen && !cWasOpen) {\n"
+  <> "        var cOurs =\n"
+  <> "          (cAe === null && (document.activeElement === document.body || document.activeElement === host)) ||\n"
+  <> "          (cRow !== null && cAe !== null && cRow.contains(cAe) && !box.contains(cAe));\n"
+  <> "        if (cOurs) {\n"
+  <> "          box.__nexusReturnFocus =\n"
+  <> "            cAe && cRow && cRow.contains(cAe)\n"
+  <> "              ? cAe\n"
+  <> "              : (cRow && (cRow.querySelector('.row-controls .ctl.danger') || cRow.querySelector('.thread-main')));\n"
+  <> "          var keepBtn = keepButtonOf(box);\n"
+  <> "          if (keepBtn && !keepBtn.disabled) keepBtn.focus();\n"
+  <> "        }\n"
+  <> "      } else if (!cOpen && cWasOpen) {\n"
+  <> "        var ret = confirmReturnTarget(box);\n"
+  <> "        box.__nexusReturnFocus = null;\n"
+  <> "        var lostFocus =\n"
+  <> "          cAe === null || cAe === document.body || cAe === host || box.contains(cAe);\n"
+  <> "        if (ret && lostFocus) ret.focus();\n"
+  <> "      }\n"
+  <> "    }\n"
   <> "  };\n"
+  <> "  var isTextInput = function (el) {\n"
+  <> "    if (!el) return false;\n"
+  <> "    if (el.isContentEditable) return true;\n"
+  <> "    var tag = el.tagName ? el.tagName.toUpperCase() : '';\n"
+  <> "    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;\n"
+  <> "    return !!(el.closest && el.closest('[contenteditable=\"true\"], [contenteditable=\"\"]'));\n"
+  <> "  };\n"
+  <> "  document.addEventListener('keydown', function (e) {\n"
+  <> "    if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;\n"
+  <> "    var root = host.shadowRoot;\n"
+  <> "    if (!root || root.querySelector('dialog[open]')) return;\n"
+  <> "    var t = (e.composedPath && e.composedPath()[0]) || root.activeElement || e.target;\n"
+  <> "    if (t && t.closest && (t.closest('.combo-wrap') || t.closest('form.inline-editor:not([hidden])'))) return;\n"
+  <> "    var box = t && t.closest ? t.closest('.confirm-delete') : null;\n"
+  <> "    if (!box || box.hidden || !isVisible(box)) {\n"
+  <> "      if (isTextInput(t)) return;\n"
+  <> "      box = null;\n"
+  <> "      var row = t && t.closest ? t.closest('.bot-row, .provider-row, .thread-row') : null;\n"
+  <> "      var rowBox = row ? row.querySelector('.confirm-delete:not([hidden])') : null;\n"
+  <> "      if (rowBox && isVisible(rowBox)) {\n"
+  <> "        box = rowBox;\n"
+  <> "      } else {\n"
+  <> "        var ae = root.activeElement;\n"
+  <> "        var idle = !ae && (document.activeElement === document.body || document.activeElement === host);\n"
+  <> "        if (idle) {\n"
+  <> "          var all = root.querySelectorAll('.confirm-delete:not([hidden])');\n"
+  <> "          for (var i = 0; i < all.length; i++) {\n"
+  <> "            if (isVisible(all[i])) { box = all[i]; break; }\n"
+  <> "          }\n"
+  <> "        }\n"
+  <> "      }\n"
+  <> "    }\n"
+  <> "    if (!box) return;\n"
+  <> "    var keep = keepButtonOf(box);\n"
+  <> "    if (!keep || keep.disabled) return;\n"
+  <> "    e.preventDefault();\n"
+  <> "    var ret = confirmReturnTarget(box);\n"
+  <> "    keep.click();\n"
+  <> "    if (ret) ret.focus();\n"
+  <> "  });\n"
   <> "  var attached = false;\n"
   <> "  var attach = function () {\n"
   <> "    var root = host.shadowRoot;\n"
@@ -1956,6 +2072,25 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   font-size: var(--nexus-text-title); line-height: 1; color: var(--pico-muted-color);
   flex-shrink: 0; }
 #app #settings-alert-dismiss:hover { color: var(--pico-color); }
+/* Settings Wave 2 (F5): always-mounted polite role=\"status\" live region
+   and CRUD confirmation banner. Visually collapsed with sr-only clip (never
+   display: none) when empty so screen readers keep observing it without
+   adding flex gap to .settings-body. */
+.settings-status-region { width: 100%; max-width: 46rem; margin-inline: auto; }
+.settings-status-region:empty { position: absolute; width: 1px; height: 1px;
+  padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%);
+  white-space: nowrap; border: 0; pointer-events: none; }
+#app .settings-status { width: 100%;
+  display: flex; align-items: flex-start; gap: .5rem; padding: .6rem .85rem;
+  border-radius: 10px; font-size: var(--nexus-text-sm); color: var(--pico-color);
+  border: 1px solid color-mix(in srgb, var(--nexus-status-ok) 50%, transparent);
+  background: color-mix(in srgb, var(--nexus-status-ok) 9%, transparent); }
+.settings-status-glyph { color: var(--nexus-status-ok); font-weight: 700; flex-shrink: 0; }
+.settings-status-msg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#app #settings-status-dismiss { padding: .1rem .4rem; border: none; background: none;
+  font-size: var(--nexus-text-title); line-height: 1; color: var(--pico-muted-color);
+  flex-shrink: 0; }
+#app #settings-status-dismiss:hover { color: var(--pico-color); }
 /* ui-polish F7: the row is a card — the visible hairline border is the
    .turn.tool recipe; it used to be transparent (invisible), so rows
    read as bare text plus a button row. */
@@ -2581,13 +2716,18 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
   background: color-mix(in srgb, var(--nexus-status-err) 10%, transparent);
   color: var(--pico-color); }
 #app[data-offline=\"true\"] #offline-banner { display: flex; }
-/* Settings hides the chat pane (peeking must not cost a draft), taking the
-   banner with it — but Settings mutations ride the same paused socket, so
-   data-offline re-reveals the banner copy as a fixed bar across the top of
-   the view. `position: fixed` keeps it out of the layout grid, so the
-   settings page keeps its clamped scroll row; z-index clears the drawer. */
+/* Settings Wave 2 (F7): #offline-banner-settings renders in-flow at the top
+   of .settings-body (never position: fixed overlapping the header/Back to chat)
+   and dims Settings interactive controls while offline. */
 #app[data-offline=\"true\"] #offline-banner-settings { display: flex;
-  position: fixed; top: 0; left: 0; right: 0; z-index: 40; border-top: none; }
+  width: 100%; max-width: 46rem; margin-inline: auto; border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--nexus-status-err) 55%, transparent); }
+#app[data-offline=\"true\"] #settings-page button,
+#app[data-offline=\"true\"] #settings-page input,
+#app[data-offline=\"true\"] #settings-page select,
+#app[data-offline=\"true\"] #settings-page textarea {
+  opacity: .55; cursor: not-allowed;
+}
 .offline-banner-text { display: inline-flex; align-items: center; gap: .45rem;
   min-width: 0; overflow-wrap: anywhere; }
 .offline-banner-glyph { color: var(--nexus-status-err); font-weight: 700; flex-shrink: 0; }
@@ -2668,13 +2808,14 @@ textarea { flex: 1; min-width: 0; resize: none; }
      rule so the shared selector list above stays the stable pin target
      (m3_wave3_sidebar_cards_focus_and_live_ages_test). */
   #app .note-actions button, #app .offline-reload, #app #settings-alert-dismiss,
-  #app .shortcuts-legend > summary, #app .settings-pop .close, #app .dlg-tab,
-  #app #go-to-providers {
+  #app #settings-status-dismiss, #app .shortcuts-legend > summary,
+  #app .settings-pop .close, #app .dlg-tab, #app #go-to-providers {
     min-height: max(44px, 2.75rem);
   }
   #app .tool-pop .close, #app .info-pop .close, #app .settings-pop .close,
   #app .filter-box #filter-clear, #app #jump-latest,
-  #app #archive-undo-dismiss, #app #settings-alert-dismiss, #app #drawer-close {
+  #app #archive-undo-dismiss, #app #settings-alert-dismiss,
+  #app #settings-status-dismiss, #app #drawer-close {
     min-width: max(44px, 2.75rem);
     display: inline-flex;
     align-items: center;
