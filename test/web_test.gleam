@@ -1543,21 +1543,25 @@ pub fn m3_settings_wave2_page_shell_test() {
   ))
   should.be_true(string.contains(
     html,
-    "root.querySelectorAll('#settings-page button')",
+    "root.querySelectorAll('#settings-page button, #settings-page input, #settings-page select, #settings-page textarea')",
   ))
   should.be_true(string.contains(
     html,
-    "btn.setAttribute('data-offline-disabled', 'true');",
+    "ctl.setAttribute('data-offline-disabled', 'true');",
   ))
   should.be_true(string.contains(
     html,
-    "btn.removeAttribute('data-offline-disabled');",
+    "ctl.removeAttribute('data-offline-disabled');",
   ))
   // F7: #offline-banner-settings is in-flow (NOT position: fixed) and dims controls
-  should.be_false(string.contains(
-    html,
-    "#app[data-offline=\"true\"] #offline-banner-settings { display: flex;\n  position: fixed;",
-  ))
+  let assert Ok(#(_, after_offline_settings)) =
+    string.split_once(
+      html,
+      "#app[data-offline=\"true\"] #offline-banner-settings {",
+    )
+  let assert Ok(#(offline_settings_rule, _)) =
+    string.split_once(after_offline_settings, "}")
+  should.be_false(string.contains(offline_settings_rule, "position: fixed"))
   should.be_true(string.contains(
     html,
     "#app[data-offline=\"true\"] #settings-page button,",

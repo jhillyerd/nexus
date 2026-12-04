@@ -9683,6 +9683,24 @@ pub fn settings_wave2_pending_op_and_status_notices_test() {
   timed_out.settings.last_error
   |> should.equal(Some("operation timed out — please retry"))
 
+  // Late Settled reply from the timed-out op must NOT clear a newer armed op.
+  let rearmed =
+    timed_out
+    |> step(ui.Settings(ui_settings.AddToggled))
+    |> step(ui.Settings(ui_settings.Submitted("retry", "http://x/v1", "")))
+  let after_stale_reply =
+    step(
+      rearmed,
+      ui.Settings(ui_settings.Settled(
+        deleting_p.settings.pending_op_gen,
+        ui_settings.Mutated,
+      )),
+    )
+  after_stale_reply.settings.pending_op
+  |> should.equal(Some(ui_settings.AddingProvider))
+  after_stale_reply.settings.open |> should.be_true
+  after_stale_reply.settings.status_notice |> should.be_none
+
   let deleted_p = step(deleting_p, ui.Settings(ui_settings.Mutated))
   deleted_p.settings.pending_op |> should.be_none
   deleted_p.settings.confirm |> should.be_none
@@ -9725,9 +9743,19 @@ pub fn settings_wave2_pending_op_and_status_notices_test() {
   deleted_b.settings.bot_confirm |> should.be_none
   view_string(deleted_b) |> should_contain("Bot deleted.")
 
-  // Leaving SettingsView clears the transient status notice.
+  // Leaving SettingsView clears the transient status notice, AND entering
+  // SettingsView (via SettingsToggled or OpenSettings) also clears any notice
+  // that arrived late while in ChatView so it cannot leak into the next visit.
   let back_to_chat = step(deleted_b, ui.SettingsToggled)
   back_to_chat.settings.status_notice |> should.be_none
+  let late_reply_in_chat =
+    step(back_to_chat, ui.Settings(ui_settings.BotMutated))
+  late_reply_in_chat.settings.status_notice
+  |> should.equal(Some("Bot updated."))
+  step(late_reply_in_chat, ui.SettingsToggled).settings.status_notice
+  |> should.be_none
+  step(late_reply_in_chat, ui.OpenSettings(None)).settings.status_notice
+  |> should.be_none
 }
 
 /// Settings Wave 2 (nexus-3cw0, F7 & F11): `#offline-banner-settings` renders

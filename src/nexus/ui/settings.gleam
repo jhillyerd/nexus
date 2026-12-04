@@ -401,6 +401,10 @@ pub type Msg {
   /// never replied (`gen` must match `pending_op_gen` so a stale timer is a
   /// no-op).
   PendingOpTimedOut(gen: Int)
+  /// Generation-tagged CRUD effect reply: ignores stale replies from an
+  /// earlier timed-out op so they can never clear a newer op's `pending_op`
+  /// (while still emitting list-reload signals if a late mutation landed).
+  Settled(gen: Int, reply: Msg)
   /// The pinnable tool catalog landed (dispatched by the picker fetch
   /// effect).
   BotToolsLoaded(catalog: bot_registry.ToolCatalog)
@@ -549,9 +553,21 @@ fn arm_pending(
       pending_op_gen: gen,
       status_notice: None,
     ),
-    effect.batch([eff, pending_op_watchdog_effect(gen)]),
+    effect.batch([
+      effect.map(eff, Settled(gen, _)),
+      pending_op_watchdog_effect(gen),
+    ]),
     [],
   )
+}
+
+fn stale_reply_signals(reply: Msg) -> List(Signal) {
+  case reply {
+    Created(_) | ProviderEdited(_) | Mutated -> [ProvidersChanged]
+    BotCreated(_) | BotEdited(_) | BotMutated -> [BotsChanged]
+    BotDeletedOk(id) -> [BotsChanged, BotRemoved(id)]
+    _ -> []
+  }
 }
 
 fn pending_op_watchdog_effect(gen: Int) -> Effect(Msg) {
@@ -1474,6 +1490,7 @@ pub fn update(
       case state.pending_op, gen == state.pending_op_gen {
         Some(op), True -> {
           let reason = "operation timed out — please retry"
+          let next_gen = state.pending_op_gen + 1
           case op {
             AddingProvider
             | EditingProvider(_)
@@ -1482,6 +1499,7 @@ pub fn update(
               State(
                 ..state,
                 pending_op: None,
+                pending_op_gen: next_gen,
                 confirm: case op {
                   DeletingProvider(_) -> None
                   _ -> state.confirm
@@ -1500,6 +1518,7 @@ pub fn update(
               State(
                 ..state,
                 pending_op: None,
+                pending_op_gen: next_gen,
                 bot_confirm: case op {
                   DeletingBot(_) -> None
                   _ -> state.bot_confirm
@@ -1514,6 +1533,12 @@ pub fn update(
           }
         }
         _, _ -> #(state, effect.none(), [])
+      }
+
+    Settled(gen, reply) ->
+      case gen == state.pending_op_gen {
+        True -> update(state, reply, providers, bots, models_timeout_ms)
+        False -> #(state, effect.none(), stale_reply_signals(reply))
       }
 
     BotToolsLoaded(catalog) ->

@@ -1215,10 +1215,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         Model(
           ..model,
           view: next_view,
-          settings: case next_view {
-            ChatView -> ui_settings.clear_status(model.settings)
-            SettingsView -> model.settings
-          },
+          settings: ui_settings.clear_status(model.settings),
           settings_manual: True,
           settings_error: case next_view {
             ChatView -> None
@@ -1246,10 +1243,12 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     }
 
     OpenSettings(tab) -> {
-      let settings = case tab {
-        Some(target) -> ui_settings.select_tab(model.settings, target)
-        None -> model.settings
-      }
+      let settings =
+        case tab {
+          Some(target) -> ui_settings.select_tab(model.settings, target)
+          None -> model.settings
+        }
+        |> ui_settings.clear_status
       let next =
         Model(
           ..model,
