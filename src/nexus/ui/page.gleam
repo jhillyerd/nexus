@@ -1424,6 +1424,7 @@ fn composer_placeholder_js() -> String {
   <> "    sync();\n"
   <> "  };\n"
   <> "  if (mq.addEventListener) mq.addEventListener('change', sync);\n"
+  <> "  else if (mq.addListener) mq.addListener(sync);\n"
   <> "  host.addEventListener('lustre:mount', attach);\n"
   <> "  host.addEventListener('lustre:connect', attach);\n"
   <> "  attach();\n"
@@ -2579,7 +2580,7 @@ textarea { flex: 1; min-width: 0; resize: none; }
   #layout.drawer-open > .drawer-backdrop { display: block; position: absolute;
     inset: 0; z-index: 25; background: var(--pico-modal-overlay-background-color); }
   #app #drawer-close { display: inline-flex; align-items: center; justify-content: center;
-    border: none; background: none; padding: .2rem .4rem; min-width: 1.9rem;
+    border: none; background: none; padding: .2rem .4rem;
     font-size: var(--nexus-text-title); line-height: 1; color: var(--pico-muted-color); }
   #app #drawer-close:hover, #app #drawer-close:focus { color: var(--pico-color); }
   /* Tab rail stacks above the section on mobile: the tabs become a

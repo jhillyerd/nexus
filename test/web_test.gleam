@@ -1501,7 +1501,7 @@ pub fn m3_android_chrome_ws_scheme_and_mobile_polish_test() {
     string.split_once(html, "@media (max-width: 900px) {")
   should.be_true(string.contains(
     mobile,
-    "#app #drawer-close { display: inline-flex; align-items: center; justify-content: center;\n    border: none; background: none;",
+    "#app #drawer-close { display: inline-flex; align-items: center; justify-content: center;\n    border: none; background: none; padding: .2rem .4rem;\n    font-size: var(--nexus-text-title);",
   ))
   // Symmetric #composer-bot padding above #composer's top divider
   should.be_true(string.contains(
@@ -1512,6 +1512,10 @@ pub fn m3_android_chrome_ws_scheme_and_mobile_polish_test() {
   should.be_true(string.contains(
     html,
     "window.matchMedia('(max-width: 900px), (pointer: coarse)')",
+  ))
+  should.be_true(string.contains(
+    html,
+    "else if (mq.addListener) mq.addListener(sync);",
   ))
   should.be_true(string.contains(html, "data-mobile-placeholder"))
   should.be_true(string.contains(html, "data-desktop-placeholder"))
