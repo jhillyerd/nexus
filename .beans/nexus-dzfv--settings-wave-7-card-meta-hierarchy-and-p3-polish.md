@@ -9,7 +9,7 @@ tags:
     - settings
     - wave-7
 created_at: 2026-12-05T07:41:05Z
-updated_at: 2026-12-05T19:27:59Z
+updated_at: 2026-12-05T19:57:41Z
 parent: nexus-2znt
 blocked_by:
     - nexus-95ta
@@ -23,7 +23,7 @@ Close the remaining post-Wave-5 critique findings (2026-12-05 snapshot: `.impecc
 - [x] `F2`: Custom OFF renders a collapsed `<details>` preview of the catalog's default names (inert chips; failed/empty catalog named); previewing mutates nothing. Naming decision: "default tools" stays the compact term for row/summary; the form's hint now spells out the living semantics ("Follows this deployment's defaults … auto-including ones added later")
 - [x] `F7`: provider add/edit dialogs gain a mono footer summary (key state · base URL) matching the bot dialogs' — seeded from the stored row on Edit, live-tracked while typing; only the key's PRESENCE rides up, never the value
 - [x] `F8`: Workspace tab carries a state badge (offline/proxy/host, warn-styled for host) like the Tools tab's
-- [x] `F9`: required fields get a muted "(required)" marker inside the label (provider name/base URL, bot name/model) — the ARIA half landed in Wave 3
+- [x] `F9`: required fields get a muted "(required)" marker inside the label (provider name/base URL, bot name/model) — the ARIA half landed in Wave 5
 - [x] `F10`: humanized both strings at the fixed-public-text source (`bot.describe(InvalidName)` → "Bot name can't be blank (must be non-empty after trimming)"; `provider_registry.describe_stream_error` Transport → "couldn't reach the provider to fetch its model list (transport error)")
 - [x] `F11`: render "loading…" until the first Providers/Bots load settles (`providers_seen`/`bots_seen` ride into `view` from the parent); empty copy only after a settled empty list (no flash-of-empty)
 - [x] `F12`: resolved as explicitly irreversible — both delete confirms now say "This can't be undone." and NO undo affordance was added (deletion removes the bot row, the FK scrubs provenance, a shared workspace can be cleaned up — the archive-undo banner shape cannot restore that). Restore-from-frozen-data remains a possible future bean
@@ -41,9 +41,11 @@ As-built (`feat(ui): Settings Wave 7 — card meta hierarchy, dialog summaries, 
 - **F7/F13:** provider dialogs render the bot-style mono footer summary ("key set · https://…" / "keyless · no base URL yet"), live-tracked via `ProviderUrlTouched`/`ProviderKeyTouched` (presence-only for the key); bot dialogs render a compact twin; under 560px CSS swaps full for compact.
 - **F8:** the Workspace tab carries the resolved tier badge (offline/proxy/host) via the draft-resolved net, warn-styled for host (`.dlg-tab-count.warn`).
 - **F9:** muted "(required)" markers inside the four required labels.
-- **F10:** humanized `bot.describe(InvalidName)` and `describe_stream_error` Transport text at the source; both pinned.
+- **F10:** humanized `bot.describe(InvalidName)` and `describe_stream_error` Transport text at the source; both pinned. (Post-review: `InvalidModel` matched the same humanized shape, and the Transport diagnostic rides a colon instead of parentheses so the alias hint's own parens never nest.)
 - **F11:** `providers_seen`/`bots_seen` (new `bots_seen` on `ui.Model`) gate both sections' empty states behind a settled load — "loading…" before that.
 - **F12:** both delete confirms say "This can't be undone."; no undo affordance.
 - **F14:** per-provider `models` dict — parallel Tests, per-row status, late replies settle per id; Edit enabled on unrelated rows during an op; owning-row interlocks kept.
 - **F15:** dialog card `data-tab` scopes the body min-height to the General panel (22rem, 16rem under 900px).
 - Tests: 6 new wave-7 pins in `ui_test` + updated pins (models dict, error copy, labels, danger-quiet, empty states, Test-enabled-during-ops); `bot_registry_test` pins the humanized InvalidName text. `gleam test` 1312 passed; `node e2e/browser.spec.mjs` 31 passed, 0 failed; impeccable detect 0 anti-patterns.
+
+- **F7 (post-review):** the stored-key fact seeds separately from the field's emptiness (`provider_key_stored` + `provider_key_field_has_text`), so a CLEARED replacement field keeps "key set" for a keyed provider — blank keeps stored; never a false "keyless" (cubic PR review).

@@ -1099,9 +1099,14 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
 
     ProvidersFailed(reason) -> {
       let text = "could not load providers: " <> reason
+      // A failed first load is SETTLED (`F11`): the flag marks "the
+      // load concluded" — success or failure — so the section never
+      // sits at "loading…" forever. The error banner (with its Retry
+      // action) carries the failure story; the section copy below it
+      // is the settled state.
       case model.view {
         SettingsView -> #(
-          Model(..model, settings_error: Some(text)),
+          Model(..model, providers_seen: True, settings_error: Some(text)),
           effect.none(),
         )
         ChatView -> {
@@ -1115,6 +1120,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           #(
             Model(
               ..model,
+              providers_seen: True,
               log: replace_alert(model.log, "could not load providers:", alert),
             ),
             effect.none(),
@@ -1171,9 +1177,12 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
 
     BotsFailed(reason) -> {
       let text = "could not load bots: " <> reason
+      // A failed first load is SETTLED (`F11`) — same rule as the
+      // provider arm above: the error banner owns the failure, the
+      // section shows its settled state instead of a stuck "loading…".
       case model.view {
         SettingsView -> #(
-          Model(..model, settings_error: Some(text)),
+          Model(..model, bots_seen: True, settings_error: Some(text)),
           effect.none(),
         )
         ChatView -> {
@@ -1185,6 +1194,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           #(
             Model(
               ..model,
+              bots_seen: True,
               log: replace_alert(model.log, "could not load bots:", alert),
             ),
             effect.none(),

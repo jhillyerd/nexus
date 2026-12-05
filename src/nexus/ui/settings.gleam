@@ -195,10 +195,17 @@ pub type State {
     /// the uncontrolled input, exactly like the bot dialogs' drafts.
     provider_url_draft: String,
     /// Whether the open provider dialog's key field currently holds
-    /// text (`F7`): the footer summary says "key set" vs "keyless".
-    /// Only the PRESENCE rides up — the key text is dropped here, never
-    /// stored (the submit path is the only place plaintext exists).
-    provider_key_present: Bool,
+    /// text (`F7`): only the PRESENCE rides up — the key text is
+    /// dropped here, never stored (the submit path is the only place
+    /// plaintext exists). The field starts blank by construction, so
+    /// this seeds False on every open.
+    provider_key_field_has_text: Bool,
+    /// The OPEN dialog row's stored-key fact (`F7`): seeded from
+    /// `has_key` on Edit (False on Add — a new provider has no stored
+    /// key). A blank replacement field KEEPS the stored key, so the
+    /// footer summary says "key set" while either the field holds text
+    /// OR a stored key remains — never a false "keyless".
+    provider_key_stored: Bool,
     /// The latest provider-mutation failure, rendered in the settings
     /// page — the user is standing here when a mutation fails, so the
     /// reason must be visible without switching views.
@@ -560,7 +567,8 @@ pub fn init() -> State {
     discard_pending: None,
     models: dict.new(),
     provider_url_draft: "",
-    provider_key_present: False,
+    provider_key_field_has_text: False,
+    provider_key_stored: False,
     last_error: None,
     provider_invalid_field: None,
     add_provider_form_gen: 0,
@@ -682,7 +690,8 @@ fn stand_down_forms(state: State) -> State {
     edit_bot_gen: bump_if(state.edit_bot_gen, option.is_some(state.bot_edit)),
     status_notice: None,
     provider_url_draft: "",
-    provider_key_present: False,
+    provider_key_field_has_text: False,
+    provider_key_stored: False,
     bot_add_model_draft: case state.bots_open {
       True -> ""
       False -> state.bot_add_model_draft
@@ -910,7 +919,11 @@ pub fn update(
     )
 
     ProviderKeyTouched(value) -> #(
-      State(..state, dialog_dirty: True, provider_key_present: value != ""),
+      State(
+        ..state,
+        dialog_dirty: True,
+        provider_key_field_has_text: value != "",
+      ),
       effect.none(),
       [],
     )
@@ -999,7 +1012,7 @@ pub fn update(
                 // Seed the footer-summary drafts (`F7`) from the stored
                 // row the click carried; typing re-tracks them live.
                 provider_url_draft: base_url,
-                provider_key_present: has_key,
+                provider_key_stored: has_key,
               ),
               effect.none(),
               [],
@@ -3958,17 +3971,29 @@ fn bot_dialog_summary(
 /// The provider dialog's mono footer summary (`F7`): key state
 /// (presence-only — plaintext never renders) and the live-tracked base
 /// URL draft, mirroring the bot dialogs' summary line.
-fn provider_dialog_summary(url: String, key_present: Bool) -> String {
+fn provider_dialog_summary(
+  url: String,
+  field_has_text: Bool,
+  key_stored: Bool,
+) -> String {
   case url {
-    "" -> provider_dialog_summary_key(key_present) <> " · no base URL yet"
-    u -> provider_dialog_summary_key(key_present) <> " · " <> u
+    "" ->
+      provider_dialog_summary_key(field_has_text, key_stored)
+      <> " · no base URL yet"
+    u -> provider_dialog_summary_key(field_has_text, key_stored) <> " · " <> u
   }
 }
 
 /// The summary's compact half (`F13`): under 560px only the key state
 /// survives — it is the one fact the scrolled-away key field holds.
-fn provider_dialog_summary_key(key_present: Bool) -> String {
-  case key_present {
+/// "Key set" is honest while the field holds a replacement OR a stored
+/// key remains (a blank replacement field keeps the stored key — cubic
+/// PR review); only a keyless row with a blank field is keyless.
+fn provider_dialog_summary_key(
+  field_has_text: Bool,
+  key_stored: Bool,
+) -> String {
+  case field_has_text || key_stored {
     True -> "key set"
     False -> "keyless"
   }
@@ -4607,12 +4632,14 @@ fn add_provider_form(state: State) -> Element(Msg) {
               html.span([attr.class("settings-pop-summary")], [
                 html.text(provider_dialog_summary(
                   state.provider_url_draft,
-                  state.provider_key_present,
+                  state.provider_key_field_has_text,
+                  state.provider_key_stored,
                 )),
               ]),
               html.span([attr.class("settings-pop-summary-compact")], [
                 html.text(provider_dialog_summary_key(
-                  state.provider_key_present,
+                  state.provider_key_field_has_text,
+                  state.provider_key_stored,
                 )),
               ]),
               html.div([attr.class("settings-pop-actions")], [
@@ -5032,12 +5059,14 @@ fn provider_row(
                 html.span([attr.class("settings-pop-summary")], [
                   html.text(provider_dialog_summary(
                     state.provider_url_draft,
-                    state.provider_key_present,
+                    state.provider_key_field_has_text,
+                    state.provider_key_stored,
                   )),
                 ]),
                 html.span([attr.class("settings-pop-summary-compact")], [
                   html.text(provider_dialog_summary_key(
-                    state.provider_key_present,
+                    state.provider_key_field_has_text,
+                    state.provider_key_stored,
                   )),
                 ]),
                 html.div([attr.class("settings-pop-actions")], [

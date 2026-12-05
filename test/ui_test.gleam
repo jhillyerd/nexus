@@ -11398,19 +11398,30 @@ pub fn settings_wave7_provider_dialog_summary_test() {
     )
   let edit_html = view_string(edit_open)
   should_contain(edit_html, "key set · http://127.0.0.1:9999/v1")
-  // Typing re-tracks the draft (display-only) and the key PRESENCE.
+  // Typing re-tracks the draft (display-only) and the key field's
+  // emptiness; the typed VALUE itself never lands in state or DOM.
   let typed =
     edit_open
     |> step(ui.Settings(ui_settings.ProviderUrlTouched("http://elsewhere/v1")))
     |> step(ui.Settings(ui_settings.ProviderKeyTouched("sk-live-999")))
   let typed_html = view_string(typed)
   should_contain(typed_html, "key set · http://elsewhere/v1")
-  // Clearing the key field flips the summary's key state; the value
-  // itself never lands in state.
+  // The security claim is pinned: the typed key text appears nowhere.
+  should_not_contain(typed_html, "sk-live-999")
+  // Clearing the replacement field keeps the STORED key (the write-only
+  // field's blank-keeps contract), so the summary stays "key set" —
+  // never a false "keyless" (cubic PR review).
   let cleared = step(typed, ui.Settings(ui_settings.ProviderKeyTouched("")))
-  cleared.settings.provider_key_present |> should.be_false
+  cleared.settings.provider_key_field_has_text |> should.be_false
+  cleared.settings.provider_key_stored |> should.be_true
   view_string(cleared)
-  |> should_contain("keyless · http://elsewhere/v1")
+  |> should_contain("key set · http://elsewhere/v1")
+  // A KEYLESS provider's cleared field is honestly keyless.
+  let keyless_html =
+    base
+    |> step(ui.Settings(ui_settings.EditToggled("p1", "http://x/v1", False)))
+    |> view_string
+  should_contain(keyless_html, "keyless · http://x/v1")
   // The bot dialog's compact variant drops the provider name.
   let bot_summary_html =
     new_model()

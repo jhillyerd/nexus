@@ -744,9 +744,10 @@ pub fn model_list_error_text_is_fixed_test() {
   provider_registry.describe_stream_error(openai.Transport(
     "{error, checkout_timeout}",
   ))
-  // Human phrasing leads, the diagnostic stays (Wave 7 `F10`).
+  // Human phrasing leads, the diagnostic stays (Wave 7 `F10`); the
+  // diagnostic rides a colon so the alias hint's own parens never nest.
   |> should.equal(
-    "couldn't reach the provider to fetch its model list (transport error)",
+    "couldn't reach the provider to fetch its model list: transport error",
   )
 
   provider_registry.describe_stream_error(openai.Decode(

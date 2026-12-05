@@ -248,7 +248,8 @@ pub fn describe(error: BotError) -> String {
     ReservedName ->
       "bot name 'system' is reserved (roster messages are authored by"
       <> " \"system\")"
-    InvalidModel -> "bot model must be non-empty after trimming"
+    InvalidModel ->
+      "Bot model can't be blank (must be non-empty after trimming)"
     InvalidTools ->
       "bot tools must contain at least one non-blank name when set"
     InvalidContextWindow ->

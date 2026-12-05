@@ -743,8 +743,11 @@ pub fn describe_stream_error(error: openai.StreamError) -> String {
       "model list failed: HTTP " <> int.to_string(status)
     // Human phrasing leads, the diagnostic stays (`F10`): "model list
     // failed: transport error" named the mechanism before the failure.
+    // The diagnostic rides a colon, not parentheses — the alias hint
+    // wraps this whole string in its own parens, so nested "(...)"s
+    // would read badly there (cubic PR review).
     openai.Transport(_reason) ->
-      "couldn't reach the provider to fetch its model list (transport error)"
+      "couldn't reach the provider to fetch its model list: transport error"
     openai.Decode(_reason) -> "model list failed: unreadable model list"
   }
 }
