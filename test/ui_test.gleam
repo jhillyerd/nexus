@@ -9893,14 +9893,46 @@ pub fn settings_wave3_custom_tools_safety_test() {
   restored |> view_string |> should_not_contain("tool-picker-warn")
 
   // Case 3: Flipping Custom OFF → ON while catalog is STILL loading arms
-  // deferred default seeding so defaults tick as soon as BotToolsLoaded lands.
-  let deferred =
+  // deferred default seeding, disables/guards Save until the catalog settles
+  // (preventing accidental chat-only saves), suppresses the 0-selected
+  // warning while loading, and seeds defaults once BotToolsLoaded lands.
+  let loading_custom =
     base
     |> step(ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
     |> step(ui.Settings(ui_settings.BotToolsCustomToggled))
-    |> step(ui.Settings(ui_settings.BotToolsLoaded(catalog)))
+  loading_custom.settings.bot_tools_seed_defaults |> should.be_true
+  let loading_html = view_string(loading_custom)
+  should_contain(
+    loading_html,
+    "disabled title=\"Waiting for tool list to load…\" type=\"submit\">Add bot</button>",
+  )
+  should_not_contain(loading_html, "0 selected — saves as chat-only")
+  let blocked_submit =
+    step(
+      loading_custom,
+      ui.Settings(ui_settings.BotSubmitted(
+        "RaceBot",
+        "",
+        "p1",
+        "smart",
+        "",
+        "",
+        "",
+        "thread",
+        "none",
+        "",
+      )),
+    )
+  blocked_submit.settings.pending_op |> should.be_none
+
+  let deferred =
+    step(loading_custom, ui.Settings(ui_settings.BotToolsLoaded(catalog)))
+  deferred.settings.bot_tools_seed_defaults |> should.be_false
   deferred.settings.bot_tools_picked
   |> should.equal(["bot_message", "web_fetch"])
+  deferred
+  |> view_string
+  |> should_not_contain("Waiting for tool list to load…")
 
   // Case 4: Editing an already chat-only bot (`Some([])`) opens with Custom ON
   // and 0 selected (does NOT overwrite its saved chat-only state with defaults).
@@ -9980,12 +10012,14 @@ pub fn settings_wave3_visible_labels_for_all_inputs_test() {
   )
   should_contain(html, "id=\"add-bot-description\"")
   should_contain(html, "for=\"add-bot-provider\">Provider</label>")
+  should_contain(html, "id=\"add-bot-provider\"")
   should_contain(html, "for=\"add-bot-model\">Model</label>")
   should_contain(html, "id=\"add-bot-model\"")
   should_contain(
     html,
     "for=\"add-bot-context-window\">Context window (tokens, optional)</label>",
   )
+  should_contain(html, "id=\"add-bot-context-window\"")
   should_contain(
     html,
     "for=\"add-bot-system-prompt\">System prompt (optional)</label>",
@@ -9996,6 +10030,15 @@ pub fn settings_wave3_visible_labels_for_all_inputs_test() {
     "for=\"add-bot-tools-raw\">Tools (comma-separated)</label>",
   )
   should_contain(html, "id=\"add-bot-tools-raw\"")
+  should_contain(html, "for=\"add-bot-ws-mode\">Workspace mode</label>")
+  should_contain(html, "id=\"add-bot-ws-mode\"")
+  should_contain(html, "for=\"add-bot-ws-net\">Workspace network</label>")
+  should_contain(html, "id=\"add-bot-ws-net\"")
+  should_contain(
+    html,
+    "for=\"add-bot-ws-domains\">Allowed domains (proxy mode, optional)</label>",
+  )
+  should_contain(html, "id=\"add-bot-ws-domains\"")
 
   // Edit Bot
   should_contain(html, "for=\"bot-name-b1\">Name</label>")
@@ -10006,8 +10049,14 @@ pub fn settings_wave3_visible_labels_for_all_inputs_test() {
   )
   should_contain(html, "id=\"bot-description-b1\"")
   should_contain(html, "for=\"bot-provider-b1\">Provider</label>")
+  should_contain(html, "id=\"bot-provider-b1\"")
   should_contain(html, "for=\"bot-model-b1\">Model</label>")
   should_contain(html, "id=\"bot-model-b1\"")
+  should_contain(
+    html,
+    "for=\"bot-context-window-b1\">Context window (tokens, optional)</label>",
+  )
+  should_contain(html, "id=\"bot-context-window-b1\"")
   should_contain(
     html,
     "for=\"bot-system-prompt-b1\">System prompt (optional)</label>",
@@ -10017,6 +10066,16 @@ pub fn settings_wave3_visible_labels_for_all_inputs_test() {
     html,
     "for=\"bot-tools-raw-b1\">Tools (comma-separated)</label>",
   )
+  should_contain(html, "id=\"bot-tools-raw-b1\"")
+  should_contain(html, "for=\"bot-ws-b1-mode\">Workspace mode</label>")
+  should_contain(html, "id=\"bot-ws-b1-mode\"")
+  should_contain(html, "for=\"bot-ws-b1-net\">Workspace network</label>")
+  should_contain(html, "id=\"bot-ws-b1-net\"")
+  should_contain(
+    html,
+    "for=\"bot-ws-b1-domains\">Allowed domains (proxy mode, optional)</label>",
+  )
+  should_contain(html, "id=\"bot-ws-b1-domains\"")
   should_contain(html, "id=\"bot-tools-raw-b1\"")
 }
 

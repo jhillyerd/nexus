@@ -1060,9 +1060,9 @@ pub fn update(
       workspace_net_text,
       workspace_domains_text,
     ) ->
-      case state.pending_op {
-        Some(_) -> #(state, effect.none(), [])
-        None ->
+      case state.pending_op, waiting_for_tool_defaults(state) {
+        Some(_), _ | _, True -> #(state, effect.none(), [])
+        None, False ->
           case
             parse_bot_workspace_fields(
               context_window_text,
@@ -1205,9 +1205,9 @@ pub fn update(
       workspace_net_text,
       workspace_domains_text,
     ) ->
-      case state.pending_op {
-        Some(_) -> #(state, effect.none(), [])
-        None ->
+      case state.pending_op, waiting_for_tool_defaults(state) {
+        Some(_), _ | _, True -> #(state, effect.none(), [])
+        None, False ->
           case
             parse_bot_workspace_fields(
               context_window_text,
@@ -2631,8 +2631,14 @@ fn bot_edit_form(
                 html.button(
                   [
                     attr.type_("submit"),
-                    attr.disabled(busy),
-                    ..busy_attrs(saving)
+                    attr.disabled(busy || waiting_for_tool_defaults(state)),
+                    ..list.append(
+                      case waiting_for_tool_defaults(state) {
+                        True -> [attr.title("Waiting for tool list to load…")]
+                        False -> []
+                      },
+                      busy_attrs(saving),
+                    )
                   ],
                   [
                     html.text(case saving {
@@ -3054,8 +3060,14 @@ fn add_bot_form(state: State, provider_list: List(Provider)) -> Element(Msg) {
                 html.button(
                   [
                     attr.type_("submit"),
-                    attr.disabled(busy),
-                    ..busy_attrs(saving)
+                    attr.disabled(busy || waiting_for_tool_defaults(state)),
+                    ..list.append(
+                      case waiting_for_tool_defaults(state) {
+                        True -> [attr.title("Waiting for tool list to load…")]
+                        False -> []
+                      },
+                      busy_attrs(saving),
+                    )
                   ],
                   [
                     html.text(case saving {
@@ -3393,7 +3405,9 @@ fn bot_tools_picker(
                     html.text(int.to_string(n) <> " selected"),
                   ])
               }
-              let chat_only_warn = case picked_count == 0 {
+              let chat_only_warn = case
+                picked_count == 0 && !waiting_for_tool_defaults(state)
+              {
                 True ->
                   html.div(
                     [attr.class("tool-picker-warn"), attr.role("status")],
@@ -3469,6 +3483,10 @@ fn bot_tools_picker(
       },
     ),
   )
+}
+
+fn waiting_for_tool_defaults(state: State) -> Bool {
+  state.bot_tools_custom && state.bot_tools_seed_defaults
 }
 
 fn catalog_default_names(catalog: bot_registry.ToolCatalog) -> List(String) {

@@ -2403,11 +2403,11 @@ async function main() {
         message: "created bot row appears",
       });
       const botId = await botRow.getAttribute("data-bot-id");
-      // The row shows the identity line (provider/model) and the
+      // The row shows the identity line (provider · model) and the
       // explicit prompt preview.
       assert(
         (await botRow.locator(".provider-sub").first().textContent())
-          ?.includes("fake/smart"),
+          ?.includes("fake · smart"),
         "bot row identity line",
       );
       const botsApi = await (
