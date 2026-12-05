@@ -6,7 +6,6 @@ import gleam/dict
 import gleam/dynamic
 import gleam/erlang/process
 import gleam/int
-import gleam/io
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
