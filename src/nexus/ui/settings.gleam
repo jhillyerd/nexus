@@ -1707,7 +1707,7 @@ pub fn view(
   shell_error: Option(String),
 ) -> Element(Msg) {
   html.div([attr.id("settings-page"), attr.class("settings-page")], [
-    settings_nav(state.tab),
+    settings_nav(state.tab, list.length(bot_list), list.length(provider_list)),
     html.div([attr.class("settings-body")], [
       settings_offline_banner(),
       settings_alert_banner(state, provider_list, bot_list, shell_error),
@@ -1876,7 +1876,11 @@ fn settings_alert_banner(
 /// pair, the panels carry `aria-labelledby`, and `settings_tabs_js()`
 /// moves focus and activation across the tabs with Arrow/Home/End keys
 /// (the same semantics the dialogs' `dlg-tablist` get from `dialog_js`).
-fn settings_nav(active: SettingsTab) -> Element(Msg) {
+fn settings_nav(
+  active: SettingsTab,
+  bot_count: Int,
+  provider_count: Int,
+) -> Element(Msg) {
   html.div(
     [
       attr.id("settings-nav"),
@@ -1885,8 +1889,8 @@ fn settings_nav(active: SettingsTab) -> Element(Msg) {
       attr.aria("label", "Settings sections"),
     ],
     [
-      tab_button("bots", "Bots", BotsTab, active),
-      tab_button("providers", "Providers", ProvidersTab, active),
+      tab_button("bots", "Bots", BotsTab, active, bot_count),
+      tab_button("providers", "Providers", ProvidersTab, active, provider_count),
     ],
   )
 }
@@ -1896,6 +1900,7 @@ fn tab_button(
   label: String,
   tab: SettingsTab,
   active: SettingsTab,
+  count: Int,
 ) -> Element(Msg) {
   let on = tab == active
   html.button(
@@ -1920,7 +1925,15 @@ fn tab_button(
       }),
       event.on_click(TabSelected(tab)),
     ],
-    [html.text(label)],
+    [
+      html.text(label),
+      // Wave 5 (F19): a quiet count beside the label — the same mono
+      // tabular pill the dialogs' tablist carries, so both tablists read
+      // as one language.
+      html.span([attr.class("settings-tab-count")], [
+        html.text(int.to_string(count)),
+      ]),
+    ],
   )
 }
 
@@ -1944,19 +1957,34 @@ fn providers_section(
       // between-category navigation.
       html.div([attr.class("section-head")], [
         html.h2([], [html.text("Providers")]),
+        // Wave 5 (F23/F10): the header buttons' compact scale plus the
+        // disclosure contract — the button announces and visually holds
+        // the add dialog's open state.
         html.button(
           [
             attr.id("add-provider"),
             attr.type_("button"),
+            attr.aria("controls", "add-provider-dialog"),
+            attr.aria("expanded", case state.open {
+              True -> "true"
+              False -> "false"
+            }),
             event.on_click(AddToggled),
+            ..case state.open {
+              True -> [attr.class("on")]
+              False -> []
+            }
           ],
           [html.text("Add")],
         ),
       ]),
       html.p([attr.class("muted")], [
+        // The no-break space binds the last two words (Wave 5, F28): at
+        // phone widths the paragraph used to orphan "back." on its own
+        // line.
         html.text(
           "Providers are OpenAI-compatible endpoints. Keys are encrypted "
-          <> "at rest and never shown back.",
+          <> "at rest and never shown\u{a0}back.",
         ),
       ]),
       add_provider_form(state),
@@ -1966,7 +1994,14 @@ fn providers_section(
             html.text("No providers yet. Add one to start chatting."),
           ]),
         ]
-        providers -> list.map(providers, provider_row(state, _, bot_list))
+        // Wave 5 (F19): the cards sit in a .provider-list with the bot
+        // list's gap, so both tabs stack rows with the same rhythm.
+        providers -> [
+          html.div(
+            [attr.class("provider-list")],
+            list.map(providers, provider_row(state, _, bot_list)),
+          ),
+        ]
       }
     ],
   )
@@ -1992,6 +2027,10 @@ fn bots_section(
     [
       html.div([attr.class("section-head")], [
         html.h2([], [html.text("Bots")]),
+        // Wave 5 (F23/F10): same compact scale and disclosure contract
+        // as the Providers Add button above; the click still carries the
+        // select's default (the first provider) so the model combobox
+        // can scope to it on open.
         html.button(
           [
             attr.id("add-bot"),
@@ -2001,14 +2040,28 @@ fn bots_section(
               True -> "Add a provider first"
               False -> "Add a new bot"
             }),
-            // The select's default (the first provider) rides along so
-            // the model combobox can scope to it on open.
+            attr.aria("expanded", case state.bots_open {
+              True -> "true"
+              False -> "false"
+            }),
             event.on_click(
               BotAddToggled(case provider_list {
                 [] -> None
                 [first, ..] -> Some(first.id)
               }),
             ),
+            // One trailing spread: aria-controls only while the
+            // controlled dialog is actually rendered — without a
+            // provider the add-bot dialog does not exist (cubic PR
+            // review) — and the `.on` open-state tint.
+            ..case no_providers, state.bots_open {
+              True, _ -> []
+              False, True -> [
+                attr.aria("controls", "add-bot-dialog"),
+                attr.class("on"),
+              ]
+              False, False -> [attr.aria("controls", "add-bot-dialog")]
+            }
           ],
           [html.text("Add")],
         ),
@@ -2080,6 +2133,7 @@ fn bot_row(
   provider_list: List(Provider),
 ) -> Element(Msg) {
   let id = b.id
+  let is_edit = state.bot_edit == Some(id)
   let provider_name = case
     list.find(provider_list, fn(p) { p.id == b.provider_id })
   {
@@ -2100,17 +2154,16 @@ fn bot_row(
           False -> span_badge("off", "bot DMs off")
         },
       ]),
-      html.span([attr.class("provider-sub")], [
-        html.text(
-          provider_name
-          <> " · "
-          <> b.model
-          <> case b.description {
-            "" -> ""
-            description -> " · " <> description
-          },
-        ),
+      // Wave 5 (F14): the identity line reads as data — mono face,
+      // tabular figures — and the description keeps its own prose line.
+      html.span([attr.class("provider-sub mono-meta")], [
+        html.text(provider_name <> " · " <> b.model),
       ]),
+      case b.description {
+        "" -> element.none()
+        description ->
+          html.span([attr.class("provider-sub")], [html.text(description)])
+      },
       case b.system_prompt {
         None ->
           html.span([attr.class("provider-sub muted")], [
@@ -2123,17 +2176,28 @@ fn bot_row(
       },
       // The toolset display (bots plan P2): what NEW threads from this
       // bot will snapshot — the live template, not any thread's frozen
-      // copy.
-      html.span([attr.class("provider-sub muted")], [
-        html.text(case b.tools {
-          None -> "default tools"
-          Some([]) -> "no tools (chat only)"
-          Some(names) -> "tools: " <> string.join(names, ", ")
-        }),
-      ]),
+      // copy. A custom toolset renders its names as tool chips (Wave 5,
+      // F14) — the same chip language the Thread Info pane uses.
+      case b.tools {
+        None ->
+          html.span([attr.class("provider-sub muted")], [
+            html.text("default tools"),
+          ])
+        Some([]) ->
+          html.span([attr.class("provider-sub muted")], [
+            html.text("no tools (chat only)"),
+          ])
+        Some(names) ->
+          html.div(
+            [attr.class("info-tools")],
+            list.map(names, fn(name) {
+              html.span([attr.class("tool-chip")], [html.text(name)])
+            }),
+          )
+      },
       case b.context_window {
         Some(window) ->
-          html.span([attr.class("provider-sub muted")], [
+          html.span([attr.class("provider-sub mono-meta")], [
             html.text(
               "context window: " <> format_int_commas(window) <> " tokens",
             ),
@@ -2165,6 +2229,7 @@ fn bot_row(
           busy,
           toggling,
           BotInboundToggled(id, !b.allow_inbound),
+          [],
         )
       },
       settings_control(
@@ -2174,6 +2239,7 @@ fn bot_row(
         option.is_some(state.pending_op),
         False,
         BotEditToggled(id, b.provider_id, b.model, b.tools),
+        edit_disclosure(is_edit, "edit-bot-" <> id <> "-dialog"),
       ),
       settings_danger_control(
         "Delete",
@@ -2415,6 +2481,7 @@ fn bot_edit_form(
                           attr.id("bot-name-" <> id),
                           attr.type_("text"),
                           attr.name("name"),
+                          attr.aria("required", "true"),
                           attr.value(b.name),
                           attr.placeholder("Name"),
                           attr.aria("label", "Name for " <> b.name),
@@ -2879,6 +2946,7 @@ fn add_bot_form(state: State, provider_list: List(Provider)) -> Element(Msg) {
                           attr.id("add-bot-name"),
                           attr.type_("text"),
                           attr.name("name"),
+                          attr.aria("required", "true"),
                           attr.placeholder("e.g. research assistant"),
                           attr.aria("label", "New bot name"),
                           attr.data("dialog-autofocus", ""),
@@ -3820,6 +3888,7 @@ fn add_provider_form(state: State) -> Element(Msg) {
                       attr.id("add-provider-name"),
                       attr.type_("text"),
                       attr.name("name"),
+                      attr.aria("required", "true"),
                       attr.placeholder("e.g. bifrost"),
                       attr.aria("label", "New provider name"),
                       attr.data("dialog-autofocus", ""),
@@ -3847,6 +3916,7 @@ fn add_provider_form(state: State) -> Element(Msg) {
                       attr.id("add-provider-base-url"),
                       attr.type_("text"),
                       attr.name("base_url"),
+                      attr.aria("required", "true"),
                       attr.placeholder("https://…/v1"),
                       attr.aria("label", "New provider base URL"),
                       ..invalid_field_attrs(
@@ -4018,7 +4088,9 @@ fn provider_row(
           False -> span_badge("", "keyless")
         },
       ]),
-      html.span([attr.class("provider-sub")], [html.text(p.base_url)]),
+      html.span([attr.class("provider-sub mono-meta")], [
+        html.text(p.base_url),
+      ]),
     ]),
     html.div([attr.class("row-controls")], [
       settings_control(
@@ -4038,6 +4110,7 @@ fn provider_row(
         busy,
         toggling,
         EnabledToggled(id, !p.enabled),
+        [],
       ),
       settings_control(
         "Edit",
@@ -4046,6 +4119,7 @@ fn provider_row(
         busy,
         False,
         EditToggled(id),
+        edit_disclosure(is_edit, "edit-provider-" <> id <> "-dialog"),
       ),
       // The on-demand connection test: one at a time — disables while any test
       // OR CRUD mutation is in flight so a Test click can never target a row
@@ -4130,6 +4204,7 @@ fn provider_row(
                         attr.id("edit-provider-" <> id <> "-name"),
                         attr.type_("text"),
                         attr.name("name"),
+                        attr.aria("required", "true"),
                         attr.value(p.name),
                         attr.placeholder("Name"),
                         attr.aria("label", "Name for " <> p.name),
@@ -4165,6 +4240,7 @@ fn provider_row(
                         attr.id("edit-provider-" <> id <> "-base-url"),
                         attr.type_("text"),
                         attr.name("base_url"),
+                        attr.aria("required", "true"),
                         attr.value(p.base_url),
                         attr.placeholder("https://…/v1"),
                         attr.aria("label", "Base URL for " <> p.name),
@@ -4386,6 +4462,7 @@ fn settings_control(
   disabled: Bool,
   busy: Bool,
   msg: Msg,
+  disclosure: List(attr.Attribute(Msg)),
 ) -> Element(Msg) {
   html.button(
     [
@@ -4398,10 +4475,27 @@ fn settings_control(
       attr.aria("label", aria_label),
       attr.disabled(disabled),
       event.on_click(msg),
-      ..busy_attrs(busy)
+      // Wave 5 (F10): Edit toggles a dialog, so it carries the
+      // disclosure contract — aria-expanded plus aria-controls. The
+      // Enable/Disable and Block/Allow switches pass [] (state toggles,
+      // not disclosures).
+      ..list.append(disclosure, busy_attrs(busy))
     ],
     [html.text(label)],
   )
+}
+
+/// The disclosure attribute pair for an Edit button that opens the row's
+/// dialog (Wave 5, F10): `aria-expanded` tracks open state, `aria-controls`
+/// names the dialog the press reveals.
+fn edit_disclosure(open: Bool, dialog_id: String) -> List(attr.Attribute(Msg)) {
+  [
+    attr.aria("controls", dialog_id),
+    attr.aria("expanded", case open {
+      True -> "true"
+      False -> "false"
+    }),
+  ]
 }
 
 fn settings_danger_control(
@@ -4892,22 +4986,45 @@ fn bot_workspace_summary(b: Bot) -> Element(Msg) {
     bot.WorkspaceThread -> []
     bot.WorkspaceBot -> ["workspace: shared per bot"]
   }
+  // Wave 5 (F14): the host-network state is the one warning here — it
+  // rides an Ochre badge instead of dissolving into the meta text.
   let net_part = case b.workspace_net {
     bot.NetNone -> []
-    bot.NetHost -> ["network: host (unrestricted)"]
+    bot.NetHost -> []
     bot.NetProxy ->
       case b.workspace_domains {
         [] -> ["network: proxy (public internet)"]
         domains -> ["network: proxy (" <> string.join(domains, ", ") <> ")"]
       }
   }
-  case list.append(mode_part, net_part) {
-    [] -> element.none()
-    parts ->
+  let host = b.workspace_net == bot.NetHost
+  case string.join(list.append(mode_part, net_part), " · "), host {
+    "", False -> element.none()
+    text, False ->
+      html.span([attr.class("provider-sub muted")], [html.text(text)])
+    // The badge always rides INSIDE the meta span: as a direct child of
+    // the column-flex .provider-main it would pick up .badge's
+    // align-self: center and float mid-card instead of leading the line.
+    "", True -> html.span([attr.class("provider-sub muted")], [host_badge()])
+    text, True ->
       html.span([attr.class("provider-sub muted")], [
-        html.text(string.join(parts, " · ")),
+        html.text(text <> " · "),
+        host_badge(),
       ])
   }
+}
+
+fn host_badge() -> Element(Msg) {
+  html.span(
+    [
+      attr.class("badge warn"),
+      attr.title(
+        "This bot's workspace commands run with unrestricted host network "
+        <> "access",
+      ),
+    ],
+    [html.text("network: host")],
+  )
 }
 
 fn bot_workspace_fields(
@@ -5237,6 +5354,10 @@ fn combobox_field_attrs(
       attr.attribute("aria-autocomplete", "list"),
       attr.attribute("aria-expanded", "false"),
       attr.attribute("aria-controls", list_id),
+      // Wave 5 (F28): the model is a required field in both bot forms —
+      // the attribute is on the shared builder so both comboboxes carry
+      // it identically.
+      attr.aria("required", "true"),
     ],
     invalid_field_attrs(invalid, err_id),
   )

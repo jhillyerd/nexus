@@ -1746,3 +1746,109 @@ fn count_substrings(haystack: String, needle: String) -> Int {
     Ok(#(_, rest)) -> 1 + count_substrings(rest, needle)
   }
 }
+
+/// Settings Wave 5: typography floor, proportional headings, unified
+/// centered layout with sticky rail, mono-meta/chip/badge vocabulary,
+/// scoped composer textarea, and the mobile segmented nav — the offline
+/// pins for the CSS half of the wave.
+pub fn settings_wave5_typography_layout_and_meta_css_test() {
+  let html = nexus_page.html(None)
+
+  // F26: the settings surface lifts the small-text floor to 12px and
+  // anchors rail + body in one centered ~58rem lane.
+  should.be_true(string.contains(
+    html,
+    "gap: 1.4rem; max-width: 58rem; margin-inline: auto;\n"
+      <> "  --nexus-text-meta: .8rem; --nexus-text-label: .8rem; }",
+  ))
+  // F19: the desktop rail sticks against the settings scrollport —
+  // pinned to the PRE-breakpoint slice so a mobile-only relocation
+  // fails here (cubic PR review: bound CSS pins to their media query).
+  let assert Ok(#(desktop_sheet, mobile_sheet)) =
+    string.split_once(html, "@media (max-width: 900px) {")
+  should.be_true(string.contains(
+    desktop_sheet,
+    "align-self: flex-start; position: sticky; top: 1.2rem; }",
+  ))
+  should.be_false(string.contains(
+    mobile_sheet,
+    "align-self: flex-start; position: sticky",
+  ))
+  // F26: proportional heading scale — h2 clearly above body, dialog h3
+  // between them (15px body / 16.5px h3 / 19.5px h2).
+  should.be_true(string.contains(
+    html,
+    "#app .settings-page h2 { margin: 0; font-size: 1.3rem; }",
+  ))
+  should.be_true(string.contains(
+    html,
+    "#app .settings-pop-head h3 { margin: 0; font-size: 1.1rem;",
+  ))
+  // F26: dialog foot buttons are the sm floor — the meta-size compact
+  // override is gone.
+  should.be_false(string.contains(html, "#app .provider-form-buttons button"))
+
+  // F15: the resize/flex rule is scoped to the composer, not a bare
+  // element reset (a line-start bare rule would retarget the settings
+  // textareas the dialogs claw back), and the settings dialogs still
+  // own their vertical resize (cubic PR review: positive pin).
+  should.be_true(string.contains(
+    html,
+    "#composer textarea { flex: 1; min-width: 0; resize: none; }",
+  ))
+  should.be_true(string.contains(
+    html,
+    "#app .settings-pop textarea { resize: vertical; min-height: 4.5rem; flex: 0 0 auto; }",
+  ))
+  should.be_false(string.contains(html, "\ntextarea { flex: 1;"))
+
+  // F14: the mono-meta face, the provider list rhythm, the Ochre warn
+  // badge, and the quiet rail-count pill exist.
+  should.be_true(string.contains(
+    html,
+    ".mono-meta { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;\n"
+      <> "  font-variant-numeric: tabular-nums; }",
+  ))
+  should.be_true(string.contains(
+    html,
+    ".provider-list { display: flex; flex-direction: column; gap: .5rem; }",
+  ))
+  should.be_true(string.contains(html, ".badge.warn {"))
+  should.be_true(string.contains(
+    html,
+    ".settings-tab-count { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;",
+  ))
+
+  // F23/F10: the section-head Add buttons take the header buttons'
+  // compact scale, with the `.on` open-state tint.
+  should.be_true(string.contains(
+    html,
+    "#app #add-provider, #app #add-bot { font-size: var(--nexus-text-sm); padding: .28rem .7rem; }",
+  ))
+  should.be_true(string.contains(
+    html,
+    "#app #add-provider.on, #app #add-bot.on",
+  ))
+
+  // F22: the mobile rail is a segmented track (static — sticky is a
+  // desktop-column affordance), and F8's settings-mode header row
+  // stands down below 900px — both pinned INSIDE the mobile block so
+  // hoisting either into the base sheet fails (cubic PR review).
+  should.be_true(string.contains(
+    mobile_sheet,
+    ".settings-nav { flex-direction: row; width: auto; align-self: stretch; position: static;\n"
+      <> "    padding: .25rem; gap: .3rem; border-radius: 10px;",
+  ))
+  should.be_false(string.contains(
+    desktop_sheet,
+    "align-self: stretch; position: static",
+  ))
+  should.be_true(string.contains(
+    mobile_sheet,
+    "#app header.settings-mode .header-context { display: none; }",
+  ))
+  should.be_false(string.contains(
+    desktop_sheet,
+    "header.settings-mode .header-context",
+  ))
+}
