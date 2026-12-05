@@ -4180,7 +4180,16 @@ pub fn view(model: Model) -> Element(Msg) {
   // browser-side indicator script still flips the dot on the client
   // runtime's own lustre:close/lustre:connect transport events.
   html.div([attr.id("app")], [
-    html.header([], [
+    // Wave 5 (F8): the class mirrors the Settings view onto the header so
+    // the mobile stylesheet can stand the wrapped `.header-context` row
+    // down (`#layout` carries `settings-mode` too, but CSS cannot reach
+    // backwards from it to this earlier sibling).
+    html.header(
+      case model.view {
+        SettingsView -> [attr.class("settings-mode")]
+        ChatView -> []
+      },
+      [
       // Mobile sidebar drawer toggle (hidden on desktop >900px, shown
       // below 900px in ChatView). Keeps the sidebar off-canvas at rest
       // so the transcript and composer keep full viewport height.
@@ -4227,8 +4236,15 @@ pub fn view(model: Model) -> Element(Msg) {
             )
           _, _ -> element.none()
         },
+        // Wave 5 (F8): the Settings view is its own context — the selected
+        // thread's title is stale chat state here, so the span names the
+        // surface instead (on mobile the whole row stands down; the class
+        // on the header above drives that).
         html.span([attr.id("model"), attr.class("muted")], [
-          html.text(header_title(model)),
+          html.text(case model.view {
+            SettingsView -> "Settings"
+            ChatView -> header_title(model)
+          }),
         ]),
         // The archived chip rides the header while any archived thread or
         // channel is viewed: the actor refuses Sends and the composer stands

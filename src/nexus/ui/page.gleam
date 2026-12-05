@@ -2140,10 +2140,25 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
    (so the section stays a centered F6-style lane, just offset by the
    rail). The rail buttons are quiet — the `.on` highlight is the only
    state signal, same language as the sidebar's `.toggle`. */
+/* Settings Wave 5 (F26): the settings surface lifts the small-text floor
+   to 12px — `--nexus-text-meta`/`--nexus-text-label` render at ~10.5px
+   against the 15px root, under the readability floor for metadata and
+   button captions. The override is SCOPED to `.settings-page` (which
+   contains the dialogs too — custom properties inherit through the DOM
+   tree, whatever the layout), so the chat transcript's chips and ages
+   keep their tighter scale. Headings come back proportional with it:
+   the section h2 had collapsed to nearly body size and the dialog h3 to
+   a hair above it — 15px body / 16.5px h3 / 19.5px h2 reads as a scale
+   again. */
 .settings-page { overflow-y: auto; padding: 1.2rem 1.2rem 2.5rem; display: flex; flex-direction: row;
-  gap: 1.4rem; }
+  gap: 1.4rem; max-width: 58rem; margin-inline: auto;
+  --nexus-text-meta: .8rem; --nexus-text-label: .8rem; }
+/* Wave 5 (F19): the rail sticks while long sections scroll — sticky
+   against `.settings-page`'s scrollport (align-self: flex-start keeps
+   the sticky box at its natural height instead of stretching to the
+   page's, which is what makes sticky work in a flex row at all). */
 .settings-nav { display: flex; flex-direction: column; gap: .3rem; width: 8.5rem; flex-shrink: 0;
-  align-self: flex-start; }
+  align-self: flex-start; position: sticky; top: 1.2rem; }
 .settings-body { display: flex; flex-direction: column; gap: 1rem; flex: 1; min-width: 0; }
 .settings-page section[hidden] { display: none; }
 #app .settings-tab { text-align: left; font-size: var(--nexus-text-sm); padding: .32rem .6rem;
@@ -2152,7 +2167,14 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   background: color-mix(in srgb, var(--pico-primary) 8%, transparent); }
 .settings-page section { display: flex; flex-direction: column; gap: .7rem; width: 100%;
   max-width: 46rem; margin-inline: auto; }
-#app .settings-page h2 { margin: 0; font-size: var(--nexus-text-title); }
+#app .settings-page h2 { margin: 0; font-size: 1.3rem; }
+/* Wave 5 (F26): quiet counts beside each rail label — the same mono
+   tabular pill the dialogs' tablist carries (.dlg-tab-count), so the
+   two tablists read as one language. */
+.settings-tab-count { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--nexus-text-label); font-variant-numeric: tabular-nums;
+  padding: .02rem .38rem; border-radius: 999px;
+  background: color-mix(in srgb, currentColor 9%, transparent); }
 .models-status { font-size: var(--nexus-text-meta); overflow-wrap: anywhere; }
 .models-status.loading { color: var(--pico-muted-color); }
 .models-status.ok { color: var(--nexus-status-ok); }
@@ -2207,6 +2229,15 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 .provider-head { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
 .provider-name { overflow-wrap: anywhere; }
 .provider-sub { font-size: var(--nexus-text-meta); color: var(--pico-muted-color); overflow-wrap: anywhere; }
+/* Wave 5 (F14): identity/meta facts — provider URLs, `provider · model`,
+   token counts — read as data, not prose: monospace face and tabular
+   figures, riding `.provider-sub` for size, color, and wrap. */
+.mono-meta { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums; }
+/* Wave 5 (F14): the provider list mirrors the bot list's card rhythm —
+   the rows used to sit directly on the section's larger gap, so the two
+   neighbouring tabs stacked their cards differently. */
+.provider-list { display: flex; flex-direction: column; gap: .5rem; }
 /* Bot rows are cards too — same recipe as .provider-row above. They had
    no rules at all and rendered as bare text plus a button row beside
    the styled provider cards on the neighbouring tab. */
@@ -2221,6 +2252,19 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   color-mix(in srgb, currentColor 6%, transparent); }
 .badge.off { color: var(--nexus-status-warn);
   border-color: color-mix(in srgb, var(--nexus-status-warn) 45%, transparent); }
+/* Wave 5 (F14): the unrestricted-network state is a warning, not a
+   fact — Ochre (--nexus-status-warn) pill with a faint tint, so a bot
+   that can reach the host network is legible at a glance in the row. */
+.badge.warn { color: var(--nexus-status-warn);
+  border-color: color-mix(in srgb, var(--nexus-status-warn) 45%, transparent);
+  background: color-mix(in srgb, var(--nexus-status-warn) 8%, transparent); }
+/* Wave 5 (F23/F10): the section-head Add buttons take the header
+   buttons' compact scale (#new-thread/.open-settings-btn) instead of
+   the full #app button CTA size, and their `.on` state (the add dialog
+   is open) tints like the active rail tab. */
+#app #add-provider, #app #add-bot { font-size: var(--nexus-text-sm); padding: .28rem .7rem; }
+#app #add-provider.on, #app #add-bot.on { border-color: var(--pico-primary); color: var(--pico-primary);
+  background: color-mix(in srgb, var(--pico-primary) 8%, transparent); }
 /* The add/edit form is a bordered card with a heading (F7) — the add
    form used to be three bare stacked inputs. The heading mirrors the
    sidebar's label language (tiny caps) instead of Pico's h3 scale;
@@ -2255,7 +2299,7 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   justify-content: space-between; gap: .6rem; width: 100%; }
 #app .settings-pop-head.has-tabs .settings-pop-title-row { margin-bottom: .5rem; }
 #app .settings-pop-title-wrap { display: flex; align-items: center; gap: .5rem; min-width: 0; }
-#app .settings-pop-head h3 { margin: 0; font-size: var(--nexus-text-brand); font-weight: 700;
+#app .settings-pop-head h3 { margin: 0; font-size: 1.1rem; font-weight: 700;
   text-transform: none; letter-spacing: normal; color: var(--pico-color); }
 #app .settings-pop-entity { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: var(--nexus-text-meta); padding: .08rem .5rem; border-radius: 999px;
@@ -2355,7 +2399,9 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   background: color-mix(in srgb, var(--pico-primary) 10%, transparent); color: var(--pico-primary); }
 #app .provider-form p.settings-error { margin: 0; }
 .provider-form-buttons { display: flex; gap: .3rem; }
-#app .provider-form-buttons button { font-size: var(--nexus-text-meta); padding: .25rem .6rem; }
+/* Wave 5 (F26): the old compact button override is gone — these divs
+   sit on the dialog foot, so `#app .settings-pop-foot button` (sm = the
+   12px floor, roomier padding) is the one typography owner. */
 /* The bot forms' tool picker (issues #121, #162): a Pico fieldset holding
    a controls row (All/None + an optional unavailable note) over a stacked
    scrollable list of tool options — each showing its checkbox, monospace
@@ -2885,7 +2931,11 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
 .shortcut-row dd { margin: 0; color: var(--pico-muted-color); text-align: right; min-width: 0; }
 #composer { display: flex; align-items: flex-end; gap: .5rem; padding: .75rem; border-top: 1px solid
   color-mix(in srgb, currentColor 15%, transparent); }
-textarea { flex: 1; min-width: 0; resize: none; }
+/* Wave 5 (F15): scoped to the composer — the bare `textarea` rule used
+   to force `resize: none` on every textarea in the app and the settings
+   dialogs had to claw `resize: vertical` back. The settings textareas
+   keep their own rule; nothing else renders a textarea. */
+#composer textarea { flex: 1; min-width: 0; resize: none; }
 .buttons { display: flex; flex-direction: column; justify-content: flex-end; align-self: flex-end;
   gap: .35rem; flex-shrink: 0; }
 #app #composer .buttons button { width: 100%; }
@@ -3049,10 +3099,20 @@ textarea { flex: 1; min-width: 0; resize: none; }
     font-size: var(--nexus-text-title); line-height: 1; color: var(--pico-muted-color); }
   #app #drawer-close:hover, #app #drawer-close:focus { color: var(--pico-color); }
   /* Tab rail stacks above the section on mobile: the tabs become a
-     horizontal row of equal-width buttons along the top of the page. */
+     horizontal row of equal-width buttons along the top of the page,
+     framed as a segmented track (Wave 5, F22) — a quiet inset well the
+     active tab tints out of, mirroring the dialog tablist's language.
+     Sticky rail is a desktop-column affordance; off it goes here. */
   .settings-page { padding: .8rem .8rem 2rem; flex-direction: column; gap: .8rem; }
-  .settings-nav { flex-direction: row; width: auto; align-self: stretch; }
-  #app .settings-tab { flex: 1; text-align: center; }
+  .settings-nav { flex-direction: row; width: auto; align-self: stretch; position: static;
+    padding: .25rem; gap: .3rem; border-radius: 10px;
+    border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+    background: color-mix(in srgb, currentColor 4%, transparent); }
+  #app .settings-tab { flex: 1; text-align: center; border-radius: 7px; }
+  /* Wave 5 (F8): below 900px the header context wraps onto its own row;
+     in the Settings view it carries only the redundant Settings label
+     (info/usage/crumb render nothing there), so the row stands down. */
+  #app header.settings-mode .header-context { display: none; }
   #app .settings-pop { margin: .5rem; max-height: 92dvh; }
   #app .bot-pop .settings-pop-body { min-height: 16rem; }
 }

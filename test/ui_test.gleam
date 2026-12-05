@@ -4116,7 +4116,11 @@ pub fn view_settings_bots_tools_display_test() {
     |> view_string
   should.be_true(string.contains(html, "default tools"))
   should.be_true(string.contains(html, "no tools (chat only)"))
-  should.be_true(string.contains(html, "tools: http_fetch, codemode"))
+  // Wave 5 (F14): a custom toolset renders its names as tool chips in
+  // the row (the Thread Info pane's chip language), not a joined line.
+  should.be_true(string.contains(html, "class=\"info-tools\""))
+  should.be_true(string.contains(html, "class=\"tool-chip\">http_fetch</span>"))
+  should.be_true(string.contains(html, "class=\"tool-chip\">codemode</span>"))
   // The hostile "name" is escaped text, never markup.
   should.be_true(string.contains(html, "&lt;script&gt;alert(2)&lt;/script&gt;"))
   should_not_contain(html, "<script>alert(2)</script>")
@@ -4320,7 +4324,11 @@ pub fn view_settings_bots_tool_picker_test() {
     "default: every built-in tool that works in this deployment",
   ))
   should_not_contain(folded, ">All<")
-  should_not_contain(folded, ">http_fetch<")
+  // The picker's option grid is gone when folded. (The row's own tool
+  // chip may still name http_fetch — Wave 5 F14 renders the bot's
+  // toolset as chips in the card — so the picker-scoped selector, not
+  // the bare name, is the assertion.)
+  should_not_contain(folded, "tool-option-name")
   should.equal(count_occurrences(folded, "checked"), 0)
 
   // A failed fetch degrades to the free-text field (the combobox's
@@ -10263,7 +10271,11 @@ pub fn settings_wave3_copy_clarity_use_context_window_and_workspace_gc_test() {
   // F17: standardized "Model" (no "Model alias").
   should_not_contain(base_html, "Model alias")
   // F24: `·` bot card separator cleanly separates provider from slash-bearing model name.
-  should_contain(base_html, "bifrost · openai/gpt-4o · research")
+  // Wave 5 (F14): the identity line is mono-meta (`provider · model`) and
+  // the description rides its own prose line beneath it.
+  should_contain(base_html, "bifrost · openai/gpt-4o")
+  should_contain(base_html, "provider-sub mono-meta\">bifrost · openai/gpt-4o</span>")
+  should_contain(base_html, "provider-sub\">research</span>")
   should_contain(base_html, "bifrost · qwen-32b")
   // F24: WorkspaceBot delete confirmation warns about shared-workspace GC; WorkspaceThread keeps standard copy.
   should_contain(
@@ -10517,4 +10529,141 @@ pub fn settings_wave4_valid_forms_have_no_error_links_test() {
   // And the error slots carry their ids only while an error renders.
   should_not_contain(html, "id=\"add-bot-name-err\"")
   should_not_contain(html, "id=\"add-provider-url-err\"")
+}
+
+/// Wave 5 (F19/F23/F10/F8): the rail carries quiet per-tab counts, the
+/// section-head Add buttons and the row Edit buttons hold the disclosure
+/// contract (aria-expanded + aria-controls + the `.on` state), and the
+/// header names the Settings surface instead of the stale chat context.
+pub fn settings_wave5_nav_counts_disclosure_and_header_test() {
+  let base =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_row("b1", "Helper", "", None)]))
+    |> step(ui.SettingsToggled)
+    |> view_string
+
+  // F19: quiet mono counts beside the rail labels (1 provider, 1 bot).
+  should_contain(
+    base,
+    "type=\"button\">Bots<span class=\"settings-tab-count\">1</span></button>",
+  )
+  should_contain(
+    base,
+    "type=\"button\">Providers<span class=\"settings-tab-count\">1</span></button>",
+  )
+
+  // F10/F23: the Add buttons carry the disclosure contract; closed, no
+  // `.on` class (attrs render alphabetically).
+  should_contain(
+    base,
+    "aria-controls=\"add-provider-dialog\" aria-expanded=\"false\" id=\"add-provider\" type=\"button\">Add</button>",
+  )
+  // The bot Add button is enabled here (a provider exists to template
+  // from) and carries the same disclosure pair.
+  should_contain(
+    base,
+    "aria-controls=\"add-bot-dialog\" aria-expanded=\"false\" id=\"add-bot\" title=\"Add a new bot\" type=\"button\">Add</button>",
+  )
+  // Row Edit buttons disclose their dialogs too.
+  should_contain(
+    base,
+    "aria-controls=\"b1-dialog\" aria-expanded=\"false\" aria-label=\"Edit bot Helper\"",
+  )
+  should_contain(
+    base,
+    "aria-controls=\"edit-provider-p1-dialog\" aria-expanded=\"false\" aria-label=\"Edit provider bifrost\"",
+  )
+  // The plain switches stay non-disclosures.
+  should_not_contain(base, "aria-label=\"Disable provider bifrost\" aria-expanded")
+
+  // F8: in the Settings view the header names the surface and carries
+  // the settings-mode class the mobile stylesheet targets.
+  should_contain(base, "<header class=\"settings-mode\">")
+  should_contain(base, "<span class=\"muted\" id=\"model\">Settings</span>")
+
+  // Open the add-provider dialog: the button flips to expanded + `.on`.
+  let adding =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_row("b1", "Helper", "", None)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.AddToggled))
+    |> view_string
+  should_contain(
+    adding,
+    "aria-controls=\"add-provider-dialog\" aria-expanded=\"true\" class=\"on\" id=\"add-provider\" type=\"button\">Add</button>",
+  )
+  // The closed sibling Add button stays down.
+  should_contain(
+    adding,
+    "aria-controls=\"add-bot-dialog\" aria-expanded=\"false\" id=\"add-bot\" title=\"Add a new bot\" type=\"button\">Add</button>",
+  )
+
+  // F8 (chat side): the header goes back to plain — no class, thread
+  // title context, exactly as before the wave.
+  let chat = new_model() |> view_string
+  should_not_contain(chat, "<header class=")
+  should.be_true(string.contains(chat, "<header>"))
+}
+
+/// Wave 5 (F14/F28): row facts read as data — mono-meta identity lines,
+/// tool chips, the Ochre host-network badge — and every required form
+/// field carries aria-required (including the closed, still-mounted
+/// dialogs).
+pub fn settings_wave5_mono_meta_chips_badge_and_required_test() {
+  let host_bot =
+    bot.Bot(..bot_row("b-host", "Host bot", "", None),
+      workspace_net: bot.NetHost,
+    )
+  let proxied_bot =
+    bot.Bot(..bot_row("b-px", "Proxied bot", "", None),
+      workspace_net: bot.NetProxy,
+      workspace_domains: ["api.github.com"],
+    )
+  let windowed_bot =
+    bot.Bot(..bot_row("b-cw", "Windowed bot", "drafts", None),
+      context_window: Some(128_000),
+    )
+  let html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([host_bot, proxied_bot, windowed_bot]))
+    |> step(ui.SettingsToggled)
+    |> view_string
+
+  // F14: the provider URL is mono-meta.
+  should_contain(
+    html,
+    "provider-sub mono-meta\">http://127.0.0.1:9999/v1</span>",
+  )
+  // F14: bot identity (provider · model) is mono-meta; the description
+  // keeps its own prose line.
+  should_contain(html, "provider-sub mono-meta\">bifrost · smart</span>")
+  should_contain(html, "provider-sub\">drafts</span>")
+  // F14: token counts are mono-meta too.
+  should_contain(
+    html,
+    "provider-sub mono-meta\">context window: 128,000 tokens</span>",
+  )
+  // F14: unrestricted host network is an Ochre warning badge; the proxy
+  // tier stays quiet meta text. (Lustre escapes the apostrophe in the
+  // title — houdini's `&#39;` — so the pin carries the entity.)
+  should_contain(
+    html,
+    "class=\"badge warn\" title=\"This bot&#39;s workspace commands run with unrestricted host network access\">network: host</span>",
+  )
+  should_contain(html, "network: proxy (api.github.com)")
+  should_not_contain(html, "network: host (unrestricted)")
+
+  // F28: every required field announces itself — 2 per dialog (name +
+  // model for bots, name + base URL for providers) across the add
+  // dialogs and the still-mounted edit dialogs (three bots + one
+  // provider here: 3×2 + 2 + 2 + 2 = 12); the optional key and
+  // context-window fields never do.
+  should.equal(count_occurrences(html, "aria-required=\"true\""), 12)
+
+  // F28: the Providers intro binds its last two words with a no-break
+  // space so phone widths cannot orphan the final word.
+  should_contain(html, "never shown\u{a0}back.")
 }
