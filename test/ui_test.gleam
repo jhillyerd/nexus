@@ -4938,6 +4938,109 @@ pub fn view_settings_bots_empty_states_test() {
   should.be_false(string.contains(not_yet, "No providers yet."))
 }
 
+/// Re-critique R1: a FAILED first provider load settles the Providers
+/// section into its failed-settled state — never the false-empty "No
+/// providers yet." copy — and the `#settings-alert` banner carries a
+/// Retry for load failures. The Retry re-enters loading and drops the
+/// banner; the retry's success lands the real empty state.
+pub fn r1_failed_provider_load_retries_from_banner_and_section_test() {
+  let failed =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.ProvidersFailed("store offline"))
+  failed.providers_seen |> should.equal(ui_settings.LoadFailed)
+  let failed_html = view_string(failed)
+  should_contain(failed_html, "could not load providers: store offline")
+  should_contain(failed_html, "id=\"settings-alert-retry\"")
+  should_contain(failed_html, "Providers could not be loaded.")
+  should_contain(failed_html, "id=\"retry-providers-load\"")
+  should.be_false(string.contains(failed_html, "No providers yet."))
+
+  // Banner Retry: the seen flag re-enters Loading (the section shows
+  // loading… again) and the matching surface banner drops.
+  let retrying = step(failed, ui.Settings(ui_settings.LoadRetryProviders))
+  retrying.providers_seen |> should.equal(ui_settings.Loading)
+  retrying.settings_error |> should.equal(None)
+  let retry_html = view_string(retrying)
+  should_not_contain(retry_html, "id=\"settings-alert\"")
+  should_contain(retry_html, "loading…")
+
+  // The retry's outcome re-arms both: failure re-renders banner + failed
+  // state; success lands the real (and only then honest) empty copy.
+  let re_failed = step(retrying, ui.ProvidersFailed("still offline"))
+  should_contain(
+    view_string(re_failed),
+    "could not load providers: still offline",
+  )
+  let settled = step(retrying, ui.ProvidersLoaded([]))
+  settled.providers_seen |> should.equal(ui_settings.Loaded)
+  settled.settings_error |> should.equal(None)
+  should_contain(view_string(settled), "No providers yet.")
+
+  // Dismissing the banner keeps the section's own Retry — recovery
+  // survives the dismissal.
+  let dismissed = step(failed, ui.Settings(ui_settings.ErrorDismissed))
+  dismissed.settings_error |> should.equal(None)
+  let dismissed_html = view_string(dismissed)
+  should_not_contain(dismissed_html, "id=\"settings-alert\"")
+  should_contain(dismissed_html, "Providers could not be loaded.")
+  should_contain(dismissed_html, "id=\"retry-providers-load\"")
+}
+
+/// Re-critique R1, bots arm: with providers loaded, a failed bots load
+/// settles the Bots section into its failed state (with Retry), never
+/// the false-empty "No bots yet." copy. Mutation failures keep the
+/// banner text-only — their remedy is re-running the operation, not a
+/// reload.
+pub fn r1_failed_bots_load_renders_failed_state_test() {
+  let failed =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsFailed("registry down"))
+    |> step(ui.SettingsToggled)
+  failed.bots_seen |> should.equal(ui_settings.LoadFailed)
+  let failed_html = view_string(failed)
+  should_contain(failed_html, "could not load bots: registry down")
+  should_contain(failed_html, "Bots could not be loaded.")
+  should_contain(failed_html, "id=\"retry-bots-load\"")
+  should.be_false(string.contains(failed_html, "No bots yet."))
+
+  let retrying = step(failed, ui.Settings(ui_settings.LoadRetryBots))
+  retrying.bots_seen |> should.equal(ui_settings.Loading)
+  retrying.settings_error |> should.equal(None)
+  should_contain(view_string(retrying), "loading…")
+  let settled = step(retrying, ui.BotsLoaded([]))
+  settled.bots_seen |> should.equal(ui_settings.Loaded)
+  should_contain(view_string(settled), "No bots yet.")
+}
+
+/// Re-critique R1: the banner Retry renders for LOAD failures only, and
+/// when both loads have failed the provider row leads on the Bots tab —
+/// nothing there is actionable until providers answer.
+pub fn r1_retry_scopes_and_both_failed_lead_test() {
+  // Mutation failure: banner without Retry.
+  let op_failed =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(
+      ui.Settings(ui_settings.MutateFailed("provider name already exists", None)),
+    )
+  should_contain(view_string(op_failed), "id=\"settings-alert\"")
+  should_not_contain(view_string(op_failed), "id=\"settings-alert-retry\"")
+
+  // Both loads failed: the provider failed-settled row leads everywhere;
+  // no false-empty copy anywhere.
+  let both =
+    new_model()
+    |> step(ui.ProvidersFailed("store offline"))
+    |> step(ui.BotsFailed("registry down"))
+    |> step(ui.SettingsToggled)
+  let html = view_string(both)
+  should_contain(html, "Providers could not be loaded.")
+  should.be_false(string.contains(html, "No providers yet"))
+  should.be_false(string.contains(html, "No bots yet"))
+}
+
 /// The composer's compose-new bot picker: rendered (above the entry
 /// field) whenever no thread is selected, listing the bots with the
 /// DEFAULT selection on the first one — changing your mind is a select
