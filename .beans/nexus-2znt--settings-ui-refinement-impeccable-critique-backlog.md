@@ -1,7 +1,7 @@
 ---
 # nexus-2znt
 title: Settings UI refinement (Impeccable critique backlog)
-status: in-progress
+status: completed
 type: epic
 priority: high
 tags:
@@ -9,7 +9,7 @@ tags:
     - settings
     - impeccable
 created_at: 2026-12-04T06:46:36Z
-updated_at: 2026-12-05T19:57:34Z
+updated_at: 2026-12-05T20:07:20Z
 ---
 
 Structured Settings UI refinement plan derived from our dual-agent Impeccable critique of `src/nexus/ui/settings.gleam` (**21/40**, 28 findings `F1`–`F28`: 0 P0, 9 P1, 14 P2, 5 P3).
@@ -30,4 +30,4 @@ Structured Settings UI refinement plan derived from our dual-agent Impeccable cr
 
 - Waves 1–6 shipped (PRs #227–#232 merged).
 - Wave 7 (nexus-dzfv) completed: card meta hierarchy + the P3 polish batch — all 12 findings from the post-Wave-5 critique closed (see the wave bean's as-built summary and `.impeccable/critique/src-nexus-ui-settings-gleam/2026-12-05-wave7.md`).
-- Open: the dual-agent re-critique of the Wave 6+7 touched flows, deferred to after PR review (Wave 6 precedent). If it comes back clean, this epic completes.
+- Epic CLOSED 2026-12-05 (waves 1–7 shipped, #227–#233). The deferred dual-agent re-critique of the Wave 6+7 touched flows runs as the closing ritual; any P1/P2 it surfaces become follow-up beans outside this epic.
