@@ -140,6 +140,11 @@ pub type Msg {
     id: String,
     reply: Subject(Result(List(openai.ModelInfo), RegistryError)),
   )
+  /// Read-only reference counts for the Settings delete confirm (Wave 6
+  /// `F5`): how many threads and bots pin this provider. The same COUNTs
+  /// the delete guard runs, so the confirm can withhold a delete that
+  /// would deterministically 409 before the user clicks it.
+  References(id: String, reply: Subject(Result(#(Int, Int), RegistryError)))
 }
 
 type State {
@@ -307,6 +312,25 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           process.send(reply, Error(Unknown))
           actor.continue(state)
         }
+      }
+
+    References(id, reply) ->
+      case dict.get(state.rows, id) {
+        Error(_) -> {
+          process.send(reply, Error(Unknown))
+          actor.continue(state)
+        }
+        Ok(_) ->
+          case pinned_counts(state, id) {
+            Ok(counts) -> {
+              process.send(reply, Ok(counts))
+              actor.continue(state)
+            }
+            Error(reason) -> {
+              process.send(reply, Error(StoreFailed(reason)))
+              actor.continue(state)
+            }
+          }
       }
 
     Resolve(id, reply) ->
@@ -819,4 +843,15 @@ pub fn list_model_infos(
   timeout_ms: Int,
 ) -> Result(List(openai.ModelInfo), RegistryError) {
   actor.call(registry, timeout_ms, fn(reply) { ListModelInfos(id, reply) })
+}
+
+/// Reference counts for the delete confirm (Wave 6 `F5`): how many
+/// threads and bots pin this provider — the same COUNTs `delete`'s
+/// 409 guard runs, so the Settings confirm can withhold a doomed
+/// delete (primary becomes "Disable instead") before it is attempted.
+pub fn references(
+  registry: Subject(Msg),
+  id: String,
+) -> Result(#(Int, Int), RegistryError) {
+  actor.call(registry, crud_call_timeout_ms, fn(reply) { References(id, reply) })
 }

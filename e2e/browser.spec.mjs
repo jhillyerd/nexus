@@ -2219,6 +2219,17 @@ async function main() {
           (await page.locator('#add-provider-form input[name="base_url"]').getAttribute("aria-invalid")) === "true",
         { timeout: 15_000, message: "invalid base_url highlighted with aria-invalid" },
       );
+      // Wave 6 F4: focus moved OFF the submit button onto the offending
+      // field (dialog_js watches aria-invalid appear inside the open
+      // dialog), so keyboard and screen-reader users land where the
+      // problem is — the field's aria-describedby names the inline error.
+      await poll(
+        async () =>
+          (await page
+            .locator('#add-provider-form input[name="base_url"]')
+            .evaluate((el) => el === el.getRootNode().activeElement)),
+        { timeout: 10_000, message: "focus moved to the invalid field" },
+      );
       assert(await page.locator("#add-provider-form").isVisible(), "add-provider form stays open on error");
       eq(
         await page.locator('#add-provider-form input[name="name"]').inputValue(),
@@ -2306,42 +2317,60 @@ async function main() {
       const assistant = await page.$$eval(".turn.assistant", (els) => els.map((e) => e.textContent));
       assert(assistant.some((t) => t.includes("Plain answer")), `assistant turn via ui-made: ${assistant}`);
 
-      // Guard rail: deleting a provider its thread pins is refused (the
-      // 409 semantics) — the row survives, and Wave 6 F13 surfaces the
-      // refusal right where the action happened: the Settings banner.
+      // Guard rail (Wave 6 F5): deleting a provider its thread pins
+      // never even offers the doomed delete — the confirm asks the
+      // registry what still pins it and restructures: "Disable instead"
+      // becomes the primary and Delete forever is withheld. Taking it
+      // disables the provider (reversible) and closes the confirm with
+      // the row intact. (The registry's 409 StillReferenced stays as the
+      // API backstop; the UI no longer walks the user into it.)
       await openSettings(page);
       await settingsTab(page, "providers");
       await madeRow.getByRole("button", { name: /^Delete provider / }).click();
-      await madeRow.getByRole("button", { name: /^Delete forever/ }).click();
-      await poll(async () => await madeRow.isVisible(), {
-        timeout: 10_000,
-        message: "pinned provider row survives refused delete",
-      });
       await poll(
         async () =>
-          (await page.locator(".settings-error").textContent())
-            ?.includes("provider is still pinned by threads"),
-        { timeout: 15_000, message: "409 guard error visible in settings" },
+          (await madeRow.locator(".confirm-delete").textContent())?.includes(
+            "deleting it now is refused",
+          ),
+        { timeout: 15_000, message: "confirm names the pinning references" },
       );
-      // Wave 6 F13: the refusal lives ONLY in the Settings banner — nothing
-      // is written into the (hidden) chat log, and returning to chat clears
-      // the stale error with it.
+      eq(
+        await madeRow.getByRole("button", { name: /^Delete forever/ }).count(),
+        0,
+        "doomed delete withheld while referenced",
+      );
+      await madeRow.getByRole("button", { name: /^Disable instead/ }).click();
+      await poll(
+        async () =>
+          (await madeRow.locator(".badge.off").textContent()) === "disabled",
+        { timeout: 15_000, message: "disable-instead landed on pinned provider" },
+      );
+      await poll(
+        async () =>
+          !(await madeRow
+            .locator(".confirm-delete:not([hidden])")
+            .isVisible()
+            .catch(() => false)),
+        { timeout: 10_000, message: "confirm closed after disable-instead" },
+      );
+      // Wave 6 F13: the polite notice lives ONLY in the Settings page —
+      // nothing is written into the (hidden) chat log, and returning to
+      // chat clears it (the same clear_status path the refusal banner rode).
       await backToChat(page);
       await poll(
-        async () => (await page.locator("#settings-alert").count()) === 0,
-        { timeout: 15_000, message: "stale settings error cleared on back to chat" },
+        async () => (await page.locator("#settings-status").count()) === 0,
+        { timeout: 15_000, message: "stale settings notice cleared on back to chat" },
       );
 
-      // Disable: the row badges as disabled (in Settings). A bot is a
+      // The disable-instead above left the provider disabled. A bot is a
       // template so creating a bot pointing at a disabled provider is
       // allowed (201), while starting a THREAD from that bot is refused
       // (400) until the provider is re-enabled.
       await openSettings(page);
       await settingsTab(page, "providers");
-      await madeRow.getByRole("button", { name: /^Disable provider / }).click();
       await poll(
         async () => (await madeRow.locator(".badge.off").textContent()) === "disabled",
-        { timeout: 15_000, message: "disabled badge" },
+        { timeout: 15_000, message: "still disabled on return" },
       );
       const disabledBotRes = await page.request.post(`${base}/bots`, {
         data: { name: `disabled-pin-${Date.now()}`, provider: madeId, model: "smart" },
