@@ -2157,7 +2157,7 @@ pub fn view_settings_page_structured_test() {
   should.be_false(string.contains(html, "Settings · Providers"))
   // Badge lives in the row head beside the name, not on its own line.
   let head_at = position_of(html, "provider-head")
-  let name_at = position_of(html, "provider-name")
+  let name_at = position_of(html, "class=\"provider-name\"")
   let badge_at = position_of(html, ">keyless<")
   // Presence first: position_of is -1 on a miss, and a -1 would make the
   // ordering comparisons below pass vacuously.
@@ -2205,7 +2205,8 @@ pub fn view_provider_forms_hidden_until_opened_test() {
     |> view_string
   // The key field is write-only: it starts EMPTY (blank = keep) even for
   // a provider that HAS a key — has_key is the only key fact rendered.
-  should.be_true(string.contains(editing, "API key (blank keeps existing)"))
+  should.be_true(string.contains(editing, "Leave blank to keep stored key"))
+  should.be_true(string.contains(editing, "A key is stored (encrypted at rest)"))
   should.be_true(string.contains(editing, "value=\"bifrost\""))
   should.be_false(string.contains(editing, "value=\"sk-"))
 }
@@ -2746,7 +2747,7 @@ pub fn bot_model_combobox_failure_note_test() {
   let html = view_string(model)
   should.be_true(string.contains(
     html,
-    "could not load the model list — type the alias manually",
+    "could not load the model list — type the model manually",
   ))
   model.settings.bot_aliases
   |> dict.get("p1")
@@ -4069,10 +4070,10 @@ pub fn view_settings_bots_inbound_toggle_test() {
     |> step(ui.SettingsToggled)
     |> view_string
   // Both toggle shapes are in the list, one per row.
-  should.be_true(string.contains(html, ">Block inbound<"))
-  should.be_true(string.contains(html, ">Allow inbound<"))
+  should.be_true(string.contains(html, ">Block bot DMs<"))
+  should.be_true(string.contains(html, ">Allow bot DMs<"))
   // The blocked gate's badge, mirroring the provider row's "off".
-  should.be_true(string.contains(html, "inbound off"))
+  should.be_true(string.contains(html, "bot DMs off"))
   // The hostile name is escaped text, never markup.
   should.be_true(string.contains(html, "&lt;script&gt;alert(3)&lt;/script&gt;"))
   should_not_contain(html, "<script>alert(3)</script>")
@@ -4188,24 +4189,28 @@ pub fn view_settings_bots_tool_picker_test() {
           title: "Send an async message to another bot",
           description: "Full bot_message LLM prompt",
           source: bot_registry.Builtin,
+          is_default: True,
         ),
         bot_registry.CatalogTool(
           name: "codemode",
           title: "Run sandboxed Lua scripts",
           description: "Full codemode LLM prompt",
           source: bot_registry.Builtin,
+          is_default: False,
         ),
         bot_registry.CatalogTool(
           name: "http_fetch",
           title: "Make raw HTTP requests",
           description: "Full http_fetch LLM prompt",
           source: bot_registry.Builtin,
+          is_default: False,
         ),
         bot_registry.CatalogTool(
           name: "web_search",
           title: "Search the web via SearxNG",
           description: "Full web_search LLM prompt",
           source: bot_registry.Builtin,
+          is_default: True,
         ),
       ],
       [],
@@ -4347,30 +4352,35 @@ pub fn view_settings_bots_tool_picker_groups_and_escapes_test() {
           title: "Echo text back",
           description: huge_desc,
           source: bot_registry.Plugin("example"),
+          is_default: False,
         ),
         bot_registry.CatalogTool(
           name: "github__create_issue",
           title: "<script>alert('title')</script>",
           description: "\"><img onerror=alert(1)>",
           source: bot_registry.Mcp("github"),
+          is_default: False,
         ),
         bot_registry.CatalogTool(
           name: "github__silent",
           title: "",
           description: "",
           source: bot_registry.Mcp("github"),
+          is_default: False,
         ),
         bot_registry.CatalogTool(
           name: "hostile__probe",
           title: "Probe",
           description: "",
           source: bot_registry.Mcp("</div><script>alert(3)</script>"),
+          is_default: False,
         ),
         bot_registry.CatalogTool(
           name: "web_fetch",
           title: "Fetch a web page",
           description: "Full web_fetch description",
           source: bot_registry.Builtin,
+          is_default: True,
         ),
       ],
       ["offline_mcp"],
@@ -4480,24 +4490,28 @@ pub fn bot_picker_submit_roundtrip_test() {
             "Send an async message",
             "",
             bot_registry.Builtin,
+            False,
           ),
           bot_registry.CatalogTool(
             "codemode",
             "Run Lua scripts",
             "",
             bot_registry.Builtin,
+            False,
           ),
           bot_registry.CatalogTool(
             "http_fetch",
             "Raw HTTP requests",
             "",
             bot_registry.Builtin,
+            False,
           ),
           bot_registry.CatalogTool(
             "web_search",
             "Search the web",
             "",
             bot_registry.Builtin,
+            False,
           ),
         ],
         [],
@@ -4711,7 +4725,7 @@ pub fn settings_inbound_toggle_runtime_round_trip_test() {
 
   // The mutation reply reloads the bot list; the re-render shows the
   // blocked badge with the name still escaped.
-  wait_for_patch(client, "inbound off", 20)
+  wait_for_patch(client, "bot DMs off", 20)
   let assert [stored] =
     bot_registry_rows(bots)
     |> list.filter(fn(b) { b.id != store_mock.fixture_bot_id })
@@ -9785,4 +9799,473 @@ pub fn settings_wave2_inflow_offline_banner_and_confirm_delete_test() {
   // Both bot and provider inline `.confirm-delete` Keep buttons carry
   // `data-confirm-cancel` so `inline_focus_js` targets the safe action.
   should.equal(count_occurrences(html, "data-confirm-cancel"), 2)
+}
+
+/// Settings Wave 3 (nexus-67q9, F3): Custom tools picker shows live selection
+/// count, warns loudly at 0 selected ("saves as chat-only (no tools)"), badges
+/// `(default)` tools, pre-checks deployment defaults when flipping Custom
+/// OFF → ON (both immediate and deferred while loading), and offers a
+/// `Defaults` button without disturbing saved chat-only bots on open.
+pub fn settings_wave3_custom_tools_safety_test() {
+  let catalog =
+    bot_registry.ToolCatalog(
+      [
+        bot_registry.CatalogTool(
+          name: "bot_message",
+          title: "Send an async message",
+          description: "",
+          source: bot_registry.Builtin,
+          is_default: True,
+        ),
+        bot_registry.CatalogTool(
+          name: "codemode",
+          title: "Run Lua scripts",
+          description: "",
+          source: bot_registry.Builtin,
+          is_default: False,
+        ),
+        bot_registry.CatalogTool(
+          name: "http_fetch",
+          title: "Raw HTTP requests",
+          description: "",
+          source: bot_registry.Builtin,
+          is_default: False,
+        ),
+        bot_registry.CatalogTool(
+          name: "web_fetch",
+          title: "Fetch web pages",
+          description: "",
+          source: bot_registry.Builtin,
+          is_default: True,
+        ),
+      ],
+      [],
+    )
+  let base =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(
+      ui.BotsLoaded([
+        bot_row("b-def", "DefaultBot", "", None),
+        bot.Bot(..bot_row("b-chat", "ChatOnlyBot", "", None), tools: Some([])),
+        bot.Bot(
+          ..bot_row("b-unk", "LegacyBot", "", None),
+          tools: Some(["web_fetch", "retired_tool"]),
+        ),
+      ]),
+    )
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
+
+  // Case 1: Add Bot with settled catalog — flipping Custom OFF → ON pre-checks
+  // deployment defaults (never 0), shows live count + `(default)` badges + Defaults button.
+  let add_custom =
+    base
+    |> step(ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
+    |> step(ui.Settings(ui_settings.BotToolsLoaded(catalog)))
+    |> step(ui.Settings(ui_settings.BotToolsCustomToggled))
+  add_custom.settings.bot_tools_custom |> should.be_true
+  add_custom.settings.bot_tools_picked
+  |> should.equal(["bot_message", "web_fetch"])
+  let add_custom_html = view_string(add_custom)
+  should_contain(add_custom_html, "2 of 4 selected")
+  should_contain(add_custom_html, ">Defaults</button>")
+  should_contain(
+    add_custom_html,
+    "class=\"badge tool-default-badge\">(default)</span>",
+  )
+  should_not_contain(add_custom_html, "0 selected — saves as chat-only")
+
+  // Case 2: Clicking None shows the explicit 0-selected chat-only warning;
+  // clicking Defaults restores the deployment default set.
+  let cleared = step(add_custom, ui.Settings(ui_settings.BotToolsNone))
+  cleared.settings.bot_tools_picked |> should.equal([])
+  let cleared_html = view_string(cleared)
+  should_contain(
+    cleared_html,
+    "class=\"tool-picker-warn\" role=\"status\">0 selected — saves as chat-only (no tools)</div>",
+  )
+
+  let restored = step(cleared, ui.Settings(ui_settings.BotToolsDefaults))
+  restored.settings.bot_tools_picked
+  |> should.equal(["bot_message", "web_fetch"])
+  restored |> view_string |> should_contain("2 of 4 selected")
+  restored |> view_string |> should_not_contain("tool-picker-warn")
+
+  // Case 3: Flipping Custom OFF → ON while catalog is STILL loading arms
+  // deferred default seeding so defaults tick as soon as BotToolsLoaded lands.
+  let deferred =
+    base
+    |> step(ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
+    |> step(ui.Settings(ui_settings.BotToolsCustomToggled))
+    |> step(ui.Settings(ui_settings.BotToolsLoaded(catalog)))
+  deferred.settings.bot_tools_picked
+  |> should.equal(["bot_message", "web_fetch"])
+
+  // Case 4: Editing an already chat-only bot (`Some([])`) opens with Custom ON
+  // and 0 selected (does NOT overwrite its saved chat-only state with defaults).
+  let edit_chat_only =
+    base
+    |> step(
+      ui.Settings(ui_settings.BotEditToggled("b-chat", "p1", "smart", Some([]))),
+    )
+    |> step(ui.Settings(ui_settings.BotToolsLoaded(catalog)))
+  edit_chat_only.settings.bot_tools_custom |> should.be_true
+  edit_chat_only.settings.bot_tools_picked |> should.equal([])
+  edit_chat_only
+  |> view_string
+  |> should_contain("0 selected — saves as chat-only (no tools)")
+
+  // Case 5: Editing a bot with an unknown stored tool reports unknown count.
+  let edit_unknown =
+    base
+    |> step(
+      ui.Settings(ui_settings.BotEditToggled(
+        "b-unk",
+        "p1",
+        "smart",
+        Some(["web_fetch", "retired_tool"]),
+      )),
+    )
+    |> step(ui.Settings(ui_settings.BotToolsLoaded(catalog)))
+  edit_unknown
+  |> view_string
+  |> should_contain("2 selected (1 not in catalog)")
+}
+
+/// Settings Wave 3 (nexus-67q9, F9): every Provider and Bot input/select/
+/// textarea has an explicit visible `<label for="...">` matched to its `id`.
+pub fn settings_wave3_visible_labels_for_all_inputs_test() {
+  let html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(
+      ui.BotsLoaded([
+        bot.Bot(..bot_row("b1", "Helper", "daily", None), tools: Some([])),
+      ]),
+    )
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
+    |> step(
+      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", Some([]))),
+    )
+    |> step(ui.Settings(ui_settings.BotToolsFetchFailed))
+    |> view_string
+
+  // Add Provider
+  should_contain(html, "for=\"add-provider-name\">Name</label>")
+  should_contain(html, "id=\"add-provider-name\"")
+  should_contain(html, "for=\"add-provider-base-url\">Base URL</label>")
+  should_contain(html, "id=\"add-provider-base-url\"")
+  should_contain(
+    html,
+    "for=\"add-provider-api-key\">API key (optional)</label>",
+  )
+  should_contain(html, "id=\"add-provider-api-key\"")
+
+  // Edit Provider
+  should_contain(html, "for=\"edit-provider-p1-name\">Name</label>")
+  should_contain(html, "id=\"edit-provider-p1-name\"")
+  should_contain(html, "for=\"edit-provider-p1-base-url\">Base URL</label>")
+  should_contain(html, "id=\"edit-provider-p1-base-url\"")
+  should_contain(html, "for=\"edit-provider-p1-api-key\">API key</label>")
+  should_contain(html, "id=\"edit-provider-p1-api-key\"")
+
+  // Add Bot
+  should_contain(html, "for=\"add-bot-name\">Name</label>")
+  should_contain(html, "id=\"add-bot-name\"")
+  should_contain(
+    html,
+    "for=\"add-bot-description\">Description (optional)</label>",
+  )
+  should_contain(html, "id=\"add-bot-description\"")
+  should_contain(html, "for=\"add-bot-provider\">Provider</label>")
+  should_contain(html, "for=\"add-bot-model\">Model</label>")
+  should_contain(html, "id=\"add-bot-model\"")
+  should_contain(
+    html,
+    "for=\"add-bot-context-window\">Context window (tokens, optional)</label>",
+  )
+  should_contain(
+    html,
+    "for=\"add-bot-system-prompt\">System prompt (optional)</label>",
+  )
+  should_contain(html, "id=\"add-bot-system-prompt\"")
+  should_contain(
+    html,
+    "for=\"add-bot-tools-raw\">Tools (comma-separated)</label>",
+  )
+  should_contain(html, "id=\"add-bot-tools-raw\"")
+
+  // Edit Bot
+  should_contain(html, "for=\"bot-name-b1\">Name</label>")
+  should_contain(html, "id=\"bot-name-b1\"")
+  should_contain(
+    html,
+    "for=\"bot-description-b1\">Description (optional)</label>",
+  )
+  should_contain(html, "id=\"bot-description-b1\"")
+  should_contain(html, "for=\"bot-provider-b1\">Provider</label>")
+  should_contain(html, "for=\"bot-model-b1\">Model</label>")
+  should_contain(html, "id=\"bot-model-b1\"")
+  should_contain(
+    html,
+    "for=\"bot-system-prompt-b1\">System prompt (optional)</label>",
+  )
+  should_contain(html, "id=\"bot-system-prompt-b1\"")
+  should_contain(
+    html,
+    "for=\"bot-tools-raw-b1\">Tools (comma-separated)</label>",
+  )
+  should_contain(html, "id=\"bot-tools-raw-b1\"")
+}
+
+/// Settings Wave 3 (nexus-67q9, F12): Bot selects mark disabled providers as
+/// "(disabled)" with an inline warning when selected, and Provider delete
+/// confirmations surface the known count of pinning bots.
+pub fn settings_wave3_disabled_provider_and_pinning_bot_count_test() {
+  let base =
+    new_model()
+    |> step(
+      ui.ProvidersLoaded([
+        prov("p1", "bifrost", True, True),
+        prov("p2", "retired-gw", False, False),
+        prov("p3", "unused-gw", True, False),
+      ]),
+    )
+    |> step(
+      ui.BotsLoaded([
+        bot.Bot(..bot_row("b1", "Alpha", "", None), provider_id: "p1"),
+        bot.Bot(..bot_row("b2", "Beta", "", None), provider_id: "p1"),
+        bot.Bot(..bot_row("b3", "Gamma", "", None), provider_id: "p2"),
+      ]),
+    )
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
+
+  // Add Bot starts on p1 (enabled): option list marks p2 "(disabled)", no warning yet.
+  let add_enabled =
+    step(base, ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
+  let add_enabled_html = view_string(add_enabled)
+  should_contain(add_enabled_html, ">bifrost</option>")
+  should_contain(add_enabled_html, ">retired-gw (disabled)</option>")
+  // Note: b3's hidden edit dialog points at p2 (disabled), so verify Add Bot
+  // picking p2 adds another inline warning compared to p1.
+  let warn_before =
+    count_occurrences(add_enabled_html, "class=\"settings-warn-inline\"")
+  let add_disabled =
+    step(add_enabled, ui.Settings(ui_settings.BotAddProviderPicked("p2")))
+  let add_disabled_html = view_string(add_disabled)
+  count_occurrences(add_disabled_html, "class=\"settings-warn-inline\"")
+  |> should.equal(warn_before + 1)
+  should_contain(
+    add_disabled_html,
+    "This provider is disabled — new threads using this bot cannot start until it is re-enabled.",
+  )
+
+  // Provider delete confirmations report exact pinning-bot counts: 2 for p1, 1 for p2, 0 for p3.
+  let prov_html =
+    step(base, ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
+    |> view_string
+  should_contain(
+    prov_html,
+    "Delete bifrost? 2 bots pin this provider (re-aim or delete them first, or disable this provider instead). Threads pinning it also block deletion.",
+  )
+  should_contain(
+    prov_html,
+    "Delete retired-gw? 1 bot pins this provider (re-aim or delete it first, or disable this provider instead). Threads pinning it also block deletion.",
+  )
+  should_contain(
+    prov_html,
+    "Delete unused-gw? Threads pinning it block the delete.",
+  )
+}
+
+/// Settings Wave 3 (nexus-67q9, F16): Provider Test button shows "Testing…"
+/// on the active row, 0 models renders cleanly, `>5` models collapse inside
+/// `<details>`, and Edit Provider key hint branches on `p.has_key`.
+pub fn settings_wave3_provider_test_models_and_key_hint_test() {
+  let base =
+    new_model()
+    |> step(
+      ui.ProvidersLoaded([
+        prov("p1", "keyed", True, True),
+        prov("p2", "keyless", True, False),
+      ]),
+    )
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
+
+  // Edit Provider key hint branches cleanly on `p.has_key`.
+  let base_html = view_string(base)
+  should_contain(base_html, "Leave blank to keep stored key")
+  should_contain(
+    base_html,
+    "A key is stored (encrypted at rest). Leave blank to keep it, or enter a new key to replace it.",
+  )
+  should_contain(base_html, "Optional — no key stored")
+  should_contain(
+    base_html,
+    "No key is stored (keyless). Enter a key to add authentication, or leave blank to stay keyless.",
+  )
+
+  // Active Test button shows "Testing…" + aria-busy="true", inactive sibling stays "Test".
+  let testing = step(base, ui.Settings(ui_settings.TestRequested("p1")))
+  let testing_html = view_string(testing)
+  should_contain(
+    testing_html,
+    "aria-busy=\"true\" class=\"ctl\" disabled title=\"Test this provider (fetch its live model list)\" type=\"button\">Testing…</button>",
+  )
+  should_contain(
+    testing_html,
+    "class=\"ctl\" disabled title=\"Test this provider (fetch its live model list)\" type=\"button\">Test</button>",
+  )
+
+  // 0 models advertised renders cleanly without a trailing colon.
+  let zero_html =
+    step(testing, ui.Settings(ui_settings.ModelsLoaded("p1", [])))
+    |> view_string
+  should_contain(zero_html, "ok · connected (0 models advertised)")
+  should_not_contain(zero_html, "ok · models:")
+
+  // 5 models stay inline (boundary check).
+  let five_html =
+    step(
+      testing,
+      ui.Settings(
+        ui_settings.ModelsLoaded("p1", ["m1", "m2", "m3", "m4", "m5"]),
+      ),
+    )
+    |> view_string
+  should_contain(five_html, "ok · models: m1, m2, m3, m4, m5")
+  should_not_contain(five_html, "models-details")
+
+  // >5 models collapse inside `<details class="models-details">` with hostile text escaped.
+  let six_html =
+    step(
+      testing,
+      ui.Settings(
+        ui_settings.ModelsLoaded("p1", [
+          "m1",
+          "m2",
+          "m3",
+          "m4",
+          "m5",
+          "<script>bad</script>",
+        ]),
+      ),
+    )
+    |> view_string
+  should_contain(
+    six_html,
+    "<details class=\"models-details\"><summary>ok · 6 models</summary><div class=\"models-details-list\">m1, m2, m3, m4, m5, &lt;script&gt;bad&lt;/script&gt;</div></details>",
+  )
+  should_not_contain(six_html, "<script>bad</script>")
+}
+
+/// Settings Wave 3 (nexus-67q9, F17/F20/F24): "Block bot DMs"/"bot DMs off",
+/// standardized "Model", `·` bot card separator, 1-click "Use X" context-window
+/// button, and `WorkspaceBot` GC note on bot delete confirmation.
+pub fn settings_wave3_copy_clarity_use_context_window_and_workspace_gc_test() {
+  let shared_bot =
+    bot.Bot(
+      ..bot_row("b-shared", "Shared", "research", None),
+      model: "openai/gpt-4o",
+      workspace_mode: bot.WorkspaceBot,
+      allow_inbound: False,
+    )
+  let isolated_bot =
+    bot.Bot(
+      ..bot_row("b-iso", "Iso", "", None),
+      model: "qwen-32b",
+      workspace_mode: bot.WorkspaceThread,
+      allow_inbound: True,
+    )
+  let base =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([shared_bot, isolated_bot]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
+
+  let base_html = view_string(base)
+  // F17: bot DMs copy + no legacy "inbound" labels.
+  should_contain(base_html, "bot DMs off")
+  should_contain(base_html, ">Allow bot DMs<")
+  should_contain(base_html, ">Block bot DMs<")
+  should_not_contain(base_html, "Block inbound")
+  should_not_contain(base_html, "Allow inbound")
+  should_not_contain(base_html, "inbound off")
+  // F17: standardized "Model" (no "Model alias").
+  should_not_contain(base_html, "Model alias")
+  // F24: `·` bot card separator cleanly separates provider from slash-bearing model name.
+  should_contain(base_html, "bifrost · openai/gpt-4o · research")
+  should_contain(base_html, "bifrost · qwen-32b")
+  // F24: WorkspaceBot delete confirmation warns about shared-workspace GC; WorkspaceThread keeps standard copy.
+  should_contain(
+    base_html,
+    "Delete Shared? Existing threads keep their settings. Its shared workspace will be cleaned up once no threads use it.",
+  )
+  should_contain(
+    base_html,
+    "Delete Iso? Threads already created from it keep their settings.",
+  )
+
+  // F20: 1-click "Use X" context-window button populates the input and bumps bot_cw_gen.
+  let with_hint =
+    base
+    |> step(ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
+    |> step(
+      ui.Settings(
+        ui_settings.BotAliasesLoaded("p1", [
+          openai.ModelInfo("qwen-32b", Some(131_072)),
+          openai.ModelInfo("tiny-bad", Some(512)),
+        ]),
+      ),
+    )
+    |> step(ui.Settings(ui_settings.BotModelChanged("qwen-32b")))
+  let hint_html = view_string(with_hint)
+  should_contain(hint_html, "Provider reports 131,072 tokens")
+  should_contain(hint_html, ">Use 131,072</button>")
+
+  let applied =
+    step(with_hint, ui.Settings(ui_settings.BotContextWindowApplied(131_072)))
+  applied.settings.bot_cw_draft |> should.equal(Some("131072"))
+  applied.settings.bot_cw_gen |> should.equal(1)
+  applied
+  |> view_string
+  |> should_contain("id=\"add-bot-context-window\"")
+  applied
+  |> view_string
+  |> should_contain("value=\"131072\"")
+
+  // Cancelling clears bot_cw_draft so reopening starts blank.
+  let cancelled = step(applied, ui.Settings(ui_settings.BotAddToggled(None)))
+  cancelled.settings.bot_cw_draft |> should.be_none
+
+  // Out-of-range provider-reported context length keeps text hint without a broken Use button.
+  let tiny_html =
+    step(with_hint, ui.Settings(ui_settings.BotModelChanged("tiny-bad")))
+    |> view_string
+  should_contain(tiny_html, "Provider reports 512 tokens")
+  should_not_contain(tiny_html, ">Use 512</button>")
+
+  // Clicking "Use X" in an Edit Bot dialog before post-open `BotsLoaded` lands
+  // must NOT disarm `bot_edit_sync_pending`: the refresh still reconciles
+  // stored tools/provider while keeping `bot_cw_draft` intact.
+  let refreshed_bot =
+    bot.Bot(..isolated_bot, provider_id: "p1", tools: Some(["web_fetch"]))
+  let edit_applied =
+    base
+    |> step(
+      ui.Settings(ui_settings.BotEditToggled("b-iso", "p1", "qwen-32b", None)),
+    )
+    |> step(ui.Settings(ui_settings.BotContextWindowApplied(131_072)))
+  edit_applied.settings.bot_edit_sync_pending |> should.be_true
+  let edit_reconciled =
+    step(edit_applied, ui.BotsLoaded([shared_bot, refreshed_bot]))
+  edit_reconciled.settings.bot_edit_sync_pending |> should.be_false
+  edit_reconciled.settings.bot_tools_custom |> should.be_true
+  edit_reconciled.settings.bot_tools_picked |> should.equal(["web_fetch"])
+  edit_reconciled.settings.bot_cw_draft |> should.equal(Some("131072"))
 }

@@ -1592,3 +1592,23 @@ pub fn m3_settings_wave2_page_shell_test() {
     "if (id === null || inSettings()) return;",
   ))
 }
+
+/// Settings Wave 3 (nexus-67q9, F3/F9/F12/F16/F20) page-shell CSS pins:
+/// form-field label/input rhythm, inline disabled-provider warning,
+/// 1-click context-window hint row, tool-picker 0-selected warning & default
+/// badge, and collapsible Provider Test `<details>` list.
+pub fn m3_settings_wave3_page_shell_test() {
+  let html = nexus_page.html(None)
+  should.be_true(string.contains(html, "#app .form-field {"))
+  should.be_true(string.contains(html, "#app .form-field > label,"))
+  should.be_true(string.contains(
+    html,
+    "#app .provider-form small.settings-warn-inline {",
+  ))
+  should.be_true(string.contains(html, "#app .context-window-hint-row {"))
+  should.be_true(string.contains(html, "#app .context-window-use {"))
+  should.be_true(string.contains(html, "#app .tool-picker-warn {"))
+  should.be_true(string.contains(html, ".tool-default-badge {"))
+  should.be_true(string.contains(html, "#app .models-details {"))
+  should.be_true(string.contains(html, "#app .models-details-list {"))
+}

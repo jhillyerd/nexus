@@ -62,13 +62,15 @@ pub type ToolSource {
 
 /// One tool in the pinnable catalog (issues #121, #162): wire name,
 /// resolved human-facing `title` (explicit `title` or truncated
-/// `description` fallback), full `description`, and source.
+/// `description` fallback), full `description`, source, and whether it
+/// belongs to this deployment's default bot toolset (`is_default`).
 pub type CatalogTool {
   CatalogTool(
     name: String,
     title: String,
     description: String,
     source: ToolSource,
+    is_default: Bool,
   )
 }
 

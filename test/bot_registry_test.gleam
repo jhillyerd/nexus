@@ -141,6 +141,7 @@ pub fn tool_catalog_ask_answers_the_closure_test() {
           title: "Make raw HTTP requests",
           description: "Fetch a public URL",
           source: bot_registry.Builtin,
+          is_default: False,
         ),
       ],
       ["mcpsrv"],
