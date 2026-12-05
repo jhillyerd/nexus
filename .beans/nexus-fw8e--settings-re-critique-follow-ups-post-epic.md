@@ -5,7 +5,7 @@ status: todo
 type: task
 priority: normal
 created_at: 2026-12-05T20:15:35Z
-updated_at: 2026-12-05T21:31:22Z
+updated_at: 2026-12-05T23:16:18Z
 parent: nexus-2znt
 ---
 
@@ -20,7 +20,7 @@ Findings R1-R9 from the post-Wave-7 dual-agent re-critique (2026-12-05, snapshot
 - [ ] R6 (P3): referenced-provider confirm copy names the remedy ('Re-aim or delete those first.'); disabled+referenced arm needs a next step beyond Keep
 - [ ] R7 (P3): edit-provider key label gains '(optional)'; drop the redundant key-hint small (placeholder + footer carry it)
 - [ ] R8 (P3): copy register pass — name entities in every status notice, sentence-case standalone line states, one chat-only phrase
-- [ ] R9 (P3): title on Save/Add while busy on an unrelated op ('Waiting for another change to finish…')
+- [x] R9 (P3): DROPPED (2026-12-05) — maintainer: the single pending_op slot is fine, these edits settle near-instantly in practice, so the concurrent-ops slot and the waiting title are both unnecessary
 
 ## Open questions for the maintainer
 1. Edit marks Name/Model '(required)' but blank silently keeps stored (PATCH) while Add refuses — intentional?
@@ -36,3 +36,11 @@ Maintainer: 'edit should refuse unless it's a password type field.' Implemented 
 The question, restated plainly: a bot card HIDES workspace info entirely when it's at the defaults (per-thread + offline), but the dialog footer ALWAYS shows 'isolated offline' even at defaults. So the two surfaces disagree about whether defaults are worth displaying — the card says 'defaults are invisible', the footer says 'always show the resolved state'. (Prompt/tools defaults sit in between: the card shows one dim collapsed line.) Recommendation: keep today's behavior — cards stay quiet on workspace defaults (minimalist), the footer always shows the live selection (it's a form preview, and the state badge carries the host warning). Say the word if you'd rather the card show a dim workspace line too, or the footer hide defaults.
 
 Q3 (concurrent-ops slot) remains open.
+
+## Q2 resolved (2026-12-05)
+
+Maintainer agreed with the recommendation: keep today's behavior — cards stay quiet about default workspace; the dialog footer always shows the resolved state ('isolated offline'). No change. The question is closed.
+
+## Q3 resolved (2026-12-05)
+
+Maintainer: 'single slot is fine, these edits are instantaneous in practice.' Keep the single pending_op slot — no concurrent-ops work, and R9's waiting title is dropped as unnecessary. The global serialization stays as-is; the never-silent rule is satisfied by the short settle window.
