@@ -2330,9 +2330,9 @@ async function main() {
       await poll(
         async () =>
           (await madeRow.locator(".confirm-delete").textContent())?.includes(
-            "deleting it now is refused",
+            "1 thread and 1 bot pin it, so deleting it now is refused",
           ),
-        { timeout: 15_000, message: "confirm names the pinning references" },
+        { timeout: 15_000, message: "confirm names the exact pinning counts" },
       );
       eq(
         await madeRow.getByRole("button", { name: /^Delete forever/ }).count(),
@@ -2354,12 +2354,20 @@ async function main() {
         { timeout: 10_000, message: "confirm closed after disable-instead" },
       );
       // Wave 6 F13: the polite notice lives ONLY in the Settings page —
-      // nothing is written into the (hidden) chat log, and returning to
-      // chat clears it (the same clear_status path the refusal banner rode).
+      // nothing is written into the (hidden) chat log, and the state
+      // genuinely CLEARS: the notice is visible while Settings is mounted,
+      // and a fresh visit finds no stale notice (the view swap alone
+      // would prove nothing — cubic PR review).
+      eq(
+        await page.locator("#settings-status").count(),
+        1,
+        "notice visible while settings mounted",
+      );
       await backToChat(page);
+      await openSettings(page);
       await poll(
         async () => (await page.locator("#settings-status").count()) === 0,
-        { timeout: 15_000, message: "stale settings notice cleared on back to chat" },
+        { timeout: 15_000, message: "no stale notice on a fresh settings visit" },
       );
 
       // The disable-instead above left the provider disabled. A bot is a

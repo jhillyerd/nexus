@@ -170,6 +170,11 @@ pub type State {
     /// the 409 would be deterministic.
     confirm_refs: ProviderRefs,
     confirm_refs_for: Option(String),
+    /// Generation of the current reference ask (`F5`): bumped on every
+    /// arm so a late reply from an earlier confirmation of the SAME
+    /// provider (arm → Keep → re-arm) can never settle the newer
+    /// confirm with stale counts (cubic PR review).
+    confirm_refs_gen: Int,
     /// Anything typed or changed inside the currently open dialog (`F1`):
     /// every input/change bumps it; closing, saving, or standing the
     /// forms down clears it. A close attempt while dirty arms the
@@ -455,9 +460,10 @@ pub type Msg {
   /// provider's live model list, bypassing the (failed) cache entry.
   BotAliasesRetry
   /// The provider delete confirm's reference ask (`F5`) settled. The id
-  /// rides so a late reply for a superseded confirm is dropped.
-  ProviderRefsLoaded(id: String, threads: Int, bots: Int)
-  ProviderRefsFailed(id: String)
+  /// and the arm's generation ride so a late reply for a superseded or
+  /// re-opened confirm is dropped.
+  ProviderRefsLoaded(id: String, gen: Int, threads: Int, bots: Int)
+  ProviderRefsFailed(id: String, gen: Int)
   // ---- Tool picker (issue #121) ----
   /// The Custom switch flipped: OFF folds the picker (default set), ON
   /// unfolds the checkboxes (empty selection = chat-only).
@@ -519,6 +525,7 @@ pub fn init() -> State {
     confirm: None,
     confirm_refs: RefsLoading,
     confirm_refs_for: None,
+    confirm_refs_gen: 0,
     dialog_dirty: False,
     discard_pending: None,
     models: ModelsIdle,
@@ -577,8 +584,13 @@ fn drop_edit_draft(
 }
 
 /// Is a reference reply (`F5`) for the confirm that is still armed?
-fn refs_reply_live(state: State, id: String) -> Bool {
-  state.confirm == Some(id) && state.confirm_refs_for == Some(id)
+/// Both the provider id AND the arm's generation must match: a reply
+/// from an earlier confirmation of the same provider (arm → Keep →
+/// re-arm) is stale by definition.
+fn refs_reply_live(state: State, id: String, gen: Int) -> Bool {
+  state.confirm == Some(id)
+  && state.confirm_refs_for == Some(id)
+  && state.confirm_refs_gen == gen
 }
 
 /// Close an armed provider delete confirm and retire its reference ask
@@ -954,6 +966,9 @@ pub fn update(
           {
             // An all-blank PATCH is a plain no-op: no registry call runs, so
             // close the editor directly here and rotate its generation key.
+            // The dialog CLOSED (`cubic PR review`): the dirty/discard flags
+            // go with it, or a stale dirty flag would arm the guard on the
+            // next dialog's first Esc.
             True -> #(
               State(
                 ..state,
@@ -961,6 +976,8 @@ pub fn update(
                 edit_provider_gen: state.edit_provider_gen + 1,
                 last_error: None,
                 provider_invalid_field: None,
+                dialog_dirty: False,
+                discard_pending: None,
               ),
               effect.none(),
               [],
@@ -991,21 +1008,26 @@ pub fn update(
     DeleteRequested(id) ->
       case state.pending_op {
         Some(_) -> #(state, effect.none(), [])
-        None ->
+        None -> {
           // Arming the confirm also asks the registry how many threads
           // and bots pin this provider (`F5`): while referenced, the
           // delete is a deterministic 409, so the confirm withholds it
-          // and offers "Disable instead" as the primary.
+          // and offers "Disable instead" as the primary. The ask rides
+          // a fresh generation so a reply from an earlier confirmation
+          // of this same provider can never settle this one.
+          let gen = state.confirm_refs_gen + 1
           #(
             State(
               ..stand_down_forms(state),
               confirm: Some(id),
               confirm_refs: RefsLoading,
               confirm_refs_for: Some(id),
+              confirm_refs_gen: gen,
             ),
-            provider_refs_effect(providers, id),
+            provider_refs_effect(providers, id, gen),
             [],
           )
+        }
       }
 
     DeleteCancelled ->
@@ -1015,10 +1037,11 @@ pub fn update(
       }
 
     // The confirm's reference ask (`F5`): only a live ask for the still-
-    // armed confirm settles — a late reply for a superseded confirm is
-    // dropped (the Test control's stale-reply rule).
-    ProviderRefsLoaded(id, threads, bots) ->
-      case refs_reply_live(state, id) {
+    // armed confirm settles — a late reply for a superseded confirm, or
+    // from an earlier arm of the same provider, is dropped (the Test
+    // control's stale-reply rule, generation-tagged).
+    ProviderRefsLoaded(id, gen, threads, bots) ->
+      case refs_reply_live(state, id, gen) {
         True -> #(
           State(..state, confirm_refs: RefsLoaded(threads, bots)),
           effect.none(),
@@ -1027,8 +1050,8 @@ pub fn update(
         False -> #(state, effect.none(), [])
       }
 
-    ProviderRefsFailed(id) ->
-      case refs_reply_live(state, id) {
+    ProviderRefsFailed(id, gen) ->
+      case refs_reply_live(state, id, gen) {
         True -> #(State(..state, confirm_refs: RefsFailed), effect.none(), [])
         False -> #(state, effect.none(), [])
       }
@@ -1095,9 +1118,12 @@ pub fn update(
         // A row-level provider mutation (enable/disable, delete) landed
         // through this same connection: drop the bot forms' alias cache so
         // a re-selected provider refetches instead of showing the pre-edit
-        // list. Leave any unrelated open inline editor untouched.
+        // list. Leave any unrelated open inline editor AND an unrelated
+        // armed delete confirm untouched (cubic PR review) —
+        // `reset_confirm_refs` clears only when this mutation answers the
+        // confirmed provider (delete or matching "Disable instead").
         State(
-          ..reset_confirm_refs(State(..state, confirm: None), confirmed_id),
+          ..reset_confirm_refs(state, confirmed_id),
           pending_op: None,
           status_notice: Some(case was_deleting {
             True -> "Provider deleted."
@@ -1118,7 +1144,9 @@ pub fn update(
         _ -> False
       }
       let next = case was_deleting {
-        True -> reset_confirm_refs(State(..state, confirm: None), state.confirm)
+        // Only a refused DELETE closes its own confirm; an unrelated
+        // failure leaves it (and every other dialog) untouched.
+        True -> reset_confirm_refs(state, state.confirm)
         False -> state
       }
       #(
@@ -1854,8 +1882,7 @@ pub fn update(
             | TogglingProvider(_)
             | DeletingProvider(_) -> {
               let next = case op {
-                DeletingProvider(id) ->
-                  reset_confirm_refs(State(..state, confirm: None), Some(id))
+                DeletingProvider(id) -> reset_confirm_refs(state, Some(id))
                 _ -> state
               }
               #(
@@ -5163,14 +5190,15 @@ fn delete_provider_effect(
 fn provider_refs_effect(
   providers: Subject(provider_registry.Msg),
   id: String,
+  gen: Int,
 ) -> Effect(Msg) {
   effect.from(fn(dispatch) {
     process.spawn_unlinked(fn() {
       case rescue.rescue(fn() { provider_registry.references(providers, id) }) {
         Ok(Ok(#(threads, bots))) ->
-          dispatch(ProviderRefsLoaded(id, threads, bots))
-        Ok(Error(_)) -> dispatch(ProviderRefsFailed(id))
-        Error(_) -> dispatch(ProviderRefsFailed(id))
+          dispatch(ProviderRefsLoaded(id, gen, threads, bots))
+        Ok(Error(_)) -> dispatch(ProviderRefsFailed(id, gen))
+        Error(_) -> dispatch(ProviderRefsFailed(id, gen))
       }
     })
     Nil

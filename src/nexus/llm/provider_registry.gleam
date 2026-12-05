@@ -849,9 +849,15 @@ pub fn list_model_infos(
 /// threads and bots pin this provider — the same COUNTs `delete`'s
 /// 409 guard runs, so the Settings confirm can withhold a doomed
 /// delete (primary becomes "Disable instead") before it is attempted.
+/// The budget covers BOTH sequential store COUNTs (cubic PR review) —
+/// at the plain CRUD budget the actor could still be running the
+/// second count after the caller gave up and fell back to the guarded
+/// confirm.
 pub fn references(
   registry: Subject(Msg),
   id: String,
 ) -> Result(#(Int, Int), RegistryError) {
-  actor.call(registry, crud_call_timeout_ms, fn(reply) { References(id, reply) })
+  actor.call(registry, crud_call_timeout_ms * 2, fn(reply) {
+    References(id, reply)
+  })
 }

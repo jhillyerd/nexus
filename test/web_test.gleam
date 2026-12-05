@@ -1866,16 +1866,26 @@ pub fn m3_wave6_settings_dialog_safety_page_test() {
   should.be_true(string.contains(html, "attributeFilter: ['aria-invalid']"))
   should.be_true(string.contains(
     html,
-    "m.target.getAttribute('aria-invalid') === 'true'",
+    "m.target.getAttribute('aria-invalid') === 'true' &&\n          dlg.contains(m.target)",
   ))
   should.be_true(string.contains(
     html,
     "if (ae === hit || (ae && hit.contains(ae))) return;",
   ))
-  should.be_true(string.contains(html, "hit.focus();"))
-  // F3: chevron-less plain combobox variant + the retry hint row.
-  should.be_true(string.contains(html, "#app input.combo.combo-plain {"))
-  should.be_true(string.contains(html, "background-image: none;"))
+  // A non-focusable container (the .tool-picker fieldset) resolves its
+  // first focusable descendant instead of a no-op focus on itself
+  // (cubic PR review).
+  should.be_true(string.contains(html, "hit.matches(FOCUSABLE)"))
+  should.be_true(string.contains(html, "focusTarget.focus();"))
+  // F3: chevron-less plain combobox variant (one contiguous fragment so
+  // a regression in the rule itself fails here) + the retry hint row.
+  should.be_true(string.contains(
+    html,
+    "#app input.combo.combo-plain {\n"
+      <> "  padding-right: var(--pico-form-element-spacing-horizontal);\n"
+      <> "  background-image: none;\n"
+      <> "}",
+  ))
   should.be_true(string.contains(html, ".combo-hint-row {"))
   should.be_true(string.contains(html, "#app .combo-retry {"))
   // F1: the inline discard-confirm strip styles.

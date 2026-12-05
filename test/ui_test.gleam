@@ -2782,8 +2782,13 @@ pub fn bot_model_combobox_failure_note_test() {
   retried_again.settings.bot_aliases
   |> dict.get("p1")
   |> should.equal(Ok(ui_settings.AliasLoading))
-  // Retry with no scoped provider is a no-op.
-  let no_scope = step(retried_again, ui.Settings(ui_settings.BotAliasesRetry))
+  // Retry with NO scoped provider is a no-op: close the form first (the
+  // Cancel clears the slot), then Retry must leave the cached entry
+  // untouched — there is nothing to re-scope (cubic PR review).
+  let closed = step(retried_again, ui.Settings(ui_settings.BotAddCancelled))
+  closed.settings.bot_alias_provider |> should.be_none
+  let no_scope = step(closed, ui.Settings(ui_settings.BotAliasesRetry))
+  no_scope.settings.bot_alias_provider |> should.be_none
   no_scope.settings.bot_aliases
   |> dict.get("p1")
   |> should.equal(Ok(ui_settings.AliasLoading))
@@ -10974,9 +10979,9 @@ pub fn settings_wave6_delete_confirm_honesty_test() {
   should_not_contain(checking_html, "Delete forever")
 
   // Referenced: precise counts, Disable instead is the primary, the
-  // delete is withheld.
+  // delete is withheld. (Arming bumped the ask generation to 1.)
   let referenced =
-    step(armed, ui.Settings(ui_settings.ProviderRefsLoaded("p1", 2, 1)))
+    step(armed, ui.Settings(ui_settings.ProviderRefsLoaded("p1", 1, 2, 1)))
   let referenced_html = view_string(referenced)
   should_contain(
     referenced_html,
@@ -10987,7 +10992,7 @@ pub fn settings_wave6_delete_confirm_honesty_test() {
 
   // Singular forms read naturally.
   let singular =
-    step(armed, ui.Settings(ui_settings.ProviderRefsLoaded("p1", 1, 0)))
+    step(armed, ui.Settings(ui_settings.ProviderRefsLoaded("p1", 1, 1, 0)))
   should_contain(
     view_string(singular),
     "bifrost is in use — 1 thread pins it, so deleting it now is refused.",
@@ -11004,16 +11009,18 @@ pub fn settings_wave6_delete_confirm_honesty_test() {
   landed.settings.pending_op |> should.be_none
 
   // Unreferenced: the delete stays available, with the honest copy.
+  // (Each arm builds from a clean model, so this is generation 1.)
   let armed2 = step(base, ui.Settings(ui_settings.DeleteRequested("p1")))
   let clear =
-    step(armed2, ui.Settings(ui_settings.ProviderRefsLoaded("p1", 0, 0)))
+    step(armed2, ui.Settings(ui_settings.ProviderRefsLoaded("p1", 1, 0, 0)))
   let clear_html = view_string(clear)
   should_contain(clear_html, "Delete bifrost? Nothing references it.")
   should_contain(clear_html, "Delete forever")
 
   // Ask failed: fall back to the guarded delete (the 409 backstop).
   let armed3 = step(base, ui.Settings(ui_settings.DeleteRequested("p1")))
-  let failed = step(armed3, ui.Settings(ui_settings.ProviderRefsFailed("p1")))
+  let failed =
+    step(armed3, ui.Settings(ui_settings.ProviderRefsFailed("p1", 1)))
   let failed_html = view_string(failed)
   should_contain(
     failed_html,
@@ -11026,8 +11033,22 @@ pub fn settings_wave6_delete_confirm_honesty_test() {
   let cancelled = step(armed, ui.Settings(ui_settings.DeleteCancelled))
   cancelled.settings.confirm |> should.be_none
   let late =
-    step(cancelled, ui.Settings(ui_settings.ProviderRefsLoaded("p1", 9, 9)))
+    step(cancelled, ui.Settings(ui_settings.ProviderRefsLoaded("p1", 1, 9, 9)))
   late.settings.confirm_refs_for |> should.be_none
+
+  // A reply from an EARLIER arm of the SAME provider is stale too
+  // (arm → Keep → re-arm bumps the generation): the re-armed confirm
+  // waits for its own ask instead of inheriting old counts (cubic PR
+  // review).
+  let rearmed = step(cancelled, ui.Settings(ui_settings.DeleteRequested("p1")))
+  rearmed.settings.confirm_refs_gen |> should.equal(2)
+  let stale_gen =
+    step(rearmed, ui.Settings(ui_settings.ProviderRefsLoaded("p1", 1, 7, 7)))
+  stale_gen.settings.confirm_refs |> should.equal(ui_settings.RefsLoading)
+  let fresh_gen =
+    step(rearmed, ui.Settings(ui_settings.ProviderRefsLoaded("p1", 2, 7, 7)))
+  fresh_gen.settings.confirm_refs
+  |> should.equal(ui_settings.RefsLoaded(7, 7))
 }
 
 /// F5: an ALREADY-disabled referenced provider has no disable left to
@@ -11044,7 +11065,7 @@ pub fn settings_wave6_disabled_referenced_provider_test() {
     |> step(ui.SettingsToggled)
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
     |> step(ui.Settings(ui_settings.DeleteRequested("p2")))
-    |> step(ui.Settings(ui_settings.ProviderRefsLoaded("p2", 0, 1)))
+    |> step(ui.Settings(ui_settings.ProviderRefsLoaded("p2", 1, 0, 1)))
     |> view_string
   should_contain(
     html,
@@ -11056,7 +11077,9 @@ pub fn settings_wave6_disabled_referenced_provider_test() {
 
 /// F5: the registry's References ask answers the same COUNTs the 409
 /// guard runs — pinned rows refuse, clean rows answer zero (offline,
-/// over the mock store).
+/// over the mock store). Either count ALONE must refuse: a thread-only
+/// pin and a bot-only pin are asserted separately, each tied to the
+/// guard's own StillReferenced answer (cubic PR review).
 pub fn provider_references_ask_matches_delete_guard_test() {
   let seam = store_mock.seam(store_mock.start())
   store_mock.ensure_fixture_provider(seam)
@@ -11074,4 +11097,72 @@ pub fn provider_references_ask_matches_delete_guard_test() {
   // Unreferenced fixture: both counts zero, delete would land.
   provider_registry.references(providers, store_mock.fixture_provider_id)
   |> should.equal(Ok(#(0, 0)))
+
+  // Thread-only pin: the ask reports it and the guard refuses.
+  let assert Ok(Nil) =
+    seam.insert_thread(
+      store.StoredSummary(
+        id: "s-refs",
+        provider_id: store_mock.fixture_provider_id,
+        model: "alias-1",
+        meta: thread.ThreadMeta(
+          title: "refs pin",
+          title_source: thread.ManualTitle,
+          pinned: False,
+          archived: False,
+          tags: [],
+          tags_manual: [],
+          tags_source: thread.AutoTags,
+          bot_id: None,
+          parent_thread_id: None,
+          created_at: 0,
+        ),
+        toolset: thread_registry.plain_entries(
+          tools.default_names(test_config()),
+        ),
+        workspace_root: None,
+        workspaces: None,
+        roster: None,
+        last_active_at: 0,
+        message_count: 1,
+        context_window: None,
+        last_context_tokens: None,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
+      ),
+      "system prompt",
+    )
+  provider_registry.references(providers, store_mock.fixture_provider_id)
+  |> should.equal(Ok(#(1, 0)))
+  provider_registry.delete(providers, store_mock.fixture_provider_id)
+  |> should.equal(Error(provider_registry.StillReferenced))
+  let assert Ok(_) = seam.delete_thread("s-refs")
+
+  // Bot-only pin: same rule from the bot half (the thread is gone).
+  let bots_name = process.new_name("nexus_wave6_refs_bots")
+  let assert Ok(started_bots) =
+    bot_registry.start(seam, bots_name, fn(names) { Ok(names) }, fn() {
+      bot_registry.ToolCatalog([], [])
+    })
+  let bots = started_bots.data
+  let assert Ok(_) =
+    bot_registry.create_bot(
+      bots,
+      bot.BotParams(
+        name: "refs-pin",
+        description: "",
+        provider_id: store_mock.fixture_provider_id,
+        model: "alias-1",
+        system_prompt: None,
+        tools: None,
+        context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
+      ),
+    )
+  provider_registry.references(providers, store_mock.fixture_provider_id)
+  |> should.equal(Ok(#(0, 1)))
+  provider_registry.delete(providers, store_mock.fixture_provider_id)
+  |> should.equal(Error(provider_registry.StillReferenced))
 }

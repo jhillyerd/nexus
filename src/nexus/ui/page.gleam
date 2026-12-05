@@ -1375,7 +1375,15 @@ fn dialog_js() -> String {
   <> "      if (!hit) return;\n"
   <> "      var ae = r.activeElement;\n"
   <> "      if (ae === hit || (ae && hit.contains(ae))) return;\n"
-  <> "      hit.focus();\n"
+  // The mutated target may be a non-focusable CONTAINER (the custom
+  // .tool-picker fieldset, cubic PR review): resolve the first focusable
+  // descendant so its validation error gets the same focus treatment.
+  <> "      var focusTarget = hit.matches && hit.matches(FOCUSABLE)\n"
+  <> "        ? hit\n"
+  <> "        : hit.querySelector\n"
+  <> "          ? hit.querySelector(FOCUSABLE)\n"
+  <> "          : null;\n"
+  <> "      if (focusTarget && typeof focusTarget.focus === 'function') focusTarget.focus();\n"
   <> "    }).observe(root, {\n"
   <> "      attributes: true,\n"
   <> "      attributeFilter: ['aria-invalid'],\n"
