@@ -1930,10 +1930,9 @@ fn tab_button(
       // Wave 5 (F19): a quiet count beside the label — the same mono
       // tabular pill the dialogs' tablist carries, so both tablists read
       // as one language.
-      html.span(
-        [attr.class("settings-tab-count")],
-        [html.text(int.to_string(count))],
-      ),
+      html.span([attr.class("settings-tab-count")], [
+        html.text(int.to_string(count)),
+      ]),
     ],
   )
 }
@@ -2041,7 +2040,13 @@ fn bots_section(
               True -> "Add a provider first"
               False -> "Add a new bot"
             }),
-            attr.aria("controls", "add-bot-dialog"),
+            // aria-controls only while the controlled dialog is actually
+            // rendered — without a provider the add-bot dialog does not
+            // exist (cubic PR review).
+            ..case no_providers {
+              True -> []
+              False -> [attr.aria("controls", "add-bot-dialog")]
+            },
             attr.aria("expanded", case state.bots_open {
               True -> "true"
               False -> "false"
@@ -2233,7 +2238,7 @@ fn bot_row(
         option.is_some(state.pending_op),
         False,
         BotEditToggled(id, b.provider_id, b.model, b.tools),
-        edit_disclosure(is_edit, id <> "-dialog"),
+        edit_disclosure(is_edit, "edit-bot-" <> id <> "-dialog"),
       ),
       settings_danger_control(
         "Delete",
@@ -4482,10 +4487,7 @@ fn settings_control(
 /// The disclosure attribute pair for an Edit button that opens the row's
 /// dialog (Wave 5, F10): `aria-expanded` tracks open state, `aria-controls`
 /// names the dialog the press reveals.
-fn edit_disclosure(
-  open: Bool,
-  dialog_id: String,
-) -> List(attr.Attribute(Msg)) {
+fn edit_disclosure(open: Bool, dialog_id: String) -> List(attr.Attribute(Msg)) {
   [
     attr.aria("controls", dialog_id),
     attr.aria("expanded", case open {
@@ -5002,8 +5004,7 @@ fn bot_workspace_summary(b: Bot) -> Element(Msg) {
     // The badge always rides INSIDE the meta span: as a direct child of
     // the column-flex .provider-main it would pick up .badge's
     // align-self: center and float mid-card instead of leading the line.
-    "", True ->
-      html.span([attr.class("provider-sub muted")], [host_badge()])
+    "", True -> html.span([attr.class("provider-sub muted")], [host_badge()])
     text, True ->
       html.span([attr.class("provider-sub muted")], [
         html.text(text <> " · "),

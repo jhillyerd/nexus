@@ -26,8 +26,8 @@ Close the remaining post-Wave-5 critique findings (2026-12-05 snapshot: `.impecc
 - [ ] `F9`: required fields get a visual marker ("(required)" or `*`) — the ARIA half landed in Wave 5
 - [ ] `F10`: humanize two error strings ("Bot name can't be blank." / "couldn't reach the provider — couldn't fetch its model list (transport error)") — keep the diagnostic, lead with the human phrasing
 - [ ] `F11`: render "loading…" until the first Providers/Bots load settles; empty copy only after a settled empty list (no flash-of-empty)
-- [ ] `F12`: "Bot deleted. [Undo]" reusing the chat `archive-undo` pattern shape
+- [ ] `F12`: delete undo needs a reversible-delete contract FIRST — deletion removes the bot row, scrubs `thread.bot_id` provenance (SET NULL), and can tombstone its shared workspace, so the chat `archive-undo` banner shape alone cannot restore state; either implement restore-from-frozen-data (re-mint the bot from a captured snapshot) or keep deletion explicitly irreversible and drop the undo affordance from this wave
 - [ ] `F13`: keep a compact dialog footer summary under 560px (drop the provider name, keep "default tools · isolated host")
 - [ ] `F14`: disable only the busy row's controls during its own op; independent rows may Test in parallel (keep the never-Test-a-row-being-deleted/edited interlock)
-- [ ] `F15`: size `.bot-pop .settings-pop-body` min-height to the General panel (tallest common case) and let the folded Tools tab shrink — `F2`'s preview would fill it usefully meanwhile
+- [ ] `F15`: make `.bot-pop .settings-pop-body` min-height state-dependent — keep it for the General panel (tallest common case), drop it when the Tools tab is folded so the dead well actually closes (`F2`'s preview fills it usefully meanwhile)
 - [ ] Re-run `gleam test` and the Impeccable critique

@@ -4121,6 +4121,9 @@ pub fn view_settings_bots_tools_display_test() {
   should.be_true(string.contains(html, "class=\"info-tools\""))
   should.be_true(string.contains(html, "class=\"tool-chip\">http_fetch</span>"))
   should.be_true(string.contains(html, "class=\"tool-chip\">codemode</span>"))
+  // The legacy joined line is gone, not merely unasserted (cubic PR
+  // review: a renderer emitting both representations must fail here).
+  should_not_contain(html, "tools: http_fetch, codemode")
   // The hostile "name" is escaped text, never markup.
   should.be_true(string.contains(html, "&lt;script&gt;alert(2)&lt;/script&gt;"))
   should_not_contain(html, "<script>alert(2)</script>")
@@ -10274,7 +10277,10 @@ pub fn settings_wave3_copy_clarity_use_context_window_and_workspace_gc_test() {
   // Wave 5 (F14): the identity line is mono-meta (`provider · model`) and
   // the description rides its own prose line beneath it.
   should_contain(base_html, "bifrost · openai/gpt-4o")
-  should_contain(base_html, "provider-sub mono-meta\">bifrost · openai/gpt-4o</span>")
+  should_contain(
+    base_html,
+    "provider-sub mono-meta\">bifrost · openai/gpt-4o</span>",
+  )
   should_contain(base_html, "provider-sub\">research</span>")
   should_contain(base_html, "bifrost · qwen-32b")
   // F24: WorkspaceBot delete confirmation warns about shared-workspace GC; WorkspaceThread keeps standard copy.
@@ -10565,17 +10571,37 @@ pub fn settings_wave5_nav_counts_disclosure_and_header_test() {
     base,
     "aria-controls=\"add-bot-dialog\" aria-expanded=\"false\" id=\"add-bot\" title=\"Add a new bot\" type=\"button\">Add</button>",
   )
-  // Row Edit buttons disclose their dialogs too.
+  // Without a provider the add-bot dialog does not render, so the
+  // disabled button must not reference it (cubic PR review).
+  let no_provider_bot =
+    new_model()
+    |> step(ui.BotsLoaded([bot_row("b1", "Helper", "", None)]))
+    |> step(ui.SettingsToggled)
+    |> view_string
+  let assert Ok(#(_, bots_panel)) =
+    string.split_once(no_provider_bot, "id=\"bots-panel\"")
+  let assert Ok(#(before_add, _)) =
+    string.split_once(bots_panel, "id=\"add-bot\"")
+  let assert Ok(#(_, add_fragment)) =
+    string.split_once(bots_panel, "id=\"add-bot\"")
+  should.be_false(string.contains(before_add, "aria-controls=\"add-bot-dialog\""))
+  should.be_false(string.contains(add_fragment, "aria-controls=\"add-bot-dialog\""))
+  should.be_true(string.contains(add_fragment, "aria-expanded=\"false\""))
+  // Row Edit buttons disclose their dialogs (the dialog id is the
+  // edit-bot-<id>- prefix, not the bare bot id).
   should_contain(
     base,
-    "aria-controls=\"b1-dialog\" aria-expanded=\"false\" aria-label=\"Edit bot Helper\"",
+    "aria-controls=\"edit-bot-b1-dialog\" aria-expanded=\"false\" aria-label=\"Edit bot Helper\"",
   )
   should_contain(
     base,
     "aria-controls=\"edit-provider-p1-dialog\" aria-expanded=\"false\" aria-label=\"Edit provider bifrost\"",
   )
   // The plain switches stay non-disclosures.
-  should_not_contain(base, "aria-label=\"Disable provider bifrost\" aria-expanded")
+  should_not_contain(
+    base,
+    "aria-label=\"Disable provider bifrost\" aria-expanded",
+  )
 
   // F8: in the Settings view the header names the surface and carries
   // the settings-mode class the mobile stylesheet targets.
@@ -10613,16 +10639,19 @@ pub fn settings_wave5_nav_counts_disclosure_and_header_test() {
 /// dialogs).
 pub fn settings_wave5_mono_meta_chips_badge_and_required_test() {
   let host_bot =
-    bot.Bot(..bot_row("b-host", "Host bot", "", None),
+    bot.Bot(
+      ..bot_row("b-host", "Host bot", "", None),
       workspace_net: bot.NetHost,
     )
   let proxied_bot =
-    bot.Bot(..bot_row("b-px", "Proxied bot", "", None),
+    bot.Bot(
+      ..bot_row("b-px", "Proxied bot", "", None),
       workspace_net: bot.NetProxy,
       workspace_domains: ["api.github.com"],
     )
   let windowed_bot =
-    bot.Bot(..bot_row("b-cw", "Windowed bot", "drafts", None),
+    bot.Bot(
+      ..bot_row("b-cw", "Windowed bot", "drafts", None),
       context_window: Some(128_000),
     )
   let html =
@@ -10656,14 +10685,50 @@ pub fn settings_wave5_mono_meta_chips_badge_and_required_test() {
   should_contain(html, "network: proxy (api.github.com)")
   should_not_contain(html, "network: host (unrestricted)")
 
-  // F28: every required field announces itself — 2 per dialog (name +
-  // model for bots, name + base URL for providers) across the add
-  // dialogs and the still-mounted edit dialogs (three bots + one
-  // provider here: 3×2 + 2 + 2 + 2 = 12); the optional key and
-  // context-window fields never do.
+  // F28: every required field announces itself, per field — the two
+  // required inputs in each of the four provider dialogs and the name +
+  // model combobox in each of the four bot dialogs; the optional key,
+  // description, and context-window fields never do (cubic PR review:
+  // the aggregate count alone could pass with requiredness on the
+  // wrong fields).
   should.equal(count_occurrences(html, "aria-required=\"true\""), 12)
+  required_field(html, "add-provider-name") |> should.be_true
+  required_field(html, "add-provider-base-url") |> should.be_true
+  required_field(html, "edit-provider-p1-name") |> should.be_true
+  required_field(html, "edit-provider-p1-base-url") |> should.be_true
+  required_field(html, "add-bot-name") |> should.be_true
+  required_field(html, "add-bot-model") |> should.be_true
+  required_field(html, "bot-name-b-host") |> should.be_true
+  required_field(html, "bot-model-b-host") |> should.be_true
+  required_field(html, "bot-name-b-px") |> should.be_true
+  required_field(html, "bot-model-b-px") |> should.be_true
+  required_field(html, "bot-name-b-cw") |> should.be_true
+  required_field(html, "bot-model-b-cw") |> should.be_true
+  required_field(html, "add-provider-api-key") |> should.be_false
+  required_field(html, "edit-provider-p1-api-key") |> should.be_false
+  required_field(html, "add-bot-context-window") |> should.be_false
+  required_field(html, "bot-context-window-b-cw") |> should.be_false
 
   // F28: the Providers intro binds its last two words with a no-break
   // space so phone widths cannot orphan the final word.
   should_contain(html, "never shown\u{a0}back.")
+}
+
+/// Whether the input with the given id carries `aria-required="true"`:
+/// the attribute renders just before the input's id (alphabetical
+/// attr order, ≤ ~50 chars back within one tag), so a 100-char tail of
+/// the markup before the id is that tag's own attribute run — never
+/// reaching the previous field's attributes.
+fn required_field(html: String, id: String) -> Bool {
+  case string.split_once(html, "id=\"" <> id <> "\"") {
+    Error(_) -> False
+    Ok(#(before, _)) -> {
+      let size = string.length(before)
+      let tail = case size > 100 {
+        True -> string.slice(before, size - 100, 100)
+        False -> before
+      }
+      string.contains(tail, "aria-required=\"true\"")
+    }
+  }
 }
