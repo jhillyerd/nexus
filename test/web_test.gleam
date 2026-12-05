@@ -1612,3 +1612,129 @@ pub fn m3_settings_wave3_page_shell_test() {
   should.be_true(string.contains(html, "#app .models-details {"))
   should.be_true(string.contains(html, "#app .models-details-list {"))
 }
+
+/// Settings Wave 4 (nexus-mjmr) CSS/JS contract: F25 focus contrast
+/// (solid outlines, dark primary border), the F13 combo-option focus
+/// rule (sole owner of its selector), F27/F18 target-size floors, the
+/// combobox ARIA sync in `combobox_js`, and `settings_tabs_js` arrow-key
+/// navigation for the section rail.
+pub fn settings_wave4_focus_contrast_targets_and_tabs_js_test() {
+  let html = nexus_page.html(None)
+
+  // F25: dark themes carry the primary border at #60a5fa (7.5:1 on the
+  // dark background, was 1.7:1) — exactly the two dark token blocks;
+  // the light block keeps #2563eb.
+  should.equal(count_substrings(html, "--pico-primary-border: #60a5fa;"), 2)
+  should.equal(count_substrings(html, "--pico-primary-border: #2563eb;"), 1)
+  // F25: the button/checkbox/switch focus indicator is a SOLID 2px
+  // primary outline replacing Pico's translucent box-shadow ring.
+  should.be_true(string.contains(
+    html,
+    "#app button:focus-visible,\n"
+      <> "#app input[type='checkbox']:focus-visible,\n"
+      <> "#app [role='switch']:focus-visible {\n"
+      <> "  outline: 2px solid var(--pico-primary);\n"
+      <> "  outline-offset: 2px;\n"
+      <> "  box-shadow: none;\n"
+      <> "}",
+  ))
+  // F13: the combo option focus rule owns its selector — the F25 block
+  // must NOT re-declare it (equal specificity, later source position
+  // would clobber the inset -2px offset back to +2px, clipping the ring
+  // against the overlay's overflow-y: auto edge).
+  should.be_true(string.contains(
+    html,
+    "#app .combo-list button:focus,\n"
+      <> "#app .combo-list button:focus-visible {\n"
+      <> "  outline: 2px solid var(--pico-primary);\n"
+      <> "  outline-offset: -2px;\n"
+      <> "  background: color-mix(in srgb, currentColor 10%, transparent);\n"
+      <> "  box-shadow: none;\n"
+      <> "}",
+  ))
+  should.equal(
+    count_substrings(html, "#app .combo-list button:focus-visible"),
+    1,
+  )
+
+  // F27: WCAG 2.2 AA (2.5.8) >=24px floor on compact fine-pointer
+  // controls, as its own pointer:fine block AFTER the coarse block.
+  should.be_true(string.contains(
+    html,
+    "@media (pointer: fine) {\n"
+      <> "  #app .ctl, #app .tag-chip, #app .combo-list button,\n"
+      <> "  #app .tool-picker-controls button, #app .context-window-use,\n"
+      <> "  #app .close, #app #settings-alert-dismiss, #app #settings-status-dismiss,\n"
+      <> "  #app .env-row button.mini, #app .context-actions button.mini,\n"
+      <> "  #app .filter-box #filter-clear {\n"
+      <> "    min-height: 24px;\n"
+      <> "  }",
+  ))
+  let assert Ok(#(before_fine, _)) =
+    string.split_once(html, "@media (pointer: fine) {")
+  should.be_false(string.contains(before_fine, "min-height: 24px"))
+
+  // F18: AAA (2.5.5) >=44px floors on coarse-pointer form fields — a
+  // separate rule INSIDE the coarse block, below the pinned Wave 3
+  // selector list (m3_wave3_sidebar_cards_focus_and_live_ages_test).
+  should.be_true(string.contains(
+    html,
+    "#app input:not([type='checkbox']), #app select, #app textarea {\n"
+      <> "    min-height: max(44px, 2.75rem);\n"
+      <> "  }\n"
+      <> "  #app .checkbox-field { min-height: max(44px, 2.75rem); }\n"
+      <> "  #app input[type='checkbox'] { min-width: max(24px, 1.5rem); }\n",
+  ))
+  let assert Ok(#(_, coarse)) =
+    string.split_once(html, "@media (pointer: coarse) {")
+  should.be_true(string.contains(
+    coarse,
+    "#app input:not([type='checkbox']), #app select, #app textarea",
+  ))
+
+  // F13 (JS): setOpen syncs the field's aria-expanded with the popup
+  // class, and closeAll routes through setOpen so focus-out / outside
+  // click resets aria-expanded AND aria-hidden (never stale "true" over
+  // a collapsed list).
+  should.be_true(string.contains(
+    html,
+    "if (f) f.setAttribute('aria-expanded', on ? 'true' : 'false');",
+  ))
+  should.be_true(string.contains(
+    html,
+    "root.querySelectorAll('.combo-list.open').forEach(\n"
+      <> "          function (l) {\n"
+      <> "            var w = closest(l, '.combo-wrap');\n"
+      <> "            if (w) setOpen(w, false);\n"
+      <> "          },\n"
+      <> "        );",
+  ))
+  should.be_true(string.contains(html, "var markSelected = function (l, opt) {"))
+  should.be_true(string.contains(
+    html,
+    "var opt = closest(t, '.combo-list [role=option]');",
+  ))
+
+  // F21 (JS): the settings rail's Arrow/Home/End handler — scoped to
+  // tabs under #settings-nav (the dialogs' tabs stay on dialog_js) —
+  // and its inclusion in the page script.
+  should.be_true(string.contains(html, "t.closest('#settings-nav [role=tab]')"))
+  should.be_true(string.contains(
+    html,
+    "tabs[next].focus();\n    tabs[next].click();",
+  ))
+  // The IIFE's Home/End arm rides the page script (pin the JS OUTPUT,
+  // not the Gleam call site — html(None) never contains source syntax).
+  should.be_true(string.contains(
+    html,
+    "} else if (e.key === 'Home') {\n      next = 0;",
+  ))
+}
+
+/// Occurrence count without a gleeunit string-tree dependency.
+fn count_substrings(haystack: String, needle: String) -> Int {
+  case string.split_once(haystack, needle) {
+    Error(_) -> 0
+    Ok(#(_, rest)) -> 1 + count_substrings(rest, needle)
+  }
+}

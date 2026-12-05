@@ -6,6 +6,7 @@ import gleam/dict
 import gleam/dynamic
 import gleam/erlang/process
 import gleam/int
+import gleam/io
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -10332,4 +10333,189 @@ pub fn settings_wave3_copy_clarity_use_context_window_and_workspace_gc_test() {
   edit_reconciled.settings.bot_tools_custom |> should.be_true
   edit_reconciled.settings.bot_tools_picked |> should.equal(["web_fetch"])
   edit_reconciled.settings.bot_cw_draft |> should.equal(Some("131072"))
+}
+
+// ---------------------------------------------------------------------------
+// Settings Wave 4 (nexus-mjmr): focus contrast, labeled row ARIA, tablist
+// nav, combobox semantics, live regions, and error links.
+// ---------------------------------------------------------------------------
+
+/// F21 + F4: the section rail is an ARIA `tablist` with a roving
+/// tabindex and labelled panels, and every Bot/Provider row button plus
+/// the confirm actions carry entity-qualified accessible names.
+pub fn settings_wave4_tablist_aria_and_entity_labels_test() {
+  let html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_row("b1", "Helper", "daily", None)]))
+    |> step(ui.SettingsToggled)
+    |> view_string
+
+  // The rail: role=tablist with aria-label (attrs alphabetical).
+  should_contain(
+    html,
+    "<div aria-label=\"Settings sections\" class=\"settings-nav\" id=\"settings-nav\" role=\"tablist\">",
+  )
+  // Active tab: aria-selected=true, aria-controls, tabindex=0.
+  should_contain(
+    html,
+    "aria-controls=\"bots-panel\" aria-selected=\"true\" class=\"settings-tab on\" id=\"tab-bots\" role=\"tab\" tabindex=\"0\" type=\"button\"",
+  )
+  // Inactive tab: aria-selected=false, roving tabindex moved off it.
+  should_contain(
+    html,
+    "aria-controls=\"providers-panel\" aria-selected=\"false\" class=\"settings-tab\" id=\"tab-providers\" role=\"tab\" tabindex=\"-1\" type=\"button\"",
+  )
+  // Panels: role=tabpanel labelled by their tabs (both stay mounted).
+  should_contain(
+    html,
+    // The bots panel is the ACTIVE tab here — no `hidden` attr.
+    "aria-labelledby=\"tab-bots\" id=\"bots-panel\" role=\"tabpanel\"",
+  )
+  should_contain(
+    html,
+    "aria-labelledby=\"tab-providers\" hidden id=\"providers-panel\" role=\"tabpanel\"",
+  )
+  // The old aria-pressed pair is gone from the rail — scoped to the nav
+  // region because the sidebar's "Show archived" toggle elsewhere on the
+  // page still uses aria-pressed legitimately.
+  let assert Ok(#(_, after_nav)) =
+    string.split_once(html, "id=\"settings-nav\"")
+  let assert Ok(#(nav_region, _)) =
+    string.split_once(after_nav, "settings-body")
+  should.be_true(string.contains(nav_region, "aria-selected"))
+  should.be_false(string.contains(nav_region, "aria-pressed"))
+
+  // F4: bot row buttons name their entity.
+  should.equal(
+    count_occurrences(html, "aria-label=\"Block bot DMs for Helper\""),
+    1,
+  )
+  should.equal(count_occurrences(html, "aria-label=\"Edit bot Helper\""), 1)
+  should.equal(
+    count_occurrences(html, "aria-label=\"Delete bot Helper forever\""),
+    1,
+  )
+  // Provider row buttons name their entity. The Test button is idle here
+  // (no in-flight test), so it carries no `disabled`.
+  should.equal(
+    count_occurrences(html, "aria-label=\"Disable provider bifrost\""),
+    1,
+  )
+  should.equal(
+    count_occurrences(html, "aria-label=\"Edit provider bifrost\""),
+    1,
+  )
+  should.equal(
+    count_occurrences(html, "aria-label=\"Test provider bifrost\""),
+    1,
+  )
+  should.equal(
+    count_occurrences(html, "aria-label=\"Delete provider bifrost forever\""),
+    1,
+  )
+  // Two-step confirm actions name their entity on BOTH rows (the blocks
+  // stay mounted hidden until confirm, so the labels are always present).
+  should.equal(
+    count_occurrences(html, "aria-label=\"Delete Helper forever\""),
+    1,
+  )
+  should.equal(count_occurrences(html, "aria-label=\"Keep Helper\""), 1)
+  should.equal(
+    count_occurrences(html, "aria-label=\"Delete bifrost forever\""),
+    1,
+  )
+  should.equal(count_occurrences(html, "aria-label=\"Keep bifrost\""), 1)
+}
+
+/// F13: the bot model field announces the ARIA combobox pattern —
+/// role=combobox with aria-expanded/aria-controls/aria-autocomplete on
+/// the input, role=listbox + role=option + aria-selected in the popup —
+/// and both the provider Test status and the two-step delete confirms
+/// render inside polite live regions.
+pub fn settings_wave4_combobox_aria_and_live_regions_test() {
+  // Open the edit dialog and land the scoped alias list so the popup
+  // renders with its options.
+  let html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_row("b1", "Writer", "", None)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)))
+    |> step(
+      ui.Settings(
+        ui_settings.BotAliasesLoaded("p1", [
+          openai.ModelInfo("smart", None),
+        ]),
+      ),
+    )
+    |> view_string
+
+  // The field: role=combobox, list-typed, collapsed, owning the popup by
+  // id (aria-expanded is CONSTANT "false" in the VDOM — combobox_js
+  // manages the live value; a constant attribute is never clobbered by
+  // a re-render diff).
+  should_contain(
+    html,
+    "aria-autocomplete=\"list\" aria-controls=\"bot-model-b1-list\" aria-expanded=\"false\"",
+  )
+  // The popup: role=listbox, id matching aria-controls, collapsed
+  // (aria-hidden=true until combobox_js opens it).
+  should_contain(
+    html,
+    "aria-hidden=\"true\" aria-label=\"Model suggestions\" class=\"combo-list\" id=\"bot-model-b1-list\" role=\"listbox\"",
+  )
+  // Options: role=option with aria-selected=false (combobox_js marks the
+  // focus-walked one true).
+  should_contain(
+    html,
+    "aria-selected=\"false\" class=\"combo-opt\" data-value=\"smart\" role=\"option\"",
+  )
+
+  // F13: provider Test results render inside a polite live region (the
+  // outcome lands in a DIFFERENT row's subtree — the region must speak).
+  let testing =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
+    |> step(ui.Settings(ui_settings.TestRequested("p1")))
+    |> step(ui.Settings(ui_settings.ModelsLoaded("p1", ["smart", "fast"])))
+    |> view_string
+  should_contain(
+    testing,
+    "aria-live=\"polite\" class=\"models-status ok\" role=\"status\">ok · models: smart, fast</div>",
+  )
+
+  // The two-step delete confirms are polite live regions too (both rows
+  // render them hidden until confirm).
+  let confirms =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_row("b1", "Helper", "daily", None)]))
+    |> step(ui.SettingsToggled)
+    |> view_string
+  should.equal(
+    count_occurrences(
+      confirms,
+      "aria-live=\"polite\" class=\"confirm-delete\" hidden role=\"status\"",
+    ),
+    2,
+  )
+}
+
+/// F13: valid forms carry NO aria-describedby — the error slot renders
+/// `element.none()` while valid, so the link only ever exists alongside
+/// the element it points at (never dangling). The invalid pairing
+/// itself is pinned by the field-highlight tests above.
+pub fn settings_wave4_valid_forms_have_no_error_links_test() {
+  let html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.SettingsToggled)
+    |> view_string
+  should_not_contain(html, "aria-describedby")
+  // And the error slots carry their ids only while an error renders.
+  should_not_contain(html, "id=\"add-bot-name-err\"")
+  should_not_contain(html, "id=\"add-provider-url-err\"")
 }
