@@ -10584,8 +10584,14 @@ pub fn settings_wave5_nav_counts_disclosure_and_header_test() {
     string.split_once(bots_panel, "id=\"add-bot\"")
   let assert Ok(#(_, add_fragment)) =
     string.split_once(bots_panel, "id=\"add-bot\"")
-  should.be_false(string.contains(before_add, "aria-controls=\"add-bot-dialog\""))
-  should.be_false(string.contains(add_fragment, "aria-controls=\"add-bot-dialog\""))
+  should.be_false(string.contains(
+    before_add,
+    "aria-controls=\"add-bot-dialog\"",
+  ))
+  should.be_false(string.contains(
+    add_fragment,
+    "aria-controls=\"add-bot-dialog\"",
+  ))
   should.be_true(string.contains(add_fragment, "aria-expanded=\"false\""))
   // Row Edit buttons disclose their dialogs (the dialog id is the
   // edit-bot-<id>- prefix, not the bare bot id).

@@ -2040,13 +2040,6 @@ fn bots_section(
               True -> "Add a provider first"
               False -> "Add a new bot"
             }),
-            // aria-controls only while the controlled dialog is actually
-            // rendered — without a provider the add-bot dialog does not
-            // exist (cubic PR review).
-            ..case no_providers {
-              True -> []
-              False -> [attr.aria("controls", "add-bot-dialog")]
-            },
             attr.aria("expanded", case state.bots_open {
               True -> "true"
               False -> "false"
@@ -2057,9 +2050,17 @@ fn bots_section(
                 [first, ..] -> Some(first.id)
               }),
             ),
-            ..case state.bots_open {
-              True -> [attr.class("on")]
-              False -> []
+            // One trailing spread: aria-controls only while the
+            // controlled dialog is actually rendered — without a
+            // provider the add-bot dialog does not exist (cubic PR
+            // review) — and the `.on` open-state tint.
+            ..case no_providers, state.bots_open {
+              True, _ -> []
+              False, True -> [
+                attr.aria("controls", "add-bot-dialog"),
+                attr.class("on"),
+              ]
+              False, False -> [attr.aria("controls", "add-bot-dialog")]
             }
           ],
           [html.text("Add")],
