@@ -528,11 +528,14 @@ pub fn registry_error_fields_test() {
   web.registry_error_fields(provider_registry.Disabled)
   |> should.equal(#(400, "provider is disabled"))
   web.registry_error_fields(provider_registry.InvalidName)
-  |> should.equal(#(400, "provider name must be non-empty after trimming"))
+  |> should.equal(#(
+    400,
+    "Provider name can't be blank (must be non-empty after trimming)",
+  ))
   web.registry_error_fields(provider_registry.InvalidBaseUrl)
   |> should.equal(#(
     400,
-    "provider base URL should be the OpenAI-compatible base ending in /v1",
+    "Provider base URL can't be blank (should be the OpenAI-compatible base ending in /v1)",
   ))
   web.registry_error_fields(provider_registry.DuplicateName)
   |> should.equal(#(409, "provider name already exists"))

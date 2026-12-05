@@ -546,6 +546,12 @@ pub fn invalid_name_and_model_refused_test() {
     "bot name 'system' is reserved (roster messages are authored by"
       <> " \"system\")",
   )
+  // The humanized blank-name refusal (Wave 7 `F10`): human phrasing
+  // leads, the diagnostic stays.
+  should.equal(
+    bot.describe(bot.InvalidName),
+    "Bot name can't be blank (must be non-empty after trimming)",
+  )
   bot_registry.create_bot(registry, bot.BotParams(..params("x"), model: "  "))
   |> should.equal(Error(bot_registry.InvalidModel))
 

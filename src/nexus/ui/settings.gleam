@@ -184,8 +184,28 @@ pub type State {
     /// intent, replayed on "Discard" (or a second Esc/✕/backdrop). None
     /// means no confirm is showing.
     discard_pending: Option(DiscardIntent),
-    /// The latest on-demand connection test.
-    models: ModelsState,
+    /// The latest on-demand connection test, keyed by provider id (`F14`):
+    /// independent rows test in parallel, each keeping its own status
+    /// under its row, so a second Test no longer clobbers the first's
+    /// display (the old single slot rendered only the most recent).
+    models: Dict(String, ModelsState),
+    /// Draft base URL shown in the open provider dialog's footer summary
+    /// (`F7`), seeded on open (stored value on Edit, blank on Add) and
+    /// live-tracked while typing. Display-only — the submit still reads
+    /// the uncontrolled input, exactly like the bot dialogs' drafts.
+    provider_url_draft: String,
+    /// Whether the open provider dialog's key field currently holds
+    /// text (`F7`): only the PRESENCE rides up — the key text is
+    /// dropped here, never stored (the submit path is the only place
+    /// plaintext exists). The field starts blank by construction, so
+    /// this seeds False on every open.
+    provider_key_field_has_text: Bool,
+    /// The OPEN dialog row's stored-key fact (`F7`): seeded from
+    /// `has_key` on Edit (False on Add — a new provider has no stored
+    /// key). A blank replacement field KEEPS the stored key, so the
+    /// footer summary says "key set" while either the field holds text
+    /// OR a stored key remains — never a false "keyless".
+    provider_key_stored: Bool,
     /// The latest provider-mutation failure, rendered in the settings
     /// page — the user is standing here when a mutation fails, so the
     /// reason must be visible without switching views.
@@ -323,8 +343,18 @@ pub type Msg {
   DiscardCancelled
   /// The add-provider form submitted (blank key = keyless).
   Submitted(name: String, base_url: String, api_key: String)
-  EditToggled(id: String)
-  /// The edit form submitted: blank fields keep the stored values; a
+  EditToggled(
+    id: String,
+    /// The row's stored base URL and key presence, carried like
+    /// `BotEditToggled`'s payloads so the opened dialog's footer summary
+    /// (`F7`) can seed its display drafts — `update` holds registry
+    /// subjects, not provider values.
+    base_url: String,
+    has_key: Bool,
+  )
+  /// The edit form submitted: blank REQUIRED fields (name, base URL)
+  /// are refused locally (re-critique Q1) — the editor stays open with
+  /// the field's fixed error. The PASSWORD field is the exception: a
   /// blank key keeps the stored envelope (write-only field, §12).
   EditSubmitted(id: String, name: String, base_url: String, api_key: String)
   /// Enable/disable flipped from a row control.
@@ -333,8 +363,17 @@ pub type Msg {
   DeleteCancelled
   DeleteConfirmed(id: String)
   /// Row control: call the registry's live model list for this provider
-  /// and render ok (+ aliases) or the fixed failure reason.
+  /// and render ok (+ aliases) or the fixed failure reason. Rows test
+  /// independently and in parallel (`F14`) — the reply is keyed by id.
   TestRequested(id: String)
+  /// The open provider dialog's base URL input changed (`F7`): stores
+  /// the display draft and bumps the dirty guard; the submit still
+  /// reads the uncontrolled field.
+  ProviderUrlTouched(value: String)
+  /// The open provider dialog's key input changed (`F7`): only the
+  /// text's presence is stored for the footer summary — the value is
+  /// dropped, never kept in state.
+  ProviderKeyTouched(value: String)
   // ---- Registry replies (dispatched by this module's effects) ----
   /// A provider was created (the parent reloads the provider list).
   Created(provider: Provider)
@@ -407,13 +446,15 @@ pub type Msg {
     model: String,
     tools: Option(List(String)),
   )
-  /// The edit form submitted: blank name/model/provider keep the stored
-  /// values; a blank system prompt CLEARS back to the default (a real
-  /// change — the two field classes in `bot.BotUpdate`). The tools field
-  /// rides only for the degraded picker mode; the toolset always
-  /// replaces, following the Custom switch — untouched resubmits the
-  /// stored state verbatim (bots plan P2). A blank `context_window`
-  /// clears back to the server default.
+  /// The edit form submitted: blank REQUIRED fields (name, model) are
+  /// REFUSED locally — the editor stays open with the field's fixed
+  /// error, never a silent keep-stored PATCH (re-critique Q1). A blank
+  /// system prompt CLEARS back to the default (a real change — the two
+  /// field classes in `bot.BotUpdate`). The tools field rides only for
+  /// the degraded picker mode; the toolset always replaces, following
+  /// the Custom switch — untouched resubmits the stored state verbatim
+  /// (bots plan P2). A blank `context_window` clears back to the
+  /// server default.
   BotEditSubmitted(
     id: String,
     name: String,
@@ -528,7 +569,10 @@ pub fn init() -> State {
     confirm_refs_gen: 0,
     dialog_dirty: False,
     discard_pending: None,
-    models: ModelsIdle,
+    models: dict.new(),
+    provider_url_draft: "",
+    provider_key_field_has_text: False,
+    provider_key_stored: False,
     last_error: None,
     provider_invalid_field: None,
     add_provider_form_gen: 0,
@@ -649,6 +693,9 @@ fn stand_down_forms(state: State) -> State {
     add_bot_form_gen: bump_if(state.add_bot_form_gen, state.bots_open),
     edit_bot_gen: bump_if(state.edit_bot_gen, option.is_some(state.bot_edit)),
     status_notice: None,
+    provider_url_draft: "",
+    provider_key_field_has_text: False,
+    provider_key_stored: False,
     bot_add_model_draft: case state.bots_open {
       True -> ""
       False -> state.bot_add_model_draft
@@ -865,6 +912,26 @@ pub fn update(
     // needed — values stay uncontrolled, read once at submit.
     DialogTouched -> #(State(..state, dialog_dirty: True), effect.none(), [])
 
+    // The provider dialog's footer-summary drafts (`F7`). Display-only:
+    // the submit still reads the uncontrolled inputs. The key's VALUE
+    // is dropped here — only its presence is kept — so plaintext never
+    // lands in state (the submit path is the only carrier).
+    ProviderUrlTouched(value) -> #(
+      State(..state, dialog_dirty: True, provider_url_draft: value),
+      effect.none(),
+      [],
+    )
+
+    ProviderKeyTouched(value) -> #(
+      State(
+        ..state,
+        dialog_dirty: True,
+        provider_key_field_has_text: value != "",
+      ),
+      effect.none(),
+      [],
+    )
+
     // The discard confirm (`F1`): "Discard" replays the armed intent —
     // the close toggle ignores its payloads on the close path, and the
     // tab switch completes through `select_tab` (whose stand-down clears
@@ -924,7 +991,7 @@ pub fn update(
       [ProvidersChanged],
     )
 
-    EditToggled(id) ->
+    EditToggled(id, base_url, has_key) ->
       case state.pending_op {
         Some(EditingProvider(pending_id)) if pending_id == id -> #(
           state,
@@ -937,11 +1004,20 @@ pub fn update(
         _ ->
           case state.edit == Some(id) {
             True ->
-              guard_close(state, DiscardClose(EditToggled(id)), fn(state) {
-                #(stand_down_forms(state), effect.none(), [])
-              })
+              guard_close(
+                state,
+                DiscardClose(EditToggled(id, "", False)),
+                fn(state) { #(stand_down_forms(state), effect.none(), []) },
+              )
             False -> #(
-              State(..stand_down_forms(state), edit: Some(id)),
+              State(
+                ..stand_down_forms(state),
+                edit: Some(id),
+                // Seed the footer-summary drafts (`F7`) from the stored
+                // row the click carried; typing re-tracks them live.
+                provider_url_draft: base_url,
+                provider_key_stored: has_key,
+              ),
               effect.none(),
               [],
             )
@@ -952,44 +1028,39 @@ pub fn update(
       case state.pending_op {
         Some(_) -> #(state, effect.none(), [])
         None -> {
-          let patch =
-            provider.ProviderUpdate(
-              name: keep_blank(name),
-              base_url: keep_blank(base_url),
-              api_key: blank_as_none(api_key),
-              enabled: None,
-            )
-          case
-            option.is_none(patch.name)
-            && option.is_none(patch.base_url)
-            && option.is_none(patch.api_key)
-          {
-            // An all-blank PATCH is a plain no-op: no registry call runs, so
-            // close the editor directly here and rotate its generation key.
-            // The dialog CLOSED (`cubic PR review`): the dirty/discard flags
-            // go with it, or a stale dirty flag would arm the guard on the
-            // next dialog's first Esc.
-            True -> #(
-              State(
-                ..state,
-                edit: None,
-                edit_provider_gen: state.edit_provider_gen + 1,
-                last_error: None,
-                provider_invalid_field: None,
-                dialog_dirty: False,
-                discard_pending: None,
-              ),
+          // Required fields REFUSE blank on edit (maintainer decision on
+          // the re-critique's Q1): a silent keep-stored PATCH hides a
+          // cleared field, so the editor stays open with the field
+          // error — exactly the Add dialog's contract. The exception is
+          // the PASSWORD field: blank api_key keeps the stored key by
+          // construction (write-only field, §12).
+          let blank_name = string.trim(name) == ""
+          let blank_url = string.trim(base_url) == ""
+          case blank_name, blank_url {
+            True, _ -> #(
+              refuse_edit_field(state, ProviderNameField),
               effect.none(),
               [],
             )
-            // Keep the editor open until `ProviderEdited` lands so validation
-            // failures preserve the user's inputs and highlight the field.
-            False ->
+            False, True -> #(
+              refuse_edit_field(state, ProviderBaseUrlField),
+              effect.none(),
+              [],
+            )
+            False, False -> {
+              let patch =
+                provider.ProviderUpdate(
+                  name: Some(name),
+                  base_url: Some(base_url),
+                  api_key: blank_as_none(api_key),
+                  enabled: None,
+                )
               arm_pending(
                 State(..state, last_error: None, provider_invalid_field: None),
                 EditingProvider(id),
                 update_provider_effect(providers, id, patch),
               )
+            }
           }
         }
       }
@@ -1163,19 +1234,23 @@ pub fn update(
     }
 
     TestRequested(id) -> #(
-      State(..state, models: ModelsLoading(id)),
+      State(..state, models: dict.insert(state.models, id, ModelsLoading(id))),
       models_effect(providers, id, models_timeout_ms),
       [],
     )
 
     ModelsLoaded(id, aliases) ->
-      // A reply is only live while its request is the current test: a
-      // late reply for a superseded request must not clobber the newer
-      // result (each row's status renders only under its own id, but
-      // the state is single-slot).
-      case state.models {
-        ModelsLoading(loading) if loading == id -> #(
-          State(..state, models: ModelsOk(id, aliases)),
+      // A reply is only live while its request is the row's current
+      // test: a late reply for a superseded request must not clobber
+      // the newer result. The per-id slot (`F14`) keeps independent
+      // rows' statuses separate — a settled result is never displaced
+      // by another row's Test.
+      case dict.get(state.models, id) {
+        Ok(ModelsLoading(_)) -> #(
+          State(
+            ..state,
+            models: dict.insert(state.models, id, ModelsOk(id, aliases)),
+          ),
           effect.none(),
           [],
         )
@@ -1183,9 +1258,12 @@ pub fn update(
       }
 
     TestFailed(id, reason) ->
-      case state.models {
-        ModelsLoading(loading) if loading == id -> #(
-          State(..state, models: ModelsFailed(id, reason)),
+      case dict.get(state.models, id) {
+        Ok(ModelsLoading(_)) -> #(
+          State(
+            ..state,
+            models: dict.insert(state.models, id, ModelsFailed(id, reason)),
+          ),
           effect.none(),
           [],
         )
@@ -1450,66 +1528,83 @@ pub fn update(
     ) ->
       case state.pending_op, waiting_for_tool_defaults(state) {
         Some(_), _ | _, True -> #(state, effect.none(), [])
+        // Required fields REFUSE blank on edit (maintainer decision on
+        // the re-critique's Q1): a blank Name or Model can no longer
+        // silently keep the stored value — the editor stays open with
+        // the field's fixed error, matching Add's contract.
         None, False ->
-          case
-            parse_bot_workspace_fields(
-              context_window_text,
-              workspace_mode_text,
-              workspace_net_text,
-              workspace_domains_text,
-            )
-          {
-            Error(#(reason, field)) -> #(
-              State(
-                ..state,
-                status_notice: None,
-                bot_last_error: Some(reason),
-                bot_invalid_field: Some(field),
-                bot_dialog_tab: bot_field_tab(field),
-              ),
+          case string.trim(name) == "", string.trim(model) == "" {
+            True, _ -> #(
+              refuse_bot_edit_field(state, BotNameField),
               effect.none(),
-              [OpFailed("bot operation failed: " <> reason)],
+              [],
             )
-            Ok(#(
-              context_window,
-              workspace_mode,
-              workspace_net,
-              workspace_domains,
-            )) -> {
-              // The toolset's channel is the Custom switch (see
-              // `BotSubmitted`): the ticks are always seeded on open, so an
-              // untouched form resubmits the stored state verbatim (bots plan
-              // P2). Keep the editor open until `BotEdited` lands.
-              let tools = form_toolset(state, tools_text)
-              arm_pending(
-                State(
-                  ..state,
-                  bot_last_error: None,
-                  bot_invalid_field: None,
-                  bot_edit_sync_pending: False,
-                  bot_edit_model_drafts: dict.insert(
-                    state.bot_edit_model_drafts,
-                    id,
-                    model,
-                  ),
-                ),
-                EditingBot(id),
-                update_bot_effect(
-                  bots,
-                  id,
-                  name,
-                  description,
-                  provider_id,
-                  model,
-                  system_prompt,
-                  tools,
+            False, True -> #(
+              refuse_bot_edit_field(state, BotModelField),
+              effect.none(),
+              [],
+            )
+            False, False ->
+              case
+                parse_bot_workspace_fields(
+                  context_window_text,
+                  workspace_mode_text,
+                  workspace_net_text,
+                  workspace_domains_text,
+                )
+              {
+                Ok(#(
                   context_window,
                   workspace_mode,
                   workspace_net,
                   workspace_domains,
-                ),
-              )
-            }
+                )) -> {
+                  // The toolset's channel is the Custom switch (see
+                  // `BotSubmitted`): the ticks are always seeded on open, so an
+                  // untouched form resubmits the stored state verbatim (bots plan
+                  // P2). Keep the editor open until `BotEdited` lands.
+                  let tools = form_toolset(state, tools_text)
+                  arm_pending(
+                    State(
+                      ..state,
+                      bot_last_error: None,
+                      bot_invalid_field: None,
+                      bot_edit_sync_pending: False,
+                      bot_edit_model_drafts: dict.insert(
+                        state.bot_edit_model_drafts,
+                        id,
+                        model,
+                      ),
+                    ),
+                    EditingBot(id),
+                    update_bot_effect(
+                      bots,
+                      id,
+                      name,
+                      description,
+                      provider_id,
+                      model,
+                      system_prompt,
+                      tools,
+                      context_window,
+                      workspace_mode,
+                      workspace_net,
+                      workspace_domains,
+                    ),
+                  )
+                }
+                Error(#(reason, field)) -> #(
+                  State(
+                    ..state,
+                    status_notice: None,
+                    bot_last_error: Some(reason),
+                    bot_invalid_field: Some(field),
+                    bot_dialog_tab: bot_field_tab(field),
+                  ),
+                  effect.none(),
+                  [OpFailed("bot operation failed: " <> reason)],
+                )
+              }
           }
       }
 
@@ -1987,6 +2082,8 @@ pub fn view(
   state: State,
   provider_list: List(Provider),
   bot_list: List(Bot),
+  providers_seen: Bool,
+  bots_seen: Bool,
   shell_error: Option(String),
 ) -> Element(Msg) {
   html.div([attr.id("settings-page"), attr.class("settings-page")], [
@@ -1995,8 +2092,8 @@ pub fn view(
       settings_offline_banner(),
       settings_alert_banner(state, provider_list, bot_list, shell_error),
       settings_status_banner(state),
-      bots_section(state, provider_list, bot_list),
-      providers_section(state, provider_list, bot_list),
+      bots_section(state, provider_list, bot_list, providers_seen, bots_seen),
+      providers_section(state, provider_list, bot_list, providers_seen),
     ]),
   ])
 }
@@ -2225,6 +2322,7 @@ fn providers_section(
   state: State,
   provider_list: List(Provider),
   bot_list: List(Bot),
+  providers_seen: Bool,
 ) -> Element(Msg) {
   html.section(
     [
@@ -2271,15 +2369,23 @@ fn providers_section(
         ),
       ]),
       add_provider_form(state),
-      ..case provider_list {
-        [] -> [
+      ..case provider_list, providers_seen {
+        // Before the connection's FIRST provider load settles, an empty
+        // list is not yet known to be empty (`F11`): render loading
+        // instead of the false-empty "No providers yet".
+        [], False -> [
+          html.p([attr.class("muted"), attr.role("status")], [
+            html.text("loading…"),
+          ]),
+        ]
+        [], True -> [
           html.p([attr.class("muted")], [
             html.text("No providers yet. Add one to start chatting."),
           ]),
         ]
         // Wave 5 (F19): the cards sit in a .provider-list with the bot
         // list's gap, so both tabs stack rows with the same rhythm.
-        providers -> [
+        providers, _ -> [
           html.div(
             [attr.class("provider-list")],
             list.map(providers, provider_row(state, _, bot_list)),
@@ -2298,6 +2404,8 @@ fn bots_section(
   state: State,
   provider_list: List(Provider),
   bot_list: List(Bot),
+  providers_seen: Bool,
+  bots_seen: Bool,
 ) -> Element(Msg) {
   let no_providers = provider_list == []
   html.section(
@@ -2356,10 +2464,18 @@ fn bots_section(
           <> "what they froze at creation.",
         ),
       ]),
-      case bot_list, provider_list {
+      case provider_list, bot_list, providers_seen, bots_seen {
+        // Before the first loads settle (`F11`), an empty list is not
+        // yet known to be empty: loading instead of false-empty copy.
+        // The no-provider branch leads: without providers nothing else
+        // on this tab is actionable.
+        [], _, False, _ ->
+          html.p([attr.class("muted"), attr.role("status")], [
+            html.text("loading…"),
+          ])
         // Without a provider there is nothing to template: offer a direct
         // jump to the Providers tab instead of leaving #add-bot silently dead.
-        _, [] ->
+        [], _, True, _ ->
           html.div([attr.class("settings-empty-row")], [
             html.p([attr.class("muted")], [
               html.text("No providers yet — add one before creating bots."),
@@ -2374,14 +2490,20 @@ fn bots_section(
               [html.text("Go to Providers")],
             ),
           ])
-        [], _ ->
+        // Providers exist (or at least settled): an empty bot list only
+        // reads as empty once the bots load settled (`F11`).
+        _, [], _, False ->
+          html.p([attr.class("muted"), attr.role("status")], [
+            html.text("loading…"),
+          ])
+        _, [], _, True ->
           html.p([attr.class("muted")], [
             html.text(
               "No bots yet. Add one to start threads from a preset "
               <> "provider, model, and prompt.",
             ),
           ])
-        bots, _ ->
+        _, bots, _, _ ->
           // Keyed by bot id (the keyed composer's precedent in ui.gleam):
           // rows reorder when a rename re-sorts the list, and an unkeyed
           // positional diff would hand a reused DOM node — dirty textarea
@@ -2426,69 +2548,51 @@ fn bot_row(
     Error(_) -> b.provider_id
   }
   html.div([attr.class("bot-row"), attr.data("bot-id", id)], [
-    html.div([attr.class("provider-main")], [
-      html.div([attr.class("provider-head")], [
-        html.strong([attr.class("provider-name")], [html.text(b.name)]),
-        // The blocked-gate badge (bots plan P3a, Wave 3 F17), mirroring the
-        // provider row's "off" badge: the open gate is the normal
-        // state and says nothing.
-        case b.allow_inbound {
-          True -> element.none()
-          False -> span_badge("off", "bot DMs off")
-        },
-      ]),
-      // Wave 5 (F14): the identity line reads as data — mono face,
-      // tabular figures — and the description keeps its own prose line.
-      html.span([attr.class("provider-sub mono-meta")], [
-        html.text(provider_name <> " · " <> b.model),
-      ]),
-      case b.description {
-        "" -> element.none()
-        description ->
-          html.span([attr.class("provider-sub")], [html.text(description)])
-      },
-      case b.system_prompt {
-        None ->
-          html.span([attr.class("provider-sub muted")], [
-            html.text("default system prompt"),
-          ])
-        Some(prompt) ->
-          html.span([attr.class("provider-sub muted")], [
-            html.text(truncate_preview(prompt, 120)),
-          ])
-      },
-      // The toolset display (bots plan P2): what NEW threads from this
-      // bot will snapshot — the live template, not any thread's frozen
-      // copy. A custom toolset renders its names as tool chips (Wave 5,
-      // F14) — the same chip language the Thread Info pane uses.
-      case b.tools {
-        None ->
-          html.span([attr.class("provider-sub muted")], [
-            html.text("default tools"),
-          ])
-        Some([]) ->
-          html.span([attr.class("provider-sub muted")], [
-            html.text("no tools (chat only)"),
-          ])
-        Some(names) ->
-          html.div(
-            [attr.class("info-tools")],
-            list.map(names, fn(name) {
-              html.span([attr.class("tool-chip")], [html.text(name)])
-            }),
-          )
-      },
-      case b.context_window {
-        Some(window) ->
+    html.div(
+      [attr.class("provider-main")],
+      list.flatten([
+        [
+          html.div([attr.class("provider-head")], [
+            html.strong([attr.class("provider-name")], [html.text(b.name)]),
+            // The blocked-gate badge (bots plan P3a, Wave 3 F17), mirroring the
+            // provider row's "off" badge: the open gate is the normal
+            // state and says nothing.
+            case b.allow_inbound {
+              True -> element.none()
+              False -> span_badge("off", "bot DMs off")
+            },
+          ]),
+          // Wave 5 (F14): the identity line reads as data — mono face,
+          // tabular figures — and the description keeps its own prose line.
           html.span([attr.class("provider-sub mono-meta")], [
-            html.text(
-              "context window: " <> format_int_commas(window) <> " tokens",
-            ),
-          ])
-        None -> element.none()
-      },
-      bot_workspace_summary(b),
-    ]),
+            html.text(provider_name <> " · " <> b.model),
+          ]),
+          case b.description {
+            "" -> element.none()
+            description ->
+              html.span([attr.class("provider-sub")], [html.text(description)])
+          },
+        ],
+        // Bot-card meta hierarchy (`F6`): UNcustomized defaults collapse
+        // into one dimmer line ("default prompt · default tools"), while
+        // overrides — a prompt excerpt, an explicit toolset — render at
+        // full weight, so a customized bot visually differs from a stock
+        // one at a glance.
+        bot_meta_lines(b.system_prompt, b.tools),
+        [
+          case b.context_window {
+            Some(window) ->
+              html.span([attr.class("provider-sub mono-meta")], [
+                html.text(
+                  "context window: " <> format_int_commas(window) <> " tokens",
+                ),
+              ])
+            None -> element.none()
+          },
+          bot_workspace_summary(b),
+        ],
+      ]),
+    ),
     html.div([attr.class("row-controls")], [
       // The inbound gate toggle (bots plan P3a): the button names the
       // action, Enable/Disable style — clicking an open gate closes it.
@@ -2519,11 +2623,15 @@ fn bot_row(
         "Edit",
         "Edit this bot",
         "Edit bot " <> b.name,
-        option.is_some(state.pending_op),
+        // `F14`: only THIS row's in-flight op blocks opening its editor;
+        // unrelated rows' ops leave Edit usable.
+        pending_targets_bot(state.pending_op, id),
         False,
         BotEditToggled(id, b.provider_id, b.model, b.tools),
         edit_disclosure(is_edit, "edit-bot-" <> id <> "-dialog"),
       ),
+      // The row Delete's chrome steps down to ink until hover/focus
+      // (`F6b`): the danger color is the confirm's, not the trigger's.
       settings_danger_control(
         "Delete",
         "Delete this bot forever",
@@ -2556,11 +2664,11 @@ fn bot_row(
               bot.WorkspaceBot ->
                 "Delete "
                 <> b.name
-                <> "? Existing threads keep their settings. Its shared workspace will be cleaned up once no threads use it."
+                <> "? Existing threads keep their settings. Its shared workspace will be cleaned up once no threads use it. This can't be undone."
               bot.WorkspaceThread ->
                 "Delete "
                 <> b.name
-                <> "? Threads already created from it keep their settings."
+                <> "? Threads already created from it keep their settings. This can't be undone."
             }),
           ]),
           html.button(
@@ -2586,6 +2694,78 @@ fn bot_row(
       )
     },
   ])
+}
+
+/// The bot card's prompt/tools meta lines (`F6`): uncustomized
+/// defaults collapse into ONE dim line; any override — a custom
+/// system prompt, an explicit toolset (chips, the Thread Info pane's
+/// chip language), or an explicit chat-only — renders at full weight
+/// so a customized bot visually differs from a stock one.
+fn bot_meta_lines(
+  prompt: Option(String),
+  tools: Option(List(String)),
+) -> List(Element(Msg)) {
+  let prompt_line = case prompt {
+    // The override's excerpt reads at full weight — the same truncated
+    // preview as before, just not dimmed.
+    Some(p) ->
+      html.span([attr.class("provider-sub")], [
+        html.text(truncate_preview(p, 120)),
+      ])
+    None ->
+      html.span([attr.class("provider-sub muted")], [
+        html.text("default prompt"),
+      ])
+  }
+  let tools_line = case tools {
+    None ->
+      html.span([attr.class("provider-sub muted")], [
+        html.text("default tools"),
+      ])
+    // Chat-only is an explicit override, not a default: full weight so
+    // the choice stands out.
+    Some([]) ->
+      html.span([attr.class("provider-sub")], [
+        html.text("no tools (chat only)"),
+      ])
+    Some(names) ->
+      html.div(
+        [attr.class("info-tools")],
+        list.map(names, fn(name) {
+          html.span([attr.class("tool-chip")], [html.text(name)])
+        }),
+      )
+  }
+  case prompt, tools {
+    None, None -> [
+      html.span([attr.class("provider-sub muted")], [
+        html.text("default prompt · default tools"),
+      ]),
+    ]
+    _, _ -> [prompt_line, tools_line]
+  }
+}
+
+/// Does an in-flight op target THIS bot row (`F14`)? Only the row's
+/// own op disables its Edit control — unrelated rows stay usable.
+fn pending_targets_bot(pending: Option(PendingOp), id: String) -> Bool {
+  case pending {
+    Some(EditingBot(pending_id))
+    | Some(TogglingBotInbound(pending_id))
+    | Some(DeletingBot(pending_id)) -> pending_id == id
+    _ -> False
+  }
+}
+
+/// Does an in-flight op target THIS provider row (`F14`)? Same rule as
+/// `pending_targets_bot` for the provider rows' Edit control.
+fn pending_targets_provider(pending: Option(PendingOp), id: String) -> Bool {
+  case pending {
+    Some(EditingProvider(pending_id))
+    | Some(TogglingProvider(pending_id))
+    | Some(DeletingProvider(pending_id)) -> pending_id == id
+    _ -> False
+  }
 }
 
 /// One bot row's edit dialog: a tabbed `<dialog open>` (`General` · `Tools`
@@ -2709,376 +2889,402 @@ fn bot_edit_form(
         ],
         [],
       ),
-      html.article([attr.class("settings-pop bot-pop")], [
-        bot_dialog_header(
-          prefix,
-          title_id,
-          "Edit bot",
-          Some(b.name),
-          active_tab,
-          state,
-          is_open,
-          close_msg,
-          saving,
-        ),
-        case state.discard_pending {
-          Some(_) -> discard_confirm_strip()
-          None -> element.none()
-        },
-        html.form(
-          [
-            attr.class("provider-form"),
-            attr.action("#"),
-            attr.hidden(!is_open),
-            bot_edit_submitted(id),
-          ],
-          [
-            html.div([attr.class("settings-pop-body")], [
-              keyed.element(
-                "div",
-                [
-                  attr.id(prefix <> "-panel-general"),
-                  attr.class("dlg-tabpanel"),
-                  attr.role("tabpanel"),
-                  attr.aria("labelledby", prefix <> "-tab-general"),
-                  attr.hidden(active_tab != BotGeneralTab),
-                ],
-                [
-                  #(
-                    "name-field",
-                    keyed.element("div", [attr.class("form-field")], [
-                      #(
-                        "lbl",
-                        html.label([attr.for("bot-name-" <> id)], [
-                          html.text("Name"),
-                        ]),
-                      ),
-                      #(
-                        "name-" <> edit_gen,
-                        html.input([
-                          attr.id("bot-name-" <> id),
-                          attr.type_("text"),
-                          attr.name("name"),
-                          attr.aria("required", "true"),
-                          attr.value(b.name),
-                          attr.placeholder("Name"),
-                          attr.aria("label", "Name for " <> b.name),
-                          attr.data("dialog-autofocus", ""),
-                          touched_input(),
-                          ..invalid_field_attrs(
-                            option.is_some(name_err),
-                            "bot-" <> id <> "-name-err",
-                          )
-                        ]),
-                      ),
-                      #(
-                        "name-err",
-                        field_error("bot-" <> id <> "-name-err", name_err),
-                      ),
-                    ]),
-                  ),
-                  #(
-                    "desc-field",
-                    keyed.element("div", [attr.class("form-field")], [
-                      #(
-                        "lbl",
-                        html.label([attr.for("bot-description-" <> id)], [
-                          html.text("Description (optional)"),
-                        ]),
-                      ),
-                      #(
-                        "desc-" <> edit_gen,
-                        html.input([
-                          attr.id("bot-description-" <> id),
-                          attr.type_("text"),
-                          attr.name("description"),
-                          attr.value(b.description),
-                          attr.placeholder("Short summary shown in bot picker"),
-                          attr.aria("label", "Description for " <> b.name),
-                          touched_input(),
-                        ]),
-                      ),
-                    ]),
-                  ),
-                  #(
-                    "prov-field",
-                    keyed.element("div", [attr.class("form-field")], [
-                      #(
-                        "prov-lbl",
-                        html.label([attr.for("bot-provider-" <> id)], [
-                          html.text("Provider"),
-                        ]),
-                      ),
-                      #(
-                        "prov-" <> edit_gen,
-                        html.select(
-                          [
-                            attr.id("bot-provider-" <> id),
-                            attr.name("provider"),
-                            attr.aria("label", "Provider for " <> b.name),
-                            bot_edit_provider_change(id),
-                          ],
-                          list.map(provider_list, fn(p) {
-                            html.option(
-                              [
-                                attr.value(p.id),
-                                attr.selected(p.id == b.provider_id),
-                              ],
-                              provider_option_label(p),
-                            )
-                          }),
+      // `F15`: the active dialog tab rides a data attribute so CSS can
+      // scope the body's min-height to the General panel (the tallest
+      // common case) and let the Tools/Workspace panels size to
+      // content — no dead well under a short tool list.
+      html.article(
+        [
+          attr.class("settings-pop bot-pop"),
+          attr.data("tab", dialog_tab_slug(active_tab)),
+        ],
+        [
+          bot_dialog_header(
+            prefix,
+            title_id,
+            "Edit bot",
+            Some(b.name),
+            active_tab,
+            state,
+            is_open,
+            close_msg,
+            saving,
+            effective_net,
+          ),
+          case state.discard_pending {
+            Some(_) -> discard_confirm_strip()
+            None -> element.none()
+          },
+          html.form(
+            [
+              attr.class("provider-form"),
+              attr.action("#"),
+              attr.hidden(!is_open),
+              bot_edit_submitted(id),
+            ],
+            [
+              html.div([attr.class("settings-pop-body")], [
+                keyed.element(
+                  "div",
+                  [
+                    attr.id(prefix <> "-panel-general"),
+                    attr.class("dlg-tabpanel"),
+                    attr.role("tabpanel"),
+                    attr.aria("labelledby", prefix <> "-tab-general"),
+                    attr.hidden(active_tab != BotGeneralTab),
+                  ],
+                  [
+                    #(
+                      "name-field",
+                      keyed.element("div", [attr.class("form-field")], [
+                        #(
+                          "lbl",
+                          html.label([attr.for("bot-name-" <> id)], [
+                            html.text("Name"),
+                            required_mark(),
+                          ]),
                         ),
-                      ),
-                      #(
-                        "prov-warn",
-                        disabled_provider_warning(selected_provider_disabled),
-                      ),
-                    ]),
-                  ),
-                  #(
-                    "model-field",
-                    keyed.element("div", [attr.class("form-field")], [
-                      #(
-                        "lbl",
-                        html.label([attr.for("bot-model-" <> id)], [
-                          html.text("Model"),
-                        ]),
-                      ),
-                      #(
-                        "model-" <> edit_gen,
-                        html.div([attr.class("combo-wrap")], [
+                        #(
+                          "name-" <> edit_gen,
                           html.input([
-                            attr.id("bot-model-" <> id),
+                            attr.id("bot-name-" <> id),
                             attr.type_("text"),
-                            attr.name("model"),
-                            attr.value(b.model),
-                            // Combobox: the scoped provider's live models suggest,
-                            // free entry stays possible. Failed/empty scopes drop
-                            // the affordance (`F3`) — chevron-less plain field.
-                            attr.class(case model_combo_live(state) {
-                              True -> "combo"
-                              False -> "combo combo-plain"
+                            attr.name("name"),
+                            attr.aria("required", "true"),
+                            attr.value(b.name),
+                            attr.placeholder("Name"),
+                            attr.aria("label", "Name for " <> b.name),
+                            attr.data("dialog-autofocus", ""),
+                            touched_input(),
+                            ..invalid_field_attrs(
+                              option.is_some(name_err),
+                              "bot-" <> id <> "-name-err",
+                            )
+                          ]),
+                        ),
+                        #(
+                          "name-err",
+                          field_error("bot-" <> id <> "-name-err", name_err),
+                        ),
+                      ]),
+                    ),
+                    #(
+                      "desc-field",
+                      keyed.element("div", [attr.class("form-field")], [
+                        #(
+                          "lbl",
+                          html.label([attr.for("bot-description-" <> id)], [
+                            html.text("Description (optional)"),
+                          ]),
+                        ),
+                        #(
+                          "desc-" <> edit_gen,
+                          html.input([
+                            attr.id("bot-description-" <> id),
+                            attr.type_("text"),
+                            attr.name("description"),
+                            attr.value(b.description),
+                            attr.placeholder(
+                              "Short summary shown in bot picker",
+                            ),
+                            attr.aria("label", "Description for " <> b.name),
+                            touched_input(),
+                          ]),
+                        ),
+                      ]),
+                    ),
+                    #(
+                      "prov-field",
+                      keyed.element("div", [attr.class("form-field")], [
+                        #(
+                          "prov-lbl",
+                          html.label([attr.for("bot-provider-" <> id)], [
+                            html.text("Provider"),
+                          ]),
+                        ),
+                        #(
+                          "prov-" <> edit_gen,
+                          html.select(
+                            [
+                              attr.id("bot-provider-" <> id),
+                              attr.name("provider"),
+                              attr.aria("label", "Provider for " <> b.name),
+                              bot_edit_provider_change(id),
+                            ],
+                            list.map(provider_list, fn(p) {
+                              html.option(
+                                [
+                                  attr.value(p.id),
+                                  attr.selected(p.id == b.provider_id),
+                                ],
+                                provider_option_label(p),
+                              )
                             }),
-                            attr.attribute("autocomplete", "off"),
-                            attr.placeholder("Pick or type a model"),
-                            attr.aria("label", "Model for " <> b.name),
-                            bot_model_changed(),
-                            ..case model_combo_live(state) {
-                              True ->
-                                combobox_field_attrs(
-                                  "bot-model-" <> id <> "-list",
-                                  option.is_some(model_err),
-                                  "bot-" <> id <> "-model-err",
-                                )
-                              False ->
-                                list.append(
-                                  [attr.aria("required", "true")],
-                                  invalid_field_attrs(
+                          ),
+                        ),
+                        #(
+                          "prov-warn",
+                          disabled_provider_warning(selected_provider_disabled),
+                        ),
+                      ]),
+                    ),
+                    #(
+                      "model-field",
+                      keyed.element("div", [attr.class("form-field")], [
+                        #(
+                          "lbl",
+                          html.label([attr.for("bot-model-" <> id)], [
+                            html.text("Model"),
+                            required_mark(),
+                          ]),
+                        ),
+                        #(
+                          "model-" <> edit_gen,
+                          html.div([attr.class("combo-wrap")], [
+                            html.input([
+                              attr.id("bot-model-" <> id),
+                              attr.type_("text"),
+                              attr.name("model"),
+                              attr.value(b.model),
+                              // Combobox: the scoped provider's live models suggest,
+                              // free entry stays possible. Failed/empty scopes drop
+                              // the affordance (`F3`) — chevron-less plain field.
+                              attr.class(case model_combo_live(state) {
+                                True -> "combo"
+                                False -> "combo combo-plain"
+                              }),
+                              attr.attribute("autocomplete", "off"),
+                              attr.placeholder("Pick or type a model"),
+                              attr.aria("label", "Model for " <> b.name),
+                              bot_model_changed(),
+                              ..case model_combo_live(state) {
+                                True ->
+                                  combobox_field_attrs(
+                                    "bot-model-" <> id <> "-list",
                                     option.is_some(model_err),
                                     "bot-" <> id <> "-model-err",
-                                  ),
-                                )
-                            }
+                                  )
+                                False ->
+                                  list.append(
+                                    [attr.aria("required", "true")],
+                                    invalid_field_attrs(
+                                      option.is_some(model_err),
+                                      "bot-" <> id <> "-model-err",
+                                    ),
+                                  )
+                              }
+                            ]),
+                            bot_model_suggestions(
+                              state,
+                              is_open,
+                              "bot-model-" <> id <> "-list",
+                            ),
                           ]),
-                          bot_model_suggestions(
+                        ),
+                        #(
+                          "model-err",
+                          field_error("bot-" <> id <> "-model-err", model_err),
+                        ),
+                        #(
+                          "model-opts",
+                          bot_model_options(
                             state,
                             is_open,
-                            "bot-model-" <> id <> "-list",
-                          ),
-                        ]),
-                      ),
-                      #(
-                        "model-err",
-                        field_error("bot-" <> id <> "-model-err", model_err),
-                      ),
-                      #(
-                        "model-opts",
-                        bot_model_options(
-                          state,
-                          is_open,
-                          combobox_provider_name(
-                            provider_list,
-                            state.bot_alias_provider,
-                          ),
-                        ),
-                      ),
-                    ]),
-                  ),
-                  #(
-                    "cw-field",
-                    keyed.element("div", [attr.class("form-field")], [
-                      #(
-                        "cw-lbl",
-                        html.label([attr.for("bot-context-window-" <> id)], [
-                          html.text("Context window (tokens, optional)"),
-                        ]),
-                      ),
-                      #(
-                        cw_key,
-                        html.input([
-                          attr.id("bot-context-window-" <> id),
-                          attr.type_("number"),
-                          attr.name("context_window"),
-                          attr.value(cw_value),
-                          attr.attribute(
-                            "min",
-                            int.to_string(bot.min_context_window),
-                          ),
-                          attr.attribute(
-                            "max",
-                            int.to_string(bot.max_context_window),
-                          ),
-                          attr.attribute("step", "1"),
-                          attr.placeholder(
-                            "e.g. 131072 (blank = server default)",
-                          ),
-                          attr.aria(
-                            "label",
-                            "Context window in tokens for " <> b.name,
-                          ),
-                          touched_input(),
-                          ..invalid_field_attrs(
-                            option.is_some(cw_err),
-                            "bot-" <> id <> "-cw-err",
-                          )
-                        ]),
-                      ),
-                      #(
-                        "cw-err",
-                        field_error("bot-" <> id <> "-cw-err", cw_err),
-                      ),
-                      #(
-                        "cw-hint",
-                        bot_context_window_hint(
-                          state,
-                          is_open,
-                          dict.get(state.bot_edit_model_drafts, id)
-                            |> result.unwrap(b.model),
-                        ),
-                      ),
-                    ]),
-                  ),
-                  #(
-                    "prompt-field",
-                    keyed.element("div", [attr.class("form-field")], [
-                      #(
-                        "lbl",
-                        html.label([attr.for("bot-system-prompt-" <> id)], [
-                          html.text("System prompt (optional)"),
-                        ]),
-                      ),
-                      #(
-                        "prompt-" <> edit_gen,
-                        html.textarea(
-                          [
-                            attr.id("bot-system-prompt-" <> id),
-                            attr.name("system_prompt"),
-                            attr.rows(4),
-                            attr.placeholder(
-                              "Leave blank to use the default system prompt",
+                            combobox_provider_name(
+                              provider_list,
+                              state.bot_alias_provider,
                             ),
-                            attr.aria("label", "System prompt for " <> b.name),
-                            touched_input(),
-                          ],
-                          case b.system_prompt {
-                            Some(prompt) -> prompt
-                            None -> ""
-                          },
+                          ),
                         ),
-                      ),
-                    ]),
-                  ),
-                ],
-              ),
-              html.div(
-                [
-                  attr.id(prefix <> "-panel-tools"),
-                  attr.class("dlg-tabpanel"),
-                  attr.role("tabpanel"),
-                  attr.aria("labelledby", prefix <> "-tab-tools"),
-                  attr.hidden(active_tab != BotToolsTab),
-                ],
-                [
-                  bot_tools_picker(
-                    state,
-                    tools_err,
-                    edit_gen,
-                    "bot-tools-raw-" <> id,
-                    "bot-" <> id <> "-tools-err",
-                  ),
-                  field_error("bot-" <> id <> "-tools-err", tools_err),
-                ],
-              ),
-              keyed.element(
-                "div",
-                [
-                  attr.id(prefix <> "-panel-workspace"),
-                  attr.class("dlg-tabpanel"),
-                  attr.role("tabpanel"),
-                  attr.aria("labelledby", prefix <> "-tab-workspace"),
-                  attr.hidden(active_tab != BotWorkspaceTab),
-                ],
-                [
-                  #(
-                    "ws-" <> edit_gen,
-                    bot_workspace_fields(
-                      "bot-ws-" <> id,
-                      b.name,
-                      effective_mode,
-                      effective_net,
-                      b.workspace_domains,
-                      ws_mode_err,
-                      ws_net_err,
-                      ws_domains_err,
+                      ]),
                     ),
+                    #(
+                      "cw-field",
+                      keyed.element("div", [attr.class("form-field")], [
+                        #(
+                          "cw-lbl",
+                          html.label([attr.for("bot-context-window-" <> id)], [
+                            html.text("Context window (tokens, optional)"),
+                          ]),
+                        ),
+                        #(
+                          cw_key,
+                          html.input([
+                            attr.id("bot-context-window-" <> id),
+                            attr.type_("number"),
+                            attr.name("context_window"),
+                            attr.value(cw_value),
+                            attr.attribute(
+                              "min",
+                              int.to_string(bot.min_context_window),
+                            ),
+                            attr.attribute(
+                              "max",
+                              int.to_string(bot.max_context_window),
+                            ),
+                            attr.attribute("step", "1"),
+                            attr.placeholder(
+                              "e.g. 131072 (blank = server default)",
+                            ),
+                            attr.aria(
+                              "label",
+                              "Context window in tokens for " <> b.name,
+                            ),
+                            touched_input(),
+                            ..invalid_field_attrs(
+                              option.is_some(cw_err),
+                              "bot-" <> id <> "-cw-err",
+                            )
+                          ]),
+                        ),
+                        #(
+                          "cw-err",
+                          field_error("bot-" <> id <> "-cw-err", cw_err),
+                        ),
+                        #(
+                          "cw-hint",
+                          bot_context_window_hint(
+                            state,
+                            is_open,
+                            dict.get(state.bot_edit_model_drafts, id)
+                              |> result.unwrap(b.model),
+                          ),
+                        ),
+                      ]),
+                    ),
+                    #(
+                      "prompt-field",
+                      keyed.element("div", [attr.class("form-field")], [
+                        #(
+                          "lbl",
+                          html.label([attr.for("bot-system-prompt-" <> id)], [
+                            html.text("System prompt (optional)"),
+                          ]),
+                        ),
+                        #(
+                          "prompt-" <> edit_gen,
+                          html.textarea(
+                            [
+                              attr.id("bot-system-prompt-" <> id),
+                              attr.name("system_prompt"),
+                              attr.rows(4),
+                              attr.placeholder(
+                                "Leave blank to use the default system prompt",
+                              ),
+                              attr.aria("label", "System prompt for " <> b.name),
+                              touched_input(),
+                            ],
+                            case b.system_prompt {
+                              Some(prompt) -> prompt
+                              None -> ""
+                            },
+                          ),
+                        ),
+                      ]),
+                    ),
+                  ],
+                ),
+                html.div(
+                  [
+                    attr.id(prefix <> "-panel-tools"),
+                    attr.class("dlg-tabpanel"),
+                    attr.role("tabpanel"),
+                    attr.aria("labelledby", prefix <> "-tab-tools"),
+                    attr.hidden(active_tab != BotToolsTab),
+                  ],
+                  [
+                    bot_tools_picker(
+                      state,
+                      tools_err,
+                      edit_gen,
+                      "bot-tools-raw-" <> id,
+                      "bot-" <> id <> "-tools-err",
+                    ),
+                    field_error("bot-" <> id <> "-tools-err", tools_err),
+                  ],
+                ),
+                keyed.element(
+                  "div",
+                  [
+                    attr.id(prefix <> "-panel-workspace"),
+                    attr.class("dlg-tabpanel"),
+                    attr.role("tabpanel"),
+                    attr.aria("labelledby", prefix <> "-tab-workspace"),
+                    attr.hidden(active_tab != BotWorkspaceTab),
+                  ],
+                  [
+                    #(
+                      "ws-" <> edit_gen,
+                      bot_workspace_fields(
+                        "bot-ws-" <> id,
+                        b.name,
+                        effective_mode,
+                        effective_net,
+                        b.workspace_domains,
+                        ws_mode_err,
+                        ws_net_err,
+                        ws_domains_err,
+                      ),
+                    ),
+                  ],
+                ),
+                form_error("bot operation failed: ", general_err),
+              ]),
+              html.div([attr.class("settings-pop-foot provider-form-buttons")], [
+                html.span([attr.class("settings-pop-summary")], [
+                  html.text(bot_dialog_summary(
+                    effective_provider_name,
+                    state,
+                    effective_mode,
+                    effective_net,
+                  )),
+                ]),
+                // The compact variant (`F13`): same summary minus the
+                // provider name, shown only under 560px where the full
+                // line would ellipsize into noise.
+                html.span([attr.class("settings-pop-summary-compact")], [
+                  html.text(bot_dialog_summary(
+                    "",
+                    state,
+                    effective_mode,
+                    effective_net,
+                  )),
+                ]),
+                html.div([attr.class("settings-pop-actions")], [
+                  html.button(
+                    [
+                      attr.type_("button"),
+                      attr.disabled(saving),
+                      // Footer Cancel is the unconditional discard (`F1`).
+                      event.on_click(BotEditCancelled(id)),
+                    ],
+                    [html.text("Cancel")],
                   ),
-                ],
-              ),
-              form_error("bot operation failed: ", general_err),
-            ]),
-            html.div([attr.class("settings-pop-foot provider-form-buttons")], [
-              html.span([attr.class("settings-pop-summary")], [
-                html.text(bot_dialog_summary(
-                  effective_provider_name,
-                  state,
-                  effective_mode,
-                  effective_net,
-                )),
+                  html.button(
+                    [
+                      attr.type_("submit"),
+                      attr.disabled(busy || waiting_for_tool_defaults(state)),
+                      ..list.append(
+                        case waiting_for_tool_defaults(state) {
+                          True -> [attr.title("Waiting for tool list to load…")]
+                          False -> []
+                        },
+                        busy_attrs(saving),
+                      )
+                    ],
+                    [
+                      html.text(case saving {
+                        True -> "Saving…"
+                        False -> "Save"
+                      }),
+                    ],
+                  ),
+                ]),
               ]),
-              html.div([attr.class("settings-pop-actions")], [
-                html.button(
-                  [
-                    attr.type_("button"),
-                    attr.disabled(saving),
-                    // Footer Cancel is the unconditional discard (`F1`).
-                    event.on_click(BotEditCancelled(id)),
-                  ],
-                  [html.text("Cancel")],
-                ),
-                html.button(
-                  [
-                    attr.type_("submit"),
-                    attr.disabled(busy || waiting_for_tool_defaults(state)),
-                    ..list.append(
-                      case waiting_for_tool_defaults(state) {
-                        True -> [attr.title("Waiting for tool list to load…")]
-                        False -> []
-                      },
-                      busy_attrs(saving),
-                    )
-                  ],
-                  [
-                    html.text(case saving {
-                      True -> "Saving…"
-                      False -> "Save"
-                    }),
-                  ],
-                ),
-              ]),
-            ]),
-          ],
-        ),
-      ]),
+            ],
+          ),
+        ],
+      ),
     ],
   )
 }
@@ -3197,366 +3403,392 @@ fn add_bot_form(state: State, provider_list: List(Provider)) -> Element(Msg) {
         ],
         [],
       ),
-      html.article([attr.class("settings-pop bot-pop")], [
-        bot_dialog_header(
-          prefix,
-          title_id,
-          "Add bot",
-          None,
-          active_tab,
-          state,
-          is_open,
-          close_msg,
-          saving,
-        ),
-        case state.discard_pending {
-          Some(_) -> discard_confirm_strip()
-          None -> element.none()
-        },
-        html.form(
-          [
-            attr.id("add-bot-form"),
-            attr.class("provider-form"),
-            attr.action("#"),
-            attr.hidden(!is_open),
-            bot_submitted(),
-          ],
-          [
-            html.div([attr.class("settings-pop-body")], [
-              keyed.element(
-                "div",
-                [
-                  attr.id(prefix <> "-panel-general"),
-                  attr.class("dlg-tabpanel"),
-                  attr.role("tabpanel"),
-                  attr.aria("labelledby", prefix <> "-tab-general"),
-                  attr.hidden(active_tab != BotGeneralTab),
-                ],
-                [
-                  #(
-                    "name-field",
-                    keyed.element("div", [attr.class("form-field")], [
-                      #(
-                        "lbl",
-                        html.label([attr.for("add-bot-name")], [
-                          html.text("Name"),
-                        ]),
-                      ),
-                      #(
-                        "name-" <> gen,
-                        html.input([
-                          attr.id("add-bot-name"),
-                          attr.type_("text"),
-                          attr.name("name"),
-                          attr.aria("required", "true"),
-                          attr.placeholder("e.g. research assistant"),
-                          attr.aria("label", "New bot name"),
-                          attr.data("dialog-autofocus", ""),
-                          touched_input(),
-                          ..invalid_field_attrs(
-                            option.is_some(name_err),
-                            "add-bot-name-err",
-                          )
-                        ]),
-                      ),
-                      #("name-err", field_error("add-bot-name-err", name_err)),
-                    ]),
-                  ),
-                  #(
-                    "desc-field",
-                    keyed.element("div", [attr.class("form-field")], [
-                      #(
-                        "lbl",
-                        html.label([attr.for("add-bot-description")], [
-                          html.text("Description (optional)"),
-                        ]),
-                      ),
-                      #(
-                        "desc-" <> gen,
-                        html.input([
-                          attr.id("add-bot-description"),
-                          attr.type_("text"),
-                          attr.name("description"),
-                          attr.placeholder("Short summary shown in bot picker"),
-                          attr.aria("label", "New bot description"),
-                          touched_input(),
-                        ]),
-                      ),
-                    ]),
-                  ),
-                  #(
-                    "prov-field",
-                    keyed.element("div", [attr.class("form-field")], [
-                      #(
-                        "prov-lbl",
-                        html.label([attr.for("add-bot-provider")], [
-                          html.text("Provider"),
-                        ]),
-                      ),
-                      #(
-                        "prov-" <> gen,
-                        html.select(
-                          [
-                            attr.id("add-bot-provider"),
-                            attr.name("provider"),
-                            attr.aria("label", "Provider"),
-                            bot_add_provider_change(),
-                          ],
-                          case provider_list {
-                            [] -> [
-                              html.option([attr.value("")], "no providers"),
-                            ]
-                            [first, ..] as providers ->
-                              list.map(providers, fn(p) {
-                                html.option(
-                                  [
-                                    attr.value(p.id),
-                                    attr.selected(p.id == first.id),
-                                  ],
-                                  provider_option_label(p),
-                                )
-                              })
-                          },
+      // `F15`: same data-tab scoping as the edit dialog above.
+      html.article(
+        [
+          attr.class("settings-pop bot-pop"),
+          attr.data("tab", dialog_tab_slug(active_tab)),
+        ],
+        [
+          bot_dialog_header(
+            prefix,
+            title_id,
+            "Add bot",
+            None,
+            active_tab,
+            state,
+            is_open,
+            close_msg,
+            saving,
+            effective_net,
+          ),
+          case state.discard_pending {
+            Some(_) -> discard_confirm_strip()
+            None -> element.none()
+          },
+          html.form(
+            [
+              attr.id("add-bot-form"),
+              attr.class("provider-form"),
+              attr.action("#"),
+              attr.hidden(!is_open),
+              bot_submitted(),
+            ],
+            [
+              html.div([attr.class("settings-pop-body")], [
+                keyed.element(
+                  "div",
+                  [
+                    attr.id(prefix <> "-panel-general"),
+                    attr.class("dlg-tabpanel"),
+                    attr.role("tabpanel"),
+                    attr.aria("labelledby", prefix <> "-tab-general"),
+                    attr.hidden(active_tab != BotGeneralTab),
+                  ],
+                  [
+                    #(
+                      "name-field",
+                      keyed.element("div", [attr.class("form-field")], [
+                        #(
+                          "lbl",
+                          html.label([attr.for("add-bot-name")], [
+                            html.text("Name"),
+                            required_mark(),
+                          ]),
                         ),
-                      ),
-                      #(
-                        "prov-warn",
-                        disabled_provider_warning(selected_provider_disabled),
-                      ),
-                    ]),
-                  ),
-                  #(
-                    "model-field",
-                    keyed.element("div", [attr.class("form-field")], [
-                      #(
-                        "lbl",
-                        html.label([attr.for("add-bot-model")], [
-                          html.text("Model"),
-                        ]),
-                      ),
-                      #(
-                        "model-" <> gen,
-                        html.div([attr.class("combo-wrap")], [
+                        #(
+                          "name-" <> gen,
                           html.input([
-                            attr.id("add-bot-model"),
+                            attr.id("add-bot-name"),
                             attr.type_("text"),
-                            attr.name("model"),
-                            // Combobox over a live list; chevron-less plain
-                            // field when the scope failed or is empty (`F3`).
-                            attr.class(case model_combo_live(state) {
-                              True -> "combo"
-                              False -> "combo combo-plain"
-                            }),
-                            attr.attribute("autocomplete", "off"),
-                            attr.placeholder("Pick or type a model"),
-                            attr.aria("label", "New bot model"),
-                            bot_model_changed(),
-                            ..case model_combo_live(state) {
-                              True ->
-                                combobox_field_attrs(
-                                  "add-bot-model-list",
-                                  option.is_some(model_err),
-                                  "add-bot-model-err",
-                                )
-                              False ->
-                                list.append(
-                                  [attr.aria("required", "true")],
-                                  invalid_field_attrs(
+                            attr.name("name"),
+                            attr.aria("required", "true"),
+                            attr.placeholder("e.g. research assistant"),
+                            attr.aria("label", "New bot name"),
+                            attr.data("dialog-autofocus", ""),
+                            touched_input(),
+                            ..invalid_field_attrs(
+                              option.is_some(name_err),
+                              "add-bot-name-err",
+                            )
+                          ]),
+                        ),
+                        #("name-err", field_error("add-bot-name-err", name_err)),
+                      ]),
+                    ),
+                    #(
+                      "desc-field",
+                      keyed.element("div", [attr.class("form-field")], [
+                        #(
+                          "lbl",
+                          html.label([attr.for("add-bot-description")], [
+                            html.text("Description (optional)"),
+                          ]),
+                        ),
+                        #(
+                          "desc-" <> gen,
+                          html.input([
+                            attr.id("add-bot-description"),
+                            attr.type_("text"),
+                            attr.name("description"),
+                            attr.placeholder(
+                              "Short summary shown in bot picker",
+                            ),
+                            attr.aria("label", "New bot description"),
+                            touched_input(),
+                          ]),
+                        ),
+                      ]),
+                    ),
+                    #(
+                      "prov-field",
+                      keyed.element("div", [attr.class("form-field")], [
+                        #(
+                          "prov-lbl",
+                          html.label([attr.for("add-bot-provider")], [
+                            html.text("Provider"),
+                          ]),
+                        ),
+                        #(
+                          "prov-" <> gen,
+                          html.select(
+                            [
+                              attr.id("add-bot-provider"),
+                              attr.name("provider"),
+                              attr.aria("label", "Provider"),
+                              bot_add_provider_change(),
+                            ],
+                            case provider_list {
+                              [] -> [
+                                html.option([attr.value("")], "no providers"),
+                              ]
+                              [first, ..] as providers ->
+                                list.map(providers, fn(p) {
+                                  html.option(
+                                    [
+                                      attr.value(p.id),
+                                      attr.selected(p.id == first.id),
+                                    ],
+                                    provider_option_label(p),
+                                  )
+                                })
+                            },
+                          ),
+                        ),
+                        #(
+                          "prov-warn",
+                          disabled_provider_warning(selected_provider_disabled),
+                        ),
+                      ]),
+                    ),
+                    #(
+                      "model-field",
+                      keyed.element("div", [attr.class("form-field")], [
+                        #(
+                          "lbl",
+                          html.label([attr.for("add-bot-model")], [
+                            html.text("Model"),
+                            required_mark(),
+                          ]),
+                        ),
+                        #(
+                          "model-" <> gen,
+                          html.div([attr.class("combo-wrap")], [
+                            html.input([
+                              attr.id("add-bot-model"),
+                              attr.type_("text"),
+                              attr.name("model"),
+                              // Combobox over a live list; chevron-less plain
+                              // field when the scope failed or is empty (`F3`).
+                              attr.class(case model_combo_live(state) {
+                                True -> "combo"
+                                False -> "combo combo-plain"
+                              }),
+                              attr.attribute("autocomplete", "off"),
+                              attr.placeholder("Pick or type a model"),
+                              attr.aria("label", "New bot model"),
+                              bot_model_changed(),
+                              ..case model_combo_live(state) {
+                                True ->
+                                  combobox_field_attrs(
+                                    "add-bot-model-list",
                                     option.is_some(model_err),
                                     "add-bot-model-err",
-                                  ),
-                                )
-                            }
+                                  )
+                                False ->
+                                  list.append(
+                                    [attr.aria("required", "true")],
+                                    invalid_field_attrs(
+                                      option.is_some(model_err),
+                                      "add-bot-model-err",
+                                    ),
+                                  )
+                              }
+                            ]),
+                            bot_model_suggestions(
+                              state,
+                              is_open,
+                              "add-bot-model-list",
+                            ),
                           ]),
-                          bot_model_suggestions(
+                        ),
+                        #(
+                          "model-err",
+                          field_error("add-bot-model-err", model_err),
+                        ),
+                        #(
+                          "model-opts",
+                          bot_model_options(
                             state,
                             is_open,
-                            "add-bot-model-list",
-                          ),
-                        ]),
-                      ),
-                      #(
-                        "model-err",
-                        field_error("add-bot-model-err", model_err),
-                      ),
-                      #(
-                        "model-opts",
-                        bot_model_options(
-                          state,
-                          is_open,
-                          combobox_provider_name(
-                            provider_list,
-                            state.bot_alias_provider,
-                          ),
-                        ),
-                      ),
-                    ]),
-                  ),
-                  #(
-                    "cw-field",
-                    keyed.element("div", [attr.class("form-field")], [
-                      #(
-                        "cw-lbl",
-                        html.label([attr.for("add-bot-context-window")], [
-                          html.text("Context window (tokens, optional)"),
-                        ]),
-                      ),
-                      #(
-                        cw_key,
-                        html.input([
-                          attr.id("add-bot-context-window"),
-                          attr.type_("number"),
-                          attr.name("context_window"),
-                          attr.value(cw_value),
-                          attr.attribute(
-                            "min",
-                            int.to_string(bot.min_context_window),
-                          ),
-                          attr.attribute(
-                            "max",
-                            int.to_string(bot.max_context_window),
-                          ),
-                          attr.attribute("step", "1"),
-                          attr.placeholder(
-                            "e.g. 131072 (blank = server default)",
-                          ),
-                          attr.aria("label", "New bot context window in tokens"),
-                          touched_input(),
-                          ..invalid_field_attrs(
-                            option.is_some(cw_err),
-                            "add-bot-cw-err",
-                          )
-                        ]),
-                      ),
-                      #("cw-err", field_error("add-bot-cw-err", cw_err)),
-                      #(
-                        "cw-hint",
-                        bot_context_window_hint(
-                          state,
-                          is_open,
-                          state.bot_add_model_draft,
-                        ),
-                      ),
-                    ]),
-                  ),
-                  #(
-                    "prompt-field",
-                    keyed.element("div", [attr.class("form-field")], [
-                      #(
-                        "lbl",
-                        html.label([attr.for("add-bot-system-prompt")], [
-                          html.text("System prompt (optional)"),
-                        ]),
-                      ),
-                      #(
-                        "prompt-" <> gen,
-                        html.textarea(
-                          [
-                            attr.id("add-bot-system-prompt"),
-                            attr.name("system_prompt"),
-                            attr.rows(4),
-                            attr.placeholder(
-                              "Leave blank to use the default system prompt",
+                            combobox_provider_name(
+                              provider_list,
+                              state.bot_alias_provider,
                             ),
-                            attr.aria("label", "New bot system prompt"),
-                            touched_input(),
-                          ],
-                          "",
+                          ),
                         ),
-                      ),
-                    ]),
-                  ),
-                ],
-              ),
-              html.div(
-                [
-                  attr.id(prefix <> "-panel-tools"),
-                  attr.class("dlg-tabpanel"),
-                  attr.role("tabpanel"),
-                  attr.aria("labelledby", prefix <> "-tab-tools"),
-                  attr.hidden(active_tab != BotToolsTab),
-                ],
-                [
-                  bot_tools_picker(
-                    state,
-                    tools_err,
-                    gen,
-                    "add-bot-tools-raw",
-                    "add-bot-tools-err",
-                  ),
-                  field_error("add-bot-tools-err", tools_err),
-                ],
-              ),
-              keyed.element(
-                "div",
-                [
-                  attr.id(prefix <> "-panel-workspace"),
-                  attr.class("dlg-tabpanel"),
-                  attr.role("tabpanel"),
-                  attr.aria("labelledby", prefix <> "-tab-workspace"),
-                  attr.hidden(active_tab != BotWorkspaceTab),
-                ],
-                [
-                  #(
-                    "ws-" <> gen,
-                    bot_workspace_fields(
-                      "add-bot-ws",
-                      "new bot",
-                      effective_mode,
-                      effective_net,
-                      [],
-                      ws_mode_err,
-                      ws_net_err,
-                      ws_domains_err,
+                      ]),
                     ),
+                    #(
+                      "cw-field",
+                      keyed.element("div", [attr.class("form-field")], [
+                        #(
+                          "cw-lbl",
+                          html.label([attr.for("add-bot-context-window")], [
+                            html.text("Context window (tokens, optional)"),
+                          ]),
+                        ),
+                        #(
+                          cw_key,
+                          html.input([
+                            attr.id("add-bot-context-window"),
+                            attr.type_("number"),
+                            attr.name("context_window"),
+                            attr.value(cw_value),
+                            attr.attribute(
+                              "min",
+                              int.to_string(bot.min_context_window),
+                            ),
+                            attr.attribute(
+                              "max",
+                              int.to_string(bot.max_context_window),
+                            ),
+                            attr.attribute("step", "1"),
+                            attr.placeholder(
+                              "e.g. 131072 (blank = server default)",
+                            ),
+                            attr.aria(
+                              "label",
+                              "New bot context window in tokens",
+                            ),
+                            touched_input(),
+                            ..invalid_field_attrs(
+                              option.is_some(cw_err),
+                              "add-bot-cw-err",
+                            )
+                          ]),
+                        ),
+                        #("cw-err", field_error("add-bot-cw-err", cw_err)),
+                        #(
+                          "cw-hint",
+                          bot_context_window_hint(
+                            state,
+                            is_open,
+                            state.bot_add_model_draft,
+                          ),
+                        ),
+                      ]),
+                    ),
+                    #(
+                      "prompt-field",
+                      keyed.element("div", [attr.class("form-field")], [
+                        #(
+                          "lbl",
+                          html.label([attr.for("add-bot-system-prompt")], [
+                            html.text("System prompt (optional)"),
+                          ]),
+                        ),
+                        #(
+                          "prompt-" <> gen,
+                          html.textarea(
+                            [
+                              attr.id("add-bot-system-prompt"),
+                              attr.name("system_prompt"),
+                              attr.rows(4),
+                              attr.placeholder(
+                                "Leave blank to use the default system prompt",
+                              ),
+                              attr.aria("label", "New bot system prompt"),
+                              touched_input(),
+                            ],
+                            "",
+                          ),
+                        ),
+                      ]),
+                    ),
+                  ],
+                ),
+                html.div(
+                  [
+                    attr.id(prefix <> "-panel-tools"),
+                    attr.class("dlg-tabpanel"),
+                    attr.role("tabpanel"),
+                    attr.aria("labelledby", prefix <> "-tab-tools"),
+                    attr.hidden(active_tab != BotToolsTab),
+                  ],
+                  [
+                    bot_tools_picker(
+                      state,
+                      tools_err,
+                      gen,
+                      "add-bot-tools-raw",
+                      "add-bot-tools-err",
+                    ),
+                    field_error("add-bot-tools-err", tools_err),
+                  ],
+                ),
+                keyed.element(
+                  "div",
+                  [
+                    attr.id(prefix <> "-panel-workspace"),
+                    attr.class("dlg-tabpanel"),
+                    attr.role("tabpanel"),
+                    attr.aria("labelledby", prefix <> "-tab-workspace"),
+                    attr.hidden(active_tab != BotWorkspaceTab),
+                  ],
+                  [
+                    #(
+                      "ws-" <> gen,
+                      bot_workspace_fields(
+                        "add-bot-ws",
+                        "new bot",
+                        effective_mode,
+                        effective_net,
+                        [],
+                        ws_mode_err,
+                        ws_net_err,
+                        ws_domains_err,
+                      ),
+                    ),
+                  ],
+                ),
+                form_error("bot operation failed: ", general_err),
+              ]),
+              html.div([attr.class("settings-pop-foot provider-form-buttons")], [
+                html.span([attr.class("settings-pop-summary")], [
+                  html.text(bot_dialog_summary(
+                    effective_provider_name,
+                    state,
+                    effective_mode,
+                    effective_net,
+                  )),
+                ]),
+                // The compact variant (`F13`): same summary minus the
+                // provider name, shown only under 560px where the full
+                // line would ellipsize into noise.
+                html.span([attr.class("settings-pop-summary-compact")], [
+                  html.text(bot_dialog_summary(
+                    "",
+                    state,
+                    effective_mode,
+                    effective_net,
+                  )),
+                ]),
+                html.div([attr.class("settings-pop-actions")], [
+                  html.button(
+                    [
+                      attr.type_("button"),
+                      attr.disabled(saving),
+                      // Footer Cancel is the unconditional discard (`F1`).
+                      event.on_click(BotAddCancelled),
+                    ],
+                    [html.text("Cancel")],
                   ),
-                ],
-              ),
-              form_error("bot operation failed: ", general_err),
-            ]),
-            html.div([attr.class("settings-pop-foot provider-form-buttons")], [
-              html.span([attr.class("settings-pop-summary")], [
-                html.text(bot_dialog_summary(
-                  effective_provider_name,
-                  state,
-                  effective_mode,
-                  effective_net,
-                )),
+                  html.button(
+                    [
+                      attr.type_("submit"),
+                      attr.disabled(busy || waiting_for_tool_defaults(state)),
+                      ..list.append(
+                        case waiting_for_tool_defaults(state) {
+                          True -> [attr.title("Waiting for tool list to load…")]
+                          False -> []
+                        },
+                        busy_attrs(saving),
+                      )
+                    ],
+                    [
+                      html.text(case saving {
+                        True -> "Saving…"
+                        False -> "Add bot"
+                      }),
+                    ],
+                  ),
+                ]),
               ]),
-              html.div([attr.class("settings-pop-actions")], [
-                html.button(
-                  [
-                    attr.type_("button"),
-                    attr.disabled(saving),
-                    // Footer Cancel is the unconditional discard (`F1`).
-                    event.on_click(BotAddCancelled),
-                  ],
-                  [html.text("Cancel")],
-                ),
-                html.button(
-                  [
-                    attr.type_("submit"),
-                    attr.disabled(busy || waiting_for_tool_defaults(state)),
-                    ..list.append(
-                      case waiting_for_tool_defaults(state) {
-                        True -> [attr.title("Waiting for tool list to load…")]
-                        False -> []
-                      },
-                      busy_attrs(saving),
-                    )
-                  ],
-                  [
-                    html.text(case saving {
-                      True -> "Saving…"
-                      False -> "Add bot"
-                    }),
-                  ],
-                ),
-              ]),
-            ]),
-          ],
-        ),
-      ]),
+            ],
+          ),
+        ],
+      ),
     ],
   )
 }
@@ -3574,6 +3806,7 @@ fn bot_dialog_header(
   is_open: Bool,
   close_msg: Msg,
   close_disabled: Bool,
+  net: bot.WorkspaceNet,
 ) -> Element(Msg) {
   let err_tab = case is_open, state.bot_invalid_field {
     True, Some(field) -> Some(bot_field_tab(field))
@@ -3621,6 +3854,7 @@ fn bot_dialog_header(
           "general",
           "General",
           None,
+          False,
           BotGeneralTab,
           active_tab,
           err_tab == Some(BotGeneralTab),
@@ -3630,15 +3864,25 @@ fn bot_dialog_header(
           "tools",
           "Tools",
           Some(tools_badge),
+          False,
           BotToolsTab,
           active_tab,
           err_tab == Some(BotToolsTab),
         ),
+        // The Workspace tab carries the resolved network tier as its
+        // state badge (`F8`) — like the Tools tab's count — warn-styled
+        // when the tier is the unrestricted host network (the same
+        // ochre the row's host badge uses).
         bot_dialog_tab_btn(
           prefix,
           "workspace",
           "Workspace",
-          None,
+          Some(case net {
+            bot.NetNone -> "offline"
+            bot.NetProxy -> "proxy"
+            bot.NetHost -> "host"
+          }),
+          net == bot.NetHost,
           BotWorkspaceTab,
           active_tab,
           err_tab == Some(BotWorkspaceTab),
@@ -3653,6 +3897,7 @@ fn bot_dialog_tab_btn(
   slug: String,
   label: String,
   badge: Option(String),
+  badge_warn: Bool,
   tab: BotDialogTab,
   active: BotDialogTab,
   has_error: Bool,
@@ -3682,7 +3927,15 @@ fn bot_dialog_tab_btn(
       html.text(label),
       case badge {
         Some(text) ->
-          html.span([attr.class("dlg-tab-count")], [html.text(text)])
+          html.span(
+            [
+              attr.class(case badge_warn {
+                True -> "dlg-tab-count warn"
+                False -> "dlg-tab-count"
+              }),
+            ],
+            [html.text(text)],
+          )
         None -> element.none()
       },
       case has_error {
@@ -3729,6 +3982,56 @@ fn bot_dialog_summary(
     "" -> tool_part <> " · " <> ws_part
     name -> name <> " · " <> tool_part <> " · " <> ws_part
   }
+}
+
+/// The provider dialog's mono footer summary (`F7`): key state
+/// (presence-only — plaintext never renders) and the live-tracked base
+/// URL draft, mirroring the bot dialogs' summary line.
+fn provider_dialog_summary(
+  url: String,
+  field_has_text: Bool,
+  key_stored: Bool,
+) -> String {
+  case url {
+    "" ->
+      provider_dialog_summary_key(field_has_text, key_stored)
+      <> " · no base URL yet"
+    u -> provider_dialog_summary_key(field_has_text, key_stored) <> " · " <> u
+  }
+}
+
+/// The summary's compact half (`F13`): under 560px only the key state
+/// survives — it is the one fact the scrolled-away key field holds.
+/// "Key set" is honest while the field holds a replacement OR a stored
+/// key remains (a blank replacement field keeps the stored key — cubic
+/// PR review); only a keyless row with a blank field is keyless.
+fn provider_dialog_summary_key(
+  field_has_text: Bool,
+  key_stored: Bool,
+) -> String {
+  case field_has_text || key_stored {
+    True -> "key set"
+    False -> "keyless"
+  }
+}
+
+/// The dialog tab's slug for `data-tab` (`F15`): CSS scopes the body's
+/// min-height to the General panel so the folded Tools tab's well
+/// closes.
+fn dialog_tab_slug(tab: BotDialogTab) -> String {
+  case tab {
+    BotGeneralTab -> "general"
+    BotToolsTab -> "tools"
+    BotWorkspaceTab -> "workspace"
+  }
+}
+
+/// The muted "(required)" visual marker (`F9`): the four required
+/// fields — provider name/base URL, bot name/model — carry `aria-required`
+/// since Wave 3; this gives sighted users the same fact. Part of the
+/// label so screen readers' label reading keeps working unchanged.
+fn required_mark() -> Element(Msg) {
+  html.span([attr.class("req-mark")], [html.text(" (required)")])
 }
 
 fn bot_field_tab(field: BotField) -> BotDialogTab {
@@ -3788,12 +4091,53 @@ fn bot_tools_picker(
       ],
       case state.bot_tools_custom {
         False -> [
+          // The default set's naming stays compact ("default tools") in
+          // the row and footer; here the form spells out the LIVING
+          // semantics (`F2`'s design question): it follows the
+          // deployment and auto-includes later tools, which is why the
+          // set is a reference, not a frozen list.
           html.span([attr.class("muted")], [
             html.text(
-              "default: every built-in tool that works in this "
-              <> "deployment, including ones added later",
+              "Follows this deployment's defaults: every built-in tool "
+              <> "that works here, auto-including ones added later",
             ),
           ]),
+          // The collapsed preview (`F2`): the default set's names are
+          // readable without flipping Custom. Previewing mutates
+          // nothing — these are inert chips, not checkboxes.
+          ..case state.bot_tools {
+            ToolCatalogOk(catalog) -> [
+              html.details([attr.class("tool-defaults-preview")], [
+                html.summary([], [html.text("Preview the default set")]),
+                html.div(
+                  [attr.class("info-tools")],
+                  case catalog_default_names(catalog) {
+                    [] -> [
+                      html.span([attr.class("muted")], [
+                        html.text("no built-in tools in this deployment"),
+                      ]),
+                    ]
+                    names ->
+                      list.map(names, fn(name) {
+                        html.span([attr.class("tool-chip")], [html.text(name)])
+                      })
+                  },
+                ),
+              ]),
+            ]
+            ToolCatalogFailed -> [
+              html.span([attr.class("muted")], [
+                html.text(
+                  "the tool list is unavailable, so the preview can't load",
+                ),
+              ]),
+            ]
+            _ -> [
+              html.span([attr.class("muted")], [
+                html.text("loading tool list…"),
+              ]),
+            ]
+          }
         ]
         True ->
           case state.bot_tools {
@@ -4208,6 +4552,7 @@ fn add_provider_form(state: State) -> Element(Msg) {
                     "lbl",
                     html.label([attr.for("add-provider-name")], [
                       html.text("Name"),
+                      required_mark(),
                     ]),
                   ),
                   #(
@@ -4237,6 +4582,7 @@ fn add_provider_form(state: State) -> Element(Msg) {
                     "lbl",
                     html.label([attr.for("add-provider-base-url")], [
                       html.text("Base URL"),
+                      required_mark(),
                     ]),
                   ),
                   #(
@@ -4248,7 +4594,9 @@ fn add_provider_form(state: State) -> Element(Msg) {
                       attr.aria("required", "true"),
                       attr.placeholder("https://…/v1"),
                       attr.aria("label", "New provider base URL"),
-                      touched_input(),
+                      // Live-tracks the footer summary's base URL (`F7`);
+                      // the dirty guard rides along.
+                      event.on_input(ProviderUrlTouched),
                       ..invalid_field_attrs(
                         option.is_some(url_err),
                         "add-provider-url-err",
@@ -4276,7 +4624,9 @@ fn add_provider_form(state: State) -> Element(Msg) {
                       attr.placeholder("Leave blank for keyless endpoint"),
                       attr.aria("label", "New provider API key"),
                       attr.autocomplete("off"),
-                      touched_input(),
+                      // Live-tracks the footer summary's key PRESENCE
+                      // (`F7`) — the typed text is dropped in update.
+                      event.on_input(ProviderKeyTouched),
                       ..invalid_field_attrs(
                         option.is_some(key_err),
                         "add-provider-key-err",
@@ -4292,6 +4642,22 @@ fn add_provider_form(state: State) -> Element(Msg) {
               ),
             ]),
             html.div([attr.class("settings-pop-foot provider-form-buttons")], [
+              // The mono footer summary (`F7`), matching the bot
+              // dialogs': key state (presence-only) and the draft base
+              // URL. The compact variant rides for under 560px (`F13`).
+              html.span([attr.class("settings-pop-summary")], [
+                html.text(provider_dialog_summary(
+                  state.provider_url_draft,
+                  state.provider_key_field_has_text,
+                  state.provider_key_stored,
+                )),
+              ]),
+              html.span([attr.class("settings-pop-summary-compact")], [
+                html.text(provider_dialog_summary_key(
+                  state.provider_key_field_has_text,
+                  state.provider_key_stored,
+                )),
+              ]),
               html.div([attr.class("settings-pop-actions")], [
                 html.button(
                   [
@@ -4411,12 +4777,10 @@ fn provider_row(
   let id = p.id
   let is_edit = state.edit == Some(id)
   let pinning_bots = list.count(bot_list, fn(b) { b.provider_id == id })
-  let testing_this = case state.models {
-    ModelsLoading(loading_id) -> loading_id == id
-    _ -> False
-  }
-  let testing_any = case state.models {
-    ModelsLoading(_) -> True
+  // Tests are per-row (`F14`): independent rows may test in parallel,
+  // so only THIS row's in-flight test disables ITS button.
+  let testing_this = case dict.get(state.models, id) {
+    Ok(ModelsLoading(_)) -> True
     _ -> False
   }
   let name_err =
@@ -4491,21 +4855,27 @@ fn provider_row(
         "Edit",
         "Edit this provider",
         "Edit provider " <> p.name,
-        busy,
+        // `F14`: only THIS row's in-flight op blocks opening its
+        // editor; unrelated rows' ops leave Edit usable (opening arms
+        // no mutation).
+        pending_targets_provider(state.pending_op, id),
         False,
-        EditToggled(id),
+        // The stored base URL and key presence seed the opened
+        // dialog's footer summary (`F7`).
+        EditToggled(id, p.base_url, p.has_key),
         edit_disclosure(is_edit, "edit-provider-" <> id <> "-dialog"),
       ),
-      // The on-demand connection test: one at a time — disables while any test
-      // OR CRUD mutation is in flight so a Test click can never target a row
-      // being deleted or edited. Active row shows "Testing…" (`F16`).
+      // The on-demand connection test, now row-scoped (`F14`):
+      // independent rows test in parallel; the interlocks stay — never
+      // test a row being deleted or whose editor is open (the dialog
+      // would fight the refresh). Active row shows "Testing…" (`F16`).
       html.button(
         [
           attr.class("ctl"),
           attr.type_("button"),
           attr.title("Test this provider (fetch its live model list)"),
           attr.aria("label", "Test provider " <> p.name),
-          attr.disabled(busy || testing_any),
+          attr.disabled(testing_this || is_edit || deleting),
           event.on_click(TestRequested(id)),
           ..busy_attrs(testing_this)
         ],
@@ -4516,6 +4886,8 @@ fn provider_row(
           }),
         ],
       ),
+      // The row Delete's chrome steps down to ink until hover/focus
+      // (`F6b`): the danger color is the confirm's, not the trigger's.
       settings_danger_control(
         "Delete",
         "Delete this provider forever",
@@ -4543,7 +4915,9 @@ fn provider_row(
           [
             attr.class("settings-pop-hit"),
             attr.aria("hidden", "true"),
-            event.on_click(EditToggled(id)),
+            // The guarded close attempt (`F1`); the payloads are
+            // ignored on the close path.
+            event.on_click(EditToggled(id, p.base_url, p.has_key)),
           ],
           [],
         ),
@@ -4552,7 +4926,9 @@ fn provider_row(
             "edit-provider-" <> id <> "-dialog-title",
             "Edit provider",
             Some(p.name),
-            EditToggled(id),
+            // The guarded close attempt (`F1`); the payloads are
+            // ignored on the close path.
+            EditToggled(id, p.base_url, p.has_key),
             saving,
           ),
           case state.discard_pending {
@@ -4575,6 +4951,7 @@ fn provider_row(
                       "lbl",
                       html.label([attr.for("edit-provider-" <> id <> "-name")], [
                         html.text("Name"),
+                        required_mark(),
                       ]),
                     ),
                     #(
@@ -4611,7 +4988,7 @@ fn provider_row(
                       "lbl",
                       html.label(
                         [attr.for("edit-provider-" <> id <> "-base-url")],
-                        [html.text("Base URL")],
+                        [html.text("Base URL"), required_mark()],
                       ),
                     ),
                     #(
@@ -4624,7 +5001,8 @@ fn provider_row(
                         attr.value(p.base_url),
                         attr.placeholder("https://…/v1"),
                         attr.aria("label", "Base URL for " <> p.name),
-                        touched_input(),
+                        // Live-tracks the footer summary's base URL (`F7`).
+                        event.on_input(ProviderUrlTouched),
                         ..invalid_field_attrs(
                           option.is_some(url_err),
                           "edit-provider-" <> id <> "-url-err",
@@ -4659,7 +5037,9 @@ fn provider_row(
                         }),
                         attr.aria("label", "Replacement API key for " <> p.name),
                         attr.autocomplete("off"),
-                        touched_input(),
+                        // Live-tracks the footer summary's key PRESENCE
+                        // (`F7`) — the typed text is dropped in update.
+                        event.on_input(ProviderKeyTouched),
                         ..invalid_field_attrs(
                           option.is_some(key_err),
                           "edit-provider-" <> id <> "-key-err",
@@ -4689,6 +5069,22 @@ fn provider_row(
                 ),
               ]),
               html.div([attr.class("settings-pop-foot provider-form-buttons")], [
+                // The mono footer summary (`F7`), seeded from the stored
+                // row and live-tracked while typing; the compact variant
+                // rides for under 560px (`F13`).
+                html.span([attr.class("settings-pop-summary")], [
+                  html.text(provider_dialog_summary(
+                    state.provider_url_draft,
+                    state.provider_key_field_has_text,
+                    state.provider_key_stored,
+                  )),
+                ]),
+                html.span([attr.class("settings-pop-summary-compact")], [
+                  html.text(provider_dialog_summary_key(
+                    state.provider_key_field_has_text,
+                    state.provider_key_stored,
+                  )),
+                ]),
                 html.div([attr.class("settings-pop-actions")], [
                   html.button(
                     [
@@ -4738,7 +5134,15 @@ fn provider_row(
       }
       let explanation = case refs {
         RefsLoading -> "Checking what still uses " <> p.name <> "…"
-        RefsLoaded(0, 0) -> "Delete " <> p.name <> "? Nothing references it."
+        // Irreversibility is stated in the confirm itself (`F12`):
+        // settings deletion has no undo affordance — the chat's
+        // archive-undo banner cannot restore a deleted row (the
+        // store's FK scrubbing is not reversible), so the honest
+        // contract is explicit permanence, not a fake undo.
+        RefsLoaded(0, 0) ->
+          "Delete "
+          <> p.name
+          <> "? Nothing references it. This can't be undone."
         RefsLoaded(threads, bots) -> {
           // Precise counts: "2 threads and 1 bot pin it", with the
           // singular forms when one of the counts is 1.
@@ -4885,47 +5289,55 @@ const inline_test_models_limit = 5
 /// The connection-test result for `id`'s row: a marker while loading,
 /// ok plus the model list (empty handled cleanly, `>5` collapsed inside
 /// `<details>`), or the fixed failure reason. Model names and reasons are
-/// text nodes — inert by construction.
-fn models_status(models: ModelsState, id: String) -> Element(Msg) {
+/// text nodes — inert by construction. Each row renders its own slot
+/// from the per-provider state (`F14`), so parallel tests never
+/// displace each other.
+fn models_status(
+  models: Dict(String, ModelsState),
+  id: String,
+) -> Element(Msg) {
   // Every branch renders inside one polite live region (Wave 4, F13):
   // a Test result lands in a DIFFERENT row's subtree, so the SR user's
   // focus never moves — the region itself must announce the outcome.
   let live = [attr.role("status"), attr.aria("live", "polite")]
-  case models {
-    ModelsIdle -> element.none()
-    ModelsLoading(loading) if loading == id ->
-      html.div([attr.class("models-status loading"), ..live], [
-        html.text("testing…"),
-      ])
-    ModelsOk(loaded, []) if loaded == id ->
-      html.div([attr.class("models-status ok"), ..live], [
-        html.text("ok · connected (0 models advertised)"),
-      ])
-    ModelsOk(loaded, aliases) if loaded == id -> {
-      let count = list.length(aliases)
-      case count > inline_test_models_limit {
-        False ->
-          html.div([attr.class("models-status ok"), ..live], [
-            html.text("ok · models: " <> string.join(aliases, ", ")),
+  case dict.get(models, id) {
+    Error(_) -> element.none()
+    Ok(state) ->
+      case state {
+        ModelsIdle -> element.none()
+        ModelsLoading(_) ->
+          html.div([attr.class("models-status loading"), ..live], [
+            html.text("testing…"),
           ])
-        True ->
+        ModelsOk(_, []) ->
           html.div([attr.class("models-status ok"), ..live], [
-            html.details([attr.class("models-details")], [
-              html.summary([], [
-                html.text("ok · " <> int.to_string(count) <> " models"),
-              ]),
-              html.div([attr.class("models-details-list")], [
-                html.text(string.join(aliases, ", ")),
-              ]),
-            ]),
+            html.text("ok · connected (0 models advertised)"),
+          ])
+        ModelsOk(_, aliases) -> {
+          let count = list.length(aliases)
+          case count > inline_test_models_limit {
+            False ->
+              html.div([attr.class("models-status ok"), ..live], [
+                html.text("ok · models: " <> string.join(aliases, ", ")),
+              ])
+            True ->
+              html.div([attr.class("models-status ok"), ..live], [
+                html.details([attr.class("models-details")], [
+                  html.summary([], [
+                    html.text("ok · " <> int.to_string(count) <> " models"),
+                  ]),
+                  html.div([attr.class("models-details-list")], [
+                    html.text(string.join(aliases, ", ")),
+                  ]),
+                ]),
+              ])
+          }
+        }
+        ModelsFailed(_, reason) ->
+          html.div([attr.class("models-status failed"), ..live], [
+            html.text("failed · " <> reason),
           ])
       }
-    }
-    ModelsFailed(failed, reason) if failed == id ->
-      html.div([attr.class("models-status failed"), ..live], [
-        html.text("failed · " <> reason),
-      ])
-    _ -> element.none()
   }
 }
 
@@ -4986,7 +5398,12 @@ fn settings_danger_control(
 ) -> Element(Msg) {
   html.button(
     [
-      attr.class("ctl danger"),
+      // The row Delete's chrome steps down to ink until hover/focus
+      // (`F6b`): a card's quiet row should not carry its loudest
+      // element before the pointer asks for it. The danger color
+      // belongs to the two-step confirm's buttons, which keep
+      // `.danger` untouched.
+      attr.class("ctl danger-quiet"),
       attr.type_("button"),
       attr.title(title),
       attr.aria("label", aria_label),
@@ -5574,6 +5991,37 @@ fn set_bot_inbound_effect(
         dispatch(BotMutateFailed("request failed — please retry", None))
     }
   })
+}
+
+/// Local refusal for a blank REQUIRED field on provider edit (the
+/// re-critique Q1 decision): the dialog stays open with the field's
+/// fixed error — the same contract as Add — instead of silently
+/// keeping the stored value. The password key field never lands here:
+/// blank legitimately keeps the stored key (write-only field, §12).
+fn refuse_edit_field(state: State, field: ProviderField) -> State {
+  let reason = case field {
+    ProviderNameField -> provider.describe(provider.InvalidName)
+    ProviderBaseUrlField -> provider.describe(provider.InvalidBaseUrl)
+    ProviderApiKeyField -> ""
+  }
+  State(..state, last_error: Some(reason), provider_invalid_field: Some(field))
+}
+
+/// Same refusal for the bot edit dialog (Q1): blank Name or Model is
+/// refused with the registry's fixed humanized text instead of a
+/// silent keep-stored PATCH.
+fn refuse_bot_edit_field(state: State, field: BotField) -> State {
+  let reason = case field {
+    BotNameField -> bot.describe(bot.InvalidName)
+    BotModelField -> bot.describe(bot.InvalidModel)
+    _ -> ""
+  }
+  State(
+    ..state,
+    bot_last_error: Some(reason),
+    bot_invalid_field: Some(field),
+    bot_dialog_tab: bot_field_tab(field),
+  )
 }
 
 fn bot_error_field(error: bot_registry.RegistryError) -> Option(BotField) {

@@ -314,6 +314,11 @@ pub type Model {
     /// list that later becomes empty (e.g. external deletes + reconnect
     /// refresh) never hijacks a thread in progress back into settings.
     providers_seen: Bool,
+    /// True once any `BotsLoaded` has arrived on this connection:
+    /// Settings' Bots section distinguishes "settled empty" ("No bots
+    /// yet…") from "still loading" (`F11`) — an empty list before the
+    /// first load is not known to be empty.
+    bots_seen: Bool,
     /// Whether the PREVIOUS load saw an ENABLED provider: the "no
     /// provider configured" note fires on the first empty load and on
     /// the enabled-to-none TRANSITION — never per refresh. Tracking the
@@ -879,6 +884,7 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       settings_error: None,
       settings_manual: False,
       providers_seen: False,
+      bots_seen: False,
       providers_enabled_last: False,
       suppress_autoselect: False,
       threads: [],
@@ -1093,9 +1099,14 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
 
     ProvidersFailed(reason) -> {
       let text = "could not load providers: " <> reason
+      // A failed first load is SETTLED (`F11`): the flag marks "the
+      // load concluded" — success or failure — so the section never
+      // sits at "loading…" forever. The error banner (with its Retry
+      // action) carries the failure story; the section copy below it
+      // is the settled state.
       case model.view {
         SettingsView -> #(
-          Model(..model, settings_error: Some(text)),
+          Model(..model, providers_seen: True, settings_error: Some(text)),
           effect.none(),
         )
         ChatView -> {
@@ -1109,6 +1120,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           #(
             Model(
               ..model,
+              providers_seen: True,
               log: replace_alert(model.log, "could not load providers:", alert),
             ),
             effect.none(),
@@ -1157,6 +1169,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           create_bot: create_bot,
           settings: settings,
           settings_error: settings_error,
+          bots_seen: True,
         ),
         effect.map(settings_eff, Settings),
       )
@@ -1164,9 +1177,12 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
 
     BotsFailed(reason) -> {
       let text = "could not load bots: " <> reason
+      // A failed first load is SETTLED (`F11`) — same rule as the
+      // provider arm above: the error banner owns the failure, the
+      // section shows its settled state instead of a stuck "loading…".
       case model.view {
         SettingsView -> #(
-          Model(..model, settings_error: Some(text)),
+          Model(..model, bots_seen: True, settings_error: Some(text)),
           effect.none(),
         )
         ChatView -> {
@@ -1178,6 +1194,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           #(
             Model(
               ..model,
+              bots_seen: True,
               log: replace_alert(model.log, "could not load bots:", alert),
             ),
             effect.none(),
@@ -4340,6 +4357,8 @@ pub fn view(model: Model) -> Element(Msg) {
               model.settings,
               model.provider_list,
               model.bot_list,
+              model.providers_seen,
+              model.bots_seen,
               model.settings_error,
             ),
             Settings,

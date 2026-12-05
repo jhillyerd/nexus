@@ -1051,7 +1051,12 @@ fn inline_focus_js() -> String {
   <> "    if (saved && saved.isConnected && !saved.disabled && isVisible(saved)) return saved;\n"
   <> "    var row = box.closest('.bot-row, .provider-row, .thread-row');\n"
   <> "    if (!row) return null;\n"
-  <> "    var trigger = row.querySelector('.row-controls .ctl.danger') || row.querySelector('.thread-main');\n"
+  <> "    // Wave 7 (F6b): the settings rows' Delete trigger carries\n"
+  <> "    // danger-quiet; thread rows keep .danger. Either is a valid\n"
+  <> "    // return target.\n"
+  <> "    var trigger = row.querySelector('.row-controls .ctl.danger')\n"
+  <> "      || row.querySelector('.row-controls .ctl.danger-quiet')\n"
+  <> "      || row.querySelector('.thread-main');\n"
   <> "    return trigger && !trigger.disabled && isVisible(trigger) ? trigger : null;\n"
   <> "  };\n"
   <> "  var sync = function () {\n"
@@ -1092,7 +1097,9 @@ fn inline_focus_js() -> String {
   <> "          box.__nexusReturnFocus =\n"
   <> "            cAe && cRow && cRow.contains(cAe)\n"
   <> "              ? cAe\n"
-  <> "              : (cRow && (cRow.querySelector('.row-controls .ctl.danger') || cRow.querySelector('.thread-main')));\n"
+  <> "              : (cRow && (cRow.querySelector('.row-controls .ctl.danger')\n"
+  <> "                || cRow.querySelector('.row-controls .ctl.danger-quiet')\n"
+  <> "                || cRow.querySelector('.thread-main')));\n"
   <> "          var keepBtn = keepButtonOf(box);\n"
   <> "          if (keepBtn && !keepBtn.disabled) keepBtn.focus();\n"
   <> "        }\n"
@@ -2173,6 +2180,16 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 #app .ctl.danger:hover:not(:disabled), #app button.danger:hover:not(:disabled) {
   color: var(--nexus-status-err); border-color: var(--nexus-status-err);
   background: color-mix(in srgb, var(--nexus-status-err) 10%, transparent); }
+/* Wave 7 (settings F6b): the rows' Delete trigger steps down to ink
+   until hover/focus — the danger red is the two-step confirm's voice,
+   not a quiet card's resting state. Thread rows keep plain .danger. */
+#app .ctl.danger-quiet { color: var(--pico-color);
+  border-color: color-mix(in srgb, currentColor 25%, transparent); }
+#app .ctl.danger-quiet:hover:not(:disabled),
+#app .ctl.danger-quiet:focus-visible {
+  color: var(--nexus-status-err);
+  border-color: color-mix(in srgb, var(--nexus-status-err) 45%, transparent);
+  background: color-mix(in srgb, var(--nexus-status-err) 10%, transparent); }
 .inline-editor { display: flex; flex-wrap: wrap; gap: .4rem; }
 .inline-editor input { flex: 1; min-width: 0; }
 #app .inline-editor button { font-size: var(--nexus-text-meta); padding: .22rem .55rem; flex-shrink: 0; }
@@ -2412,19 +2429,30 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   font-size: var(--nexus-text-label); font-variant-numeric: tabular-nums;
   padding: .02rem .38rem; border-radius: 999px;
   background: color-mix(in srgb, currentColor 9%, transparent); }
+/* Wave 7 (F8): the Workspace tab's tier badge — warn-styled when the
+   tier is the unrestricted host network, matching the row badge. */
+#app .dlg-tab-count.warn { color: var(--nexus-status-warn);
+  background: color-mix(in srgb, var(--nexus-status-warn) 14%, transparent); }
 #app .dlg-tab-err { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: var(--nexus-text-label); font-weight: 700; color: var(--nexus-status-err); }
 #app .settings-pop > form.provider-form { border: none; border-radius: 0; padding: 0; gap: 0;
   flex: 1; min-height: 0; overflow: hidden; }
 #app .settings-pop-body { flex: 1; min-height: 0; overflow-y: auto; padding: .9rem 1rem;
   display: flex; flex-direction: column; gap: .7rem; }
-#app .bot-pop .settings-pop-body { min-height: 22rem; }
+/* Wave 7 (F15): the min-height floor is General-panel-only — the Tools
+   tab folds to a hint plus a collapsed preview, so a 22rem floor left a
+   dead well; the data-tab attribute on the dialog card scopes it. */
+#app .bot-pop[data-tab='general'] .settings-pop-body { min-height: 22rem; }
 #app .dlg-tabpanel { display: flex; flex-direction: column; gap: .7rem; }
 #app .dlg-tabpanel[hidden] { display: none; }
 #app .form-field { display: flex; flex-direction: column; gap: .25rem; }
 #app .form-field > label,
 #app .workspace-field > label { font-size: var(--nexus-text-sm); font-weight: 500;
   color: var(--pico-color); }
+/* Wave 7 (F9): the muted required marker — aria-required has been on
+   these four fields since Wave 3; sighted users get the same fact. */
+#app .req-mark { font-size: var(--nexus-text-label); font-weight: 400;
+  color: var(--pico-muted-color); }
 #app .settings-pop textarea { resize: vertical; min-height: 4.5rem; flex: 0 0 auto; }
 #app .workspace-fieldset { display: flex; flex-direction: column; gap: .6rem; margin: 0;
   padding: .65rem .75rem .75rem; border-radius: 10px;
@@ -2444,6 +2472,12 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   border-top: 1px solid color-mix(in srgb, currentColor 14%, transparent);
   background: color-mix(in srgb, currentColor 2.5%, var(--pico-card-background-color)); }
 #app .settings-pop-summary { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--nexus-text-meta); color: var(--pico-muted-color);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+/* Wave 7 (F13): the compact summary is the under-560px twin — key
+   state only for providers, summary minus provider name for bots. */
+#app .settings-pop-summary-compact { display: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: var(--nexus-text-meta); color: var(--pico-muted-color);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 #app .settings-pop-actions { display: flex; align-items: center; gap: .45rem;
@@ -2505,6 +2539,15 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 /* The Custom switch's row (fold control, issue #121): flex so the
    Pico switch track and its label sit on one line. */
 .tool-picker-switch { display: flex; align-items: center; gap: .45rem; }
+/* Wave 7 (F2): the collapsed preview of the default set — readable
+   without flipping Custom, mutating nothing. The chips reuse the row's
+   .info-tools/.tool-chip language. */
+.tool-defaults-preview { margin: 0; }
+#app .tool-defaults-preview > summary {
+  font-size: var(--nexus-text-sm); color: var(--pico-muted-color);
+  cursor: pointer; user-select: none; }
+#app .tool-defaults-preview[open] > summary { margin-bottom: .45rem; }
+#app .tool-defaults-preview .info-tools { margin-top: .1rem; }
 .tool-picker-list { display: flex; flex-direction: column; gap: .35rem;
   max-height: 15rem; overflow-y: auto; }
 .tool-picker-group-label { font-size: var(--nexus-text-label); font-weight: 600; text-transform: uppercase;
@@ -3195,10 +3238,11 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
      (info/usage/crumb render nothing there), so the row stands down. */
   #app header.settings-mode .header-context { display: none; }
   #app .settings-pop { margin: .5rem; max-height: 92dvh; }
-  #app .bot-pop .settings-pop-body { min-height: 16rem; }
+  #app .bot-pop[data-tab='general'] .settings-pop-body { min-height: 16rem; }
 }
 @media (max-width: 560px) {
   #app .settings-pop-summary { display: none; }
+  #app .settings-pop-summary-compact { display: inline; }
 }
 "
 }

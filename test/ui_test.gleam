@@ -2073,7 +2073,11 @@ pub fn provider_editors_toggle_one_at_a_time_test() {
   model.settings.open |> should.be_true
   // Opening a row editor closes the add form, and vice versa; delete
   // confirm closes both.
-  let model = step(model, ui.Settings(ui_settings.EditToggled("p1")))
+  let model =
+    step(
+      model,
+      ui.Settings(ui_settings.EditToggled("p1", "https://bifrost/v1", True)),
+    )
   model.settings.edit |> should.equal(Some("p1"))
   model.settings.open |> should.be_false
   let model = step(model, ui.Settings(ui_settings.DeleteRequested("p1")))
@@ -2158,7 +2162,9 @@ pub fn view_settings_page_structured_test() {
   // Badge lives in the row head beside the name, not on its own line.
   let head_at = position_of(html, "provider-head")
   let name_at = position_of(html, "class=\"provider-name\"")
-  let badge_at = position_of(html, ">keyless<")
+  // The row badge specifically: the provider dialogs' compact summaries
+  // (F13) also render ">keyless<" earlier in the DOM.
+  let badge_at = position_of(html, "badge \">keyless<")
   // Presence first: position_of is -1 on a miss, and a -1 would make the
   // ordering comparisons below pass vacuously.
   should.be_true(head_at >= 0)
@@ -2176,7 +2182,9 @@ pub fn view_settings_page_structured_test() {
     new_model()
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, False)]))
     |> step(ui.SettingsToggled)
-    |> step(ui.Settings(ui_settings.EditToggled("p1")))
+    |> step(
+      ui.Settings(ui_settings.EditToggled("p1", "https://bifrost/v1", True)),
+    )
     |> view_string
   should.be_true(string.contains(editing, ">Edit provider<"))
 }
@@ -2201,7 +2209,9 @@ pub fn view_provider_forms_hidden_until_opened_test() {
     new_model()
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
     |> step(ui.SettingsToggled)
-    |> step(ui.Settings(ui_settings.EditToggled("p1")))
+    |> step(
+      ui.Settings(ui_settings.EditToggled("p1", "https://bifrost/v1", True)),
+    )
     |> view_string
   // The key field is write-only: it starts EMPTY (blank = keep) even for
   // a provider that HAS a key — has_key is the only key fact rendered.
@@ -2399,7 +2409,11 @@ pub fn settings_tab_switch_stands_forms_down_test() {
   with_add.settings.open |> should.be_true
   assert_settings_transients_down(step(with_add, providers))
 
-  let with_edit = step(base, ui.Settings(ui_settings.EditToggled("p1")))
+  let with_edit =
+    step(
+      base,
+      ui.Settings(ui_settings.EditToggled("p1", "https://bifrost/v1", True)),
+    )
   with_edit.settings.edit |> should.equal(Some("p1"))
   assert_settings_transients_down(step(with_edit, providers))
 
@@ -2465,14 +2479,14 @@ pub fn provider_test_button_state_machine_test() {
     new_model() |> step(ui.ProvidersLoaded([prov("p1", "a", True, True)]))
   let requested = step(base, ui.Settings(ui_settings.TestRequested("p1")))
   requested.settings.models
-  |> should.equal(ui_settings.ModelsLoading("p1"))
+  |> should.equal(one_test("p1", ui_settings.ModelsLoading("p1")))
   let ok =
     step(
       requested,
       ui.Settings(ui_settings.ModelsLoaded("p1", ["smart", "fast"])),
     )
   ok.settings.models
-  |> should.equal(ui_settings.ModelsOk("p1", ["smart", "fast"]))
+  |> should.equal(one_test("p1", ui_settings.ModelsOk("p1", ["smart", "fast"])))
   // A failed test keeps the registry's fixed reason text.
   let failed =
     step(
@@ -2480,13 +2494,25 @@ pub fn provider_test_button_state_machine_test() {
       ui.Settings(ui_settings.TestFailed("p1", "provider is disabled")),
     )
   failed.settings.models
-  |> should.equal(ui_settings.ModelsFailed("p1", "provider is disabled"))
+  |> should.equal(one_test(
+    "p1",
+    ui_settings.ModelsFailed("p1", "provider is disabled"),
+  ))
   // A LATE reply for a superseded request cannot clobber the newer
   // result: only the request that is still loading accepts its reply.
   let stale =
     step(ok, ui.Settings(ui_settings.TestFailed("p2", "late failure")))
   stale.settings.models
-  |> should.equal(ui_settings.ModelsOk("p1", ["smart", "fast"]))
+  |> should.equal(one_test("p1", ui_settings.ModelsOk("p1", ["smart", "fast"])))
+}
+
+/// The per-provider test state (`F14`) as a single-entry dict: the
+/// assertions above only pin one row's slot.
+fn one_test(
+  id: String,
+  state: ui_settings.ModelsState,
+) -> dict.Dict(String, ui_settings.ModelsState) {
+  dict.from_list([#(id, state)])
 }
 
 pub fn view_renders_models_status_under_its_row_test() {
@@ -2512,10 +2538,31 @@ pub fn view_renders_models_status_under_its_row_test() {
   let second_at = position_of(html, "data-provider-id=\"p2\"")
   let ok_at = position_of(html, "ok · models: smart, fast")
   should.be_true(first_at < ok_at && ok_at < second_at)
-  // One test result at a time: the superseded request for p2 leaves no
-  // loading marker behind — and its late failure reply renders nowhere.
+  // With per-row slots (`F14`), p2's failure is its OWN request's
+  // settled reply — it renders under p2's row instead of being
+  // discarded as "superseded", and no loading marker remains.
+  let failed_at = position_of(html, "failed · late failure")
+  should.be_true(second_at < failed_at)
   should.be_false(string.contains(html, "testing…"))
-  should.be_false(string.contains(html, "late failure"))
+}
+
+pub fn provider_tests_run_in_parallel_test() {
+  // `F14`: independent rows test in parallel — the second Test no
+  // longer displaces the first's loading marker (the old single slot
+  // rendered only the most recent request).
+  let html =
+    new_model()
+    |> step(
+      ui.ProvidersLoaded([
+        prov("p1", "first", True, True),
+        prov("p2", "second", True, False),
+      ]),
+    )
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TestRequested("p1")))
+    |> step(ui.Settings(ui_settings.TestRequested("p2")))
+    |> view_string
+  should.equal(count_occurrences(html, "testing…"), 2)
 }
 
 pub fn provider_mutation_failure_shows_in_settings_test() {
@@ -4377,10 +4424,16 @@ pub fn view_settings_bots_tool_picker_test() {
     |> step(ui.Settings(ui_settings.BotToolsCustomToggled))
     |> view_string
   should.be_true(string.contains(folded, ">Custom tools<"))
+  // The default-set hint names the living semantics (`F2`): it follows
+  // the deployment and auto-includes later tools.
   should.be_true(string.contains(
     folded,
-    "default: every built-in tool that works in this deployment",
+    "Follows this deployment&#39;s defaults: every built-in tool",
   ))
+  // The collapsed preview (`F2`): the default set's names are readable
+  // without flipping Custom — inert chips, zero checkboxes.
+  should.be_true(string.contains(folded, "tool-defaults-preview"))
+  should.be_true(string.contains(folded, "Preview the default set"))
   should_not_contain(folded, ">All<")
   // The picker's option grid is gone when folded. (The row's own tool
   // chip may still name http_fetch — Wave 5 F14 renders the bot's
@@ -4862,6 +4915,7 @@ pub fn view_settings_bots_empty_states_test() {
   let no_bots =
     new_model()
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([]))
     |> step(ui.SettingsToggled)
     |> view_string
   should.be_true(string.contains(no_bots, "No bots yet."))
@@ -4873,6 +4927,15 @@ pub fn view_settings_bots_empty_states_test() {
     no_providers,
     "No providers yet — add one before creating bots.",
   ))
+  // `F11`: before the FIRST load settles, an empty list is not known to
+  // be empty — loading, never false-empty copy.
+  let not_yet =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> view_string
+  should.be_true(string.contains(not_yet, "loading…"))
+  should.be_false(string.contains(not_yet, "No bots yet."))
+  should.be_false(string.contains(not_yet, "No providers yet."))
 }
 
 /// The composer's compose-new bot picker: rendered (above the entry
@@ -7631,7 +7694,7 @@ pub fn provider_add_and_edit_forms_stay_open_and_highlight_invalid_field_test() 
     step(
       submitted,
       ui.Settings(ui_settings.MutateFailed(
-        "provider base URL should be the OpenAI-compatible base ending in /v1",
+        "Provider base URL can't be blank (should be the OpenAI-compatible base ending in /v1)",
         Some(ui_settings.ProviderBaseUrlField),
       )),
     )
@@ -7664,7 +7727,7 @@ pub fn provider_add_and_edit_forms_stay_open_and_highlight_invalid_field_test() 
   // `.note.err` still records the OpFailed transcript copy).
   should_contain(
     failed_html,
-    "class=\"settings-error field-error\" id=\"add-provider-url-err\" role=\"alert\">provider base URL should be the OpenAI-compatible base ending in /v1</small>",
+    "class=\"settings-error field-error\" id=\"add-provider-url-err\" role=\"alert\">Provider base URL can&#39;t be blank (should be the OpenAI-compatible base ending in /v1)</small>",
   )
   should_not_contain(failed_html, "<p class=\"settings-error\"")
 
@@ -7683,7 +7746,10 @@ pub fn provider_add_and_edit_forms_stay_open_and_highlight_invalid_field_test() 
   // Provider inline edit follows the same rule: stays open on failure and
   // highlights the offending field on THAT row's editor only.
   let editing =
-    step(base, ui.Settings(ui_settings.EditToggled("p1")))
+    step(
+      base,
+      ui.Settings(ui_settings.EditToggled("p1", "https://bifrost/v1", True)),
+    )
     |> step(
       ui.Settings(ui_settings.EditSubmitted(
         "p1",
@@ -7698,7 +7764,7 @@ pub fn provider_add_and_edit_forms_stay_open_and_highlight_invalid_field_test() 
     step(
       editing,
       ui.Settings(ui_settings.MutateFailed(
-        "provider base URL should be the OpenAI-compatible base ending in /v1",
+        "Provider base URL can't be blank (should be the OpenAI-compatible base ending in /v1)",
         Some(ui_settings.ProviderBaseUrlField),
       )),
     )
@@ -7728,12 +7794,36 @@ pub fn provider_add_and_edit_forms_stay_open_and_highlight_invalid_field_test() 
   edit_ok.settings.last_error |> should.be_none
   edit_ok.settings.provider_invalid_field |> should.be_none
 
-  // An all-blank PATCH is a no-op with no registry call, so it closes the
-  // editor immediately.
+  // A blank REQUIRED field refuses on edit (re-critique Q1): the editor
+  // stays open with the field error instead of silently keeping the
+  // stored value. The password key field is the exception — blank keeps
+  // the stored key — so a filled name/url with blank key still saves.
   let blank_edit =
-    step(base, ui.Settings(ui_settings.EditToggled("p1")))
+    step(
+      base,
+      ui.Settings(ui_settings.EditToggled("p1", "https://bifrost/v1", True)),
+    )
     |> step(ui.Settings(ui_settings.EditSubmitted("p1", "  ", "", "")))
-  blank_edit.settings.edit |> should.be_none
+  blank_edit.settings.edit |> should.equal(Some("p1"))
+  blank_edit.settings.provider_invalid_field
+  |> should.equal(Some(ui_settings.ProviderNameField))
+  blank_edit.settings.last_error
+  |> should.equal(Some(
+    "Provider name can't be blank (must be non-empty after trimming)",
+  ))
+
+  // A blank base URL refuses the same way, targeting its own field.
+  let blank_url =
+    step(
+      blank_edit,
+      ui.Settings(ui_settings.EditSubmitted("p1", "ok", " ", "")),
+    )
+  blank_url.settings.provider_invalid_field
+  |> should.equal(Some(ui_settings.ProviderBaseUrlField))
+  blank_url.settings.last_error
+  |> should.equal(Some(
+    "Provider base URL can't be blank (should be the OpenAI-compatible base ending in /v1)",
+  ))
 }
 
 pub fn provider_add_runtime_validation_error_keeps_form_open_test() {
@@ -7772,7 +7862,7 @@ pub fn provider_add_runtime_validation_error_keeps_form_open_test() {
   let err_patch =
     wait_for_patch(
       client,
-      "provider base URL should be the OpenAI-compatible base ending in /v1",
+      "Provider base URL can't be blank (should be the OpenAI-compatible base ending in /v1)",
       40,
     )
   should_contain(err_patch, "aria-invalid")
@@ -8016,7 +8106,9 @@ pub fn wave3_row_overflow_menu_and_danger_delete_test() {
   del.menu_open |> should.be_none
   del.confirm_delete |> should.equal(Some("s-1"))
 
-  // Settings bot and provider Delete buttons also carry `.ctl.danger`.
+  // Settings bot and provider Delete triggers carry the `F6b` quiet
+  // chrome — ink until hover/focus; the confirm's button keeps
+  // `.danger` itself.
   let settings_html =
     new_model()
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
@@ -8025,11 +8117,15 @@ pub fn wave3_row_overflow_menu_and_danger_delete_test() {
     |> view_string
   should_contain(
     settings_html,
-    "class=\"ctl danger\" title=\"Delete this bot forever\"",
+    "class=\"ctl danger-quiet\" title=\"Delete this bot forever\"",
   )
   should_contain(
     settings_html,
-    "class=\"ctl danger\" title=\"Delete this provider forever\"",
+    "class=\"ctl danger-quiet\" title=\"Delete this provider forever\"",
+  )
+  should_contain(
+    settings_html,
+    "aria-label=\"Delete forever — Helper\" class=\"danger\"",
   )
 }
 
@@ -9418,10 +9514,16 @@ pub fn settings_wave1_bot_tabbed_dialog_and_workspace_fields_test() {
 /// `#go-to-providers` CTA.
 pub fn settings_wave1_provider_dialogs_and_zero_provider_bots_cta_test() {
   // Zero providers on Bots tab: `#add-bot` disabled, `#go-to-providers` shown.
-  let empty_bots =
+  // Before the FIRST load settles (`F11`) the tab says loading instead —
+  // an empty list is not yet known to be empty.
+  let not_loaded =
     new_model()
     |> step(ui.SettingsToggled)
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
+  should_contain(view_string(not_loaded), "loading…")
+  let empty_bots =
+    not_loaded
+    |> step(ui.ProvidersLoaded([]))
   let empty_html = view_string(empty_bots)
   should_contain(empty_html, "disabled id=\"add-bot\"")
   should_contain(empty_html, "title=\"Add a provider first\"")
@@ -9460,7 +9562,11 @@ pub fn settings_wave1_provider_dialogs_and_zero_provider_bots_cta_test() {
     |> view_string
   should_not_contain(add_closed_html, "id=\"add-provider-dialog\" open")
 
-  let edit_open = step(with_prov, ui.Settings(ui_settings.EditToggled("p1")))
+  let edit_open =
+    step(
+      with_prov,
+      ui.Settings(ui_settings.EditToggled("p1", "https://bifrost/v1", True)),
+    )
   let edit_html = view_string(edit_open)
   should_contain(
     edit_html,
@@ -9471,7 +9577,10 @@ pub fn settings_wave1_provider_dialogs_and_zero_provider_bots_cta_test() {
     "<span class=\"settings-pop-entity\">bifrost</span>",
   )
   let edit_closed_html =
-    step(edit_open, ui.Settings(ui_settings.EditToggled("p1")))
+    step(
+      edit_open,
+      ui.Settings(ui_settings.EditToggled("p1", "https://bifrost/v1", True)),
+    )
     |> view_string
   should_not_contain(edit_closed_html, "id=\"edit-provider-p1-dialog\" open")
 }
@@ -9489,9 +9598,13 @@ pub fn settings_wave2_generation_keys_reset_on_cancel_save_and_tab_switch_test()
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
 
   // Edit Provider: open keeps gen 0; failed submit keeps gen 0; Cancel bumps
-  // gen to 1; Save bumps gen to 2; blank no-op close bumps gen to 3;
-  // tab-switch while open bumps gen to 4.
-  let p_open = step(base, ui.Settings(ui_settings.EditToggled("p1")))
+  // gen to 1; Save bumps gen to 2; a blank required field REFUSES (gen
+  // stays, editor open); tab-switch while open bumps gen to 3.
+  let p_open =
+    step(
+      base,
+      ui.Settings(ui_settings.EditToggled("p1", "https://bifrost/v1", True)),
+    )
   p_open.settings.edit_provider_gen |> should.equal(0)
   let p_failed =
     p_open
@@ -9505,13 +9618,19 @@ pub fn settings_wave2_generation_keys_reset_on_cancel_save_and_tab_switch_test()
       )),
     )
   p_failed.settings.edit_provider_gen |> should.equal(0)
-  let p_cancelled = step(p_failed, ui.Settings(ui_settings.EditToggled("p1")))
+  let p_cancelled =
+    step(
+      p_failed,
+      ui.Settings(ui_settings.EditToggled("p1", "https://bifrost/v1", True)),
+    )
   p_cancelled.settings.edit |> should.be_none
   p_cancelled.settings.edit_provider_gen |> should.equal(1)
 
   let p_saved =
     p_cancelled
-    |> step(ui.Settings(ui_settings.EditToggled("p1")))
+    |> step(
+      ui.Settings(ui_settings.EditToggled("p1", "https://bifrost/v1", True)),
+    )
     |> step(
       ui.Settings(ui_settings.EditSubmitted(
         "p1",
@@ -9523,19 +9642,26 @@ pub fn settings_wave2_generation_keys_reset_on_cancel_save_and_tab_switch_test()
     |> step(ui.Settings(ui_settings.ProviderEdited("p1")))
   p_saved.settings.edit_provider_gen |> should.equal(2)
 
+  // A blank required field REFUSES on edit (re-critique Q1): gen stays,
+  // the editor stays open with the field error, and the stored values
+  // are NOT silently kept.
   let p_noop =
     p_saved
-    |> step(ui.Settings(ui_settings.EditToggled("p1")))
+    |> step(
+      ui.Settings(ui_settings.EditToggled("p1", "https://bifrost/v1", True)),
+    )
     |> step(ui.Settings(ui_settings.EditSubmitted("p1", "  ", "", "")))
-  p_noop.settings.edit |> should.be_none
-  p_noop.settings.edit_provider_gen |> should.equal(3)
+  p_noop.settings.edit |> should.equal(Some("p1"))
+  p_noop.settings.edit_provider_gen |> should.equal(2)
+  p_noop.settings.provider_invalid_field
+  |> should.equal(Some(ui_settings.ProviderNameField))
 
+  // Tab-switch while open stands the refused editor down and bumps gen.
   let p_tabbed =
     p_noop
-    |> step(ui.Settings(ui_settings.EditToggled("p1")))
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
   p_tabbed.settings.edit |> should.be_none
-  p_tabbed.settings.edit_provider_gen |> should.equal(4)
+  p_tabbed.settings.edit_provider_gen |> should.equal(3)
 
   // Add Provider: Cancel bumps add_provider_form_gen too.
   let add_p_cancelled =
@@ -9689,10 +9815,11 @@ pub fn settings_wave2_pending_op_and_status_notices_test() {
     adding_p_html,
     "aria-busy=\"true\" disabled type=\"submit\">Saving…</button>",
   )
-  // Row Test button also disables while a CRUD mutation is in flight.
+  // Row Test stays ENABLED while a CRUD mutation is in flight (`F14`):
+  // tests are independent of the single mutating op.
   should_contain(
     adding_p_html,
-    "class=\"ctl\" disabled title=\"Test this provider (fetch its live model list)\" type=\"button\">Test</button>",
+    "class=\"ctl\" title=\"Test this provider (fetch its live model list)\" type=\"button\">Test</button>",
   )
   // Close while saving is ignored.
   step(adding_p, ui.Settings(ui_settings.AddToggled)).settings.open
@@ -9741,7 +9868,7 @@ pub fn settings_wave2_pending_op_and_status_notices_test() {
   let deleting_p_html = view_string(deleting_p)
   should_contain(
     deleting_p_html,
-    "aria-busy=\"true\" aria-label=\"Delete provider bifrost forever\" class=\"ctl danger\" disabled title=\"Delete this provider forever\" type=\"button\">Delete</button>",
+    "aria-busy=\"true\" aria-label=\"Delete provider bifrost forever\" class=\"ctl danger-quiet\" disabled title=\"Delete this provider forever\" type=\"button\">Delete</button>",
   )
   should_contain(
     deleting_p_html,
@@ -10065,9 +10192,15 @@ pub fn settings_wave3_visible_labels_for_all_inputs_test() {
     |> view_string
 
   // Add Provider
-  should_contain(html, "for=\"add-provider-name\">Name</label>")
+  should_contain(
+    html,
+    "for=\"add-provider-name\">Name<span class=\"req-mark\"> (required)</span></label>",
+  )
   should_contain(html, "id=\"add-provider-name\"")
-  should_contain(html, "for=\"add-provider-base-url\">Base URL</label>")
+  should_contain(
+    html,
+    "for=\"add-provider-base-url\">Base URL<span class=\"req-mark\"> (required)</span></label>",
+  )
   should_contain(html, "id=\"add-provider-base-url\"")
   should_contain(
     html,
@@ -10076,15 +10209,24 @@ pub fn settings_wave3_visible_labels_for_all_inputs_test() {
   should_contain(html, "id=\"add-provider-api-key\"")
 
   // Edit Provider
-  should_contain(html, "for=\"edit-provider-p1-name\">Name</label>")
+  should_contain(
+    html,
+    "for=\"edit-provider-p1-name\">Name<span class=\"req-mark\"> (required)</span></label>",
+  )
   should_contain(html, "id=\"edit-provider-p1-name\"")
-  should_contain(html, "for=\"edit-provider-p1-base-url\">Base URL</label>")
+  should_contain(
+    html,
+    "for=\"edit-provider-p1-base-url\">Base URL<span class=\"req-mark\"> (required)</span></label>",
+  )
   should_contain(html, "id=\"edit-provider-p1-base-url\"")
   should_contain(html, "for=\"edit-provider-p1-api-key\">API key</label>")
   should_contain(html, "id=\"edit-provider-p1-api-key\"")
 
   // Add Bot
-  should_contain(html, "for=\"add-bot-name\">Name</label>")
+  should_contain(
+    html,
+    "for=\"add-bot-name\">Name<span class=\"req-mark\"> (required)</span></label>",
+  )
   should_contain(html, "id=\"add-bot-name\"")
   should_contain(
     html,
@@ -10093,7 +10235,10 @@ pub fn settings_wave3_visible_labels_for_all_inputs_test() {
   should_contain(html, "id=\"add-bot-description\"")
   should_contain(html, "for=\"add-bot-provider\">Provider</label>")
   should_contain(html, "id=\"add-bot-provider\"")
-  should_contain(html, "for=\"add-bot-model\">Model</label>")
+  should_contain(
+    html,
+    "for=\"add-bot-model\">Model<span class=\"req-mark\"> (required)</span></label>",
+  )
   should_contain(html, "id=\"add-bot-model\"")
   should_contain(
     html,
@@ -10121,7 +10266,10 @@ pub fn settings_wave3_visible_labels_for_all_inputs_test() {
   should_contain(html, "id=\"add-bot-ws-domains\"")
 
   // Edit Bot
-  should_contain(html, "for=\"bot-name-b1\">Name</label>")
+  should_contain(
+    html,
+    "for=\"bot-name-b1\">Name<span class=\"req-mark\"> (required)</span></label>",
+  )
   should_contain(html, "id=\"bot-name-b1\"")
   should_contain(
     html,
@@ -10130,7 +10278,10 @@ pub fn settings_wave3_visible_labels_for_all_inputs_test() {
   should_contain(html, "id=\"bot-description-b1\"")
   should_contain(html, "for=\"bot-provider-b1\">Provider</label>")
   should_contain(html, "id=\"bot-provider-b1\"")
-  should_contain(html, "for=\"bot-model-b1\">Model</label>")
+  should_contain(
+    html,
+    "for=\"bot-model-b1\">Model<span class=\"req-mark\"> (required)</span></label>",
+  )
   should_contain(html, "id=\"bot-model-b1\"")
   should_contain(
     html,
@@ -10248,7 +10399,9 @@ pub fn settings_wave3_provider_test_models_and_key_hint_test() {
     "No key is stored (keyless). Enter a key to add authentication, or leave blank to stay keyless.",
   )
 
-  // Active Test button shows "Testing…" + aria-busy="true", inactive sibling stays "Test".
+  // Active Test button shows "Testing…" + aria-busy="true"; the inactive
+  // sibling stays "Test" and ENABLED (`F14` — independent rows may test
+  // in parallel).
   let testing = step(base, ui.Settings(ui_settings.TestRequested("p1")))
   let testing_html = view_string(testing)
   should_contain(
@@ -10257,7 +10410,7 @@ pub fn settings_wave3_provider_test_models_and_key_hint_test() {
   )
   should_contain(
     testing_html,
-    "class=\"ctl\" disabled title=\"Test this provider (fetch its live model list)\" type=\"button\">Test</button>",
+    "class=\"ctl\" title=\"Test this provider (fetch its live model list)\" type=\"button\">Test</button>",
   )
 
   // 0 models advertised renders cleanly without a trailing colon.
@@ -11165,4 +11318,219 @@ pub fn provider_references_ask_matches_delete_guard_test() {
   |> should.equal(Ok(#(0, 1)))
   provider_registry.delete(providers, store_mock.fixture_provider_id)
   |> should.equal(Error(provider_registry.StillReferenced))
+}
+
+// ---------------------------------------------------------------------------
+// Settings Wave 7 (nexus-dzfv): card meta hierarchy and P3 polish batch.
+// ---------------------------------------------------------------------------
+
+/// `F6`: a STOCK bot collapses its uncustomized defaults into ONE dim
+/// line; a CUSTOMIZED bot renders the prompt excerpt and explicit
+/// toolset at full weight, so the two visibly differ.
+pub fn settings_wave7_bot_card_meta_hierarchy_test() {
+  let stock_html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_row("b1", "Stock", "", None)]))
+    |> step(ui.SettingsToggled)
+    |> view_string
+  // One collapsed defaults line — not two separate shouting lines
+  // (the add/edit forms' placeholder also names the default prompt, so
+  // the pin targets the row's span text).
+  should_contain(stock_html, "default prompt · default tools")
+  should_not_contain(stock_html, ">default system prompt</span>")
+  let customized_html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(
+      ui.BotsLoaded([
+        bot.Bot(
+          ..bot_row("b2", "Customized", "", Some("You are a terse assistant.")),
+          tools: Some(["http_fetch"]),
+        ),
+      ]),
+    )
+    |> step(ui.SettingsToggled)
+    |> view_string
+  // The excerpt renders at FULL weight (plain .provider-sub, not the
+  // muted variant) and the toolset keeps its chips.
+  should_contain(customized_html, "You are a terse assistant.")
+  should_not_contain(
+    customized_html,
+    "class=\"provider-sub muted\">You are a terse assistant.",
+  )
+  should_contain(customized_html, "class=\"tool-chip\">http_fetch</span>")
+  should_not_contain(customized_html, "default prompt")
+  // An explicit chat-only choice is an override, not a default: full
+  // weight, and the stock collapsed line is absent.
+  let chat_only_html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(
+      ui.BotsLoaded([bot_row_with_tools("b3", "Chat only", "", None, Some([]))]),
+    )
+    |> step(ui.SettingsToggled)
+    |> view_string
+  should_contain(chat_only_html, "no tools (chat only)")
+  should_not_contain(chat_only_html, "default prompt · default tools")
+}
+
+/// `F8`: the Workspace tab carries the resolved network tier as a state
+/// badge — warn-styled for the unrestricted host network, like the row's
+/// host badge; the Tools tab badge stays neutral.
+pub fn settings_wave7_workspace_tab_badge_test() {
+  let host_html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_row("b1", "Helper", "", None)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)))
+    |> step(ui.Settings(ui_settings.BotWorkspaceNetPicked(bot.NetHost)))
+    |> view_string
+  should_contain(host_html, "class=\"dlg-tab-count warn\">host</span>")
+  // The Tools tab's badge stays neutral.
+  should_contain(host_html, "class=\"dlg-tab-count\">default</span>")
+  should_not_contain(host_html, "class=\"dlg-tab-count warn\">offline</span>")
+}
+
+/// `F7` + `F13`: provider dialogs gain a mono footer summary (key state
+/// · base URL), seeded from the row on Edit, live-tracked while typing;
+/// a compact variant (key state only) rides for under 560px. Bot
+/// dialogs' compact variant drops the provider name.
+pub fn settings_wave7_provider_dialog_summary_test() {
+  let base =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.SettingsToggled)
+  // The add dialog (mounted while closed, same as the forms) starts
+  // keyless with no URL.
+  let add_html = view_string(base)
+  should_contain(add_html, "keyless · no base URL yet")
+  should_contain(
+    add_html,
+    "class=\"settings-pop-summary-compact\">keyless</span>",
+  )
+  // Opening seeds the summary from the stored row.
+  let edit_open =
+    step(
+      base,
+      ui.Settings(ui_settings.EditToggled(
+        "p1",
+        "http://127.0.0.1:9999/v1",
+        True,
+      )),
+    )
+  let edit_html = view_string(edit_open)
+  should_contain(edit_html, "key set · http://127.0.0.1:9999/v1")
+  // Typing re-tracks the draft (display-only) and the key field's
+  // emptiness; the typed VALUE itself never lands in state or DOM.
+  let typed =
+    edit_open
+    |> step(ui.Settings(ui_settings.ProviderUrlTouched("http://elsewhere/v1")))
+    |> step(ui.Settings(ui_settings.ProviderKeyTouched("sk-live-999")))
+  let typed_html = view_string(typed)
+  should_contain(typed_html, "key set · http://elsewhere/v1")
+  // The security claim is pinned: the typed key text appears nowhere.
+  should_not_contain(typed_html, "sk-live-999")
+  // Clearing the replacement field keeps the STORED key (the write-only
+  // field's blank-keeps contract), so the summary stays "key set" —
+  // never a false "keyless" (cubic PR review).
+  let cleared = step(typed, ui.Settings(ui_settings.ProviderKeyTouched("")))
+  cleared.settings.provider_key_field_has_text |> should.be_false
+  cleared.settings.provider_key_stored |> should.be_true
+  view_string(cleared)
+  |> should_contain("key set · http://elsewhere/v1")
+  // A KEYLESS provider's cleared field is honestly keyless.
+  let keyless_html =
+    base
+    |> step(ui.Settings(ui_settings.EditToggled("p1", "http://x/v1", False)))
+    |> view_string
+  should_contain(keyless_html, "keyless · http://x/v1")
+  // The bot dialog's compact variant drops the provider name.
+  let bot_summary_html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_row("b1", "Helper", "", None)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)))
+    |> view_string
+  should_contain(
+    bot_summary_html,
+    "class=\"settings-pop-summary-compact\">default tools · isolated offline</span>",
+  )
+}
+
+/// `F15`: the dialog card's data-tab attribute tracks the active panel
+/// so CSS can scope the body's min-height to the General panel.
+pub fn settings_wave7_dialog_tab_data_attribute_test() {
+  let open_edit =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_row("b1", "Helper", "", None)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)))
+  view_string(open_edit)
+  |> should_contain("data-tab=\"general\"")
+  let tools_active =
+    step(
+      open_edit,
+      ui.Settings(ui_settings.BotDialogTabSelected(ui_settings.BotToolsTab)),
+    )
+  view_string(tools_active)
+  |> should_contain("data-tab=\"tools\"")
+}
+
+/// `F12`: both delete confirms state irreversibility explicitly —
+/// settings deletion has no undo affordance, so the honest contract is
+/// explicit permanence.
+pub fn settings_wave7_delete_confirms_say_irreversible_test() {
+  // The provider confirm, refs settled unreferenced.
+  let provider_html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.DeleteRequested("p1")))
+    |> step(ui.Settings(ui_settings.ProviderRefsLoaded("p1", 1, 0, 0)))
+    |> view_string
+  should_contain(
+    provider_html,
+    "Delete bifrost? Nothing references it. This can&#39;t be undone.",
+  )
+  // The bot confirm (arming it stands the provider confirm down — the
+  // one-confirm rule).
+  let bot_html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_row("b1", "Helper", "", None)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.BotDeleteRequested("b1")))
+    |> view_string
+  should_contain(bot_html, "keep their settings. This can&#39;t be undone.")
+}
+
+/// `F14` (mutating controls): Edit on OTHER rows stays usable while a
+/// row's own op is in flight — only the busy row's editor is blocked.
+pub fn settings_wave7_edit_enabled_on_unrelated_rows_test() {
+  let model =
+    new_model()
+    |> step(
+      ui.ProvidersLoaded([
+        prov("p1", "bifrost", True, True),
+        prov("p2", "zephyr", True, False),
+      ]),
+    )
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.DeleteRequested("p1")))
+    |> step(ui.Settings(ui_settings.DeleteConfirmed("p1")))
+  let html = view_string(model)
+  // p1's row controls are disabled while its delete settles...
+  should_contain(
+    html,
+    "aria-label=\"Edit provider bifrost\" class=\"ctl\" disabled",
+  )
+  // ...but p2's Edit stays enabled.
+  should_contain(
+    html,
+    "aria-label=\"Edit provider zephyr\" class=\"ctl\" title=\"Edit this provider\" type=\"button\">Edit</button>",
+  )
 }

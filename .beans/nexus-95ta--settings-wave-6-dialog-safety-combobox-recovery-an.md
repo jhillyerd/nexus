@@ -1,7 +1,7 @@
 ---
 # nexus-95ta
 title: 'Settings Wave 6: Dialog safety, combobox recovery, and confirm honesty'
-status: in-progress
+status: completed
 type: task
 priority: high
 tags:
@@ -9,7 +9,7 @@ tags:
     - settings
     - wave-6
 created_at: 2026-12-05T07:40:57Z
-updated_at: 2026-12-05T18:20:57Z
+updated_at: 2026-12-05T18:47:28Z
 parent: nexus-2znt
 ---
 
