@@ -231,6 +231,7 @@ pub fn main() -> Nil {
               fn() {
                 let tools.Catalog(catalog_tools, unavailable) =
                   tools.catalog(providers, foreign, tools.freeze_ask_ms + 2000)
+                let defaults = tools.bot_default_names(cfg)
                 bot_registry.ToolCatalog(
                   tools: list.map(catalog_tools, fn(t) {
                     bot_registry.CatalogTool(
@@ -242,6 +243,7 @@ pub fn main() -> Nil {
                         tools.Plugin(p) -> bot_registry.Plugin(p)
                         tools.Mcp(s) -> bot_registry.Mcp(s)
                       },
+                      is_default: list.contains(defaults, t.name),
                     )
                   }),
                   unavailable: unavailable,

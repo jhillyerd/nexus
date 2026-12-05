@@ -2059,6 +2059,14 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 .models-status.loading { color: var(--pico-muted-color); }
 .models-status.ok { color: var(--nexus-status-ok); }
 .models-status.failed { color: var(--nexus-status-err); }
+#app .models-details { margin: 0; }
+#app .models-details > summary { margin: 0; cursor: pointer; font-size: var(--nexus-text-meta);
+  color: var(--nexus-status-ok); }
+#app .models-details-list { margin-top: .3rem; padding: .35rem .5rem; border-radius: 6px;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  background: color-mix(in srgb, currentColor 4%, transparent); color: var(--pico-color);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--nexus-text-label);
+  max-height: 9rem; overflow-y: auto; overflow-wrap: anywhere; }
 .settings-error { font-size: var(--nexus-text-sm); color: var(--nexus-status-err); overflow-wrap: anywhere; }
 /* Wave 6 (F13): visible bordered alert banner inside SettingsView for
    OpFailed / Settings load failures (never hidden in chat #log). */
@@ -2186,10 +2194,14 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 #app .settings-pop > form.provider-form { border: none; border-radius: 0; padding: 0; gap: 0;
   flex: 1; min-height: 0; overflow: hidden; }
 #app .settings-pop-body { flex: 1; min-height: 0; overflow-y: auto; padding: .9rem 1rem;
-  display: flex; flex-direction: column; gap: .55rem; }
+  display: flex; flex-direction: column; gap: .7rem; }
 #app .bot-pop .settings-pop-body { min-height: 22rem; }
-#app .dlg-tabpanel { display: flex; flex-direction: column; gap: .5rem; }
+#app .dlg-tabpanel { display: flex; flex-direction: column; gap: .7rem; }
 #app .dlg-tabpanel[hidden] { display: none; }
+#app .form-field { display: flex; flex-direction: column; gap: .25rem; }
+#app .form-field > label,
+#app .workspace-field > label { font-size: var(--nexus-text-sm); font-weight: 500;
+  color: var(--pico-color); }
 #app .settings-pop textarea { resize: vertical; min-height: 4.5rem; flex: 0 0 auto; }
 #app .workspace-fieldset { display: flex; flex-direction: column; gap: .6rem; margin: 0;
   padding: .65rem .75rem .75rem; border-radius: 10px;
@@ -2231,8 +2243,18 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 #app .provider-form .combo-wrap + small,
 #app .provider-form small.context-window-hint,
 #app .provider-form small.field-error,
+#app .provider-form small.settings-warn-inline,
 #app .provider-form small.muted { display: block; margin: 0; }
 #app .provider-form small.field-error { color: var(--nexus-status-err); }
+#app .provider-form small.settings-warn-inline { color: var(--nexus-status-warn);
+  font-size: var(--nexus-text-meta); }
+#app .context-window-hint-row { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+#app .provider-form .context-window-hint-row small.context-window-hint { width: auto;
+  display: inline; margin: 0; }
+#app .context-window-use { font-size: var(--nexus-text-label); padding: .15rem .5rem; margin: 0;
+  border-color: color-mix(in srgb, var(--pico-primary) 45%, transparent); color: var(--pico-primary); }
+#app .context-window-use:hover:not(:disabled) { border-color: var(--pico-primary);
+  background: color-mix(in srgb, var(--pico-primary) 10%, transparent); color: var(--pico-primary); }
 #app .provider-form p.settings-error { margin: 0; }
 .provider-form-buttons { display: flex; gap: .3rem; }
 #app .provider-form-buttons button { font-size: var(--nexus-text-meta); padding: .25rem .6rem; }
@@ -2250,6 +2272,11 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   letter-spacing: .07em; color: var(--pico-muted-color); padding: 0 .25rem; }
 .tool-picker-controls { display: flex; align-items: center; gap: .3rem; flex-wrap: wrap; }
 #app .tool-picker-controls button { font-size: var(--nexus-text-label); padding: .15rem .5rem; margin: 0; }
+.tool-picker-count { margin-left: auto; font-variant-numeric: tabular-nums; }
+#app .tool-picker-warn { padding: .42rem .6rem; border-radius: 8px;
+  font-size: var(--nexus-text-meta); color: var(--nexus-status-warn);
+  border: 1px solid color-mix(in srgb, var(--nexus-status-warn) 45%, transparent);
+  background: color-mix(in srgb, var(--nexus-status-warn) 9%, transparent); }
 /* The Custom switch's row (fold control, issue #121): flex so the
    Pico switch track and its label sit on one line. */
 .tool-picker-switch { display: flex; align-items: center; gap: .45rem; }
@@ -2264,8 +2291,10 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   gap: .45rem; min-width: 0; overflow-wrap: anywhere; }
 #app .tool-picker-list .tool-option input[type='checkbox'] { flex: 0 0 auto; margin-top: .18rem; }
 .tool-option-body { display: flex; flex-direction: column; gap: .08rem; min-width: 0; }
+.tool-option-head { display: inline-flex; align-items: baseline; gap: .35rem; flex-wrap: wrap; }
 .tool-option-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--nexus-text-sm);
   line-height: 1.3; }
+.tool-default-badge { color: var(--pico-muted-color); font-weight: 500; }
 .tool-option-title { font-size: var(--nexus-text-meta); line-height: 1.3; }
 .tool-picker-list .muted, .tool-picker-controls .muted { font-size: var(--nexus-text-meta); }
 /* Form visuals (borders, focus rings, filled backgrounds, dark mode) are

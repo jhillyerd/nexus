@@ -193,6 +193,16 @@ pub fn default_names(cfg: Config) -> List(String) {
   })
 }
 
+/// The default toolset names for a bot whose `tools` column is `None`:
+/// every config-usable built-in tool (`default_names`) plus the
+/// bot-to-bot delivery tools (`bot_message`, `list_bots`). Shared by
+/// `thread_registry` (thread creation) and `boot` (the Settings tool
+/// picker's `(default)` badges and `Defaults` preset) so the two stay
+/// in lockstep.
+pub fn bot_default_names(cfg: Config) -> List(String) {
+  list.append(default_names(cfg), ["bot_message", "list_bots"])
+}
+
 /// Resolve tool NAMES into specs against the compiled-in catalog — the
 /// execution half of the split. Selection is config-INDEPENDENT (bots
 /// plan P2: a snapshot pins its tools past later config gating — the

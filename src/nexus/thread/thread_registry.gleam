@@ -877,11 +877,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
 /// no plain-default branch left.
 fn effective_toolset(state: State, requested: NewThread) -> List(String) {
   case requested.toolset {
-    None ->
-      list.append(tools.default_names(state.cfg), [
-        "bot_message",
-        "list_bots",
-      ])
+    None -> tools.bot_default_names(state.cfg)
     Some(names) -> names
   }
 }

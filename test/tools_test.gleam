@@ -101,6 +101,8 @@ pub fn default_names_everything_usable_test() {
   ])
   let smoke = cfg([#("NEXUS_SEARXNG_BASE_URL", "https://searx.example")])
   tools.default_names(smoke) |> should.equal(["web_fetch", "web_search"])
+  tools.bot_default_names(smoke)
+  |> should.equal(["web_fetch", "web_search", "bot_message", "list_bots"])
 }
 
 /// `http_fetch` remains in the compiled catalog as an opt-in raw HTTP tool
