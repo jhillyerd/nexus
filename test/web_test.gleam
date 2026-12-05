@@ -1685,10 +1685,14 @@ pub fn settings_wave4_focus_contrast_targets_and_tabs_js_test() {
       <> "  #app .checkbox-field { min-height: max(44px, 2.75rem); }\n"
       <> "  #app input[type='checkbox'] { min-width: max(24px, 1.5rem); }\n",
   ))
-  let assert Ok(#(_, coarse)) =
+  let assert Ok(#(_, after_coarse)) =
     string.split_once(html, "@media (pointer: coarse) {")
+  // Bound at the block's closing brace (the next media query): a slice to
+  // end-of-sheet would pass even if the rule drifted out of the block.
+  let assert Ok(#(coarse_block, _)) =
+    string.split_once(after_coarse, "@media (max-width: 900px) {")
   should.be_true(string.contains(
-    coarse,
+    coarse_block,
     "#app input:not([type='checkbox']), #app select, #app textarea",
   ))
 
@@ -1727,7 +1731,11 @@ pub fn settings_wave4_focus_contrast_targets_and_tabs_js_test() {
   // not the Gleam call site — html(None) never contains source syntax).
   should.be_true(string.contains(
     html,
-    "} else if (e.key === 'Home') {\n      next = 0;",
+    "} else if (e.key === 'Home') {\n"
+      <> "      next = 0;\n"
+      <> "    } else if (e.key === 'End') {\n"
+      <> "      next = tabs.length - 1;\n"
+      <> "    }",
   ))
 }
 

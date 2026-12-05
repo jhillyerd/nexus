@@ -780,11 +780,11 @@ deterministic: the same green dots scroll past every time, and only the
 summary line changes.
 
 ```bash
-# Failing assertion tests WITH their diffs, in one shot — each match is
+# One run; tee to a log so the greps below never re-run the suite:
+gleam test 2>&1 | tee /tmp/gleam-test.log | tail -1
+# Failing assertion tests WITH their diffs — each match is
 # panic → "test: <module>.<fn>" → "info:" → actual vs expected:
-gleam test 2>&1 | grep -A6 "gleeunit/should.gleam"
-# The pass/fail summary (e.g. "1287 passed, 2 failures"):
-gleam test 2>&1 | tail -1
+grep -A6 "gleeunit/should.gleam" /tmp/gleam-test.log
 ```
 
 - **Pipe stderr (`2>&1`)** — gleeunit's failure report goes to stderr;

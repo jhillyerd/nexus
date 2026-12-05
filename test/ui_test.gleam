@@ -9670,7 +9670,7 @@ pub fn settings_wave2_pending_op_and_status_notices_test() {
   )
   should_contain(
     deleting_p_html,
-    "aria-busy=\"true\" aria-label=\"Delete bifrost forever\" class=\"danger\" disabled type=\"button\">Deleting…</button>",
+    "aria-busy=\"true\" aria-label=\"Delete forever — bifrost\" class=\"danger\" disabled type=\"button\">Deleting…</button>",
   )
   step(deleting_p, ui.Settings(ui_settings.DeleteCancelled)).settings.confirm
   |> should.equal(Some("p1"))
@@ -9755,7 +9755,7 @@ pub fn settings_wave2_pending_op_and_status_notices_test() {
   |> should.equal(Some(ui_settings.DeletingBot("b1")))
   view_string(deleting_b)
   |> should_contain(
-    "aria-busy=\"true\" aria-label=\"Delete Helper forever\" class=\"danger\" disabled type=\"button\">Deleting…</button>",
+    "aria-busy=\"true\" aria-label=\"Delete forever — Helper\" class=\"danger\" disabled type=\"button\">Deleting…</button>",
   )
   let deleted_b = step(deleting_b, ui.Settings(ui_settings.BotDeletedOk("b1")))
   deleted_b.settings.pending_op |> should.be_none
@@ -10416,12 +10416,12 @@ pub fn settings_wave4_tablist_aria_and_entity_labels_test() {
   // Two-step confirm actions name their entity on BOTH rows (the blocks
   // stay mounted hidden until confirm, so the labels are always present).
   should.equal(
-    count_occurrences(html, "aria-label=\"Delete Helper forever\""),
+    count_occurrences(html, "aria-label=\"Delete forever — Helper\""),
     1,
   )
   should.equal(count_occurrences(html, "aria-label=\"Keep Helper\""), 1)
   should.equal(
-    count_occurrences(html, "aria-label=\"Delete bifrost forever\""),
+    count_occurrences(html, "aria-label=\"Delete forever — bifrost\""),
     1,
   )
   should.equal(count_occurrences(html, "aria-label=\"Keep bifrost\""), 1)

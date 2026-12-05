@@ -2218,7 +2218,9 @@ fn bot_row(
             [
               attr.type_("button"),
               attr.class("danger"),
-              attr.aria("label", "Delete " <> b.name <> " forever"),
+              // Label-in-Name (WCAG 2.5.3), same recipe as the provider
+              // confirm above.
+              attr.aria("label", "Delete forever — " <> b.name),
               attr.disabled(busy),
               event.on_click(BotDeleteConfirmed(id)),
               ..busy_attrs(deleting)
@@ -4290,7 +4292,10 @@ fn provider_row(
           [
             attr.type_("button"),
             attr.class("danger"),
-            attr.aria("label", "Delete " <> p.name <> " forever"),
+            // Label-in-Name (WCAG 2.5.3): the visible text "Delete forever"
+            // leads the accessible name so speech input matches it; the
+            // entity follows the dash.
+            attr.aria("label", "Delete forever — " <> p.name),
             attr.disabled(busy),
             event.on_click(DeleteConfirmed(id)),
             ..busy_attrs(deleting)
