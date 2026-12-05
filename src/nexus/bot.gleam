@@ -241,7 +241,10 @@ pub type BotError {
 /// Fixed human-readable error text.
 pub fn describe(error: BotError) -> String {
   case error {
-    InvalidName -> "bot name must be non-empty after trimming"
+    // Human phrasing leads, the diagnostic stays (`F10`): "after
+    // trimming" alone read as system-speak for what is usually just a
+    // blank field.
+    InvalidName -> "Bot name can't be blank (must be non-empty after trimming)"
     ReservedName ->
       "bot name 'system' is reserved (roster messages are authored by"
       <> " \"system\")"

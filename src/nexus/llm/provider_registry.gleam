@@ -741,7 +741,10 @@ pub fn describe_stream_error(error: openai.StreamError) -> String {
   case error {
     openai.Non200(status, _body) ->
       "model list failed: HTTP " <> int.to_string(status)
-    openai.Transport(_reason) -> "model list failed: transport error"
+    // Human phrasing leads, the diagnostic stays (`F10`): "model list
+    // failed: transport error" named the mechanism before the failure.
+    openai.Transport(_reason) ->
+      "couldn't reach the provider to fetch its model list (transport error)"
     openai.Decode(_reason) -> "model list failed: unreadable model list"
   }
 }
