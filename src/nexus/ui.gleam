@@ -4180,115 +4180,132 @@ pub fn view(model: Model) -> Element(Msg) {
   // browser-side indicator script still flips the dot on the client
   // runtime's own lustre:close/lustre:connect transport events.
   html.div([attr.id("app")], [
-    html.header([], [
-      // Mobile sidebar drawer toggle (hidden on desktop >900px, shown
-      // below 900px in ChatView). Keeps the sidebar off-canvas at rest
-      // so the transcript and composer keep full viewport height.
+    // Wave 5 (F8): the class mirrors the Settings view onto the header so
+    // the mobile stylesheet can stand the wrapped `.header-context` row
+    // down (`#layout` carries `settings-mode` too, but CSS cannot reach
+    // backwards from it to this earlier sibling).
+    html.header(
       case model.view {
-        ChatView ->
-          html.button(
-            [
-              attr.id("drawer-toggle"),
-              attr.class("drawer-toggle"),
-              attr.type_("button"),
-              attr.aria("controls", "sidebar"),
-              attr.aria("expanded", bool_aria(model.drawer_open)),
-              attr.aria("label", case model.drawer_open {
-                True -> "Close threads"
-                False -> "Open threads"
-              }),
-              event.on_click(DrawerToggled),
-            ],
-            [html.text("Threads")],
-          )
-        SettingsView -> element.none()
+        SettingsView -> [attr.class("settings-mode")]
+        ChatView -> []
       },
-      html.h1([], [html.text("nexus")]),
-      // Thread context group: inline between brand and status on desktop,
-      // wrapping onto a clean second header row below 900px so `Settings`
-      // and `#drawer-toggle` never clip off-screen at 390px.
-      html.div([attr.class("header-context")], [
-        // Viewing a channel: the breadcrumb back to the parent (the mock's
-        // `‹ <parent title>`). A plain Select — the parent is an ordinary
-        // thread in the list — nothing new in the event path. Renders as a
-        // text node; hostile titles stay inert.
-        case model.channel_ctx, model.view {
-          Some(ctx), ChatView ->
+      [
+        // Mobile sidebar drawer toggle (hidden on desktop >900px, shown
+        // below 900px in ChatView). Keeps the sidebar off-canvas at rest
+        // so the transcript and composer keep full viewport height.
+        case model.view {
+          ChatView ->
             html.button(
               [
-                attr.id("crumb"),
-                attr.class("crumb"),
+                attr.id("drawer-toggle"),
+                attr.class("drawer-toggle"),
                 attr.type_("button"),
-                attr.title("Back to the parent thread"),
-                attr.aria("label", "Back to " <> parent_title(model)),
-                event.on_click(Select(ctx.parent_id)),
+                attr.aria("controls", "sidebar"),
+                attr.aria("expanded", bool_aria(model.drawer_open)),
+                attr.aria("label", case model.drawer_open {
+                  True -> "Close threads"
+                  False -> "Open threads"
+                }),
+                event.on_click(DrawerToggled),
               ],
-              [html.text("‹ " <> parent_title(model))],
+              [html.text("Threads")],
             )
-          _, _ -> element.none()
+          SettingsView -> element.none()
         },
-        html.span([attr.id("model"), attr.class("muted")], [
-          html.text(header_title(model)),
-        ]),
-        // The archived chip rides the header while any archived thread or
-        // channel is viewed: the actor refuses Sends and the composer stands
-        // down, so the state is legible at a glance.
-        case selected_archived(model), model.view {
-          True, ChatView ->
-            html.span([attr.class("ch-archived-chip")], [
-              html.text("archived"),
-            ])
-          _, _ -> element.none()
-        },
-        info_button(model),
-        usage_pill(model),
-      ]),
-      // The connection state is a labelled group, not a bare dot
-      // (ui-polish F8): the dot plus a text twin, so the state stays
-      // legible without color. The label flips with the dot via the
-      // page's static indicator script (nexus/ui/page.gleam); the server
-      // always renders "connected" — one runtime serves exactly one
-      // live client, the only truth it can know — exactly like the
-      // dot's green render above.
-      html.span(
-        [
-          attr.class("conn"),
-          attr.role("status"),
-          attr.aria("live", "polite"),
-        ],
-        [
-          html.span(
-            [
-              attr.id("status"),
-              attr.class("dot live"),
-              attr.title("connection"),
-              attr.aria("hidden", "true"),
-            ],
-            [html.text("●")],
-          ),
-          html.span([attr.id("status-label"), attr.class("muted")], [
-            html.text("connected"),
+        html.h1([], [html.text("nexus")]),
+        // Thread context group: inline between brand and status on desktop,
+        // wrapping onto a clean second header row below 900px so `Settings`
+        // and `#drawer-toggle` never clip off-screen at 390px.
+        html.div([attr.class("header-context")], [
+          // Viewing a channel: the breadcrumb back to the parent (the mock's
+          // `‹ <parent title>`). A plain Select — the parent is an ordinary
+          // thread in the list — nothing new in the event path. Renders as a
+          // text node; hostile titles stay inert.
+          case model.channel_ctx, model.view {
+            Some(ctx), ChatView ->
+              html.button(
+                [
+                  attr.id("crumb"),
+                  attr.class("crumb"),
+                  attr.type_("button"),
+                  attr.title("Back to the parent thread"),
+                  attr.aria("label", "Back to " <> parent_title(model)),
+                  event.on_click(Select(ctx.parent_id)),
+                ],
+                [html.text("‹ " <> parent_title(model))],
+              )
+            _, _ -> element.none()
+          },
+          // Wave 5 (F8): the Settings view is its own context — the selected
+          // thread's title is stale chat state here, so the span names the
+          // surface instead (on mobile the whole row stands down; the class
+          // on the header above drives that).
+          html.span([attr.id("model"), attr.class("muted")], [
+            html.text(case model.view {
+              SettingsView -> "Settings"
+              ChatView -> header_title(model)
+            }),
           ]),
-        ],
-      ),
-      html.button(
-        [
-          attr.id("settings"),
-          attr.type_("button"),
-          attr.title(case model.view {
-            ChatView -> "Open settings"
-            SettingsView -> "Back to chat"
-          }),
-          event.on_click(SettingsToggled),
-        ],
-        [
-          html.text(case model.view {
-            ChatView -> "Settings"
-            SettingsView -> "Back to chat"
-          }),
-        ],
-      ),
-    ]),
+          // The archived chip rides the header while any archived thread or
+          // channel is viewed: the actor refuses Sends and the composer stands
+          // down, so the state is legible at a glance.
+          case selected_archived(model), model.view {
+            True, ChatView ->
+              html.span([attr.class("ch-archived-chip")], [
+                html.text("archived"),
+              ])
+            _, _ -> element.none()
+          },
+          info_button(model),
+          usage_pill(model),
+        ]),
+        // The connection state is a labelled group, not a bare dot
+        // (ui-polish F8): the dot plus a text twin, so the state stays
+        // legible without color. The label flips with the dot via the
+        // page's static indicator script (nexus/ui/page.gleam); the server
+        // always renders "connected" — one runtime serves exactly one
+        // live client, the only truth it can know — exactly like the
+        // dot's green render above.
+        html.span(
+          [
+            attr.class("conn"),
+            attr.role("status"),
+            attr.aria("live", "polite"),
+          ],
+          [
+            html.span(
+              [
+                attr.id("status"),
+                attr.class("dot live"),
+                attr.title("connection"),
+                attr.aria("hidden", "true"),
+              ],
+              [html.text("●")],
+            ),
+            html.span([attr.id("status-label"), attr.class("muted")], [
+              html.text("connected"),
+            ]),
+          ],
+        ),
+        html.button(
+          [
+            attr.id("settings"),
+            attr.type_("button"),
+            attr.title(case model.view {
+              ChatView -> "Open settings"
+              SettingsView -> "Back to chat"
+            }),
+            event.on_click(SettingsToggled),
+          ],
+          [
+            html.text(case model.view {
+              ChatView -> "Settings"
+              SettingsView -> "Back to chat"
+            }),
+          ],
+        ),
+      ],
+    ),
     // `data-selected` mirrors the (per-client) selection into the DOM so
     // the page shell's static script can persist it and re-supply it on
     // the next connection's /ws route. The attribute stays live in the
