@@ -80,14 +80,14 @@ pub type ModelsState {
 
 /// Live model aliases for one provider, fetched on demand for the bot
 /// forms' model combobox: loading, the settled list, or failed (the
-/// form's note is static — the reason stays diagnostics-only, on the
-/// provider row's Test control). Cached per provider id for the
-/// connection, so re-selecting a provider never re-fetches a settled
-/// list.
+/// form's hint names the fixed failure reason and offers a Retry — Wave 6
+/// `F3`; the reason is diagnostics that must be visible where the fetch
+/// was needed). Cached per provider id for the connection, so
+/// re-selecting a provider never re-fetches a settled list.
 pub type AliasState {
   AliasLoading
   AliasOk(models: List(openai.ModelInfo))
-  AliasFailed
+  AliasFailed(reason: String)
 }
 
 /// The bot forms' tool-picker catalog (issue #121): not yet fetched,
@@ -136,6 +136,24 @@ pub type PendingOp {
   DeletingBot(id: String)
 }
 
+/// What a confirmed discard (`F1`) does: re-close the dialog that armed
+/// the inline confirm, or complete the rail tab switch that armed it.
+/// The stored Msg is a close toggle — its payloads are ignored on the
+/// close path, so a stale re-dispatch cannot misfire an open.
+pub type DiscardIntent {
+  DiscardClose(msg: Msg)
+  DiscardSwitchTab(tab: SettingsTab)
+}
+
+/// Reference counts for one provider's delete confirm (`F5`): checking,
+/// the settled (threads, bots) COUNTs, or the ask failed — the confirm
+/// falls back to the guarded delete whose 409 refusal is the backstop.
+pub type ProviderRefs {
+  RefsLoading
+  RefsLoaded(threads: Int, bots: Int)
+  RefsFailed
+}
+
 pub type State {
   State(
     /// The add-provider form is open (at most one form section-wide).
@@ -144,6 +162,28 @@ pub type State {
     edit: Option(String),
     /// The provider row whose two-step delete confirmation is armed.
     confirm: Option(String),
+    /// Reference counts for the armed provider delete confirm (`F5`):
+    /// fetched when the confirm arms, keyed by `confirm_refs_for` so a
+    /// stale reply never paints a newer confirm. While a provider is
+    /// referenced the confirm withholds the delete — "Disable instead"
+    /// becomes the primary — because both pinning FKs are RESTRICT and
+    /// the 409 would be deterministic.
+    confirm_refs: ProviderRefs,
+    confirm_refs_for: Option(String),
+    /// Generation of the current reference ask (`F5`): bumped on every
+    /// arm so a late reply from an earlier confirmation of the SAME
+    /// provider (arm → Keep → re-arm) can never settle the newer
+    /// confirm with stale counts (cubic PR review).
+    confirm_refs_gen: Int,
+    /// Anything typed or changed inside the currently open dialog (`F1`):
+    /// every input/change bumps it; closing, saving, or standing the
+    /// forms down clears it. A close attempt while dirty arms the
+    /// inline discard confirm instead of discarding silently.
+    dialog_dirty: Bool,
+    /// The armed one-step discard confirm (`F1`): the close attempt's
+    /// intent, replayed on "Discard" (or a second Esc/✕/backdrop). None
+    /// means no confirm is showing.
+    discard_pending: Option(DiscardIntent),
     /// The latest on-demand connection test.
     models: ModelsState,
     /// The latest provider-mutation failure, rendered in the settings
@@ -261,10 +301,26 @@ pub type Msg {
   /// decoders' fallback arm).
   Ignored
   /// A tab in the page's left rail was clicked: the section switches,
-  /// and every open form/editor/confirm stands down (see `update`).
+  /// and every open form/editor/confirm stands down (see `update`) —
+  /// unless the open dialog holds uncommitted input, in which case the
+  /// switch arms the inline discard confirm first (`F1`).
   TabSelected(SettingsTab)
   /// The add-provider form toggled.
   AddToggled
+  /// The footer Cancel of an open dialog: closes unconditionally
+  /// (`F1`) — a deliberate click, unlike the ✕/backdrop/Esc close
+  /// attempts the discard confirm guards.
+  AddCancelled
+  EditCancelled(id: String)
+  /// Any text-like input in an open dialog reported an edit (`F1`):
+  /// bumps `dialog_dirty`. The value stays uncontrolled and is read
+  /// once at submit; only the fact of an edit rides the wire.
+  DialogTouched
+  /// The discard confirm's buttons (`F1`): "Discard" replays the armed
+  /// intent (closing the dialog or completing the tab switch), "Keep
+  /// editing" disarms and keeps the dialog open.
+  DiscardConfirmed
+  DiscardCancelled
   /// The add-provider form submitted (blank key = keyless).
   Submitted(name: String, base_url: String, api_key: String)
   EditToggled(id: String)
@@ -299,6 +355,10 @@ pub type Msg {
   /// default (the first provider) so the model combobox can scope to
   /// it; closing ignores it.
   BotAddToggled(provider: Option(String))
+  /// The add-bot dialog's footer Cancel: unconditional close (`F1`).
+  BotAddCancelled
+  /// The bot edit dialog's footer Cancel: unconditional close (`F1`).
+  BotEditCancelled(id: String)
   /// The add-bot form's provider select changed: the model combobox
   /// re-scopes to the new provider's live model list.
   BotAddProviderPicked(provider_id: String)
@@ -393,9 +453,17 @@ pub type Msg {
   /// A bot form's live model list landed (dispatched by the combobox
   /// fetch effect).
   BotAliasesLoaded(provider_id: String, models: List(openai.ModelInfo))
-  /// The fetch failed (the combobox's note is static, so no reason
-  /// rides).
-  BotAliasesFailed(provider_id: String)
+  /// The fetch failed; `reason` is the registry's fixed public text —
+  /// surfaced in the combobox hint with a Retry action (`F3`).
+  BotAliasesFailed(provider_id: String, reason: String)
+  /// The combobox hint's Retry action (`F3`): re-fetch the scoped
+  /// provider's live model list, bypassing the (failed) cache entry.
+  BotAliasesRetry
+  /// The provider delete confirm's reference ask (`F5`) settled. The id
+  /// and the arm's generation ride so a late reply for a superseded or
+  /// re-opened confirm is dropped.
+  ProviderRefsLoaded(id: String, gen: Int, threads: Int, bots: Int)
+  ProviderRefsFailed(id: String, gen: Int)
   // ---- Tool picker (issue #121) ----
   /// The Custom switch flipped: OFF folds the picker (default set), ON
   /// unfolds the checkboxes (empty selection = chat-only).
@@ -455,6 +523,11 @@ pub fn init() -> State {
     open: False,
     edit: None,
     confirm: None,
+    confirm_refs: RefsLoading,
+    confirm_refs_for: None,
+    confirm_refs_gen: 0,
+    dialog_dirty: False,
+    discard_pending: None,
     models: ModelsIdle,
     last_error: None,
     provider_invalid_field: None,
@@ -510,6 +583,33 @@ fn drop_edit_draft(
   }
 }
 
+/// Is a reference reply (`F5`) for the confirm that is still armed?
+/// Both the provider id AND the arm's generation must match: a reply
+/// from an earlier confirmation of the same provider (arm → Keep →
+/// re-arm) is stale by definition.
+fn refs_reply_live(state: State, id: String, gen: Int) -> Bool {
+  state.confirm == Some(id)
+  && state.confirm_refs_for == Some(id)
+  && state.confirm_refs_gen == gen
+}
+
+/// Close an armed provider delete confirm and retire its reference ask
+/// (`F5`). `closing_id` must be the id the confirm was armed with (the
+/// caller reads it from state), so a None pass-through clears nothing —
+/// guards that didn't arm a confirm keep untouched state.
+fn reset_confirm_refs(state: State, closing_id: Option(String)) -> State {
+  case closing_id {
+    None -> state
+    Some(_) ->
+      State(
+        ..state,
+        confirm: None,
+        confirm_refs: RefsLoading,
+        confirm_refs_for: None,
+      )
+  }
+}
+
 /// Stand down every open Settings form, editor, and delete confirmation,
 /// rotating generation keys for any open dialog and clearing stale drafts,
 /// dialog tabs, workspace drafts, errors, and status notices (`F2`). Shared by
@@ -521,6 +621,13 @@ fn stand_down_forms(state: State) -> State {
     open: False,
     edit: None,
     confirm: None,
+    // The discard guard (`F1`) and the delete confirm's reference ask
+    // (`F5`) are dialog-confirm transient state — they stand down with
+    // everything else. `DeleteRequested` re-arms both after this call.
+    confirm_refs: RefsLoading,
+    confirm_refs_for: None,
+    dialog_dirty: False,
+    discard_pending: None,
     last_error: None,
     provider_invalid_field: None,
     add_provider_form_gen: bump_if(state.add_provider_form_gen, state.open),
@@ -579,6 +686,30 @@ fn arm_pending(
     ]),
     [],
   )
+}
+
+/// The `F1` close guard: with uncommitted input in the open dialog, the
+/// FIRST close attempt arms the inline discard confirm and keeps the
+/// dialog open; a second attempt (the confirm is armed — Esc twice, a
+/// second ✕ or backdrop click) proceeds and discards. Uncommitted
+/// input is exactly what the confirm strip's "Discard" throws away.
+fn guard_close(
+  state: State,
+  intent: DiscardIntent,
+  proceed: fn(State) -> #(State, Effect(Msg), List(Signal)),
+) -> #(State, Effect(Msg), List(Signal)) {
+  case state.dialog_dirty, state.discard_pending {
+    False, _ -> proceed(state)
+    True, None -> #(
+      State(..state, discard_pending: Some(intent)),
+      effect.none(),
+      [],
+    )
+    // Armed already: settle the flags first so the guarded path inside
+    // `proceed` cannot re-arm, then run the original close.
+    True, Some(_) ->
+      proceed(State(..state, dialog_dirty: False, discard_pending: None))
+  }
 }
 
 fn stale_reply_signals(reply: Msg) -> List(Signal) {
@@ -685,23 +816,82 @@ pub fn update(
     // real switch stands the transient state down.
     TabSelected(tab) if tab == state.tab -> #(state, effect.none(), [])
 
-    TabSelected(tab) -> #(
-      select_tab(state, tab),
-      effect.none(),
-      // Refresh both lists on tab switch so another session's new
-      // providers or bots appear without a page reload.
-      [ProvidersChanged, BotsChanged],
-    )
+    // A rail tab switch with uncommitted dialog input is one of the
+    // silent-discard paths (`F1`): arm the inline confirm instead of
+    // switching. The same-tab re-click above stays a no-op.
+    TabSelected(tab) ->
+      guard_close(state, DiscardSwitchTab(tab), fn(state) {
+        #(
+          select_tab(state, tab),
+          effect.none(),
+          // Refresh both lists on tab switch so another session's new
+          // providers or bots appear without a page reload.
+          [ProvidersChanged, BotsChanged],
+        )
+      })
 
     AddToggled ->
       case state.pending_op {
         Some(AddingProvider) -> #(state, effect.none(), [])
-        _ -> #(
-          State(..stand_down_forms(state), open: !state.open),
-          effect.none(),
-          [],
-        )
+        // When the add dialog is open this is the ✕/backdrop close
+        // attempt (`F1`) — guarded like Esc. Opening (from clean state
+        // — stand-down always cleared the guard) is not.
+        _ ->
+          case state.open {
+            True ->
+              guard_close(state, DiscardClose(AddToggled), fn(state) {
+                #(stand_down_forms(state), effect.none(), [])
+              })
+            False -> #(
+              State(..stand_down_forms(state), open: True),
+              effect.none(),
+              [],
+            )
+          }
       }
+
+    // The footer Cancel (`F1`): unconditional — a deliberate click is
+    // the conventional discard, unlike ✕/backdrop/Esc which users hit
+    // accidentally.
+    AddCancelled -> #(stand_down_forms(state), effect.none(), [])
+
+    EditCancelled(_id) -> #(stand_down_forms(state), effect.none(), [])
+
+    BotAddCancelled -> #(stand_down_forms(state), effect.none(), [])
+
+    BotEditCancelled(_id) -> #(stand_down_forms(state), effect.none(), [])
+
+    // Any edit inside an open dialog (`F1`): the flag is all that's
+    // needed — values stay uncontrolled, read once at submit.
+    DialogTouched -> #(State(..state, dialog_dirty: True), effect.none(), [])
+
+    // The discard confirm (`F1`): "Discard" replays the armed intent —
+    // the close toggle ignores its payloads on the close path, and the
+    // tab switch completes through `select_tab` (whose stand-down clears
+    // the guard flags). "Keep editing" only disarms; the dialog and its
+    // dirty flag stay.
+    DiscardConfirmed ->
+      case state.discard_pending {
+        None -> #(state, effect.none(), [])
+        Some(DiscardClose(msg)) ->
+          update(
+            State(..state, dialog_dirty: False, discard_pending: None),
+            msg,
+            providers,
+            bots,
+            models_timeout_ms,
+          )
+        Some(DiscardSwitchTab(tab)) -> #(select_tab(state, tab), effect.none(), [
+          ProvidersChanged,
+          BotsChanged,
+        ])
+      }
+
+    DiscardCancelled -> #(
+      State(..state, discard_pending: None),
+      effect.none(),
+      [],
+    )
 
     Submitted(name, base_url, api_key) ->
       case state.pending_op {
@@ -726,6 +916,9 @@ pub fn update(
         last_error: None,
         provider_invalid_field: None,
         add_provider_form_gen: state.add_provider_form_gen + 1,
+        // The dialog closed with a save (`F1`): nothing left to discard.
+        dialog_dirty: False,
+        discard_pending: None,
       ),
       effect.none(),
       [ProvidersChanged],
@@ -738,11 +931,21 @@ pub fn update(
           effect.none(),
           [],
         )
-        _ -> #(
-          State(..stand_down_forms(state), edit: toggle_open(state.edit, id)),
-          effect.none(),
-          [],
-        )
+        // Only the SAME-row toggle is the close attempt (`F1`); opening
+        // another row's editor is explicit navigation and proceeds like
+        // Cancel.
+        _ ->
+          case state.edit == Some(id) {
+            True ->
+              guard_close(state, DiscardClose(EditToggled(id)), fn(state) {
+                #(stand_down_forms(state), effect.none(), [])
+              })
+            False -> #(
+              State(..stand_down_forms(state), edit: Some(id)),
+              effect.none(),
+              [],
+            )
+          }
       }
 
     EditSubmitted(id, name, base_url, api_key) ->
@@ -763,6 +966,9 @@ pub fn update(
           {
             // An all-blank PATCH is a plain no-op: no registry call runs, so
             // close the editor directly here and rotate its generation key.
+            // The dialog CLOSED (`cubic PR review`): the dirty/discard flags
+            // go with it, or a stale dirty flag would arm the guard on the
+            // next dialog's first Esc.
             True -> #(
               State(
                 ..state,
@@ -770,6 +976,8 @@ pub fn update(
                 edit_provider_gen: state.edit_provider_gen + 1,
                 last_error: None,
                 provider_invalid_field: None,
+                dialog_dirty: False,
+                discard_pending: None,
               ),
               effect.none(),
               [],
@@ -800,17 +1008,52 @@ pub fn update(
     DeleteRequested(id) ->
       case state.pending_op {
         Some(_) -> #(state, effect.none(), [])
-        None -> #(
-          State(..stand_down_forms(state), confirm: Some(id)),
-          effect.none(),
-          [],
-        )
+        None -> {
+          // Arming the confirm also asks the registry how many threads
+          // and bots pin this provider (`F5`): while referenced, the
+          // delete is a deterministic 409, so the confirm withholds it
+          // and offers "Disable instead" as the primary. The ask rides
+          // a fresh generation so a reply from an earlier confirmation
+          // of this same provider can never settle this one.
+          let gen = state.confirm_refs_gen + 1
+          #(
+            State(
+              ..stand_down_forms(state),
+              confirm: Some(id),
+              confirm_refs: RefsLoading,
+              confirm_refs_for: Some(id),
+              confirm_refs_gen: gen,
+            ),
+            provider_refs_effect(providers, id, gen),
+            [],
+          )
+        }
       }
 
     DeleteCancelled ->
       case state.pending_op {
         Some(DeletingProvider(_)) -> #(state, effect.none(), [])
-        _ -> #(State(..state, confirm: None), effect.none(), [])
+        _ -> #(reset_confirm_refs(state, state.confirm), effect.none(), [])
+      }
+
+    // The confirm's reference ask (`F5`): only a live ask for the still-
+    // armed confirm settles — a late reply for a superseded confirm, or
+    // from an earlier arm of the same provider, is dropped (the Test
+    // control's stale-reply rule, generation-tagged).
+    ProviderRefsLoaded(id, gen, threads, bots) ->
+      case refs_reply_live(state, id, gen) {
+        True -> #(
+          State(..state, confirm_refs: RefsLoaded(threads, bots)),
+          effect.none(),
+          [],
+        )
+        False -> #(state, effect.none(), [])
+      }
+
+    ProviderRefsFailed(id, gen) ->
+      case refs_reply_live(state, id, gen) {
+        True -> #(State(..state, confirm_refs: RefsFailed), effect.none(), [])
+        False -> #(state, effect.none(), [])
       }
 
     DeleteConfirmed(id) ->
@@ -846,6 +1089,9 @@ pub fn update(
           edit_provider_gen: state.edit_provider_gen + 1,
           bot_aliases: dict.new(),
           bot_alias_provider: None,
+          // Saved and closed (`F1`): nothing left to discard.
+          dialog_dirty: False,
+          discard_pending: None,
         ),
         effect.none(),
         [ProvidersChanged],
@@ -857,18 +1103,28 @@ pub fn update(
         Some(DeletingProvider(_)) -> True
         _ -> False
       }
+      // "Disable instead" from the restructured delete confirm (`F5`)
+      // rides the ordinary toggle: when it lands for the confirmed
+      // provider, the confirm closes with it — its question is answered.
+      let disable_cleared_confirm = case state.pending_op {
+        Some(TogglingProvider(toggled)) -> state.confirm == Some(toggled)
+        _ -> False
+      }
+      let confirmed_id = case was_deleting || disable_cleared_confirm {
+        True -> state.confirm
+        False -> None
+      }
       #(
         // A row-level provider mutation (enable/disable, delete) landed
         // through this same connection: drop the bot forms' alias cache so
         // a re-selected provider refetches instead of showing the pre-edit
-        // list. Leave any unrelated open inline editor untouched.
+        // list. Leave any unrelated open inline editor AND an unrelated
+        // armed delete confirm untouched (cubic PR review) —
+        // `reset_confirm_refs` clears only when this mutation answers the
+        // confirmed provider (delete or matching "Disable instead").
         State(
-          ..state,
+          ..reset_confirm_refs(state, confirmed_id),
           pending_op: None,
-          confirm: case was_deleting {
-            True -> None
-            False -> state.confirm
-          },
           status_notice: Some(case was_deleting {
             True -> "Provider deleted."
             False -> "Provider updated."
@@ -887,14 +1143,16 @@ pub fn update(
         Some(DeletingProvider(_)) -> True
         _ -> False
       }
+      let next = case was_deleting {
+        // Only a refused DELETE closes its own confirm; an unrelated
+        // failure leaves it (and every other dialog) untouched.
+        True -> reset_confirm_refs(state, state.confirm)
+        False -> state
+      }
       #(
         State(
-          ..state,
+          ..next,
           pending_op: None,
-          confirm: case was_deleting {
-            True -> None
-            False -> state.confirm
-          },
           status_notice: None,
           last_error: Some(reason),
           provider_invalid_field: field,
@@ -938,56 +1196,48 @@ pub fn update(
     BotAddToggled(provider) ->
       case state.pending_op {
         Some(AddingBot) -> #(state, effect.none(), [])
-        _ -> {
-          // Opening scopes the model combobox to the select's default (the
-          // first provider) and fetches its live list unless a usable copy
-          // is already cached; closing clears the slot and rotates the
-          // generation key so Cancel guarantees clean DOM reset (`F2`).
-          let opening = !state.bots_open
-          let #(state, fetch) =
-            scope_bot_form(
-              State(..stand_down_forms(state), bots_open: opening),
-              case opening {
-                True -> provider
-                False -> None
-              },
-              providers,
-              models_timeout_ms,
-            )
-          // The tool picker (issue #121): a fresh form starts with the
-          // switch OFF (default set), and the catalog fetches on the first
-          // open (cached per connection).
-          let #(state, tools_fetch) = case opening {
+        // When the add dialog is open this is the ✕/backdrop close
+        // attempt (`F1`) — guarded like Esc. Opening is not.
+        _ ->
+          case state.bots_open {
             True ->
-              ensure_tool_catalog(
-                State(..state, bot_tools_picked: [], bot_tools_custom: False),
+              guard_close(state, DiscardClose(BotAddToggled(None)), fn(state) {
+                #(stand_down_forms(state), effect.none(), [])
+              })
+            False ->
+              bot_add_toggle(
+                state,
+                provider,
+                providers,
                 bots,
+                models_timeout_ms,
               )
-            False -> #(state, effect.none())
           }
-          let signals = case opening {
-            True -> [ProvidersChanged, BotsChanged]
-            False -> []
-          }
-          #(state, effect.batch([fetch, tools_fetch]), signals)
-        }
       }
 
+    // The add-bot dialog's footer Cancel (`F1`): unconditional close.
+    // (Shared arm lives with the other Cancel handlers above.)
     // The open bot form's provider select changed (add or edit — the
     // forms are mutually exclusive, so the pick lands in the same
     // slot): re-scope the model combobox. A stale fetched list must
     // not survive a provider switch (the create panel's ProviderPicked
-    // rule); a cached settled list is reused as-is.
+    // rule); a cached settled list is reused as-is. An edit is input
+    // too (`F1`).
     BotAddProviderPicked(provider_id) -> {
       let #(state, fetch) =
-        scope_bot_form(state, Some(provider_id), providers, models_timeout_ms)
+        scope_bot_form(
+          State(..state, dialog_dirty: True),
+          Some(provider_id),
+          providers,
+          models_timeout_ms,
+        )
       #(state, fetch, [])
     }
 
     BotEditProviderPicked(_bot_id, provider_id) -> {
       let #(state, fetch) =
         scope_bot_form(
-          State(..state, bot_edit_sync_pending: False),
+          State(..state, bot_edit_sync_pending: False, dialog_dirty: True),
           Some(provider_id),
           providers,
           models_timeout_ms,
@@ -1009,7 +1259,11 @@ pub fn update(
           )
         False, None -> state
       }
-      #(State(..next, bot_edit_sync_pending: False), effect.none(), [])
+      #(
+        State(..next, bot_edit_sync_pending: False, dialog_dirty: True),
+        effect.none(),
+        [],
+      )
     }
 
     BotContextWindowApplied(tokens) -> #(
@@ -1017,6 +1271,8 @@ pub fn update(
         ..state,
         bot_cw_draft: Some(int.to_string(tokens)),
         bot_cw_gen: state.bot_cw_gen + 1,
+        // The one-click fill changed what the user would lose (`F1`).
+        dialog_dirty: True,
       ),
       effect.none(),
       [],
@@ -1033,6 +1289,7 @@ pub fn update(
         ..state,
         bot_workspace_mode_draft: Some(mode),
         bot_edit_sync_pending: False,
+        dialog_dirty: True,
       ),
       effect.none(),
       [],
@@ -1043,6 +1300,7 @@ pub fn update(
         ..state,
         bot_workspace_net_draft: Some(net),
         bot_edit_sync_pending: False,
+        dialog_dirty: True,
       ),
       effect.none(),
       [],
@@ -1137,59 +1395,44 @@ pub fn update(
         bot_alias_provider: None,
         bot_add_model_draft: "",
         add_bot_form_gen: state.add_bot_form_gen + 1,
+        // Saved and closed (`F1`): nothing left to discard.
+        dialog_dirty: False,
+        discard_pending: None,
       ),
       effect.none(),
       [BotsChanged],
     )
 
-    BotEditToggled(id, provider_id, _model, tools) ->
+    BotEditToggled(id, provider_id, model, tools) ->
       case state.pending_op {
         Some(EditingBot(pending_id)) if pending_id == id -> #(
           state,
           effect.none(),
           [],
         )
-        _ -> {
-          // Opening scopes the model combobox to the bot's own provider
-          // (the select's preselected value), seeds the picker from the
-          // bot's stored toolset — switch ON for any explicit set (a
-          // chat-only bot unfolds to an empty grid), OFF for the default —
-          // and fetches the catalog unless cached; closing clears the
-          // slot and rotates `edit_bot_gen` so Cancel guarantees clean DOM
-          // reset (`F2`).
-          let opening = state.bot_edit != Some(id)
-          let #(state, fetch) =
-            scope_bot_form(
-              State(
-                ..stand_down_forms(state),
-                bot_edit: toggle_open(state.bot_edit, id),
-                bot_edit_sync_pending: opening,
-              ),
-              case opening {
-                True -> Some(provider_id)
-                False -> None
-              },
-              providers,
-              models_timeout_ms,
-            )
-          let #(state, tools_fetch) = case opening {
+        // Same-row toggle is the close attempt (`F1`); opening another
+        // bot's editor is explicit navigation and proceeds like Cancel.
+        // The stored close Msg's payloads are ignored on the close path
+        // (opening=False), so replaying them is safe.
+        _ ->
+          case state.bot_edit == Some(id) {
             True ->
-              ensure_tool_catalog(
-                State(
-                  ..state,
-                  bot_tools_picked: option.unwrap(tools, []),
-                  bot_tools_custom: option.is_some(tools),
-                ),
-                bots,
+              guard_close(
+                state,
+                DiscardClose(BotEditToggled(id, provider_id, model, tools)),
+                fn(state) { #(stand_down_forms(state), effect.none(), []) },
               )
-            False -> #(state, effect.none())
+            False ->
+              bot_edit_toggle(
+                state,
+                id,
+                provider_id,
+                tools,
+                providers,
+                bots,
+                models_timeout_ms,
+              )
           }
-          let signals = case opening {
-            True -> [ProvidersChanged, BotsChanged]
-            False -> []
-          }
-          #(state, effect.batch([fetch, tools_fetch]), signals)
-        }
       }
 
     BotEditSubmitted(
@@ -1357,6 +1600,15 @@ pub fn update(
             False -> state.bot_tools_seed_defaults
           },
           bot_edit_model_drafts: dict.delete(state.bot_edit_model_drafts, id),
+          // Saved and closed (`F1`): nothing left to discard.
+          dialog_dirty: case closing {
+            True -> False
+            False -> state.dialog_dirty
+          },
+          discard_pending: case closing {
+            True -> None
+            False -> state.discard_pending
+          },
         ),
         effect.none(),
         [BotsChanged],
@@ -1435,17 +1687,37 @@ pub fn update(
         _ -> #(state, effect.none(), [])
       }
 
-    BotAliasesFailed(id) ->
+    BotAliasesFailed(id, reason) ->
       case dict.get(state.bot_aliases, id) {
         Ok(AliasLoading) -> #(
           State(
             ..state,
-            bot_aliases: dict.insert(state.bot_aliases, id, AliasFailed),
+            bot_aliases: dict.insert(state.bot_aliases, id, AliasFailed(reason)),
           ),
           effect.none(),
           [],
         )
         _ -> #(state, effect.none(), [])
+      }
+
+    // The combobox hint's Retry (`F3`): bypass the failed cache entry
+    // and fetch the scoped provider's list again. No dirty bump — a
+    // retry changes no form input.
+    BotAliasesRetry ->
+      case state.bot_alias_provider {
+        None -> #(state, effect.none(), [])
+        Some(id) ->
+          case dict.get(state.bot_aliases, id) {
+            Ok(AliasFailed(_)) -> #(
+              State(
+                ..state,
+                bot_aliases: dict.insert(state.bot_aliases, id, AliasLoading),
+              ),
+              bot_aliases_effect(providers, id, models_timeout_ms),
+              [],
+            )
+            _ -> #(state, effect.none(), [])
+          }
       }
 
     // ---- Tool picker (issue #121, Wave 3 F3) ----
@@ -1463,6 +1735,7 @@ pub fn update(
             bot_tools_custom: False,
             bot_tools_seed_defaults: False,
             bot_edit_sync_pending: False,
+            dialog_dirty: True,
           ),
           effect.none(),
           [],
@@ -1476,6 +1749,7 @@ pub fn update(
                 bot_tools_picked: catalog_default_names(catalog),
                 bot_tools_seed_defaults: False,
                 bot_edit_sync_pending: False,
+                dialog_dirty: True,
               ),
               effect.none(),
               [],
@@ -1486,6 +1760,7 @@ pub fn update(
                 bot_tools_custom: True,
                 bot_tools_seed_defaults: True,
                 bot_edit_sync_pending: False,
+                dialog_dirty: True,
               ),
               effect.none(),
               [],
@@ -1496,6 +1771,7 @@ pub fn update(
                 bot_tools_custom: True,
                 bot_tools_seed_defaults: False,
                 bot_edit_sync_pending: False,
+                dialog_dirty: True,
               ),
               effect.none(),
               [],
@@ -1516,6 +1792,7 @@ pub fn update(
             }),
             bot_tools_seed_defaults: False,
             bot_edit_sync_pending: False,
+            dialog_dirty: True,
           ),
           effect.none(),
           [],
@@ -1526,6 +1803,7 @@ pub fn update(
             bot_tools_picked: list.append(state.bot_tools_picked, [name]),
             bot_tools_seed_defaults: False,
             bot_edit_sync_pending: False,
+            dialog_dirty: True,
           ),
           effect.none(),
           [],
@@ -1540,6 +1818,7 @@ pub fn update(
             bot_tools_picked: catalog_default_names(catalog),
             bot_tools_seed_defaults: False,
             bot_edit_sync_pending: False,
+            dialog_dirty: True,
           ),
           effect.none(),
           [],
@@ -1558,6 +1837,7 @@ pub fn update(
             bot_tools_picked: list.map(tools, fn(t) { t.name }),
             bot_tools_seed_defaults: False,
             bot_edit_sync_pending: False,
+            dialog_dirty: True,
           ),
           effect.none(),
           [],
@@ -1571,6 +1851,7 @@ pub fn update(
         bot_tools_picked: [],
         bot_tools_seed_defaults: False,
         bot_edit_sync_pending: False,
+        dialog_dirty: True,
       ),
       effect.none(),
       [],
@@ -1599,22 +1880,24 @@ pub fn update(
             AddingProvider
             | EditingProvider(_)
             | TogglingProvider(_)
-            | DeletingProvider(_) -> #(
-              State(
-                ..state,
-                pending_op: None,
-                pending_op_gen: next_gen,
-                confirm: case op {
-                  DeletingProvider(_) -> None
-                  _ -> state.confirm
-                },
-                status_notice: None,
-                last_error: Some(reason),
-                provider_invalid_field: None,
-              ),
-              effect.none(),
-              [OpFailed("provider operation failed: " <> reason)],
-            )
+            | DeletingProvider(_) -> {
+              let next = case op {
+                DeletingProvider(id) -> reset_confirm_refs(state, Some(id))
+                _ -> state
+              }
+              #(
+                State(
+                  ..next,
+                  pending_op: None,
+                  pending_op_gen: next_gen,
+                  status_notice: None,
+                  last_error: Some(reason),
+                  provider_invalid_field: None,
+                ),
+                effect.none(),
+                [OpFailed("provider operation failed: " <> reason)],
+              )
+            }
             AddingBot
             | EditingBot(_)
             | TogglingBotInbound(_)
@@ -2298,16 +2581,7 @@ fn bot_row(
               }),
             ],
           ),
-          html.button(
-            [
-              attr.type_("button"),
-              attr.aria("label", "Keep " <> b.name),
-              attr.data("confirm-cancel", ""),
-              attr.disabled(deleting),
-              event.on_click(BotDeleteCancelled),
-            ],
-            [html.text("Keep")],
-          ),
+          keep_button(b.name, deleting, BotDeleteCancelled),
         ],
       )
     },
@@ -2447,6 +2721,10 @@ fn bot_edit_form(
           close_msg,
           saving,
         ),
+        case state.discard_pending {
+          Some(_) -> discard_confirm_strip()
+          None -> element.none()
+        },
         html.form(
           [
             attr.class("provider-form"),
@@ -2486,6 +2764,7 @@ fn bot_edit_form(
                           attr.placeholder("Name"),
                           attr.aria("label", "Name for " <> b.name),
                           attr.data("dialog-autofocus", ""),
+                          touched_input(),
                           ..invalid_field_attrs(
                             option.is_some(name_err),
                             "bot-" <> id <> "-name-err",
@@ -2516,6 +2795,7 @@ fn bot_edit_form(
                           attr.value(b.description),
                           attr.placeholder("Short summary shown in bot picker"),
                           attr.aria("label", "Description for " <> b.name),
+                          touched_input(),
                         ]),
                       ),
                     ]),
@@ -2573,17 +2853,32 @@ fn bot_edit_form(
                             attr.name("model"),
                             attr.value(b.model),
                             // Combobox: the scoped provider's live models suggest,
-                            // free entry stays possible.
-                            attr.class("combo"),
+                            // free entry stays possible. Failed/empty scopes drop
+                            // the affordance (`F3`) — chevron-less plain field.
+                            attr.class(case model_combo_live(state) {
+                              True -> "combo"
+                              False -> "combo combo-plain"
+                            }),
                             attr.attribute("autocomplete", "off"),
                             attr.placeholder("Pick or type a model"),
                             attr.aria("label", "Model for " <> b.name),
                             bot_model_changed(),
-                            ..combobox_field_attrs(
-                              "bot-model-" <> id <> "-list",
-                              option.is_some(model_err),
-                              "bot-" <> id <> "-model-err",
-                            )
+                            ..case model_combo_live(state) {
+                              True ->
+                                combobox_field_attrs(
+                                  "bot-model-" <> id <> "-list",
+                                  option.is_some(model_err),
+                                  "bot-" <> id <> "-model-err",
+                                )
+                              False ->
+                                list.append(
+                                  [attr.aria("required", "true")],
+                                  invalid_field_attrs(
+                                    option.is_some(model_err),
+                                    "bot-" <> id <> "-model-err",
+                                  ),
+                                )
+                            }
                           ]),
                           bot_model_suggestions(
                             state,
@@ -2641,6 +2936,7 @@ fn bot_edit_form(
                             "label",
                             "Context window in tokens for " <> b.name,
                           ),
+                          touched_input(),
                           ..invalid_field_attrs(
                             option.is_some(cw_err),
                             "bot-" <> id <> "-cw-err",
@@ -2682,6 +2978,7 @@ fn bot_edit_form(
                               "Leave blank to use the default system prompt",
                             ),
                             attr.aria("label", "System prompt for " <> b.name),
+                            touched_input(),
                           ],
                           case b.system_prompt {
                             Some(prompt) -> prompt
@@ -2753,7 +3050,8 @@ fn bot_edit_form(
                   [
                     attr.type_("button"),
                     attr.disabled(saving),
-                    event.on_click(close_msg),
+                    // Footer Cancel is the unconditional discard (`F1`).
+                    event.on_click(BotEditCancelled(id)),
                   ],
                   [html.text("Cancel")],
                 ),
@@ -2911,6 +3209,10 @@ fn add_bot_form(state: State, provider_list: List(Provider)) -> Element(Msg) {
           close_msg,
           saving,
         ),
+        case state.discard_pending {
+          Some(_) -> discard_confirm_strip()
+          None -> element.none()
+        },
         html.form(
           [
             attr.id("add-bot-form"),
@@ -2950,6 +3252,7 @@ fn add_bot_form(state: State, provider_list: List(Provider)) -> Element(Msg) {
                           attr.placeholder("e.g. research assistant"),
                           attr.aria("label", "New bot name"),
                           attr.data("dialog-autofocus", ""),
+                          touched_input(),
                           ..invalid_field_attrs(
                             option.is_some(name_err),
                             "add-bot-name-err",
@@ -2976,6 +3279,7 @@ fn add_bot_form(state: State, provider_list: List(Provider)) -> Element(Msg) {
                           attr.name("description"),
                           attr.placeholder("Short summary shown in bot picker"),
                           attr.aria("label", "New bot description"),
+                          touched_input(),
                         ]),
                       ),
                     ]),
@@ -3037,16 +3341,32 @@ fn add_bot_form(state: State, provider_list: List(Provider)) -> Element(Msg) {
                             attr.id("add-bot-model"),
                             attr.type_("text"),
                             attr.name("model"),
-                            attr.class("combo"),
+                            // Combobox over a live list; chevron-less plain
+                            // field when the scope failed or is empty (`F3`).
+                            attr.class(case model_combo_live(state) {
+                              True -> "combo"
+                              False -> "combo combo-plain"
+                            }),
                             attr.attribute("autocomplete", "off"),
                             attr.placeholder("Pick or type a model"),
                             attr.aria("label", "New bot model"),
                             bot_model_changed(),
-                            ..combobox_field_attrs(
-                              "add-bot-model-list",
-                              option.is_some(model_err),
-                              "add-bot-model-err",
-                            )
+                            ..case model_combo_live(state) {
+                              True ->
+                                combobox_field_attrs(
+                                  "add-bot-model-list",
+                                  option.is_some(model_err),
+                                  "add-bot-model-err",
+                                )
+                              False ->
+                                list.append(
+                                  [attr.aria("required", "true")],
+                                  invalid_field_attrs(
+                                    option.is_some(model_err),
+                                    "add-bot-model-err",
+                                  ),
+                                )
+                            }
                           ]),
                           bot_model_suggestions(
                             state,
@@ -3101,6 +3421,7 @@ fn add_bot_form(state: State, provider_list: List(Provider)) -> Element(Msg) {
                             "e.g. 131072 (blank = server default)",
                           ),
                           attr.aria("label", "New bot context window in tokens"),
+                          touched_input(),
                           ..invalid_field_attrs(
                             option.is_some(cw_err),
                             "add-bot-cw-err",
@@ -3138,6 +3459,7 @@ fn add_bot_form(state: State, provider_list: List(Provider)) -> Element(Msg) {
                               "Leave blank to use the default system prompt",
                             ),
                             attr.aria("label", "New bot system prompt"),
+                            touched_input(),
                           ],
                           "",
                         ),
@@ -3206,7 +3528,8 @@ fn add_bot_form(state: State, provider_list: List(Provider)) -> Element(Msg) {
                   [
                     attr.type_("button"),
                     attr.disabled(saving),
-                    event.on_click(close_msg),
+                    // Footer Cancel is the unconditional discard (`F1`).
+                    event.on_click(BotAddCancelled),
                   ],
                   [html.text("Cancel")],
                 ),
@@ -3493,6 +3816,7 @@ fn bot_tools_picker(
                       "Tools, comma-separated (blank = none, chat only)",
                     ),
                     attr.aria("label", "Bot tools"),
+                    touched_input(),
                     ..invalid_field_attrs(option.is_some(tools_err), err_id)
                   ]),
                 ),
@@ -3863,6 +4187,10 @@ fn add_provider_form(state: State) -> Element(Msg) {
           AddToggled,
           saving,
         ),
+        case state.discard_pending {
+          Some(_) -> discard_confirm_strip()
+          None -> element.none()
+        },
         html.form(
           [
             attr.id("add-provider-form"),
@@ -3892,6 +4220,7 @@ fn add_provider_form(state: State) -> Element(Msg) {
                       attr.placeholder("e.g. bifrost"),
                       attr.aria("label", "New provider name"),
                       attr.data("dialog-autofocus", ""),
+                      touched_input(),
                       ..invalid_field_attrs(
                         option.is_some(name_err),
                         "add-provider-name-err",
@@ -3919,6 +4248,7 @@ fn add_provider_form(state: State) -> Element(Msg) {
                       attr.aria("required", "true"),
                       attr.placeholder("https://…/v1"),
                       attr.aria("label", "New provider base URL"),
+                      touched_input(),
                       ..invalid_field_attrs(
                         option.is_some(url_err),
                         "add-provider-url-err",
@@ -3946,6 +4276,7 @@ fn add_provider_form(state: State) -> Element(Msg) {
                       attr.placeholder("Leave blank for keyless endpoint"),
                       attr.aria("label", "New provider API key"),
                       attr.autocomplete("off"),
+                      touched_input(),
                       ..invalid_field_attrs(
                         option.is_some(key_err),
                         "add-provider-key-err",
@@ -3966,7 +4297,9 @@ fn add_provider_form(state: State) -> Element(Msg) {
                   [
                     attr.type_("button"),
                     attr.disabled(saving),
-                    event.on_click(AddToggled),
+                    // Footer Cancel is the unconditional discard (`F1`):
+                    // a deliberate click, unlike the guarded ✕/backdrop.
+                    event.on_click(AddCancelled),
                   ],
                   [html.text("Cancel")],
                 ),
@@ -3986,6 +4319,48 @@ fn add_provider_form(state: State) -> Element(Msg) {
               ]),
             ]),
           ],
+        ),
+      ]),
+    ],
+  )
+}
+
+/// The one-step inline discard confirm (`F1`): rendered inside the open
+/// dialog between header and form when a close attempt (Esc/✕/backdrop/
+/// rail tab switch) landed while the dialog held uncommitted input.
+/// `role="alert"` announces the question; the buttons sit between the
+/// header's ✕ and the body in DOM order, so Tab from wherever focus was
+/// reaches them first. "Discard" replays the armed intent; "Keep
+/// editing" disarms. Hostile text: only fixed copy, no entity names.
+fn discard_confirm_strip() -> Element(Msg) {
+  html.div(
+    [
+      attr.class("discard-confirm"),
+      attr.role("alert"),
+      attr.aria("live", "assertive"),
+    ],
+    [
+      html.span([attr.class("discard-confirm-msg")], [
+        html.text("Discard changes?"),
+      ]),
+      html.div([attr.class("discard-confirm-actions")], [
+        html.button(
+          [
+            attr.type_("button"),
+            attr.class("discard-confirm-discard"),
+            attr.title("Discard the changes and close"),
+            event.on_click(DiscardConfirmed),
+          ],
+          [html.text("Discard")],
+        ),
+        html.button(
+          [
+            attr.type_("button"),
+            attr.class("discard-confirm-keep"),
+            attr.title("Keep the dialog open and keep editing"),
+            event.on_click(DiscardCancelled),
+          ],
+          [html.text("Keep editing")],
         ),
       ]),
     ],
@@ -4180,6 +4555,10 @@ fn provider_row(
             EditToggled(id),
             saving,
           ),
+          case state.discard_pending {
+            Some(_) -> discard_confirm_strip()
+            None -> element.none()
+          },
           html.form(
             [
               attr.class("provider-form"),
@@ -4209,6 +4588,7 @@ fn provider_row(
                         attr.placeholder("Name"),
                         attr.aria("label", "Name for " <> p.name),
                         attr.data("dialog-autofocus", ""),
+                        touched_input(),
                         ..invalid_field_attrs(
                           option.is_some(name_err),
                           "edit-provider-" <> id <> "-name-err",
@@ -4244,6 +4624,7 @@ fn provider_row(
                         attr.value(p.base_url),
                         attr.placeholder("https://…/v1"),
                         attr.aria("label", "Base URL for " <> p.name),
+                        touched_input(),
                         ..invalid_field_attrs(
                           option.is_some(url_err),
                           "edit-provider-" <> id <> "-url-err",
@@ -4278,6 +4659,7 @@ fn provider_row(
                         }),
                         attr.aria("label", "Replacement API key for " <> p.name),
                         attr.autocomplete("off"),
+                        touched_input(),
                         ..invalid_field_attrs(
                           option.is_some(key_err),
                           "edit-provider-" <> id <> "-key-err",
@@ -4312,7 +4694,8 @@ fn provider_row(
                     [
                       attr.type_("button"),
                       attr.disabled(saving),
-                      event.on_click(EditToggled(id)),
+                      // Footer Cancel is the unconditional discard (`F1`).
+                      event.on_click(EditCancelled(id)),
                     ],
                     [html.text("Cancel")],
                   ),
@@ -4336,21 +4719,66 @@ fn provider_row(
         ]),
       ],
     ),
-    // Two-step delete confirmation. The registry still refuses while
-    // threads pin the provider (the 409 guard) — that refusal lands
-    // in the Settings alert banner.
-    html.div(
-      [
-        attr.class("confirm-delete"),
-        // Polite live region (Wave 4, F13): the confirmation landing
-        // (and its outcome) is announced without moving focus.
-        attr.role("status"),
-        attr.aria("live", "polite"),
-        attr.hidden(state.confirm != Some(id)),
-      ],
-      [
-        html.span([], [
-          html.text(case pinning_bots {
+    // Two-step delete confirmation, restructured by the reference ask
+    // (Wave 6 `F5`): while threads or bots pin the provider (either FK
+    // is RESTRICT — the delete would deterministically 409), the
+    // destructive action is withheld and "Disable instead" is the
+    // primary. Unreferenced (or the ask failed — the 409 stays as
+    // backstop) the guarded delete renders as before.
+    {
+      let refs_live =
+        state.confirm == Some(id) && state.confirm_refs_for == Some(id)
+      let refs = case refs_live {
+        True -> state.confirm_refs
+        False -> RefsFailed
+      }
+      let referenced = case refs {
+        RefsLoaded(threads, bots) -> threads > 0 || bots > 0
+        _ -> False
+      }
+      let explanation = case refs {
+        RefsLoading -> "Checking what still uses " <> p.name <> "…"
+        RefsLoaded(0, 0) -> "Delete " <> p.name <> "? Nothing references it."
+        RefsLoaded(threads, bots) -> {
+          // Precise counts: "2 threads and 1 bot pin it", with the
+          // singular forms when one of the counts is 1.
+          let thread_part = case threads {
+            1 -> "1 thread"
+            n -> int.to_string(n) <> " threads"
+          }
+          let bot_part = case bots {
+            1 -> "1 bot"
+            n -> int.to_string(n) <> " bots"
+          }
+          let pins = case threads > 0 && bots > 0 {
+            True -> thread_part <> " and " <> bot_part <> " pin it"
+            False ->
+              case threads > 0 {
+                True ->
+                  thread_part
+                  <> " pin"
+                  <> case threads {
+                    1 -> "s it"
+                    _ -> " it"
+                  }
+                False ->
+                  bot_part
+                  <> " pin"
+                  <> case bots {
+                    1 -> "s it"
+                    _ -> " it"
+                  }
+              }
+          }
+          p.name
+          <> " is in use — "
+          <> pins
+          <> ", so deleting it now is refused."
+        }
+        RefsFailed ->
+          // The ask failed: fall back to the guarded delete with the
+          // standing caveat — the registry's 409 remains the backstop.
+          case pinning_bots {
             0 -> "Delete " <> p.name <> "? Threads pinning it block the delete."
             1 ->
               "Delete "
@@ -4362,39 +4790,89 @@ fn provider_row(
               <> "? "
               <> int.to_string(n)
               <> " bots pin this provider (re-aim or delete them first, or disable this provider instead). Threads pinning it also block deletion."
-          }),
-        ]),
-        html.button(
-          [
-            attr.type_("button"),
-            attr.class("danger"),
-            // Label-in-Name (WCAG 2.5.3): the visible text "Delete forever"
-            // leads the accessible name so speech input matches it; the
-            // entity follows the dash.
-            attr.aria("label", "Delete forever — " <> p.name),
-            attr.disabled(busy),
-            event.on_click(DeleteConfirmed(id)),
-            ..busy_attrs(deleting)
-          ],
-          [
-            html.text(case deleting {
-              True -> "Deleting…"
-              False -> "Delete forever"
-            }),
-          ],
+          }
+      }
+      html.div(
+        [
+          attr.class("confirm-delete"),
+          // Polite live region (Wave 4, F13): the confirmation landing
+          // (and its outcome) is announced without moving focus.
+          attr.role("status"),
+          attr.aria("live", "polite"),
+          attr.hidden(state.confirm != Some(id)),
+        ],
+        list.append(
+          [html.span([], [html.text(explanation)])],
+          // Once the delete IS confirmed (the button shows "Deleting…"),
+          // the withholding is moot — the delete arm renders so the
+          // in-flight feedback stays on the same button.
+          case refs, referenced, deleting {
+            // Referenced: withhold the delete. The reversible
+            // alternative is the primary — matching the 409 copy's
+            // advice. An ALREADY-disabled provider has no disable left
+            // to offer: the honest action is "keep it until unreferenced".
+            RefsLoaded(_, _), True, False ->
+              list.append(
+                case p.enabled {
+                  True -> [
+                    html.button(
+                      [
+                        attr.type_("button"),
+                        attr.class("confirm-disable"),
+                        attr.title(
+                          "Disable this provider (reversible) — delete stays refused until nothing references it",
+                        ),
+                        attr.aria("label", "Disable instead — " <> p.name),
+                        attr.disabled(busy),
+                        event.on_click(EnabledToggled(id, False)),
+                        ..busy_attrs(toggling)
+                      ],
+                      [
+                        html.text(case toggling {
+                          True -> "Disabling…"
+                          False -> "Disable instead"
+                        }),
+                      ],
+                    ),
+                  ]
+                  False -> []
+                },
+                [keep_button(p.name, deleting, DeleteCancelled)],
+              )
+            // Still checking: no destructive action yet — the ask is a
+            // local registry COUNT, so this state never lingers (a
+            // confirmed in-flight delete renders its own arm below).
+            RefsLoading, False, False -> [
+              keep_button(p.name, deleting, DeleteCancelled),
+            ]
+            // Unreferenced, ask-failed, or a confirmed in-flight delete:
+            // the guarded delete.
+            _, _, _ -> [
+              html.button(
+                [
+                  attr.type_("button"),
+                  attr.class("danger"),
+                  // Label-in-Name (WCAG 2.5.3): the visible text "Delete forever"
+                  // leads the accessible name so speech input matches it; the
+                  // entity follows the dash.
+                  attr.aria("label", "Delete forever — " <> p.name),
+                  attr.disabled(busy),
+                  event.on_click(DeleteConfirmed(id)),
+                  ..busy_attrs(deleting)
+                ],
+                [
+                  html.text(case deleting {
+                    True -> "Deleting…"
+                    False -> "Delete forever"
+                  }),
+                ],
+              ),
+              keep_button(p.name, deleting, DeleteCancelled),
+            ]
+          },
         ),
-        html.button(
-          [
-            attr.type_("button"),
-            attr.aria("label", "Keep " <> p.name),
-            attr.data("confirm-cancel", ""),
-            attr.disabled(deleting),
-            event.on_click(DeleteCancelled),
-          ],
-          [html.text("Keep")],
-        ),
-      ],
-    ),
+      )
+    },
     // On-demand connection test result, only under the tested row.
     models_status(state.models, id),
   ])
@@ -4525,6 +5003,23 @@ fn busy_attrs(busy: Bool) -> List(attr.Attribute(Msg)) {
     True -> [attr.aria("busy", "true")]
     False -> []
   }
+}
+
+/// A delete-confirm strip's safe action ("Keep"): the shared shape for
+/// both rows' two-step confirms — `data-confirm-cancel` marks it for
+/// `inline_focus_js`'s safe-action targeting, and the aria label names
+/// what is kept (Label-in-Name, WCAG 2.5.3).
+fn keep_button(kept: String, disabled: Bool, msg: Msg) -> Element(Msg) {
+  html.button(
+    [
+      attr.type_("button"),
+      attr.aria("label", "Keep " <> kept),
+      attr.data("confirm-cancel", ""),
+      attr.disabled(disabled),
+      event.on_click(msg),
+    ],
+    [html.text("Keep")],
+  )
 }
 
 /// One compact row-control button. Generic in the message type so the
@@ -4689,6 +5184,27 @@ fn delete_provider_effect(
   })
 }
 
+/// The provider delete confirm's reference ask (`F5`): off the runtime
+/// loop (`models_effect`'s rule — a blocking actor call must never run
+/// on the component's message loop), same CRUD budget as the mutations.
+fn provider_refs_effect(
+  providers: Subject(provider_registry.Msg),
+  id: String,
+  gen: Int,
+) -> Effect(Msg) {
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      case rescue.rescue(fn() { provider_registry.references(providers, id) }) {
+        Ok(Ok(#(threads, bots))) ->
+          dispatch(ProviderRefsLoaded(id, gen, threads, bots))
+        Ok(Error(_)) -> dispatch(ProviderRefsFailed(id, gen))
+        Error(_) -> dispatch(ProviderRefsFailed(id, gen))
+      }
+    })
+    Nil
+  })
+}
+
 fn provider_error_field(
   error: provider_registry.RegistryError,
 ) -> Option(ProviderField) {
@@ -4725,6 +5241,97 @@ fn models_effect(
     })
     Nil
   })
+}
+
+/// The add-bot dialog's open/close body, extracted behind the `F1`
+/// discard guard: opening scopes the model combobox to the select's
+/// default (the first provider) and fetches its live list unless a
+/// usable copy is already cached; closing clears the slot and rotates
+/// the generation key so Cancel guarantees clean DOM reset (`F2`).
+fn bot_add_toggle(
+  state: State,
+  provider: Option(String),
+  providers: Subject(provider_registry.Msg),
+  bots: Subject(bot_registry.Msg),
+  models_timeout_ms: Int,
+) -> #(State, Effect(Msg), List(Signal)) {
+  let opening = !state.bots_open
+  let #(state, fetch) =
+    scope_bot_form(
+      State(..stand_down_forms(state), bots_open: opening),
+      case opening {
+        True -> provider
+        False -> None
+      },
+      providers,
+      models_timeout_ms,
+    )
+  // The tool picker (issue #121): a fresh form starts with the
+  // switch OFF (default set), and the catalog fetches on the first
+  // open (cached per connection).
+  let #(state, tools_fetch) = case opening {
+    True ->
+      ensure_tool_catalog(
+        State(..state, bot_tools_picked: [], bot_tools_custom: False),
+        bots,
+      )
+    False -> #(state, effect.none())
+  }
+  let signals = case opening {
+    True -> [ProvidersChanged, BotsChanged]
+    False -> []
+  }
+  #(state, effect.batch([fetch, tools_fetch]), signals)
+}
+
+/// The edit dialog's open/close body, extracted behind the `F1`
+/// discard guard: opening scopes the model combobox to the bot's own
+/// provider (the select's preselected value), seeds the picker from the
+/// bot's stored toolset — switch ON for any explicit set (a chat-only
+/// bot unfolds to an empty grid), OFF for the default — and fetches the
+/// catalog unless cached; closing clears the slot and rotates
+/// `edit_bot_gen` so Cancel guarantees clean DOM reset (`F2`).
+fn bot_edit_toggle(
+  state: State,
+  id: String,
+  provider_id: String,
+  tools: Option(List(String)),
+  providers: Subject(provider_registry.Msg),
+  bots: Subject(bot_registry.Msg),
+  models_timeout_ms: Int,
+) -> #(State, Effect(Msg), List(Signal)) {
+  let opening = state.bot_edit != Some(id)
+  let #(state, fetch) =
+    scope_bot_form(
+      State(
+        ..stand_down_forms(state),
+        bot_edit: toggle_open(state.bot_edit, id),
+        bot_edit_sync_pending: opening,
+      ),
+      case opening {
+        True -> Some(provider_id)
+        False -> None
+      },
+      providers,
+      models_timeout_ms,
+    )
+  let #(state, tools_fetch) = case opening {
+    True ->
+      ensure_tool_catalog(
+        State(
+          ..state,
+          bot_tools_picked: option.unwrap(tools, []),
+          bot_tools_custom: option.is_some(tools),
+        ),
+        bots,
+      )
+    False -> #(state, effect.none())
+  }
+  let signals = case opening {
+    True -> [ProvidersChanged, BotsChanged]
+    False -> []
+  }
+  #(state, effect.batch([fetch, tools_fetch]), signals)
 }
 
 /// Scope the OPEN bot form's model combobox to `provider`: remember
@@ -4775,7 +5382,8 @@ fn bot_aliases_effect(
         provider_registry.list_model_infos(providers, id, models_timeout_ms)
       {
         Ok(models) -> dispatch(BotAliasesLoaded(id, models))
-        Error(_) -> dispatch(BotAliasesFailed(id))
+        Error(error) ->
+          dispatch(BotAliasesFailed(id, provider_registry.describe(error)))
       }
     })
     Nil
@@ -5115,6 +5723,7 @@ fn bot_workspace_fields(
               "One domain per line, e.g. api.github.com or *.pypi.org (blank = public internet)",
             ),
             attr.aria("label", "Allowed domains for " <> label_subject),
+            touched_input(),
             ..invalid_field_attrs(option.is_some(domains_err), domains_err_id)
           ],
           string.join(domains, "\n"),
@@ -5336,6 +5945,24 @@ fn invalid_field_attrs(
   }
 }
 
+/// Is the open bot form's model field a live combobox (`F3`)? Only over
+/// a settled, non-empty alias list — or while a fetch that may still
+/// land is running. A failed or empty scope drops the dropdown
+/// affordance: the chevron and combobox ARIA would advertise a popup
+/// that can never open, and `aria-controls` would point at a list that
+/// does not render.
+fn model_combo_live(state: State) -> Bool {
+  case state.bot_alias_provider {
+    None -> False
+    Some(id) ->
+      case dict.get(state.bot_aliases, id) {
+        Ok(AliasOk(models)) -> models != []
+        Ok(AliasLoading) -> True
+        _ -> False
+      }
+  }
+}
+
 /// ARIA combobox attributes (Wave 4, F13) for the bot forms' model
 /// fields: the popup is announced (`aria-expanded` starts collapsed;
 /// `combobox_js` flips it in step with the `.open` class), owned via
@@ -5514,7 +6141,11 @@ fn bot_model_suggestions(
         None -> element.none()
         Some(id) ->
           case dict.get(state.bot_aliases, id) {
-            Ok(AliasOk(models)) ->
+            // Only a non-empty settled list renders the popup: a failed
+            // or empty scope has nothing to open, so the field drops
+            // the combobox affordance entirely (`F3` — the input's
+            // attrs stay in sync via `model_combo_live`).
+            Ok(AliasOk(models)) if models != [] ->
               html.div(
                 [
                   attr.id(list_id),
@@ -5609,6 +6240,14 @@ fn bot_model_changed() -> attr.Attribute(Msg) {
   |> server_component.include(["target.value"])
 }
 
+/// Every text-like input in an open settings dialog reports the fact of
+/// an edit (`F1`): the dirty flag is all the wire needs — values stay
+/// uncontrolled and are read once at submit. `decode.success` ignores
+/// the (empty) event payload, so nothing is included.
+fn touched_input() -> attr.Attribute(Msg) {
+  event.on("input", decode.success(DialogTouched))
+}
+
 /// The open bot form's model-combobox hint: names the source of the
 /// suggestions once loaded, and offers manual entry while loading /
 /// after a failure. The list itself renders inside the field's wrap
@@ -5625,7 +6264,7 @@ fn bot_model_options(
         None -> element.none()
         Some(id) ->
           case dict.get(state.bot_aliases, id) {
-            Ok(AliasOk(_)) ->
+            Ok(AliasOk(models)) if models != [] ->
               html.small([attr.class("muted")], [
                 html.text(
                   "live suggestions: "
@@ -5633,16 +6272,42 @@ fn bot_model_options(
                   <> " model list — type to filter, pick one, or enter any model",
                 ),
               ])
+            Ok(AliasOk(_)) ->
+              // Settled but empty: the provider reports no models. No
+              // Retry — the list is not broken, it is empty (`F3`).
+              html.small([attr.class("muted")], [
+                html.text(
+                  "the provider reports no models — type the model manually",
+                ),
+              ])
             Ok(AliasLoading) ->
               html.small([attr.class("muted")], [
                 html.text("loading the model list…"),
               ])
-            _ ->
-              html.small([attr.class("muted")], [
-                html.text(
-                  "could not load the model list — type the model manually",
+            Ok(AliasFailed(reason)) ->
+              // The failure surfaces here with its fixed reason and a
+              // one-click Retry (`F3`) — the hint is where the user is
+              // standing when the fetch was needed.
+              html.div([attr.class("combo-hint-row")], [
+                html.small([attr.class("muted")], [
+                  html.text(
+                    "could not load the model list ("
+                    <> reason
+                    <> ") — type the model manually",
+                  ),
+                ]),
+                html.button(
+                  [
+                    attr.type_("button"),
+                    attr.class("ctl combo-retry"),
+                    attr.title("Fetch the model list again"),
+                    attr.aria("label", "Retry fetching the model list"),
+                    event.on_click(BotAliasesRetry),
+                  ],
+                  [html.text("Retry")],
                 ),
               ])
+            Error(_) -> element.none()
           }
       }
   }

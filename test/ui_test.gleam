@@ -2438,6 +2438,11 @@ fn assert_settings_transients_down(m: ui.Model) -> Nil {
   m.settings.bot_confirm |> should.be_none
   // The combobox slot goes down with the forms.
   m.settings.bot_alias_provider |> should.be_none
+  // The discard guard (Wave 6 F1) and the delete confirm's reference
+  // ask (F5) are dialog transients too.
+  m.settings.dialog_dirty |> should.be_false
+  m.settings.discard_pending |> should.be_none
+  m.settings.confirm_refs_for |> should.be_none
 }
 
 pub fn settings_tab_reclick_is_noop_test() {
@@ -2735,28 +2740,78 @@ pub fn bot_model_combobox_provider_switch_rescopes_test() {
 }
 
 pub fn bot_model_combobox_failure_note_test() {
-  // A failed fetch degrades to today's free-text behaviour with a
-  // muted hint; a later re-selection retries (a fresh Loading entry).
+  // A failed fetch degrades to a chevron-less plain field (`F3`): the
+  // hint names the fixed reason and offers Retry; a later re-selection
+  // retries (a fresh Loading entry).
   let model =
     new_model()
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
     |> step(ui.SettingsToggled)
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
     |> step(ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
-    |> step(ui.Settings(ui_settings.BotAliasesFailed("p1")))
+    |> step(
+      ui.Settings(ui_settings.BotAliasesFailed("p1", "provider is disabled")),
+    )
   let html = view_string(model)
   should.be_true(string.contains(
     html,
-    "could not load the model list — type the model manually",
+    "could not load the model list (provider is disabled) — type the model manually",
   ))
+  should.be_true(string.contains(
+    html,
+    "aria-label=\"Retry fetching the model list\"",
+  ))
+  // No dropdown affordance on a dead scope: chevron-less class, no
+  // combobox role, no aria-controls pointing at a list that never
+  // renders, and no suggestion popup.
+  should.be_true(string.contains(html, "class=\"combo combo-plain\""))
+  should.be_false(string.contains(html, "role=\"combobox\""))
+  should.be_false(string.contains(html, "add-bot-model-list"))
   model.settings.bot_aliases
   |> dict.get("p1")
-  |> should.equal(Ok(ui_settings.AliasFailed))
+  |> should.equal(Ok(ui_settings.AliasFailed("provider is disabled")))
 
   let retried = step(model, ui.Settings(ui_settings.BotAddProviderPicked("p1")))
   retried.settings.bot_aliases
   |> dict.get("p1")
   |> should.equal(Ok(ui_settings.AliasLoading))
+
+  // The dedicated Retry action (`F3`) refetches the scoped provider
+  // without touching the form: the cache entry goes back to Loading.
+  let retried_again = step(model, ui.Settings(ui_settings.BotAliasesRetry))
+  retried_again.settings.bot_aliases
+  |> dict.get("p1")
+  |> should.equal(Ok(ui_settings.AliasLoading))
+  // Retry with NO scoped provider is a no-op: close the form first (the
+  // Cancel clears the slot), then Retry must leave the cached entry
+  // untouched — there is nothing to re-scope (cubic PR review).
+  let closed = step(retried_again, ui.Settings(ui_settings.BotAddCancelled))
+  closed.settings.bot_alias_provider |> should.be_none
+  let no_scope = step(closed, ui.Settings(ui_settings.BotAliasesRetry))
+  no_scope.settings.bot_alias_provider |> should.be_none
+  no_scope.settings.bot_aliases
+  |> dict.get("p1")
+  |> should.equal(Ok(ui_settings.AliasLoading))
+}
+
+pub fn bot_model_combobox_empty_list_drops_affordance_test() {
+  // A settled EMPTY list is a success, not a failure: no Retry, but the
+  // dropdown affordance still drops — an empty popup can never open.
+  let html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
+    |> step(ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
+    |> step(ui.Settings(ui_settings.BotAliasesLoaded("p1", [])))
+    |> view_string
+  should.be_true(string.contains(
+    html,
+    "the provider reports no models — type the model manually",
+  ))
+  should.be_false(string.contains(html, "class=\"combo\""))
+  should.be_false(string.contains(html, "role=\"combobox\""))
+  should.be_false(string.contains(html, "Retry"))
 }
 
 pub fn bot_edit_model_combobox_scopes_to_bot_provider_test() {
@@ -9297,9 +9352,11 @@ pub fn settings_wave1_bot_tabbed_dialog_and_workspace_fields_test() {
   should_not_contain(err_html, "hidden id=\"add-bot-panel-tools\"")
   should_contain(err_html, "class=\"dlg-tab has-error\"")
 
-  // Closing the Add dialog drops `open` and restores `hidden`.
+  // Closing the Add dialog drops `open` and restores `hidden`. The
+  // dialog is dirty here (workspace picks bumped it in Wave 6 F1), so
+  // the close goes through the unconditional footer Cancel.
   let after_close =
-    step(tools_failed, ui.Settings(ui_settings.BotAddToggled(None)))
+    step(tools_failed, ui.Settings(ui_settings.BotAddCancelled))
     |> view_string
   should_contain(
     after_close,
@@ -9525,7 +9582,9 @@ pub fn settings_wave2_generation_keys_reset_on_cancel_save_and_tab_switch_test()
   let b_cancelled =
     step(
       b_failed,
-      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)),
+      // The dialog is dirty (the model draft), so the close rides the
+      // unconditional footer Cancel (Wave 6 F1).
+      ui.Settings(ui_settings.BotEditCancelled("b1")),
     )
   b_cancelled.settings.bot_edit |> should.be_none
   b_cancelled.settings.edit_bot_gen |> should.equal(1)
@@ -9557,7 +9616,11 @@ pub fn settings_wave2_generation_keys_reset_on_cancel_save_and_tab_switch_test()
     b_saved
     |> step(ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)))
     |> step(ui.Settings(ui_settings.BotModelChanged("abandoned")))
+    // Dirty dialog: the switch arms the discard confirm (Wave 6 F1);
+    // Discard completes it — same stand-down, same gen bump, same
+    // dropped draft as an unguarded switch.
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
+    |> step(ui.Settings(ui_settings.DiscardConfirmed))
   b_tabbed.settings.bot_edit |> should.be_none
   b_tabbed.settings.edit_bot_gen |> should.equal(3)
   dict.get(b_tabbed.settings.bot_edit_model_drafts, "b1")
@@ -9572,7 +9635,8 @@ pub fn settings_wave2_generation_keys_reset_on_cancel_save_and_tab_switch_test()
       ui.Settings(ui_settings.BotDialogTabSelected(ui_settings.BotWorkspaceTab)),
     )
     |> step(ui.Settings(ui_settings.BotWorkspaceNetPicked(bot.NetHost)))
-    |> step(ui.Settings(ui_settings.BotAddToggled(None)))
+    // Dirty dialog closes via the unconditional footer Cancel (Wave 6 F1).
+    |> step(ui.Settings(ui_settings.BotAddCancelled))
   add_b_cancelled.settings.bots_open |> should.be_false
   add_b_cancelled.settings.add_bot_form_gen |> should.equal(1)
   add_b_cancelled.settings.bot_add_model_draft |> should.equal("")
@@ -10321,8 +10385,10 @@ pub fn settings_wave3_copy_clarity_use_context_window_and_workspace_gc_test() {
   |> view_string
   |> should_contain("value=\"131072\"")
 
-  // Cancelling clears bot_cw_draft so reopening starts blank.
-  let cancelled = step(applied, ui.Settings(ui_settings.BotAddToggled(None)))
+  // Cancelling clears bot_cw_draft so reopening starts blank. The
+  // dialog is dirty (the Use-X fill bumped it, Wave 6 F1), so the close
+  // rides the unconditional footer Cancel.
+  let cancelled = step(applied, ui.Settings(ui_settings.BotAddCancelled))
   cancelled.settings.bot_cw_draft |> should.be_none
 
   // Out-of-range provider-reported context length keeps text hint without a broken Use button.
@@ -10737,4 +10803,366 @@ fn required_field(html: String, id: String) -> Bool {
       string.contains(tail, "aria-required=\"true\"")
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Settings Wave 6 (nexus-95ta): dialog safety, combobox recovery, confirm
+// honesty
+// ---------------------------------------------------------------------------
+
+/// F1: any edit inside an open dialog bumps `dialog_dirty`; the first
+/// close attempt (Esc/✕/backdrop arrive as the same toggle Msg) arms the
+/// one-step discard confirm and keeps the dialog open; a SECOND attempt
+/// proceeds and discards. The footer Cancel stays unconditional.
+pub fn settings_wave6_discard_guard_add_dialog_test() {
+  let base =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.SettingsToggled)
+
+  let open = step(base, ui.Settings(ui_settings.AddToggled))
+  open.settings.open |> should.be_true
+  open.settings.dialog_dirty |> should.be_false
+  open.settings.discard_pending |> should.be_none
+
+  // Typing marks the dialog dirty (the value stays uncontrolled).
+  let touched = step(open, ui.Settings(ui_settings.DialogTouched))
+  touched.settings.dialog_dirty |> should.be_true
+
+  // First close attempt arms the confirm, dialog stays open.
+  let armed = step(touched, ui.Settings(ui_settings.AddToggled))
+  armed.settings.open |> should.be_true
+  armed.settings.dialog_dirty |> should.be_true
+  armed.settings.discard_pending
+  |> should.equal(Some(ui_settings.DiscardClose(ui_settings.AddToggled)))
+
+  // Second close attempt (Esc twice / another ✕) discards and closes.
+  let closed = step(armed, ui.Settings(ui_settings.AddToggled))
+  closed.settings.open |> should.be_false
+  closed.settings.dialog_dirty |> should.be_false
+  closed.settings.discard_pending |> should.be_none
+  closed.settings.add_provider_form_gen
+  |> should.equal(armed.settings.add_provider_form_gen + 1)
+
+  // The footer Cancel is UNCONDITIONAL: even dirty it closes at once —
+  // a deliberate click is the conventional discard.
+  let open2 = step(base, ui.Settings(ui_settings.AddToggled))
+  let dirty2 = step(open2, ui.Settings(ui_settings.DialogTouched))
+  let cancelled = step(dirty2, ui.Settings(ui_settings.AddCancelled))
+  cancelled.settings.open |> should.be_false
+  cancelled.settings.dialog_dirty |> should.be_false
+  cancelled.settings.discard_pending |> should.be_none
+}
+
+/// F1: the strip renders inside the armed dialog with the fixed copy,
+/// and Keep editing disarms without losing the dirty flag.
+pub fn settings_wave6_discard_strip_renders_test() {
+  let model =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.AddToggled))
+    |> step(ui.Settings(ui_settings.DialogTouched))
+    |> step(ui.Settings(ui_settings.AddToggled))
+  let html = view_string(model)
+  should_contain(html, "role=\"alert\"")
+  should_contain(html, "Discard changes?")
+  should_contain(html, "Discard</button>")
+  should_contain(html, "Keep editing</button>")
+  // Disarmed dialogs render no strip.
+  let clean =
+    view_string(model |> step(ui.Settings(ui_settings.DiscardCancelled)))
+  should_not_contain(clean, "Discard changes?")
+}
+
+/// F1: a rail tab switch with a dirty dialog arms the confirm and stays
+/// on the tab; Discard completes the switch (forms stood down), Keep
+/// editing returns to editing on the same tab.
+pub fn settings_wave6_tab_switch_discard_guard_test() {
+  let base =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.AddToggled))
+    |> step(ui.Settings(ui_settings.DialogTouched))
+
+  let armed =
+    step(base, ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
+  armed.settings.tab |> should.equal(ui_settings.BotsTab)
+  armed.settings.open |> should.be_true
+  armed.settings.discard_pending
+  |> should.equal(Some(ui_settings.DiscardSwitchTab(ui_settings.ProvidersTab)))
+
+  // Keep editing: nothing moves, the dialog stays open and dirty.
+  let kept = step(armed, ui.Settings(ui_settings.DiscardCancelled))
+  kept.settings.tab |> should.equal(ui_settings.BotsTab)
+  kept.settings.open |> should.be_true
+  kept.settings.dialog_dirty |> should.be_true
+  kept.settings.discard_pending |> should.be_none
+
+  // Discard: the switch completes with every transient down.
+  let switched = step(armed, ui.Settings(ui_settings.DiscardConfirmed))
+  switched.settings.tab |> should.equal(ui_settings.ProvidersTab)
+  assert_settings_transients_down(switched)
+}
+
+/// F1: the bot edit dialog's close replay — arming stores the close
+/// toggle, DiscardConfirmed re-dispatches it, and the close lands
+/// (the stored payloads are ignored on the close path).
+pub fn settings_wave6_bot_edit_discard_replay_test() {
+  let base =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_row("b1", "Helper", "", None)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)))
+    |> step(ui.Settings(ui_settings.DialogTouched))
+
+  let armed =
+    step(
+      base,
+      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)),
+    )
+  armed.settings.bot_edit |> should.equal(Some("b1"))
+  let replayed = step(armed, ui.Settings(ui_settings.DiscardConfirmed))
+  replayed.settings.bot_edit |> should.be_none
+  replayed.settings.edit_bot_gen
+  |> should.equal(base.settings.edit_bot_gen + 1)
+
+  // Opening ANOTHER bot's editor while dirty proceeds like Cancel —
+  // explicit navigation, not an accidental close.
+  let armed2 =
+    step(
+      new_model()
+        |> step(
+          ui.ProvidersLoaded([
+            prov("p1", "bifrost", True, True),
+            prov("p2", "second", True, False),
+          ]),
+        )
+        |> step(
+          ui.BotsLoaded([
+            bot_row("b1", "Helper", "", None),
+            bot.Bot(..bot_row("b2", "Other", "", None), provider_id: "p2"),
+          ]),
+        )
+        |> step(ui.SettingsToggled)
+        |> step(
+          ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)),
+        )
+        |> step(ui.Settings(ui_settings.DialogTouched)),
+      ui.Settings(ui_settings.BotEditToggled("b2", "p2", "fast", None)),
+    )
+  armed2.settings.bot_edit |> should.equal(Some("b2"))
+  armed2.settings.discard_pending |> should.be_none
+}
+
+/// F5: arming the provider delete confirm asks the registry what still
+/// pins the provider. While checking there is no destructive action; a
+/// referenced answer restructures the confirm (Disable instead primary,
+/// delete withheld); a clean answer keeps the guarded delete; a failed
+/// ask falls back to the guarded delete (the 409 is the backstop).
+pub fn settings_wave6_delete_confirm_honesty_test() {
+  let base =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
+
+  // Arming starts the ask.
+  let armed = step(base, ui.Settings(ui_settings.DeleteRequested("p1")))
+  armed.settings.confirm |> should.equal(Some("p1"))
+  armed.settings.confirm_refs |> should.equal(ui_settings.RefsLoading)
+  armed.settings.confirm_refs_for |> should.equal(Some("p1"))
+  let checking_html = view_string(armed)
+  should_contain(checking_html, "Checking what still uses bifrost…")
+  should_not_contain(checking_html, "Delete forever")
+
+  // Referenced: precise counts, Disable instead is the primary, the
+  // delete is withheld. (Arming bumped the ask generation to 1.)
+  let referenced =
+    step(armed, ui.Settings(ui_settings.ProviderRefsLoaded("p1", 1, 2, 1)))
+  let referenced_html = view_string(referenced)
+  should_contain(
+    referenced_html,
+    "bifrost is in use — 2 threads and 1 bot pin it, so deleting it now is refused.",
+  )
+  should_contain(referenced_html, ">Disable instead</button>")
+  should_not_contain(referenced_html, "Delete forever")
+
+  // Singular forms read naturally.
+  let singular =
+    step(armed, ui.Settings(ui_settings.ProviderRefsLoaded("p1", 1, 1, 0)))
+  should_contain(
+    view_string(singular),
+    "bifrost is in use — 1 thread pins it, so deleting it now is refused.",
+  )
+
+  // Disable instead rides the ordinary toggle; when it lands for the
+  // confirmed provider the confirm closes with it.
+  let disabled =
+    step(referenced, ui.Settings(ui_settings.EnabledToggled("p1", False)))
+  disabled.settings.pending_op
+  |> should.equal(Some(ui_settings.TogglingProvider("p1")))
+  let landed = step(disabled, ui.Settings(ui_settings.Mutated))
+  landed.settings.confirm |> should.be_none
+  landed.settings.pending_op |> should.be_none
+
+  // Unreferenced: the delete stays available, with the honest copy.
+  // (Each arm builds from a clean model, so this is generation 1.)
+  let armed2 = step(base, ui.Settings(ui_settings.DeleteRequested("p1")))
+  let clear =
+    step(armed2, ui.Settings(ui_settings.ProviderRefsLoaded("p1", 1, 0, 0)))
+  let clear_html = view_string(clear)
+  should_contain(clear_html, "Delete bifrost? Nothing references it.")
+  should_contain(clear_html, "Delete forever")
+
+  // Ask failed: fall back to the guarded delete (the 409 backstop).
+  let armed3 = step(base, ui.Settings(ui_settings.DeleteRequested("p1")))
+  let failed =
+    step(armed3, ui.Settings(ui_settings.ProviderRefsFailed("p1", 1)))
+  let failed_html = view_string(failed)
+  should_contain(
+    failed_html,
+    "Delete bifrost? Threads pinning it block the delete.",
+  )
+  should_contain(failed_html, "Delete forever")
+
+  // A late reply for a superseded confirm never paints a newer state:
+  // after Cancel, a stale RefsLoaded is dropped.
+  let cancelled = step(armed, ui.Settings(ui_settings.DeleteCancelled))
+  cancelled.settings.confirm |> should.be_none
+  let late =
+    step(cancelled, ui.Settings(ui_settings.ProviderRefsLoaded("p1", 1, 9, 9)))
+  late.settings.confirm_refs_for |> should.be_none
+
+  // A reply from an EARLIER arm of the SAME provider is stale too
+  // (arm → Keep → re-arm bumps the generation): the re-armed confirm
+  // waits for its own ask instead of inheriting old counts (cubic PR
+  // review).
+  let rearmed = step(cancelled, ui.Settings(ui_settings.DeleteRequested("p1")))
+  rearmed.settings.confirm_refs_gen |> should.equal(2)
+  let stale_gen =
+    step(rearmed, ui.Settings(ui_settings.ProviderRefsLoaded("p1", 1, 7, 7)))
+  stale_gen.settings.confirm_refs |> should.equal(ui_settings.RefsLoading)
+  let fresh_gen =
+    step(rearmed, ui.Settings(ui_settings.ProviderRefsLoaded("p1", 2, 7, 7)))
+  fresh_gen.settings.confirm_refs
+  |> should.equal(ui_settings.RefsLoaded(7, 7))
+}
+
+/// F5: an ALREADY-disabled referenced provider has no disable left to
+/// offer — the confirm explains and only Keep remains.
+pub fn settings_wave6_disabled_referenced_provider_test() {
+  let html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p2", "retired-gw", False, False)]))
+    |> step(
+      ui.BotsLoaded([
+        bot.Bot(..bot_row("b1", "Helper", "", None), provider_id: "p2"),
+      ]),
+    )
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
+    |> step(ui.Settings(ui_settings.DeleteRequested("p2")))
+    |> step(ui.Settings(ui_settings.ProviderRefsLoaded("p2", 1, 0, 1)))
+    |> view_string
+  should_contain(
+    html,
+    "retired-gw is in use — 1 bot pins it, so deleting it now is refused.",
+  )
+  should_not_contain(html, "Disable instead")
+  should_contain(html, "aria-label=\"Keep retired-gw\"")
+}
+
+/// F5: the registry's References ask answers the same COUNTs the 409
+/// guard runs — pinned rows refuse, clean rows answer zero (offline,
+/// over the mock store). Either count ALONE must refuse: a thread-only
+/// pin and a bot-only pin are asserted separately, each tied to the
+/// guard's own StillReferenced answer (cubic PR review).
+pub fn provider_references_ask_matches_delete_guard_test() {
+  let seam = store_mock.seam(store_mock.start())
+  store_mock.ensure_fixture_provider(seam)
+  let assert Ok(started) =
+    provider_registry.start_with_model_fetcher(
+      test_config(),
+      seam,
+      process.new_name("nexus_wave6_refs_test"),
+      fn(_endpoint) { Error(openai.Transport("offline test")) },
+    )
+  let providers = started.data
+  // Unknown id is Unknown, not a crash.
+  provider_registry.references(providers, "p-nope")
+  |> should.equal(Error(provider_registry.Unknown))
+  // Unreferenced fixture: both counts zero, delete would land.
+  provider_registry.references(providers, store_mock.fixture_provider_id)
+  |> should.equal(Ok(#(0, 0)))
+
+  // Thread-only pin: the ask reports it and the guard refuses.
+  let assert Ok(Nil) =
+    seam.insert_thread(
+      store.StoredSummary(
+        id: "s-refs",
+        provider_id: store_mock.fixture_provider_id,
+        model: "alias-1",
+        meta: thread.ThreadMeta(
+          title: "refs pin",
+          title_source: thread.ManualTitle,
+          pinned: False,
+          archived: False,
+          tags: [],
+          tags_manual: [],
+          tags_source: thread.AutoTags,
+          bot_id: None,
+          parent_thread_id: None,
+          created_at: 0,
+        ),
+        toolset: thread_registry.plain_entries(
+          tools.default_names(test_config()),
+        ),
+        workspace_root: None,
+        workspaces: None,
+        roster: None,
+        last_active_at: 0,
+        message_count: 1,
+        context_window: None,
+        last_context_tokens: None,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
+      ),
+      "system prompt",
+    )
+  provider_registry.references(providers, store_mock.fixture_provider_id)
+  |> should.equal(Ok(#(1, 0)))
+  provider_registry.delete(providers, store_mock.fixture_provider_id)
+  |> should.equal(Error(provider_registry.StillReferenced))
+  let assert Ok(_) = seam.delete_thread("s-refs")
+
+  // Bot-only pin: same rule from the bot half (the thread is gone).
+  let bots_name = process.new_name("nexus_wave6_refs_bots")
+  let assert Ok(started_bots) =
+    bot_registry.start(seam, bots_name, fn(names) { Ok(names) }, fn() {
+      bot_registry.ToolCatalog([], [])
+    })
+  let bots = started_bots.data
+  let assert Ok(_) =
+    bot_registry.create_bot(
+      bots,
+      bot.BotParams(
+        name: "refs-pin",
+        description: "",
+        provider_id: store_mock.fixture_provider_id,
+        model: "alias-1",
+        system_prompt: None,
+        tools: None,
+        context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
+      ),
+    )
+  provider_registry.references(providers, store_mock.fixture_provider_id)
+  |> should.equal(Ok(#(0, 1)))
+  provider_registry.delete(providers, store_mock.fixture_provider_id)
+  |> should.equal(Error(provider_registry.StillReferenced))
 }

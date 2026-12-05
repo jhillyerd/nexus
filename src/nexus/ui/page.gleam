@@ -1347,6 +1347,48 @@ fn dialog_js() -> String {
   <> "    };\n"
   <> "    root.addEventListener('focusin', rememberTrigger, true);\n"
   <> "    root.addEventListener('pointerdown', rememberTrigger, true);\n"
+  // Wave 6 (settings F4): when a failed submit marks a field
+  // aria-invalid, focus MOVES to it — the submit button keeps focus
+  // otherwise, leaving keyboard and screen-reader users no signal
+  // where the problem is. This observer fires only on aria-invalid
+  // CHANGES (settled errors never re-fire it across re-renders), so
+  // it never fights the user's focus afterwards.
+  <> "    new MutationObserver(function (muts) {\n"
+  <> "      var r = host.shadowRoot;\n"
+  <> "      if (!r) return;\n"
+  <> "      var dlg = topDialog(r);\n"
+  <> "      if (!dlg) return;\n"
+  <> "      var hit = null;\n"
+  <> "      for (var i = 0; i < muts.length; i++) {\n"
+  <> "        var m = muts[i];\n"
+  <> "        if (\n"
+  <> "          m.type === 'attributes' &&\n"
+  <> "          m.attributeName === 'aria-invalid' &&\n"
+  <> "          m.target.getAttribute &&\n"
+  <> "          m.target.getAttribute('aria-invalid') === 'true' &&\n"
+  <> "          dlg.contains(m.target)\n"
+  <> "        ) {\n"
+  <> "          hit = m.target;\n"
+  <> "          break;\n"
+  <> "        }\n"
+  <> "      }\n"
+  <> "      if (!hit) return;\n"
+  <> "      var ae = r.activeElement;\n"
+  <> "      if (ae === hit || (ae && hit.contains(ae))) return;\n"
+  // The mutated target may be a non-focusable CONTAINER (the custom
+  // .tool-picker fieldset, cubic PR review): resolve the first focusable
+  // descendant so its validation error gets the same focus treatment.
+  <> "      var focusTarget = hit.matches && hit.matches(FOCUSABLE)\n"
+  <> "        ? hit\n"
+  <> "        : hit.querySelector\n"
+  <> "          ? hit.querySelector(FOCUSABLE)\n"
+  <> "          : null;\n"
+  <> "      if (focusTarget && typeof focusTarget.focus === 'function') focusTarget.focus();\n"
+  <> "    }).observe(root, {\n"
+  <> "      attributes: true,\n"
+  <> "      attributeFilter: ['aria-invalid'],\n"
+  <> "      subtree: true,\n"
+  <> "    });\n"
   <> "    new MutationObserver(sync).observe(root, {\n"
   <> "      childList: true,\n"
   <> "      subtree: true,\n"
@@ -1935,6 +1977,22 @@ fn css() -> String {
    #app .combo-list button { display: block } ((1,1,1)) and typing would
    never visually filter the list. */
 #app .combo-list button.hide { display: none; }
+/* Wave 6 (settings F3): the chevron-less variant. A failed or empty
+   model list can never open a dropdown, so the field drops the
+   affordance — same padding as any other input, no chevron glyph. */
+#app input.combo.combo-plain {
+  padding-right: var(--pico-form-element-spacing-horizontal);
+  background-image: none;
+}
+/* Wave 6 (settings F3): the failure hint carries its Retry action on
+   the same row — the hint text wraps, the button stays to the right. */
+.combo-hint-row {
+  display: flex;
+  align-items: baseline;
+  gap: .5rem;
+}
+.combo-hint-row small { flex: 1; }
+#app .combo-retry { flex: none; font-size: var(--nexus-text-sm); }
 @media only screen and (prefers-color-scheme: dark) {
   :root:not([data-theme=light]), :host(:not([data-theme=light])) {
     --pico-primary: #60a5fa;
@@ -2122,6 +2180,29 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 .confirm-delete { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem;
   font-size: var(--nexus-text-meta); color: var(--nexus-status-err); }
 #app .confirm-delete button { font-size: var(--nexus-text-meta); padding: .22rem .55rem; }
+/* Wave 6 (settings F5): the referenced provider's confirm — Disable
+   instead is the recommended primary (the refusal copy's advice),
+   styled as a quiet recommended action, not danger red: nothing here
+   destroys anything. */
+#app .confirm-delete button.confirm-disable {
+  border-color: var(--pico-primary); color: var(--pico-primary); font-weight: 500; }
+#app .confirm-delete button.confirm-disable:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pico-primary) 12%, transparent); }
+/* Wave 6 (settings F1): the one-step inline discard confirm, rendered
+   between the open dialog's header and form when a close attempt lands
+   with uncommitted input. Warn-tinted strip; the destructive action
+   keeps the shared .danger tint, Keep editing stays quiet. */
+.discard-confirm {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .6rem;
+  margin: .7rem 1rem 0; padding: .55rem .8rem;
+  border: 1px solid color-mix(in srgb, var(--pico-warning, #ffc94d) 45%, transparent);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--pico-warning, #ffc94d) 10%, transparent);
+  font-size: var(--nexus-text-sm); }
+#app .bot-pop .discard-confirm { margin-bottom: .7rem; }
+.discard-confirm-msg { font-weight: 500; }
+.discard-confirm-actions { display: flex; gap: .4rem; margin-left: auto; }
+#app .discard-confirm button { font-size: var(--nexus-text-sm); padding: .26rem .7rem; margin: 0; }
 /* COMPOSE-NEW: the bot picker bar sits directly above the entry field
    (the create panel is gone — the bot is picked above the composer).
    When no bots exist, it renders an inline Open Settings button instead

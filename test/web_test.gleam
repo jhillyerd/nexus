@@ -1852,3 +1852,48 @@ pub fn settings_wave5_typography_layout_and_meta_css_test() {
     "header.settings-mode .header-context",
   ))
 }
+
+/// Settings Wave 6 (nexus-95ta) page contract: dialog_js moves focus to
+/// the newly-invalid field on a failed submit (F4), and the chevron-less
+/// combobox variant (F3) + the inline discard-confirm strip (F1) +
+/// the referenced-provider confirm's Disable-instead primary (F5) ship
+/// their CSS.
+pub fn m3_wave6_settings_dialog_safety_page_test() {
+  let html = nexus_page.html(None)
+  // F4: the aria-invalid watcher — attribute-filtered (settled errors
+  // never re-fire it across re-renders), dialog-scoped, and a no-op
+  // when focus is already inside the offending field.
+  should.be_true(string.contains(html, "attributeFilter: ['aria-invalid']"))
+  should.be_true(string.contains(
+    html,
+    "m.target.getAttribute('aria-invalid') === 'true' &&\n          dlg.contains(m.target)",
+  ))
+  should.be_true(string.contains(
+    html,
+    "if (ae === hit || (ae && hit.contains(ae))) return;",
+  ))
+  // A non-focusable container (the .tool-picker fieldset) resolves its
+  // first focusable descendant instead of a no-op focus on itself
+  // (cubic PR review).
+  should.be_true(string.contains(html, "hit.matches(FOCUSABLE)"))
+  should.be_true(string.contains(html, "focusTarget.focus();"))
+  // F3: chevron-less plain combobox variant (one contiguous fragment so
+  // a regression in the rule itself fails here) + the retry hint row.
+  should.be_true(string.contains(
+    html,
+    "#app input.combo.combo-plain {\n"
+      <> "  padding-right: var(--pico-form-element-spacing-horizontal);\n"
+      <> "  background-image: none;\n"
+      <> "}",
+  ))
+  should.be_true(string.contains(html, ".combo-hint-row {"))
+  should.be_true(string.contains(html, "#app .combo-retry {"))
+  // F1: the inline discard-confirm strip styles.
+  should.be_true(string.contains(html, ".discard-confirm {"))
+  should.be_true(string.contains(html, ".discard-confirm-msg"))
+  should.be_true(string.contains(html, ".discard-confirm-actions"))
+  // F5: the referenced provider's Disable-instead primary styles.
+  should.be_true(string.contains(html, "button.confirm-disable {"))
+  // Hostile-text discipline is untouched: still no innerHTML anywhere.
+  should.be_false(string.contains(html, "innerHTML"))
+}
