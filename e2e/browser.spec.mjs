@@ -2196,7 +2196,7 @@ async function main() {
 
       // The Test control fetches the provider's live model list on
       // demand and renders the fake gateway's aliases.
-      await seededRow.getByRole("button", { name: "Test", exact: true }).click();
+      await seededRow.getByRole("button", { name: /^Test provider / }).click();
       await poll(
         async () =>
           (await seededRow.locator(".models-status.ok").textContent())
@@ -2311,8 +2311,8 @@ async function main() {
       // refusal right where the action happened: the Settings banner.
       await openSettings(page);
       await settingsTab(page, "providers");
-      await madeRow.getByRole("button", { name: "Delete", exact: true }).click();
-      await madeRow.getByRole("button", { name: "Delete forever", exact: true }).click();
+      await madeRow.getByRole("button", { name: /^Delete provider / }).click();
+      await madeRow.getByRole("button", { name: /^Delete forever/ }).click();
       await poll(async () => await madeRow.isVisible(), {
         timeout: 10_000,
         message: "pinned provider row survives refused delete",
@@ -2338,7 +2338,7 @@ async function main() {
       // (400) until the provider is re-enabled.
       await openSettings(page);
       await settingsTab(page, "providers");
-      await madeRow.getByRole("button", { name: "Disable", exact: true }).click();
+      await madeRow.getByRole("button", { name: /^Disable provider / }).click();
       await poll(
         async () => (await madeRow.locator(".badge.off").textContent()) === "disabled",
         { timeout: 15_000, message: "disabled badge" },
@@ -2358,7 +2358,7 @@ async function main() {
       // endpoint — the pinned thread keeps streaming either way (the
       // compose-send turn above already ran while enabled; the frozen
       // endpoint is what the next send would ride).
-      await madeRow.getByRole("button", { name: "Enable", exact: true }).click();
+      await madeRow.getByRole("button", { name: /^Re-enable provider / }).click();
       await poll(
         async () => (await madeRow.locator(".badge").count()) === 1,
         { timeout: 15_000, message: "re-enabled provider badge restored" },
@@ -2485,9 +2485,9 @@ async function main() {
       // settings state, but switching again is idempotent.
       await openSettings(page);
       await settingsTab(page, "bots");
-      await botRow.getByRole("button", { name: "Delete", exact: true }).click();
+      await botRow.getByRole("button", { name: /^Delete bot / }).click();
       await botRow
-        .getByRole("button", { name: "Delete forever", exact: true })
+        .getByRole("button", { name: /^Delete forever/ })
         .click();
       await poll(async () => !(await botRow.isVisible().catch(() => false)), {
         timeout: 15_000,
