@@ -7577,11 +7577,12 @@ pub fn provider_add_and_edit_forms_stay_open_and_highlight_invalid_field_test() 
   let failed_html = view_string(failed)
   // Add form stays visible (no `hidden` attribute on #add-provider-form).
   should_not_contain(failed_html, "hidden id=\"add-provider-form\"")
-  // Base URL input carries aria-invalid="true" (Lustre sorts attributes
-  // alphabetically, so aria-invalid precedes aria-label).
+  // Base URL input carries aria-describedby → aria-invalid="true"
+  // (Lustre sorts attributes alphabetically, so the Wave 4 F13 error link
+  // precedes aria-invalid, which precedes aria-label).
   should_contain(
     failed_html,
-    "aria-invalid=\"true\" aria-label=\"New provider base URL\"",
+    "aria-describedby=\"add-provider-url-err\" aria-invalid=\"true\" aria-label=\"New provider base URL\"",
   )
   // Unrelated inputs are NOT marked invalid.
   should_not_contain(
@@ -7597,7 +7598,7 @@ pub fn provider_add_and_edit_forms_stay_open_and_highlight_invalid_field_test() 
   // `.note.err` still records the OpFailed transcript copy).
   should_contain(
     failed_html,
-    "class=\"settings-error field-error\" role=\"alert\">provider base URL should be the OpenAI-compatible base ending in /v1</small>",
+    "class=\"settings-error field-error\" id=\"add-provider-url-err\" role=\"alert\">provider base URL should be the OpenAI-compatible base ending in /v1</small>",
   )
   should_not_contain(failed_html, "<p class=\"settings-error\"")
 
@@ -7639,7 +7640,7 @@ pub fn provider_add_and_edit_forms_stay_open_and_highlight_invalid_field_test() 
   let edit_html = view_string(edit_failed)
   should_contain(
     edit_html,
-    "aria-invalid=\"true\" aria-label=\"Base URL for bifrost\"",
+    "aria-describedby=\"edit-provider-p1-url-err\" aria-invalid=\"true\" aria-label=\"Base URL for bifrost\"",
   )
   should_not_contain(
     edit_html,
@@ -7776,11 +7777,11 @@ pub fn bot_forms_stay_open_and_highlight_invalid_field_test() {
   should_not_contain(failed_html, "hidden id=\"add-bot-form\"")
   should_contain(
     failed_html,
-    "aria-invalid=\"true\" aria-label=\"New bot name\"",
+    "aria-describedby=\"add-bot-name-err\" aria-invalid=\"true\" aria-label=\"New bot name\"",
   )
   should_contain(
     failed_html,
-    "class=\"settings-error field-error\" role=\"alert\">bot name must be non-empty after trimming</small>",
+    "class=\"settings-error field-error\" id=\"add-bot-name-err\" role=\"alert\">bot name must be non-empty after trimming</small>",
   )
 
   // BotCreated closes the form, clears error, and bumps add_bot_form_gen.
@@ -7829,7 +7830,7 @@ pub fn bot_forms_stay_open_and_highlight_invalid_field_test() {
   let edit_html = view_string(edit_failed)
   should_contain(
     edit_html,
-    "aria-invalid=\"true\" aria-label=\"Context window in tokens for Helper\"",
+    "aria-describedby=\"bot-b1-cw-err\" aria-invalid=\"true\" aria-label=\"Context window in tokens for Helper\"",
   )
 
   // Unrelated row-level bot mutations (`BotMutated`, or `BotEdited` for
@@ -9665,11 +9666,11 @@ pub fn settings_wave2_pending_op_and_status_notices_test() {
   let deleting_p_html = view_string(deleting_p)
   should_contain(
     deleting_p_html,
-    "aria-busy=\"true\" class=\"ctl danger\" disabled title=\"Delete this provider forever\" type=\"button\">Delete</button>",
+    "aria-busy=\"true\" aria-label=\"Delete provider bifrost forever\" class=\"ctl danger\" disabled title=\"Delete this provider forever\" type=\"button\">Delete</button>",
   )
   should_contain(
     deleting_p_html,
-    "aria-busy=\"true\" class=\"danger\" disabled type=\"button\">Deleting…</button>",
+    "aria-busy=\"true\" aria-label=\"Delete bifrost forever\" class=\"danger\" disabled type=\"button\">Deleting…</button>",
   )
   step(deleting_p, ui.Settings(ui_settings.DeleteCancelled)).settings.confirm
   |> should.equal(Some("p1"))
@@ -9735,7 +9736,11 @@ pub fn settings_wave2_pending_op_and_status_notices_test() {
   toggling_b.settings.pending_op
   |> should.equal(Some(ui_settings.TogglingBotInbound("b1")))
   view_string(toggling_b)
-  |> should_contain("aria-busy=\"true\" class=\"ctl\" disabled")
+  // The Block/Allow toggle's entity-qualified aria-label rides the
+  // in-flight render too (Wave 4, F4).
+  |> should_contain(
+    "aria-busy=\"true\" aria-label=\"Block bot DMs for Helper\" class=\"ctl\" disabled",
+  )
   view_string(toggling_b) |> should_contain(">Saving…</button>")
   let toggled_b = step(toggling_b, ui.Settings(ui_settings.BotMutated))
   toggled_b.settings.pending_op |> should.be_none
@@ -9750,7 +9755,7 @@ pub fn settings_wave2_pending_op_and_status_notices_test() {
   |> should.equal(Some(ui_settings.DeletingBot("b1")))
   view_string(deleting_b)
   |> should_contain(
-    "aria-busy=\"true\" class=\"danger\" disabled type=\"button\">Deleting…</button>",
+    "aria-busy=\"true\" aria-label=\"Delete Helper forever\" class=\"danger\" disabled type=\"button\">Deleting…</button>",
   )
   let deleted_b = step(deleting_b, ui.Settings(ui_settings.BotDeletedOk("b1")))
   deleted_b.settings.pending_op |> should.be_none
@@ -10173,7 +10178,7 @@ pub fn settings_wave3_provider_test_models_and_key_hint_test() {
   let testing_html = view_string(testing)
   should_contain(
     testing_html,
-    "aria-busy=\"true\" class=\"ctl\" disabled title=\"Test this provider (fetch its live model list)\" type=\"button\">Testing…</button>",
+    "aria-busy=\"true\" aria-label=\"Test provider keyed\" class=\"ctl\" disabled title=\"Test this provider (fetch its live model list)\" type=\"button\">Testing…</button>",
   )
   should_contain(
     testing_html,

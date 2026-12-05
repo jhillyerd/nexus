@@ -1,7 +1,7 @@
 ---
 # nexus-mjmr
 title: 'Settings Wave 4: Focus contrast, labeled row ARIA, and touch/target floor'
-status: todo
+status: in-progress
 type: task
 priority: high
 tags:
@@ -9,7 +9,7 @@ tags:
     - settings
     - wave-4
 created_at: 2026-12-04T06:47:05Z
-updated_at: 2026-12-04T17:46:21Z
+updated_at: 2026-12-05T04:13:48Z
 parent: nexus-2znt
 blocked_by:
     - nexus-67q9

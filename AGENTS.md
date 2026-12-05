@@ -770,3 +770,43 @@ pinned gleam_stdlib is 1.0.5 (`manifest.toml`) — confirm API existence in
   gate-fetcher landing in `test/ui_test.gleam` with issue #88 uses the
   same protocol). This one cost the session ~15 minutes of 60-second
   timeout panics before diagnosis.
+
+## Reading `gleam test` failures (don't re-run the suite to iterate)
+
+`gleam test` takes minutes, and its output is thousands of green dots
+with failure reports buried inside — so collect the failing list ONCE,
+fix every broken assertion in one pass, and re-run once. The suite is
+deterministic: the same green dots scroll past every time, and only the
+summary line changes.
+
+```bash
+# Failing assertion tests WITH their diffs, in one shot — each match is
+# panic → "test: <module>.<fn>" → "info:" → actual vs expected:
+gleam test 2>&1 | grep -A6 "gleeunit/should.gleam"
+# The pass/fail summary (e.g. "1287 passed, 2 failures"):
+gleam test 2>&1 | tail -1
+```
+
+- **Pipe stderr (`2>&1`)** — gleeunit's failure report goes to stderr;
+  without the redirect you see only dots.
+- **Two failure shapes.** `should.*` assertion failures print
+  `panic src/gleeunit/should.gleam:10` (the grep above); crashes print
+  `let assert <expr> at test/<file>.gleam:<line>` with an Erlang stack —
+  `grep "let assert"` finds those. Crash reports from plugin/codemode
+  tests that intentionally kill processes are noise, not failures.
+- **Don't grep `"test:"`.** The failure lines render as
+  `ESC[36m testESC[39m: ui_test.foo_test` — there is an ANSI reset
+  between `test` and `:`, so that grep matches nothing (the gleeunit
+  grep above sidesteps this entirely).
+- **The diff may be long** for `should_contain`-style asserts (the
+  whole pinned fragment is echoed). For those, reading the expectation
+  directly from the test source is usually faster — the pinned-fragment
+  style means the test file tells you the exact string that must match.
+- **Attribute-order gotcha for the UI pins:** `ui_test.gleam` asserts
+  raw HTML fragments, and Lustre renders attributes ALPHABETICALLY — a
+  new attribute (e.g. `aria-describedby` landing immediately BEFORE
+  `aria-invalid`, or `id` after the last `aria-*` attribute) silently
+  breaks contiguous `should_contain` fragments that span the insertion
+  point. When a view change adds an attribute, grep `test/ui_test.gleam`
+  for the neighbouring attribute names and update every affected
+  fragment in the same pass.

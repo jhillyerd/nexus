@@ -77,6 +77,8 @@ pub fn html(token: Option(String)) -> String {
     "\n",
     combobox_js(),
     "\n",
+    settings_tabs_js(),
+    "\n",
     pairing_js(),
     "\n",
     inline_focus_js(),
@@ -1620,8 +1622,15 @@ fn combobox_js() -> String {
   <> "      function (h) {\n"
   <> "        var root = h.shadowRoot;\n"
   <> "        if (!root) return;\n"
+  <> "        // Route every close through setOpen: the class is not the\n"
+  <> "        // only state — the field's aria-expanded and the list's\n"
+  <> "        // aria-hidden must reset with it (Wave 4, F13), and a bare\n"
+  <> "        // classList.remove would leave both stale across re-renders.\n"
   <> "        root.querySelectorAll('.combo-list.open').forEach(\n"
-  <> "          function (l) { l.classList.remove('open'); },\n"
+  <> "          function (l) {\n"
+  <> "            var w = closest(l, '.combo-wrap');\n"
+  <> "            if (w) setOpen(w, false);\n"
+  <> "          },\n"
   <> "        );\n"
   <> "      },\n"
   <> "    );\n"
@@ -1631,6 +1640,18 @@ fn combobox_js() -> String {
   <> "    if (!l) return;\n"
   <> "    l.classList.toggle('open', on);\n"
   <> "    l.setAttribute('aria-hidden', on ? 'false' : 'true');\n"
+  <> "    // Wave 4 (F13): the field's aria-expanded rides the same transition.\n"
+  <> "    // The server renders a CONSTANT aria-expanded=\"false\" (no diff on\n"
+  <> "    // re-render), so this client-managed value is never clobbered.\n"
+  <> "    var f = fieldOf(wrap);\n"
+  <> "    if (f) f.setAttribute('aria-expanded', on ? 'true' : 'false');\n"
+  <> "  };\n"
+  <> "  // The focus-walked option is the active choice: mirror it into\n"
+  <> "  // aria-selected so SR users hear which row Enter will pick.\n"
+  <> "  var markSelected = function (l, opt) {\n"
+  <> "    l.querySelectorAll('[role=option]').forEach(function (b) {\n"
+  <> "      b.setAttribute('aria-selected', b === opt ? 'true' : 'false');\n"
+  <> "    });\n"
   <> "  };\n"
   <> "  var filter = function (wrap) {\n"
   <> "    var l = listOf(wrap);\n"
@@ -1654,6 +1675,12 @@ fn combobox_js() -> String {
   <> "  };\n"
   <> "  document.addEventListener('focusin', function (e) {\n"
   <> "    var t = target(e);\n"
+  <> "    // An option gained focus (the Arrow walk below): announce it.\n"
+  <> "    var opt = closest(t, '.combo-list [role=option]');\n"
+  <> "    if (opt) {\n"
+  <> "      markSelected(opt.closest('.combo-list'), opt);\n"
+  <> "      return;\n"
+  <> "    }\n"
   <> "    var w = closest(t, '.combo-wrap');\n"
   <> "    if (w && closest(t, 'input.combo')) {\n"
   <> "      // Focus arriving from outside the wrap is a fresh visit —\n"
@@ -1768,6 +1795,51 @@ fn combobox_js() -> String {
   <> "})();"
 }
 
+/// Settings nav arrow-key navigation (Wave 4, F21): the page-level
+/// `#settings-nav` tablist gets the same semantics `dialog_js` gives the
+/// dialogs' `dlg-tablist` — Arrow/Home/End move focus AND activate, by
+/// focusing the next tab and clicking it (the click rides lustre's
+/// delegated handler to the server, which re-renders `aria-selected` and
+/// the roving tabindex). Both arrow axes work: the rail is vertical on
+/// desktop and horizontal in the mobile row, so Up/Down and Left/Right
+/// are aliases. The scopes never overlap: this handler matches only tabs
+/// under `#settings-nav` (the dialogs' tabs live in `<dialog>` elements
+/// outside the nav, where `dialog_js` — gated on an open dialog — owns
+/// them), and a document-level listener resolves through the composed
+/// path, like `combobox_js`.
+fn settings_tabs_js() -> String {
+  "(function () {\n"
+  <> "  'use strict';\n"
+  <> "  var target = function (e) { return e.composedPath()[0]; };\n"
+  <> "  document.addEventListener('keydown', function (e) {\n"
+  <> "    var t = target(e);\n"
+  <> "    var tab = t && t.closest ? t.closest('#settings-nav [role=tab]') : null;\n"
+  <> "    if (!tab) return;\n"
+  <> "    var list = tab.closest('[role=tablist]');\n"
+  <> "    if (!list) return;\n"
+  <> "    var tabs = Array.prototype.slice.call(\n"
+  <> "      list.querySelectorAll('[role=tab]'),\n"
+  <> "    );\n"
+  <> "    if (tabs.length < 2) return;\n"
+  <> "    var idx = tabs.indexOf(tab);\n"
+  <> "    var next = -1;\n"
+  <> "    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {\n"
+  <> "      next = (idx + 1) % tabs.length;\n"
+  <> "    } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {\n"
+  <> "      next = (idx - 1 + tabs.length) % tabs.length;\n"
+  <> "    } else if (e.key === 'Home') {\n"
+  <> "      next = 0;\n"
+  <> "    } else if (e.key === 'End') {\n"
+  <> "      next = tabs.length - 1;\n"
+  <> "    }\n"
+  <> "    if (next === -1 || next === idx) return;\n"
+  <> "    e.preventDefault();\n"
+  <> "    tabs[next].focus();\n"
+  <> "    tabs[next].click();\n"
+  <> "  });\n"
+  <> "})();"
+}
+
 fn css() -> String {
   "
 :root { color-scheme: light dark; }
@@ -1837,6 +1909,24 @@ fn css() -> String {
   overflow-wrap: anywhere; }
 #app .combo-list button:hover { background:
   color-mix(in srgb, currentColor 10%, transparent); }
+/* Wave 4 (F13): keyboard focus inside the popup gets a row highlight —
+   the hover tint plus a solid outline drawn INSIDE the row (offset -2px
+   keeps the ring on the option; a positive offset would clip against
+   the overlay's edges). DOM focus lands here via the Arrow-key walk in
+   combobox_js, so :focus (not just :focus-visible) is pinned: the
+   programmatic focus() heuristics differ across engines and a missing
+   highlight would leave Enter picking an invisible row. This rule is
+   the ONLY focus rule for options — the F25 button block below must not
+   re-declare the :focus-visible selector, or its later source position
+   (equal specificity) would clobber the inset offset back to +2px.
+   box-shadow: none clears Pico's translucent focus shadow (F25). */
+#app .combo-list button:focus,
+#app .combo-list button:focus-visible {
+  outline: 2px solid var(--pico-primary);
+  outline-offset: -2px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  box-shadow: none;
+}
 /* The .hide prefix is load-bearing: without #app this (0,2,1) loses to
    #app .combo-list button { display: block } ((1,1,1)) and typing would
    never visually filter the list. */
@@ -1845,7 +1935,11 @@ fn css() -> String {
   :root:not([data-theme=light]), :host(:not([data-theme=light])) {
     --pico-primary: #60a5fa;
     --pico-primary-background: #2563eb;
-    --pico-primary-border: #2563eb;
+    /* Wave 4 (F25): the border token rides --pico-primary in the dark
+       themes. #2563eb at 1px sat at 1.7:1 against the dark background —
+       an invisible field boundary AND a sub-3:1 focus border on primary
+       buttons; #60a5fa holds 7.5:1. */
+    --pico-primary-border: #60a5fa;
     --pico-primary-hover: #93c5fd;
     --pico-primary-hover-background: #1d4ed8;
     --pico-primary-hover-border: #1d4ed8;
@@ -1859,7 +1953,7 @@ fn css() -> String {
 :root[data-theme=dark], :host([data-theme=dark]) {
   --pico-primary: #60a5fa;
   --pico-primary-background: #2563eb;
-  --pico-primary-border: #2563eb;
+  --pico-primary-border: #60a5fa;
   --pico-primary-hover: #93c5fd;
   --pico-primary-hover-background: #1d4ed8;
   --pico-primary-hover-border: #1d4ed8;
@@ -2822,6 +2916,33 @@ textarea { flex: 1; min-width: 0; resize: none; }
 #app button#send:hover:not(:disabled) { background: var(--pico-primary-hover-background);
   border-color: var(--pico-primary-hover-border); }
 #app button:disabled { opacity: .45; cursor: default; }
+/* Wave 4 (F25): Pico's focus indicator is a translucent
+   --pico-primary-focus box-shadow ring (35%/40% alpha) measuring 1.67:1
+   light / 2.17:1 dark against the background — under WCAG 1.4.11's 3:1
+   non-text floor and invisible in bright sunlight. A SOLID 2px
+   --pico-primary outline at a 2px offset holds ≥3:1 in both themes
+   (#2563eb ≈ 5.2:1 and #60a5fa ≈ 8.1:1 against the card backgrounds it
+   draws over — the offset places the ring on the surface, not the
+   button fill) and REPLACES the shadow: box-shadow:none clears the
+   translucent under-ring so the outline is the one indicator, never a
+   weaker cue behind a stronger one. Safe to zero on focus — the app's
+   other box-shadows (combo-list overlay, settings-pop card, banners)
+   sit on non-focused ancestors; .turn.tool re-declares its own
+   focus-visible ring at a higher specificity and keeps it. The same
+   recipe covers the switch/checkbox (no border-color change on focus
+   to rely on); the combo-list options have their own inset rule above
+   (F13) — do NOT re-declare their selector here. :focus-visible only —
+   mouse clicks never show the ring. */
+#app button:focus-visible,
+#app input[type='checkbox']:focus-visible,
+#app [role='switch']:focus-visible {
+  outline: 2px solid var(--pico-primary);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+#app input[type='checkbox'][role='switch']:focus-visible {
+  outline-offset: 1px;
+}
 @media (pointer: coarse) {
   #app button, #app .turn.tool, #app .tag-chip, #app .ctl, #app .toggle,
   #app #show-archived, #app .thread-main, #app .row-menu button,
@@ -2867,6 +2988,36 @@ textarea { flex: 1; min-width: 0; resize: none; }
   }
   #app .chip-row { gap: .45rem .5rem; }
   #app .row-controls, #app .row-menu, #app .tag-chips, #app .inline-editor { gap: .4rem; }
+  /* Wave 4 (F18): AAA 2.5.5 (≥44px) touch targets for the form fields —
+     inputs, selects, textareas, and the ROW the checkbox/switch lives in
+     (the wrapping label is the interactive target; stretching the tiny
+     glyph itself would distort Pico's switch). A separate rule below the
+     Wave 3 list: that selector list is a pinned test fragment
+     (m3_wave3_sidebar_cards_focus_and_live_ages_test). */
+  #app input:not([type='checkbox']), #app select, #app textarea {
+    min-height: max(44px, 2.75rem);
+  }
+  #app .checkbox-field { min-height: max(44px, 2.75rem); }
+  #app input[type='checkbox'] { min-width: max(24px, 1.5rem); }
+}
+/* Wave 4 (F27): WCAG 2.2 AA target-size floor (2.5.8, ≥24px) on the
+   compact fine-pointer controls — the pointer that lands here is a
+   cursor, so 24px suffices and the chrome stays compact. The full-size
+   buttons already clear it; these are the small ones: row .ctl buttons,
+   combo options, mini buttons, glyph closes, and the dismiss X's.
+   min-width covers the icon-only ones so the hit area is square. */
+@media (pointer: fine) {
+  #app .ctl, #app .tag-chip, #app .combo-list button,
+  #app .tool-picker-controls button, #app .context-window-use,
+  #app .close, #app #settings-alert-dismiss, #app #settings-status-dismiss,
+  #app .env-row button.mini, #app .context-actions button.mini,
+  #app .filter-box #filter-clear {
+    min-height: 24px;
+  }
+  #app .close, #app #settings-alert-dismiss, #app #settings-status-dismiss,
+  #app .filter-box #filter-clear {
+    min-width: 24px;
+  }
 }
 @media (max-width: 900px) {
   header { flex-wrap: wrap; gap: .35rem .5rem; padding: .45rem .65rem; }
