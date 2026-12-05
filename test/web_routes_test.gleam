@@ -779,7 +779,7 @@ pub fn providers_crud_test() {
     )),
     #(
       400,
-      "{\"error\":\"provider base URL should be the OpenAI-compatible base ending in /v1\"}",
+      "{\"error\":\"Provider base URL can't be blank (should be the OpenAI-compatible base ending in /v1)\"}",
     ),
   )
   // Blank name -> 400.
@@ -790,7 +790,10 @@ pub fn providers_crud_test() {
       "/providers",
       "{\"name\":\"   \",\"base_url\":\"https://api.openai.test/v1\"}",
     )),
-    #(400, "{\"error\":\"provider name must be non-empty after trimming\"}"),
+    #(
+      400,
+      "{\"error\":\"Provider name can't be blank (must be non-empty after trimming)\"}",
+    ),
   )
   // Missing required field -> 400.
   should.equal(

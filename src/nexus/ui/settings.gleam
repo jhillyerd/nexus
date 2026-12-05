@@ -352,7 +352,9 @@ pub type Msg {
     base_url: String,
     has_key: Bool,
   )
-  /// The edit form submitted: blank fields keep the stored values; a
+  /// The edit form submitted: blank REQUIRED fields (name, base URL)
+  /// are refused locally (re-critique Q1) — the editor stays open with
+  /// the field's fixed error. The PASSWORD field is the exception: a
   /// blank key keeps the stored envelope (write-only field, §12).
   EditSubmitted(id: String, name: String, base_url: String, api_key: String)
   /// Enable/disable flipped from a row control.
@@ -444,13 +446,15 @@ pub type Msg {
     model: String,
     tools: Option(List(String)),
   )
-  /// The edit form submitted: blank name/model/provider keep the stored
-  /// values; a blank system prompt CLEARS back to the default (a real
-  /// change — the two field classes in `bot.BotUpdate`). The tools field
-  /// rides only for the degraded picker mode; the toolset always
-  /// replaces, following the Custom switch — untouched resubmits the
-  /// stored state verbatim (bots plan P2). A blank `context_window`
-  /// clears back to the server default.
+  /// The edit form submitted: blank REQUIRED fields (name, model) are
+  /// REFUSED locally — the editor stays open with the field's fixed
+  /// error, never a silent keep-stored PATCH (re-critique Q1). A blank
+  /// system prompt CLEARS back to the default (a real change — the two
+  /// field classes in `bot.BotUpdate`). The tools field rides only for
+  /// the degraded picker mode; the toolset always replaces, following
+  /// the Custom switch — untouched resubmits the stored state verbatim
+  /// (bots plan P2). A blank `context_window` clears back to the
+  /// server default.
   BotEditSubmitted(
     id: String,
     name: String,
@@ -1024,44 +1028,39 @@ pub fn update(
       case state.pending_op {
         Some(_) -> #(state, effect.none(), [])
         None -> {
-          let patch =
-            provider.ProviderUpdate(
-              name: keep_blank(name),
-              base_url: keep_blank(base_url),
-              api_key: blank_as_none(api_key),
-              enabled: None,
-            )
-          case
-            option.is_none(patch.name)
-            && option.is_none(patch.base_url)
-            && option.is_none(patch.api_key)
-          {
-            // An all-blank PATCH is a plain no-op: no registry call runs, so
-            // close the editor directly here and rotate its generation key.
-            // The dialog CLOSED (`cubic PR review`): the dirty/discard flags
-            // go with it, or a stale dirty flag would arm the guard on the
-            // next dialog's first Esc.
-            True -> #(
-              State(
-                ..state,
-                edit: None,
-                edit_provider_gen: state.edit_provider_gen + 1,
-                last_error: None,
-                provider_invalid_field: None,
-                dialog_dirty: False,
-                discard_pending: None,
-              ),
+          // Required fields REFUSE blank on edit (maintainer decision on
+          // the re-critique's Q1): a silent keep-stored PATCH hides a
+          // cleared field, so the editor stays open with the field
+          // error — exactly the Add dialog's contract. The exception is
+          // the PASSWORD field: blank api_key keeps the stored key by
+          // construction (write-only field, §12).
+          let blank_name = string.trim(name) == ""
+          let blank_url = string.trim(base_url) == ""
+          case blank_name, blank_url {
+            True, _ -> #(
+              refuse_edit_field(state, ProviderNameField),
               effect.none(),
               [],
             )
-            // Keep the editor open until `ProviderEdited` lands so validation
-            // failures preserve the user's inputs and highlight the field.
-            False ->
+            False, True -> #(
+              refuse_edit_field(state, ProviderBaseUrlField),
+              effect.none(),
+              [],
+            )
+            False, False -> {
+              let patch =
+                provider.ProviderUpdate(
+                  name: Some(name),
+                  base_url: Some(base_url),
+                  api_key: blank_as_none(api_key),
+                  enabled: None,
+                )
               arm_pending(
                 State(..state, last_error: None, provider_invalid_field: None),
                 EditingProvider(id),
                 update_provider_effect(providers, id, patch),
               )
+            }
           }
         }
       }
@@ -1529,66 +1528,83 @@ pub fn update(
     ) ->
       case state.pending_op, waiting_for_tool_defaults(state) {
         Some(_), _ | _, True -> #(state, effect.none(), [])
+        // Required fields REFUSE blank on edit (maintainer decision on
+        // the re-critique's Q1): a blank Name or Model can no longer
+        // silently keep the stored value — the editor stays open with
+        // the field's fixed error, matching Add's contract.
         None, False ->
-          case
-            parse_bot_workspace_fields(
-              context_window_text,
-              workspace_mode_text,
-              workspace_net_text,
-              workspace_domains_text,
-            )
-          {
-            Error(#(reason, field)) -> #(
-              State(
-                ..state,
-                status_notice: None,
-                bot_last_error: Some(reason),
-                bot_invalid_field: Some(field),
-                bot_dialog_tab: bot_field_tab(field),
-              ),
+          case string.trim(name) == "", string.trim(model) == "" {
+            True, _ -> #(
+              refuse_bot_edit_field(state, BotNameField),
               effect.none(),
-              [OpFailed("bot operation failed: " <> reason)],
+              [],
             )
-            Ok(#(
-              context_window,
-              workspace_mode,
-              workspace_net,
-              workspace_domains,
-            )) -> {
-              // The toolset's channel is the Custom switch (see
-              // `BotSubmitted`): the ticks are always seeded on open, so an
-              // untouched form resubmits the stored state verbatim (bots plan
-              // P2). Keep the editor open until `BotEdited` lands.
-              let tools = form_toolset(state, tools_text)
-              arm_pending(
-                State(
-                  ..state,
-                  bot_last_error: None,
-                  bot_invalid_field: None,
-                  bot_edit_sync_pending: False,
-                  bot_edit_model_drafts: dict.insert(
-                    state.bot_edit_model_drafts,
-                    id,
-                    model,
-                  ),
-                ),
-                EditingBot(id),
-                update_bot_effect(
-                  bots,
-                  id,
-                  name,
-                  description,
-                  provider_id,
-                  model,
-                  system_prompt,
-                  tools,
+            False, True -> #(
+              refuse_bot_edit_field(state, BotModelField),
+              effect.none(),
+              [],
+            )
+            False, False ->
+              case
+                parse_bot_workspace_fields(
+                  context_window_text,
+                  workspace_mode_text,
+                  workspace_net_text,
+                  workspace_domains_text,
+                )
+              {
+                Ok(#(
                   context_window,
                   workspace_mode,
                   workspace_net,
                   workspace_domains,
-                ),
-              )
-            }
+                )) -> {
+                  // The toolset's channel is the Custom switch (see
+                  // `BotSubmitted`): the ticks are always seeded on open, so an
+                  // untouched form resubmits the stored state verbatim (bots plan
+                  // P2). Keep the editor open until `BotEdited` lands.
+                  let tools = form_toolset(state, tools_text)
+                  arm_pending(
+                    State(
+                      ..state,
+                      bot_last_error: None,
+                      bot_invalid_field: None,
+                      bot_edit_sync_pending: False,
+                      bot_edit_model_drafts: dict.insert(
+                        state.bot_edit_model_drafts,
+                        id,
+                        model,
+                      ),
+                    ),
+                    EditingBot(id),
+                    update_bot_effect(
+                      bots,
+                      id,
+                      name,
+                      description,
+                      provider_id,
+                      model,
+                      system_prompt,
+                      tools,
+                      context_window,
+                      workspace_mode,
+                      workspace_net,
+                      workspace_domains,
+                    ),
+                  )
+                }
+                Error(#(reason, field)) -> #(
+                  State(
+                    ..state,
+                    status_notice: None,
+                    bot_last_error: Some(reason),
+                    bot_invalid_field: Some(field),
+                    bot_dialog_tab: bot_field_tab(field),
+                  ),
+                  effect.none(),
+                  [OpFailed("bot operation failed: " <> reason)],
+                )
+              }
           }
       }
 
@@ -5975,6 +5991,37 @@ fn set_bot_inbound_effect(
         dispatch(BotMutateFailed("request failed — please retry", None))
     }
   })
+}
+
+/// Local refusal for a blank REQUIRED field on provider edit (the
+/// re-critique Q1 decision): the dialog stays open with the field's
+/// fixed error — the same contract as Add — instead of silently
+/// keeping the stored value. The password key field never lands here:
+/// blank legitimately keeps the stored key (write-only field, §12).
+fn refuse_edit_field(state: State, field: ProviderField) -> State {
+  let reason = case field {
+    ProviderNameField -> provider.describe(provider.InvalidName)
+    ProviderBaseUrlField -> provider.describe(provider.InvalidBaseUrl)
+    ProviderApiKeyField -> ""
+  }
+  State(..state, last_error: Some(reason), provider_invalid_field: Some(field))
+}
+
+/// Same refusal for the bot edit dialog (Q1): blank Name or Model is
+/// refused with the registry's fixed humanized text instead of a
+/// silent keep-stored PATCH.
+fn refuse_bot_edit_field(state: State, field: BotField) -> State {
+  let reason = case field {
+    BotNameField -> bot.describe(bot.InvalidName)
+    BotModelField -> bot.describe(bot.InvalidModel)
+    _ -> ""
+  }
+  State(
+    ..state,
+    bot_last_error: Some(reason),
+    bot_invalid_field: Some(field),
+    bot_dialog_tab: bot_field_tab(field),
+  )
 }
 
 fn bot_error_field(error: bot_registry.RegistryError) -> Option(BotField) {

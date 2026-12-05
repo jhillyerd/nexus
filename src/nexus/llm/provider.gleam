@@ -69,9 +69,12 @@ pub type ProviderError {
 /// Fixed human-readable error text.
 pub fn describe(error: ProviderError) -> String {
   case error {
-    InvalidName -> "provider name must be non-empty after trimming"
+    // Human phrasing leads, the diagnostic stays (the bot strings' F10
+    // shape, extended so edit and create refuse with the same voice).
+    InvalidName ->
+      "Provider name can't be blank (must be non-empty after trimming)"
     InvalidBaseUrl ->
-      "provider base URL should be the OpenAI-compatible base ending in /v1"
+      "Provider base URL can't be blank (should be the OpenAI-compatible base ending in /v1)"
   }
 }
 

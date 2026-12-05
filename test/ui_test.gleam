@@ -7694,7 +7694,7 @@ pub fn provider_add_and_edit_forms_stay_open_and_highlight_invalid_field_test() 
     step(
       submitted,
       ui.Settings(ui_settings.MutateFailed(
-        "provider base URL should be the OpenAI-compatible base ending in /v1",
+        "Provider base URL can't be blank (should be the OpenAI-compatible base ending in /v1)",
         Some(ui_settings.ProviderBaseUrlField),
       )),
     )
@@ -7727,7 +7727,7 @@ pub fn provider_add_and_edit_forms_stay_open_and_highlight_invalid_field_test() 
   // `.note.err` still records the OpFailed transcript copy).
   should_contain(
     failed_html,
-    "class=\"settings-error field-error\" id=\"add-provider-url-err\" role=\"alert\">provider base URL should be the OpenAI-compatible base ending in /v1</small>",
+    "class=\"settings-error field-error\" id=\"add-provider-url-err\" role=\"alert\">Provider base URL can&#39;t be blank (should be the OpenAI-compatible base ending in /v1)</small>",
   )
   should_not_contain(failed_html, "<p class=\"settings-error\"")
 
@@ -7764,7 +7764,7 @@ pub fn provider_add_and_edit_forms_stay_open_and_highlight_invalid_field_test() 
     step(
       editing,
       ui.Settings(ui_settings.MutateFailed(
-        "provider base URL should be the OpenAI-compatible base ending in /v1",
+        "Provider base URL can't be blank (should be the OpenAI-compatible base ending in /v1)",
         Some(ui_settings.ProviderBaseUrlField),
       )),
     )
@@ -7794,15 +7794,36 @@ pub fn provider_add_and_edit_forms_stay_open_and_highlight_invalid_field_test() 
   edit_ok.settings.last_error |> should.be_none
   edit_ok.settings.provider_invalid_field |> should.be_none
 
-  // An all-blank PATCH is a no-op with no registry call, so it closes the
-  // editor immediately.
+  // A blank REQUIRED field refuses on edit (re-critique Q1): the editor
+  // stays open with the field error instead of silently keeping the
+  // stored value. The password key field is the exception — blank keeps
+  // the stored key — so a filled name/url with blank key still saves.
   let blank_edit =
     step(
       base,
       ui.Settings(ui_settings.EditToggled("p1", "https://bifrost/v1", True)),
     )
     |> step(ui.Settings(ui_settings.EditSubmitted("p1", "  ", "", "")))
-  blank_edit.settings.edit |> should.be_none
+  blank_edit.settings.edit |> should.equal(Some("p1"))
+  blank_edit.settings.provider_invalid_field
+  |> should.equal(Some(ui_settings.ProviderNameField))
+  blank_edit.settings.last_error
+  |> should.equal(Some(
+    "Provider name can't be blank (must be non-empty after trimming)",
+  ))
+
+  // A blank base URL refuses the same way, targeting its own field.
+  let blank_url =
+    step(
+      blank_edit,
+      ui.Settings(ui_settings.EditSubmitted("p1", "ok", " ", "")),
+    )
+  blank_url.settings.provider_invalid_field
+  |> should.equal(Some(ui_settings.ProviderBaseUrlField))
+  blank_url.settings.last_error
+  |> should.equal(Some(
+    "Provider base URL can't be blank (should be the OpenAI-compatible base ending in /v1)",
+  ))
 }
 
 pub fn provider_add_runtime_validation_error_keeps_form_open_test() {
@@ -7841,7 +7862,7 @@ pub fn provider_add_runtime_validation_error_keeps_form_open_test() {
   let err_patch =
     wait_for_patch(
       client,
-      "provider base URL should be the OpenAI-compatible base ending in /v1",
+      "Provider base URL can't be blank (should be the OpenAI-compatible base ending in /v1)",
       40,
     )
   should_contain(err_patch, "aria-invalid")
@@ -9577,8 +9598,8 @@ pub fn settings_wave2_generation_keys_reset_on_cancel_save_and_tab_switch_test()
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
 
   // Edit Provider: open keeps gen 0; failed submit keeps gen 0; Cancel bumps
-  // gen to 1; Save bumps gen to 2; blank no-op close bumps gen to 3;
-  // tab-switch while open bumps gen to 4.
+  // gen to 1; Save bumps gen to 2; a blank required field REFUSES (gen
+  // stays, editor open); tab-switch while open bumps gen to 3.
   let p_open =
     step(
       base,
@@ -9621,23 +9642,26 @@ pub fn settings_wave2_generation_keys_reset_on_cancel_save_and_tab_switch_test()
     |> step(ui.Settings(ui_settings.ProviderEdited("p1")))
   p_saved.settings.edit_provider_gen |> should.equal(2)
 
+  // A blank required field REFUSES on edit (re-critique Q1): gen stays,
+  // the editor stays open with the field error, and the stored values
+  // are NOT silently kept.
   let p_noop =
     p_saved
     |> step(
       ui.Settings(ui_settings.EditToggled("p1", "https://bifrost/v1", True)),
     )
     |> step(ui.Settings(ui_settings.EditSubmitted("p1", "  ", "", "")))
-  p_noop.settings.edit |> should.be_none
-  p_noop.settings.edit_provider_gen |> should.equal(3)
+  p_noop.settings.edit |> should.equal(Some("p1"))
+  p_noop.settings.edit_provider_gen |> should.equal(2)
+  p_noop.settings.provider_invalid_field
+  |> should.equal(Some(ui_settings.ProviderNameField))
 
+  // Tab-switch while open stands the refused editor down and bumps gen.
   let p_tabbed =
     p_noop
-    |> step(
-      ui.Settings(ui_settings.EditToggled("p1", "https://bifrost/v1", True)),
-    )
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
   p_tabbed.settings.edit |> should.be_none
-  p_tabbed.settings.edit_provider_gen |> should.equal(4)
+  p_tabbed.settings.edit_provider_gen |> should.equal(3)
 
   // Add Provider: Cancel bumps add_provider_form_gen too.
   let add_p_cancelled =
