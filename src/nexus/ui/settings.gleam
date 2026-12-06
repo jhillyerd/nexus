@@ -2895,9 +2895,15 @@ fn bot_meta_lines(
 ) -> List(Element(Msg)) {
   let prompt_line = case prompt {
     // The override's excerpt reads at full weight — the same truncated
-    // preview as before, just not dimmed.
+    // preview as before, just not dimmed — and carries a mono `prompt:`
+    // key (wave7-recritique R2): plain `.provider-sub` shares the muted
+    // color with the defaults and description lines, so without the key
+    // a stock defaults line, a custom excerpt, and the description all
+    // computed identically. The label rides F14's mono-meta face, like
+    // the card's other facts (`provider · model`, `context window: N`).
     Some(p) ->
       html.span([attr.class("provider-sub")], [
+        html.span([attr.class("mono-meta")], [html.text("prompt: ")]),
         html.text(truncate_preview(p, 120)),
       ])
     None ->
@@ -4886,6 +4892,11 @@ fn add_provider_form(state: State) -> Element(Msg) {
 /// header's ✕ and the body in DOM order, so Tab from wherever focus was
 /// reaches them first. "Discard" replays the armed intent; "Keep
 /// editing" disarms. Hostile text: only fixed copy, no entity names.
+/// wave7-recritique R3: Discard carries the shared `.danger` tint (the
+/// CSS comment promised it; both buttons rendered as identical ghost
+/// buttons), and `data-confirm-cancel` marks Keep editing as the safe
+/// action for `inline_focus_js` — the strip now gets the same
+/// focus-on-open/restore treatment as the row delete confirms.
 fn discard_confirm_strip() -> Element(Msg) {
   html.div(
     [
@@ -4901,7 +4912,7 @@ fn discard_confirm_strip() -> Element(Msg) {
         html.button(
           [
             attr.type_("button"),
-            attr.class("discard-confirm-discard"),
+            attr.class("discard-confirm-discard danger"),
             attr.title("Discard the changes and close"),
             event.on_click(DiscardConfirmed),
           ],
@@ -4911,6 +4922,7 @@ fn discard_confirm_strip() -> Element(Msg) {
           [
             attr.type_("button"),
             attr.class("discard-confirm-keep"),
+            attr.data("confirm-cancel", ""),
             attr.title("Keep the dialog open and keep editing"),
             event.on_click(DiscardCancelled),
           ],
