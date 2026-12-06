@@ -56,6 +56,37 @@ pub type SettingsTab {
   ProvidersTab
 }
 
+/// The load lifecycle of one of the parent-owned lists (providers /
+/// bots) on this connection (`F11`, re-critique R1): `Loading` — no load
+/// has concluded yet, an empty list is not known to be empty; `Loaded`
+/// — the last load concluded with a list, so an empty one is TRULY
+/// empty; `LoadFailed` — the last load concluded with a failure, so an
+/// empty list is an UNVERIFIED empty and the section renders its
+/// failed-settled state (with Retry) instead of the false-empty copy;
+/// `Retrying` — a load concluded before and a user-asked retry is in
+/// flight. The sections read `Loading` and `Retrying` identically
+/// ("loading…"), but the shell's FIRST-load rules (the auto-open rule
+/// and the enabled-to-none note) match `Loading` ALONE: a retry must
+/// never re-fire them (the never-per-refresh note contract and the
+/// guided first-run open — an OCR review finding on R1).
+pub type LoadSeen {
+  Loading
+  Retrying
+  Loaded
+  LoadFailed
+}
+
+/// The list-load failure prefixes (R1 review): the ONE definition of
+/// what a load failure is. The banner's Retry match (`load_retry_for`),
+/// the shell's construction of the failure text, its surface cleanup
+/// (`clear_surface_error`), and the chat alert dedup (`replace_alert`)
+/// all reuse these — a drifted literal in any one of them would silently
+/// drop the Retry, strand the banner after a retry, or mislabel the
+/// chat-side dedup, with no compiler error to catch it.
+pub const load_providers_error_prefix = "could not load providers:"
+
+pub const load_bots_error_prefix = "could not load bots:"
+
 /// Which section tab is active inside the Add/Edit Bot `<dialog open>`.
 /// Inactive panels stay mounted inside the `<form>` under `attr.hidden`
 /// so Lustre's form-submit decoder receives every tab's values in one
@@ -325,6 +356,14 @@ pub type Msg {
   /// unless the open dialog holds uncommitted input, in which case the
   /// switch arms the inline discard confirm first (`F1`).
   TabSelected(SettingsTab)
+  /// Retry one of the parent-owned list loads from the Settings surface
+  /// (re-critique R1): the `#settings-alert` banner's Retry (rendered
+  /// for load failures only) and the sections' failed-settled states
+  /// dispatch these. The SHELL owns the reload effects and the seen
+  /// flags, so `update` never sees them — the lifted `Settings(msg)` arm
+  /// in `nexus/ui` intercepts them before delegation.
+  LoadRetryProviders
+  LoadRetryBots
   /// The add-provider form toggled.
   AddToggled
   /// The footer Cancel of an open dialog: closes unconditionally
@@ -857,6 +896,13 @@ pub fn update(
 ) -> #(State, Effect(Msg), List(Signal)) {
   case msg {
     Ignored -> #(state, effect.none(), [])
+
+    // The load retries never reach `update`: the shell's lifted
+    // `Settings(msg)` arm intercepts them before delegation (re-critique
+    // R1 — the reload effects, seen flags, and surface banner are all
+    // shell state). This arm exists only for exhaustiveness; a forwarded
+    // retry is a no-op here, never a crash.
+    LoadRetryProviders | LoadRetryBots -> #(state, effect.none(), [])
 
     // Re-clicking the active tab does nothing: a stray double click on
     // a tab must not close a form the user is mid-way through. Only a
@@ -2077,13 +2123,17 @@ pub fn update(
 /// `shell_error` carries any parent-held `OpFailed` or Settings-view load
 /// failure (Wave 6 F13), surfaced in a visible bordered `#settings-alert`
 /// banner at the top of `.settings-body` whenever no open form is already
-/// rendering that same error inline.
+/// rendering that same error inline. Load failures (`could not load
+/// providers/bots: …`, re-critique R1) additionally render a Retry on the
+/// banner; the seen flags are the `LoadSeen` tri-state, so a failed load
+/// settles the sections into their failed states instead of the
+/// false-empty copy.
 pub fn view(
   state: State,
   provider_list: List(Provider),
   bot_list: List(Bot),
-  providers_seen: Bool,
-  bots_seen: Bool,
+  providers_seen: LoadSeen,
+  bots_seen: LoadSeen,
   shell_error: Option(String),
 ) -> Element(Msg) {
   html.div([attr.id("settings-page"), attr.class("settings-page")], [
@@ -2176,7 +2226,10 @@ fn settings_status_banner(state: State) -> Element(Msg) {
 /// Suppressed while an open form on the active tab is already displaying
 /// that exact failure inline so field/form validation errors never render
 /// twice; surfaces refused deletes (409), toggle failures, and Settings
-/// load failures directly inside `SettingsView`.
+/// load failures directly inside `SettingsView`. Load failures (re-critique
+/// R1) also render a Retry that re-asks the failed list — mutation
+/// failures don't (their remedy is re-running the operation from its own
+/// controls).
 fn settings_alert_banner(
   state: State,
   provider_list: List(Provider),
@@ -2222,7 +2275,8 @@ fn settings_alert_banner(
   }
   case banner_text {
     None -> element.none()
-    Some(text) ->
+    Some(text) -> {
+      let retry = load_retry_for(text)
       html.div(
         [
           attr.id("settings-alert"),
@@ -2235,19 +2289,109 @@ fn settings_alert_banner(
             [html.text("✕")],
           ),
           html.span([attr.class("settings-alert-msg")], [html.text(text)]),
-          html.button(
-            [
-              attr.id("settings-alert-dismiss"),
-              attr.type_("button"),
-              attr.class("close"),
-              attr.aria("label", "Dismiss error"),
-              attr.title("Dismiss"),
-              event.on_click(ErrorDismissed),
-            ],
-            [html.text("×")],
-          ),
+          ..case retry {
+            Some(msg) -> [
+              html.button(
+                [
+                  attr.id("settings-alert-retry"),
+                  attr.type_("button"),
+                  attr.class("open-settings-btn"),
+                  event.on_click(msg),
+                ],
+                [html.text("Retry")],
+              ),
+              dismiss_button(),
+            ]
+            None -> [dismiss_button()]
+          }
         ],
       )
+    }
+  }
+}
+
+/// The banner's dismiss ✕, factored so the Retry arm above can reuse it.
+fn dismiss_button() -> Element(Msg) {
+  html.button(
+    [
+      attr.id("settings-alert-dismiss"),
+      attr.type_("button"),
+      attr.class("close"),
+      attr.aria("label", "Dismiss error"),
+      attr.title("Dismiss"),
+      event.on_click(ErrorDismissed),
+    ],
+    [html.text("×")],
+  )
+}
+
+/// A section's failed-settled load state (re-critique R1): the section
+/// admits the failure and carries its own Retry — recovery survives even
+/// after the `#settings-alert` banner is dismissed (the dismissal clears
+/// the banner, but the section's `LoadFailed` state and its button
+/// stay). The same `.settings-empty-row` shape as the no-providers
+/// dependency row, so both read as one state language.
+fn load_failed_row(copy: String, id: String, msg: Msg) -> Element(Msg) {
+  html.div([attr.class("settings-empty-row")], [
+    html.p([attr.class("muted")], [html.text(copy)]),
+    html.button(
+      [
+        attr.id(id),
+        attr.type_("button"),
+        attr.class("open-settings-btn"),
+        event.on_click(msg),
+      ],
+      [html.text("Retry")],
+    ),
+  ])
+}
+
+/// The shared "loading…" line (`F11`): a polite live region so screen
+/// readers observe it before the settled state replaces it. Serves both
+/// the pristine first load and a retry in flight — the sections cannot
+/// tell them apart, and don't need to (the shell's first-load rules do).
+fn loading_line() -> Element(Msg) {
+  html.p([attr.class("muted"), attr.role("status")], [
+    html.text("loading…"),
+  ])
+}
+
+/// The stale-refresh strip (OCR review of R1): a failed REFRESH keeps
+/// the last known cards, but the failure still needs a recovery control
+/// that survives banner dismissal. Same row language as the
+/// failed-settled state, with honest copy about WHAT is stale. Shares
+/// the failed-settled row's ids safely: the empty-list and stale-list
+/// states are mutually exclusive within a section, so only one instance
+/// can ever render.
+fn stale_refresh_row(id: String, msg: Msg) -> Element(Msg) {
+  html.div([attr.class("settings-empty-row")], [
+    html.p([attr.class("muted")], [
+      html.text("The last refresh failed — showing the last known list."),
+    ]),
+    html.button(
+      [
+        attr.id(id),
+        attr.type_("button"),
+        attr.class("open-settings-btn"),
+        event.on_click(msg),
+      ],
+      [html.text("Retry")],
+    ),
+  ])
+}
+
+/// The banner's Retry action (re-critique R1): only the list-load
+/// failures carry one — the same prefixes `clear_surface_error` matches
+/// on the shell side, so the banner's button and the shell's cleanup
+/// agree on what a load failure is.
+fn load_retry_for(text: String) -> Option(Msg) {
+  case string.starts_with(text, load_providers_error_prefix) {
+    True -> Some(LoadRetryProviders)
+    False ->
+      case string.starts_with(text, load_bots_error_prefix) {
+        True -> Some(LoadRetryBots)
+        False -> None
+      }
   }
 }
 
@@ -2322,7 +2466,7 @@ fn providers_section(
   state: State,
   provider_list: List(Provider),
   bot_list: List(Bot),
-  providers_seen: Bool,
+  providers_seen: LoadSeen,
 ) -> Element(Msg) {
   html.section(
     [
@@ -2372,24 +2516,43 @@ fn providers_section(
       ..case provider_list, providers_seen {
         // Before the connection's FIRST provider load settles, an empty
         // list is not yet known to be empty (`F11`): render loading
-        // instead of the false-empty "No providers yet".
-        [], False -> [
-          html.p([attr.class("muted"), attr.role("status")], [
-            html.text("loading…"),
-          ]),
+        // instead of the false-empty "No providers yet". A retry in
+        // flight (`Retrying`) reads the same — the distinction matters
+        // only to the shell's first-load rules, which match `Loading`
+        // alone.
+        [], Loading -> [loading_line()]
+        [], Retrying -> [loading_line()]
+        // Re-critique R1: a FAILED load is settled too, but it settled
+        // with no answer — the section admits the failure (with its own
+        // Retry) instead of claiming the list is empty.
+        [], LoadFailed -> [
+          load_failed_row(
+            "Providers could not be loaded.",
+            "retry-providers-load",
+            LoadRetryProviders,
+          ),
         ]
-        [], True -> [
+        [], Loaded -> [
           html.p([attr.class("muted")], [
             html.text("No providers yet. Add one to start chatting."),
           ]),
         ]
         // Wave 5 (F19): the cards sit in a .provider-list with the bot
-        // list's gap, so both tabs stack rows with the same rhythm.
+        // list's gap, so both tabs stack rows with the same rhythm. A
+        // failed REFRESH keeps the stale cards (a stale list beats no
+        // list) AND carries its own retry strip, so dismissing the
+        // banner never strands recovery (OCR review of R1).
         providers, _ -> [
           html.div(
             [attr.class("provider-list")],
             list.map(providers, provider_row(state, _, bot_list)),
           ),
+          ..case providers_seen {
+            LoadFailed -> [
+              stale_refresh_row("retry-providers-load", LoadRetryProviders),
+            ]
+            _ -> []
+          }
         ]
       }
     ],
@@ -2404,8 +2567,8 @@ fn bots_section(
   state: State,
   provider_list: List(Provider),
   bot_list: List(Bot),
-  providers_seen: Bool,
-  bots_seen: Bool,
+  providers_seen: LoadSeen,
+  bots_seen: LoadSeen,
 ) -> Element(Msg) {
   let no_providers = provider_list == []
   html.section(
@@ -2465,17 +2628,27 @@ fn bots_section(
         ),
       ]),
       case provider_list, bot_list, providers_seen, bots_seen {
-        // Before the first loads settle (`F11`), an empty list is not
-        // yet known to be empty: loading instead of false-empty copy.
-        // The no-provider branch leads: without providers nothing else
-        // on this tab is actionable.
-        [], _, False, _ ->
-          html.p([attr.class("muted"), attr.role("status")], [
-            html.text("loading…"),
-          ])
+        // Providers lead: without a settled provider list nothing else on
+        // this tab is actionable. Each load state has its own settled
+        // shape (`F11` + re-critique R1): loading (initial or retrying),
+        // the failed-settled retry row, then — and only then — the
+        // true-empty dependency row.
+        [], _, Loading, _ -> loading_line()
+        [], _, Retrying, _ -> loading_line()
+        [], _, LoadFailed, _ ->
+          // The id carries a -bots suffix: `view` keeps BOTH sections
+          // mounted (the inactive one attr.hidden), so this row and the
+          // Providers panel's would otherwise render one id twice —
+          // invalid HTML, and DOM order would make getElementById
+          // resolve to the hidden copy (R1 review).
+          load_failed_row(
+            "Providers could not be loaded.",
+            "retry-providers-load-bots",
+            LoadRetryProviders,
+          )
         // Without a provider there is nothing to template: offer a direct
         // jump to the Providers tab instead of leaving #add-bot silently dead.
-        [], _, True, _ ->
+        [], _, Loaded, _ ->
           html.div([attr.class("settings-empty-row")], [
             html.p([attr.class("muted")], [
               html.text("No providers yet — add one before creating bots."),
@@ -2490,13 +2663,18 @@ fn bots_section(
               [html.text("Go to Providers")],
             ),
           ])
-        // Providers exist (or at least settled): an empty bot list only
-        // reads as empty once the bots load settled (`F11`).
-        _, [], _, False ->
-          html.p([attr.class("muted"), attr.role("status")], [
-            html.text("loading…"),
-          ])
-        _, [], _, True ->
+        // Providers exist (or at least settled): the bot list's own
+        // lifecycle — loading (initial or retrying), the failed-settled
+        // retry row, then the true-empty copy.
+        _, [], _, Loading -> loading_line()
+        _, [], _, Retrying -> loading_line()
+        _, [], _, LoadFailed ->
+          load_failed_row(
+            "Bots could not be loaded.",
+            "retry-bots-load",
+            LoadRetryBots,
+          )
+        _, [], _, Loaded ->
           html.p([attr.class("muted")], [
             html.text(
               "No bots yet. Add one to start threads from a preset "
@@ -2509,14 +2687,24 @@ fn bots_section(
           // positional diff would hand a reused DOM node — dirty textarea
           // included — to whichever bot now sorts into its slot. A saved
           // edit could then store one bot's prompt under another bot's
-          // name.
-          keyed.element(
-            "div",
-            [attr.class("bot-list")],
-            list.map(bots, fn(bot) {
-              #(bot.id, bot_row(state, bot, provider_list))
-            }),
-          )
+          // name. A failed REFRESH keeps the stale rows and appends the
+          // same retry strip as the providers tab (banner dismissal must
+          // never strand recovery).
+          element.fragment([
+            keyed.element(
+              "div",
+              [attr.class("bot-list")],
+              list.map(bots, fn(bot) {
+                #(bot.id, bot_row(state, bot, provider_list))
+              }),
+            ),
+            ..case bots_seen {
+              LoadFailed -> [
+                stale_refresh_row("retry-bots-load", LoadRetryBots),
+              ]
+              _ -> []
+            }
+          ])
       },
       // Without a provider there is nothing to template (the empty state
       // above says so): the add dialog stays unrendered until a provider exists.
