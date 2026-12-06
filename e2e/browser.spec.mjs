@@ -1280,6 +1280,14 @@ async function main() {
         if (failed) await settled.catch(() => {});
         else await settled;
       }
+      // Restoring the viewport while the long reasoning turn is still
+      // streaming grows #log's clientHeight and clamps scrollTop downward;
+      // auto-follow must survive that clamp without unpinning.
+      const afterRestore = await logState();
+      assert(
+        afterRestore.jumpShown === false,
+        `viewport restore + live trace commit unpinned #log: ${JSON.stringify(afterRestore)}`,
+      );
       // The committed chip still carries the whole trace, collapsed.
       const committed = await page
         .locator("details.turn.reasoning:not(.live) > .reasoning-body")
