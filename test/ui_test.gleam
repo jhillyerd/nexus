@@ -33,6 +33,7 @@ import nexus/thread/thread_registry
 import nexus/thread/transcript
 import nexus/tools
 import nexus/ui
+import nexus/ui/page
 import nexus/ui/runtime as ui_runtime
 import nexus/ui/settings as ui_settings
 import nexus/workspace
@@ -2215,7 +2216,11 @@ pub fn view_provider_forms_hidden_until_opened_test() {
     |> view_string
   // The key field is write-only: it starts EMPTY (blank = keep) even for
   // a provider that HAS a key — has_key is the only key fact rendered.
-  should.be_true(string.contains(editing, "Leave blank to keep stored key"))
+  // Wave 7 re-critique R7: label carries "(optional)", placeholder drops the
+  // duplicated stored-key sentence, and the persistent key-hint carries the
+  // blank-keeps / text-replaces explanation.
+  should.be_true(string.contains(editing, "API key (optional)"))
+  should.be_true(string.contains(editing, "Enter a new API key"))
   should.be_true(string.contains(editing, "A key is stored (encrypted at rest)"))
   should.be_true(string.contains(editing, "value=\"bifrost\""))
   should.be_false(string.contains(editing, "value=\"sk-"))
@@ -2536,14 +2541,14 @@ pub fn view_renders_models_status_under_its_row_test() {
   // row start and p2's row.
   let first_at = position_of(html, "data-provider-id=\"p1\"")
   let second_at = position_of(html, "data-provider-id=\"p2\"")
-  let ok_at = position_of(html, "ok · models: smart, fast")
+  let ok_at = position_of(html, "OK · models: smart, fast")
   should.be_true(first_at < ok_at && ok_at < second_at)
   // With per-row slots (`F14`), p2's failure is its OWN request's
   // settled reply — it renders under p2's row instead of being
   // discarded as "superseded", and no loading marker remains.
-  let failed_at = position_of(html, "failed · late failure")
+  let failed_at = position_of(html, "Failed · late failure")
   should.be_true(second_at < failed_at)
-  should.be_false(string.contains(html, "testing…"))
+  should.be_false(string.contains(html, "models-status loading"))
 }
 
 pub fn provider_tests_run_in_parallel_test() {
@@ -2562,7 +2567,13 @@ pub fn provider_tests_run_in_parallel_test() {
     |> step(ui.Settings(ui_settings.TestRequested("p1")))
     |> step(ui.Settings(ui_settings.TestRequested("p2")))
     |> view_string
-  should.equal(count_occurrences(html, "testing…"), 2)
+  should.equal(
+    count_occurrences(
+      html,
+      "class=\"models-status loading\" role=\"status\">Testing…</div>",
+    ),
+    2,
+  )
 }
 
 pub fn provider_mutation_failure_shows_in_settings_test() {
@@ -2585,7 +2596,7 @@ pub fn provider_mutation_failure_shows_in_settings_test() {
   |> should_contain("provider operation failed: provider name already exists")
   // The next successful mutation clears it (the chat-log transcript
   // note stays by design; the settings-page element is what clears).
-  let cleared = step(model, ui.Settings(ui_settings.Mutated))
+  let cleared = step(model, ui.Settings(ui_settings.Mutated("bifrost")))
   cleared.settings.last_error |> should.equal(None)
   cleared |> view_string |> should_not_contain("settings-error")
 }
@@ -2686,7 +2697,7 @@ pub fn bot_model_combobox_scopes_and_lists_test() {
   // the popup reads as our data, not the browser's suggestions.
   should.be_true(string.contains(html, "class=\"combo\""))
   should.be_true(string.contains(html, "autocomplete=\"off\""))
-  should.be_true(string.contains(html, "live suggestions: bifrost model list"))
+  should.be_true(string.contains(html, "Live suggestions: bifrost model list"))
   // The suggestions are OUR list (no native datalist): server-rendered
   // options inside the field's wrap, carrying the alias in data-value
   // for the combobox script to fill on pick.
@@ -2720,7 +2731,7 @@ pub fn bot_alias_cache_invalidated_on_provider_mutation_test() {
   |> dict.get("p1")
   |> should.equal(Ok(ui_settings.AliasOk([openai.ModelInfo("smart", None)])))
 
-  let mutated = step(model, ui.Settings(ui_settings.Mutated))
+  let mutated = step(model, ui.Settings(ui_settings.Mutated("bifrost")))
   mutated.settings.bot_aliases |> dict.size |> should.equal(0)
   mutated.settings.bot_alias_provider |> should.be_none
 
@@ -2802,7 +2813,7 @@ pub fn bot_model_combobox_failure_note_test() {
   let html = view_string(model)
   should.be_true(string.contains(
     html,
-    "could not load the model list (provider is disabled) — type the model manually",
+    "Could not load the model list (provider is disabled) — type the model manually.",
   ))
   should.be_true(string.contains(
     html,
@@ -2854,7 +2865,7 @@ pub fn bot_model_combobox_empty_list_drops_affordance_test() {
     |> view_string
   should.be_true(string.contains(
     html,
-    "the provider reports no models — type the model manually",
+    "The provider reports no models — type the model manually.",
   ))
   should.be_false(string.contains(html, "class=\"combo\""))
   should.be_false(string.contains(html, "role=\"combobox\""))
@@ -2882,7 +2893,7 @@ pub fn bot_edit_model_combobox_scopes_to_bot_provider_test() {
     )
     |> view_string
   should.be_true(string.contains(html, "data-value=\"smart\""))
-  should.be_true(string.contains(html, "live suggestions: bifrost"))
+  should.be_true(string.contains(html, "Live suggestions: bifrost"))
 }
 
 pub fn bot_model_combobox_hostile_aliases_escape_test() {
@@ -4217,7 +4228,7 @@ pub fn view_settings_bots_tools_display_test() {
     |> step(ui.SettingsToggled)
     |> view_string
   should.be_true(string.contains(html, "default tools"))
-  should.be_true(string.contains(html, "no tools (chat only)"))
+  should.be_true(string.contains(html, "chat-only (no tools)"))
   // Wave 5 (F14): a custom toolset renders its names as tool chips in
   // the row (the Thread Info pane's chip language), not a joined line.
   should.be_true(string.contains(html, "class=\"info-tools\""))
@@ -4451,7 +4462,7 @@ pub fn view_settings_bots_tool_picker_test() {
     |> view_string
   should.be_true(string.contains(
     degraded,
-    "tool list unavailable — enter names, comma-separated",
+    "Tool list unavailable — enter names, comma-separated.",
   ))
   should.be_true(string.contains(degraded, "value=\"http_fetch\""))
 }
@@ -4539,7 +4550,7 @@ pub fn view_settings_bots_tool_picker_groups_and_escapes_test() {
   should.be_true(string.contains(rendered, ">github__silent</span></span>"))
   should.be_true(string.contains(
     rendered,
-    "unavailable (not listed): offline_mcp",
+    "Unavailable (not listed): offline_mcp",
   ))
   // Hostile title, description (including double-quote attribute breakout),
   // and server name are inert escaped text/attributes.
@@ -4933,7 +4944,7 @@ pub fn view_settings_bots_empty_states_test() {
     new_model()
     |> step(ui.SettingsToggled)
     |> view_string
-  should.be_true(string.contains(not_yet, "loading…"))
+  should.be_true(string.contains(not_yet, "Loading…"))
   should.be_false(string.contains(not_yet, "No bots yet."))
   should.be_false(string.contains(not_yet, "No providers yet."))
 }
@@ -4964,7 +4975,7 @@ pub fn r1_failed_provider_load_retries_from_banner_and_section_test() {
   retrying.settings_error |> should.equal(None)
   let retry_html = view_string(retrying)
   should_not_contain(retry_html, "id=\"settings-alert\"")
-  should_contain(retry_html, "loading…")
+  should_contain(retry_html, "Loading…")
 
   // The retry's outcome re-arms both: failure re-renders banner + failed
   // state; success lands the real (and only then honest) empty copy.
@@ -5010,7 +5021,7 @@ pub fn r1_failed_bots_load_renders_failed_state_test() {
   let retrying = step(failed, ui.Settings(ui_settings.LoadRetryBots))
   retrying.bots_seen |> should.equal(ui_settings.Retrying)
   retrying.settings_error |> should.equal(None)
-  should_contain(view_string(retrying), "loading…")
+  should_contain(view_string(retrying), "Loading…")
   // A failed retry re-settles the section: LoadFailed, its Retry row,
   // the banner, and no false-empty copy (cubic review of #234).
   let re_failed = step(retrying, ui.BotsFailed("still down"))
@@ -7932,15 +7943,16 @@ pub fn provider_add_and_edit_forms_stay_open_and_highlight_invalid_field_test() 
 
   // Unrelated row-level mutations (`Mutated`, or `ProviderEdited` for a
   // different id) must NOT close the currently open editor.
-  let unrelated = step(edit_failed, ui.Settings(ui_settings.Mutated))
+  let unrelated = step(edit_failed, ui.Settings(ui_settings.Mutated("bifrost")))
   unrelated.settings.edit |> should.equal(Some("p1"))
   let other_id =
-    step(edit_failed, ui.Settings(ui_settings.ProviderEdited("p2")))
+    step(edit_failed, ui.Settings(ui_settings.ProviderEdited("p2", "other")))
   other_id.settings.edit |> should.equal(Some("p1"))
 
-  // Successful edit (`ProviderEdited("p1")`) closes the editor and clears
+  // Successful edit (`ProviderEdited("p1", "bifrost")`) closes the editor and clears
   // the error.
-  let edit_ok = step(edit_failed, ui.Settings(ui_settings.ProviderEdited("p1")))
+  let edit_ok =
+    step(edit_failed, ui.Settings(ui_settings.ProviderEdited("p1", "bifrost")))
   edit_ok.settings.edit |> should.be_none
   edit_ok.settings.last_error |> should.be_none
   edit_ok.settings.provider_invalid_field |> should.be_none
@@ -8142,12 +8154,15 @@ pub fn bot_forms_stay_open_and_highlight_invalid_field_test() {
 
   // Unrelated row-level bot mutations (`BotMutated`, or `BotEdited` for
   // another id) must NOT close the currently open bot editor.
-  let unrelated_bot = step(edit_failed, ui.Settings(ui_settings.BotMutated))
+  let unrelated_bot =
+    step(edit_failed, ui.Settings(ui_settings.BotMutated("Helper")))
   unrelated_bot.settings.bot_edit |> should.equal(Some("b1"))
-  let other_bot = step(edit_failed, ui.Settings(ui_settings.BotEdited("b2")))
+  let other_bot =
+    step(edit_failed, ui.Settings(ui_settings.BotEdited("b2", "Other")))
   other_bot.settings.bot_edit |> should.equal(Some("b1"))
 
-  let edit_ok = step(edit_failed, ui.Settings(ui_settings.BotEdited("b1")))
+  let edit_ok =
+    step(edit_failed, ui.Settings(ui_settings.BotEdited("b1", "Helper")))
   edit_ok.settings.bot_edit |> should.be_none
   edit_ok.settings.bot_last_error |> should.be_none
   edit_ok.settings.bot_invalid_field |> should.be_none
@@ -9671,7 +9686,7 @@ pub fn settings_wave1_provider_dialogs_and_zero_provider_bots_cta_test() {
     new_model()
     |> step(ui.SettingsToggled)
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
-  should_contain(view_string(not_loaded), "loading…")
+  should_contain(view_string(not_loaded), "Loading…")
   let empty_bots =
     not_loaded
     |> step(ui.ProvidersLoaded([]))
@@ -9790,7 +9805,7 @@ pub fn settings_wave2_generation_keys_reset_on_cancel_save_and_tab_switch_test()
         "",
       )),
     )
-    |> step(ui.Settings(ui_settings.ProviderEdited("p1")))
+    |> step(ui.Settings(ui_settings.ProviderEdited("p1", "bifrost-2")))
   p_saved.settings.edit_provider_gen |> should.equal(2)
 
   // A blank required field REFUSES on edit (re-critique Q1): gen stays,
@@ -9886,7 +9901,7 @@ pub fn settings_wave2_generation_keys_reset_on_cancel_save_and_tab_switch_test()
         "",
       )),
     )
-    |> step(ui.Settings(ui_settings.BotEdited("b1")))
+    |> step(ui.Settings(ui_settings.BotEdited("b1", "Helper")))
   b_saved.settings.edit_bot_gen |> should.equal(2)
 
   let b_tabbed =
@@ -10012,7 +10027,7 @@ pub fn settings_wave2_pending_op_and_status_notices_test() {
   let deleting_p =
     base
     |> step(ui.Settings(ui_settings.DeleteRequested("p1")))
-    |> step(ui.Settings(ui_settings.DeleteConfirmed("p1")))
+    |> step(ui.Settings(ui_settings.DeleteConfirmed("p1", "bifrost")))
   deleting_p.settings.confirm |> should.equal(Some("p1"))
   deleting_p.settings.pending_op
   |> should.equal(Some(ui_settings.DeletingProvider("p1")))
@@ -10061,7 +10076,7 @@ pub fn settings_wave2_pending_op_and_status_notices_test() {
       rearmed,
       ui.Settings(ui_settings.Settled(
         deleting_p.settings.pending_op_gen,
-        ui_settings.Mutated,
+        ui_settings.Mutated("bifrost"),
       )),
     )
   after_stale_reply.settings.pending_op
@@ -10069,10 +10084,11 @@ pub fn settings_wave2_pending_op_and_status_notices_test() {
   after_stale_reply.settings.open |> should.be_true
   after_stale_reply.settings.status_notice |> should.be_none
 
-  let deleted_p = step(deleting_p, ui.Settings(ui_settings.Mutated))
+  let deleted_p = step(deleting_p, ui.Settings(ui_settings.Mutated("bifrost")))
   deleted_p.settings.pending_op |> should.be_none
   deleted_p.settings.confirm |> should.be_none
-  view_string(deleted_p) |> should_contain("Provider deleted.")
+  view_string(deleted_p)
+  |> should_contain("Provider &quot;bifrost&quot; deleted.")
 
   // Failed delete clears confirm + pending_op + status_notice.
   let failed_del_p =
@@ -10095,14 +10111,15 @@ pub fn settings_wave2_pending_op_and_status_notices_test() {
     "aria-busy=\"true\" aria-label=\"Block bot DMs for Helper\" class=\"ctl\" disabled",
   )
   view_string(toggling_b) |> should_contain(">Saving…</button>")
-  let toggled_b = step(toggling_b, ui.Settings(ui_settings.BotMutated))
+  let toggled_b =
+    step(toggling_b, ui.Settings(ui_settings.BotMutated("Helper")))
   toggled_b.settings.pending_op |> should.be_none
-  view_string(toggled_b) |> should_contain("Bot updated.")
+  view_string(toggled_b) |> should_contain("Bot &quot;Helper&quot; updated.")
 
   let deleting_b =
     bots_tab
     |> step(ui.Settings(ui_settings.BotDeleteRequested("b1")))
-    |> step(ui.Settings(ui_settings.BotDeleteConfirmed("b1")))
+    |> step(ui.Settings(ui_settings.BotDeleteConfirmed("b1", "Helper")))
   deleting_b.settings.bot_confirm |> should.equal(Some("b1"))
   deleting_b.settings.pending_op
   |> should.equal(Some(ui_settings.DeletingBot("b1")))
@@ -10110,10 +10127,11 @@ pub fn settings_wave2_pending_op_and_status_notices_test() {
   |> should_contain(
     "aria-busy=\"true\" aria-label=\"Delete forever — Helper\" class=\"danger\" disabled type=\"button\">Deleting…</button>",
   )
-  let deleted_b = step(deleting_b, ui.Settings(ui_settings.BotDeletedOk("b1")))
+  let deleted_b =
+    step(deleting_b, ui.Settings(ui_settings.BotDeletedOk("b1", "Helper")))
   deleted_b.settings.pending_op |> should.be_none
   deleted_b.settings.bot_confirm |> should.be_none
-  view_string(deleted_b) |> should_contain("Bot deleted.")
+  view_string(deleted_b) |> should_contain("Bot &quot;Helper&quot; deleted.")
 
   // Leaving SettingsView clears the transient status notice, AND entering
   // SettingsView (via SettingsToggled or OpenSettings) also clears any notice
@@ -10121,9 +10139,9 @@ pub fn settings_wave2_pending_op_and_status_notices_test() {
   let back_to_chat = step(deleted_b, ui.SettingsToggled)
   back_to_chat.settings.status_notice |> should.be_none
   let late_reply_in_chat =
-    step(back_to_chat, ui.Settings(ui_settings.BotMutated))
+    step(back_to_chat, ui.Settings(ui_settings.BotMutated("Helper")))
   late_reply_in_chat.settings.status_notice
-  |> should.equal(Some("Bot updated."))
+  |> should.equal(Some("Bot \"Helper\" updated."))
   step(late_reply_in_chat, ui.SettingsToggled).settings.status_notice
   |> should.be_none
   step(late_reply_in_chat, ui.OpenSettings(None)).settings.status_notice
@@ -10370,7 +10388,10 @@ pub fn settings_wave3_visible_labels_for_all_inputs_test() {
     "for=\"edit-provider-p1-base-url\">Base URL<span class=\"req-mark\"> (required)</span></label>",
   )
   should_contain(html, "id=\"edit-provider-p1-base-url\"")
-  should_contain(html, "for=\"edit-provider-p1-api-key\">API key</label>")
+  should_contain(
+    html,
+    "for=\"edit-provider-p1-api-key\">API key (optional)</label>",
+  )
   should_contain(html, "id=\"edit-provider-p1-api-key\"")
 
   // Add Bot
@@ -10538,13 +10559,15 @@ pub fn settings_wave3_provider_test_models_and_key_hint_test() {
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
 
   // Edit Provider key hint branches cleanly on `p.has_key`.
+  // Wave 7 re-critique R7: label has "(optional)", placeholder drops the
+  // duplicated stored-key sentence, and persistent key-hint stays.
   let base_html = view_string(base)
-  should_contain(base_html, "Leave blank to keep stored key")
+  should_contain(base_html, "Enter a new API key")
   should_contain(
     base_html,
     "A key is stored (encrypted at rest). Leave blank to keep it, or enter a new key to replace it.",
   )
-  should_contain(base_html, "Optional — no key stored")
+  should_contain(base_html, "Enter an API key")
   should_contain(
     base_html,
     "No key is stored (keyless). Enter a key to add authentication, or leave blank to stay keyless.",
@@ -10568,8 +10591,8 @@ pub fn settings_wave3_provider_test_models_and_key_hint_test() {
   let zero_html =
     step(testing, ui.Settings(ui_settings.ModelsLoaded("p1", [])))
     |> view_string
-  should_contain(zero_html, "ok · connected (0 models advertised)")
-  should_not_contain(zero_html, "ok · models:")
+  should_contain(zero_html, "OK · connected (0 models advertised)")
+  should_not_contain(zero_html, "OK · models:")
 
   // 5 models stay inline (boundary check).
   let five_html =
@@ -10580,7 +10603,7 @@ pub fn settings_wave3_provider_test_models_and_key_hint_test() {
       ),
     )
     |> view_string
-  should_contain(five_html, "ok · models: m1, m2, m3, m4, m5")
+  should_contain(five_html, "OK · models: m1, m2, m3, m4, m5")
   should_not_contain(five_html, "models-details")
 
   // >5 models collapse inside `<details class="models-details">` with hostile text escaped.
@@ -10601,7 +10624,7 @@ pub fn settings_wave3_provider_test_models_and_key_hint_test() {
     |> view_string
   should_contain(
     six_html,
-    "<details class=\"models-details\"><summary>ok · 6 models</summary><div class=\"models-details-list\">m1, m2, m3, m4, m5, &lt;script&gt;bad&lt;/script&gt;</div></details>",
+    "<details class=\"models-details\"><summary>OK · 6 models</summary><div class=\"models-details-list\">m1, m2, m3, m4, m5, &lt;script&gt;bad&lt;/script&gt;</div></details>",
   )
   should_not_contain(six_html, "<script>bad</script>")
 }
@@ -10871,7 +10894,7 @@ pub fn settings_wave4_combobox_aria_and_live_regions_test() {
     |> view_string
   should_contain(
     testing,
-    "aria-live=\"polite\" class=\"models-status ok\" role=\"status\">ok · models: smart, fast</div>",
+    "aria-live=\"polite\" class=\"models-status ok\" role=\"status\">OK · models: smart, fast</div>",
   )
 
   // The two-step delete confirms are polite live regions too (both rows
@@ -11313,7 +11336,7 @@ pub fn settings_wave6_delete_confirm_honesty_test() {
     step(referenced, ui.Settings(ui_settings.EnabledToggled("p1", False)))
   disabled.settings.pending_op
   |> should.equal(Some(ui_settings.TogglingProvider("p1")))
-  let landed = step(disabled, ui.Settings(ui_settings.Mutated))
+  let landed = step(disabled, ui.Settings(ui_settings.Mutated("bifrost")))
   landed.settings.confirm |> should.be_none
   landed.settings.pending_op |> should.be_none
 
@@ -11533,7 +11556,7 @@ pub fn settings_wave7_bot_card_meta_hierarchy_test() {
     )
     |> step(ui.SettingsToggled)
     |> view_string
-  should_contain(chat_only_html, "no tools (chat only)")
+  should_contain(chat_only_html, "chat-only (no tools)")
   should_not_contain(chat_only_html, "default prompt · default tools")
 }
 
@@ -11683,7 +11706,7 @@ pub fn settings_wave7_edit_enabled_on_unrelated_rows_test() {
     )
     |> step(ui.SettingsToggled)
     |> step(ui.Settings(ui_settings.DeleteRequested("p1")))
-    |> step(ui.Settings(ui_settings.DeleteConfirmed("p1")))
+    |> step(ui.Settings(ui_settings.DeleteConfirmed("p1", "bifrost")))
   let html = view_string(model)
   // p1's row controls are disabled while its delete settles...
   should_contain(
@@ -11695,4 +11718,243 @@ pub fn settings_wave7_edit_enabled_on_unrelated_rows_test() {
     html,
     "aria-label=\"Edit provider zephyr\" class=\"ctl\" title=\"Edit this provider\" type=\"button\">Edit</button>",
   )
+}
+
+// ---------------------------------------------------------------------------
+// Wave 7 re-critique R4–R8 (nexus-wnvy): Settings polish batch
+// ---------------------------------------------------------------------------
+
+/// R4: the tool picker renders a `.filter-box` filter input once the catalog
+/// settles; filtering hides non-matching tools and empty source groups without
+/// mutating `bot_tools_picked` or bumping `dialog_dirty`, escapes hostile
+/// queries in the empty state, and Clear rotates `bot_tools_filter_gen`.
+pub fn settings_recritique_r4_tool_picker_filter_test() {
+  let catalog =
+    bot_registry.ToolCatalog(
+      tools: [
+        bot_registry.CatalogTool(
+          name: "web_search",
+          title: "Search the web",
+          description: "Query SearxNG",
+          source: bot_registry.Builtin,
+          is_default: True,
+        ),
+        bot_registry.CatalogTool(
+          name: "gh_issues",
+          title: "List GitHub issues",
+          description: "Fetch repo issues",
+          source: bot_registry.Plugin("github"),
+          is_default: False,
+        ),
+        bot_registry.CatalogTool(
+          name: "linear_list",
+          title: "List Linear tickets",
+          description: "Browse sprint tasks",
+          source: bot_registry.Mcp("linear"),
+          is_default: False,
+        ),
+      ],
+      unavailable: [],
+    )
+  let base =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
+    |> step(ui.Settings(ui_settings.BotToolsLoaded(catalog)))
+    |> step(ui.Settings(ui_settings.BotToolsCustomToggled))
+  // Reset dirty flag from Custom toggle to prove filtering itself never
+  // marks the dialog dirty.
+  let clean =
+    ui.Model(
+      ..base,
+      settings: ui_settings.State(..base.settings, dialog_dirty: False),
+    )
+  let open_html = view_string(clean)
+  should_contain(open_html, "class=\"tool-picker-filter\"")
+  should_contain(open_html, "placeholder=\"Filter tools…\"")
+  should_not_contain(open_html, "class=\"filter-clear\"")
+  should_contain(open_html, "Built-in")
+  should_contain(open_html, "Plugin: github")
+  should_contain(open_html, "MCP: linear")
+
+  // Filtering by MCP source/name hides unrelated groups and preserves picks.
+  let filtered =
+    step(clean, ui.Settings(ui_settings.BotToolsFilterChanged("linear")))
+  filtered.settings.dialog_dirty |> should.be_false
+  filtered.settings.bot_tools_picked |> should.equal(["web_search"])
+  let filtered_html = view_string(filtered)
+  should_contain(filtered_html, "class=\"filter-clear\"")
+  should_contain(filtered_html, "MCP: linear")
+  should_contain(filtered_html, "linear_list")
+  should_not_contain(filtered_html, "Built-in")
+  should_not_contain(filtered_html, "Plugin: github")
+  should_not_contain(filtered_html, "gh_issues")
+
+  // Hostile zero-match query renders inert escaped text, never raw markup.
+  let empty =
+    step(
+      filtered,
+      ui.Settings(ui_settings.BotToolsFilterChanged("<script>x</script>")),
+    )
+  let empty_html = view_string(empty)
+  should_contain(
+    empty_html,
+    "No tools match &quot;&lt;script&gt;x&lt;/script&gt;&quot;.",
+  )
+  should_not_contain(empty_html, "<script>x</script>")
+
+  // Clear resets the query, bumps gen so the uncontrolled input resets, and
+  // restores every group without bumping dialog_dirty.
+  let cleared = step(empty, ui.Settings(ui_settings.BotToolsFilterCleared))
+  cleared.settings.bot_tools_filter |> should.equal("")
+  cleared.settings.bot_tools_filter_gen |> should.equal(1)
+  cleared.settings.dialog_dirty |> should.be_false
+  let cleared_html = view_string(cleared)
+  should_not_contain(cleared_html, "class=\"filter-clear\"")
+  should_contain(cleared_html, "Built-in")
+  should_contain(cleared_html, "Plugin: github")
+  should_contain(cleared_html, "MCP: linear")
+
+  // Closing the dialog clears any active filter and bumps its gen.
+  let closed =
+    filtered
+    |> step(ui.Settings(ui_settings.BotAddCancelled))
+  closed.settings.bot_tools_filter |> should.equal("")
+  closed.settings.bot_tools_filter_gen |> should.equal(1)
+}
+
+/// R5 + R4 CSS/JS pins: `(hover: none)` reveals danger ink on `.ctl.danger-quiet`
+/// at rest for touch devices, `.filter-box .filter-clear` rides coarse/fine
+/// pointer target rules, and Enter inside `.tool-picker-filter` does not submit.
+pub fn settings_recritique_r5_touch_danger_quiet_and_filter_css_test() {
+  let doc = page.html(Some("tok"))
+  should_contain(
+    doc,
+    "@media (hover: none) {\n  #app .ctl.danger-quiet {\n    color: var(--nexus-status-err);",
+  )
+  should_contain(doc, "#app .filter-box .filter-clear {")
+  should_contain(doc, ".tool-picker-filter { display: flex; }")
+  should_contain(doc, "aeEnter.tagName === 'INPUT'")
+  should_contain(doc, "aeEnter.closest('.tool-picker-filter')")
+}
+
+/// R6: referenced-provider delete confirms name the remedy across mixed,
+/// bot-only, thread-only, and already-disabled states.
+pub fn settings_recritique_r6_referenced_provider_remedy_test() {
+  let base =
+    new_model()
+    |> step(
+      ui.ProvidersLoaded([
+        prov("p1", "bifrost", True, True),
+        prov("p2", "retired-gw", False, False),
+      ]),
+    )
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
+
+  let armed = step(base, ui.Settings(ui_settings.DeleteRequested("p1")))
+  // Mixed threads + bots
+  step(armed, ui.Settings(ui_settings.ProviderRefsLoaded("p1", 1, 2, 1)))
+  |> view_string
+  |> should_contain(
+    "bifrost is in use — 2 threads and 1 bot pin it, so deleting it now is refused. Re-aim or delete those first.",
+  )
+  // Singular thread
+  step(armed, ui.Settings(ui_settings.ProviderRefsLoaded("p1", 1, 1, 0)))
+  |> view_string
+  |> should_contain(
+    "bifrost is in use — 1 thread pins it, so deleting it now is refused. Delete that thread first.",
+  )
+  // Multiple threads
+  step(armed, ui.Settings(ui_settings.ProviderRefsLoaded("p1", 1, 3, 0)))
+  |> view_string
+  |> should_contain(
+    "bifrost is in use — 3 threads pin it, so deleting it now is refused. Delete those threads first.",
+  )
+  // Already-disabled referenced provider (offers only Keep, still names remedy)
+  let disabled_html =
+    base
+    |> step(ui.Settings(ui_settings.DeleteRequested("p2")))
+    |> step(ui.Settings(ui_settings.ProviderRefsLoaded("p2", 1, 0, 1)))
+    |> view_string
+  should_contain(
+    disabled_html,
+    "retired-gw is in use — 1 bot pins it, so deleting it now is refused. Re-aim or delete it first.",
+  )
+  should_not_contain(disabled_html, "Disable instead")
+}
+
+/// R7: edit-provider key label carries `(optional)` like Add, drops the
+/// redundant stored-key sentence from the transient placeholder, and retains
+/// the TWO persistent carriers (key-hint `<small>` + footer presence summary).
+pub fn settings_recritique_r7_edit_provider_key_two_carriers_test() {
+  let html =
+    new_model()
+    |> step(
+      ui.ProvidersLoaded([
+        prov("p1", "keyed", True, True),
+        prov("p2", "keyless", True, False),
+      ]),
+    )
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
+    |> step(ui.Settings(ui_settings.EditToggled("p1", "http://x/v1", True)))
+    |> view_string
+  should_contain(
+    html,
+    "for=\"edit-provider-p1-api-key\">API key (optional)</label>",
+  )
+  should_contain(
+    html,
+    "for=\"edit-provider-p2-api-key\">API key (optional)</label>",
+  )
+  // Redundant placeholder sentences are gone.
+  should_not_contain(html, "Leave blank to keep stored key")
+  should_not_contain(html, "Optional — no key stored")
+  // Both persistent carriers remain: the `<small>` hint and the footer summary.
+  should_contain(
+    html,
+    "A key is stored (encrypted at rest). Leave blank to keep it, or enter a new key to replace it.",
+  )
+  should_contain(html, "key set · http://x/v1")
+}
+
+/// R8: copy register pass — every status notice names its entity (with hostile
+/// names escaped), standalone line states are sentence-cased, and chat-only
+/// uses one consistent hyphenated phrase.
+pub fn settings_recritique_r8_copy_register_test() {
+  let base =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(
+      ui.BotsLoaded([bot_row_with_tools("b1", "Helper", "", None, Some([]))]),
+    )
+    |> step(ui.SettingsToggled)
+
+  // Entity-named status notices (including hostile name escaping).
+  step(base, ui.Settings(ui_settings.ProviderEdited("p1", "<b>gw</b>")))
+  |> view_string
+  |> should_contain("Provider &quot;&lt;b&gt;gw&lt;/b&gt;&quot; saved.")
+  step(base, ui.Settings(ui_settings.BotEdited("b1", "Helper")))
+  |> view_string
+  |> should_contain("Bot &quot;Helper&quot; saved.")
+
+  // Unified chat-only phrase on card, warning, and degraded placeholder.
+  let degraded_html =
+    base
+    |> step(ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
+    |> step(ui.Settings(ui_settings.BotToolsFetchFailed))
+    |> step(ui.Settings(ui_settings.BotToolsCustomToggled))
+    |> view_string
+  should_contain(degraded_html, "chat-only (no tools)")
+  should_contain(
+    degraded_html,
+    "placeholder=\"Tools, comma-separated (blank = chat-only)\"",
+  )
+  should_contain(
+    degraded_html,
+    "Tool list unavailable — enter names, comma-separated.",
+  )
+  should_not_contain(degraded_html, "chat only")
 }
