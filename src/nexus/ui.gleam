@@ -1033,7 +1033,10 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     // ---- Providers: metadata only (P5; CRUD lives in ui_settings) ----
     ProvidersLoaded(providers) -> {
       let settings_error =
-        clear_surface_error(model.settings_error, "could not load providers:")
+        clear_surface_error(
+          model.settings_error,
+          ui_settings.load_providers_error_prefix,
+        )
       let model =
         Model(..model, provider_list: providers, settings_error: settings_error)
       let enabled = list.any(providers, fn(p) { p.enabled })
@@ -1044,7 +1047,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         list.filter(model.log, fn(line) {
           case line {
             AlertLine(text, _, _) ->
-              !string.starts_with(text, "could not load providers:")
+              !string.starts_with(text, ui_settings.load_providers_error_prefix)
               && {
                 !enabled
                 || text != "no provider configured — add one in Settings"
@@ -1107,7 +1110,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     }
 
     ProvidersFailed(reason) -> {
-      let text = "could not load providers: " <> reason
+      let text = ui_settings.load_providers_error_prefix <> " " <> reason
       // A failed first load is SETTLED (`F11`) — the tri-state marks the
       // direction: the section's failed-settled state (with Retry,
       // re-critique R1) replaces the false-empty copy, and the error
@@ -1133,7 +1136,11 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             Model(
               ..model,
               providers_seen: ui_settings.LoadFailed,
-              log: replace_alert(model.log, "could not load providers:", alert),
+              log: replace_alert(
+                model.log,
+                ui_settings.load_providers_error_prefix,
+                alert,
+              ),
             ),
             effect.none(),
           )
@@ -1144,7 +1151,10 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     // ---- Bots (bots plan P1) ----
     BotsLoaded(bots) -> {
       let settings_error =
-        clear_surface_error(model.settings_error, "could not load bots:")
+        clear_surface_error(
+          model.settings_error,
+          ui_settings.load_bots_error_prefix,
+        )
       // The composer's picker re-aims (the pick_provider rule, bot
       // edition): a bot deleted elsewhere must not stay selected, and a
       // fresh or deselected picker falls to the FIRST bot — compose-new
@@ -1169,7 +1179,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         list.filter(model.log, fn(line) {
           case line {
             AlertLine(text, _, _) ->
-              !string.starts_with(text, "could not load bots:")
+              !string.starts_with(text, ui_settings.load_bots_error_prefix)
             _ -> True
           }
         })
@@ -1188,7 +1198,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     }
 
     BotsFailed(reason) -> {
-      let text = "could not load bots: " <> reason
+      let text = ui_settings.load_bots_error_prefix <> " " <> reason
       // A failed first load is SETTLED (`F11`) — same tri-state rule as
       // the provider arm above: the section shows its failed-settled
       // state (with Retry, re-critique R1) instead of a stuck "loading…"
@@ -1212,7 +1222,11 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             Model(
               ..model,
               bots_seen: ui_settings.LoadFailed,
-              log: replace_alert(model.log, "could not load bots:", alert),
+              log: replace_alert(
+                model.log,
+                ui_settings.load_bots_error_prefix,
+                alert,
+              ),
             ),
             effect.none(),
           )
@@ -1314,7 +1328,10 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     // banner drops — the retry's own outcome re-arms both.
     Settings(ui_settings.LoadRetryProviders) -> {
       let settings_error =
-        clear_surface_error(model.settings_error, "could not load providers:")
+        clear_surface_error(
+          model.settings_error,
+          ui_settings.load_providers_error_prefix,
+        )
       #(
         Model(
           ..model,
@@ -1327,7 +1344,10 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
 
     Settings(ui_settings.LoadRetryBots) -> {
       let settings_error =
-        clear_surface_error(model.settings_error, "could not load bots:")
+        clear_surface_error(
+          model.settings_error,
+          ui_settings.load_bots_error_prefix,
+        )
       #(
         Model(
           ..model,
@@ -1382,7 +1402,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                   ..model,
                   settings_error: clear_surface_error(
                     model.settings_error,
-                    "could not load providers:",
+                    ui_settings.load_providers_error_prefix,
                   ),
                 ),
                 [providers_effect(model), ..effs],
@@ -1392,7 +1412,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                   ..model,
                   settings_error: clear_surface_error(
                     model.settings_error,
-                    "could not load bots:",
+                    ui_settings.load_bots_error_prefix,
                   ),
                 ),
                 [bots_effect(model), ..effs],

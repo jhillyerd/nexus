@@ -69,6 +69,17 @@ pub type LoadSeen {
   LoadFailed
 }
 
+/// The list-load failure prefixes (R1 review): the ONE definition of
+/// what a load failure is. The banner's Retry match (`load_retry_for`),
+/// the shell's construction of the failure text, its surface cleanup
+/// (`clear_surface_error`), and the chat alert dedup (`replace_alert`)
+/// all reuse these — a drifted literal in any one of them would silently
+/// drop the Retry, strand the banner after a retry, or mislabel the
+/// chat-side dedup, with no compiler error to catch it.
+pub const load_providers_error_prefix = "could not load providers:"
+
+pub const load_bots_error_prefix = "could not load bots:"
+
 /// Which section tab is active inside the Add/Edit Bot `<dialog open>`.
 /// Inactive panels stay mounted inside the `<form>` under `attr.hidden`
 /// so Lustre's form-submit decoder receives every tab's values in one
@@ -2333,10 +2344,10 @@ fn load_failed_row(copy: String, id: String, msg: Msg) -> Element(Msg) {
 /// on the shell side, so the banner's button and the shell's cleanup
 /// agree on what a load failure is.
 fn load_retry_for(text: String) -> Option(Msg) {
-  case string.starts_with(text, "could not load providers:") {
+  case string.starts_with(text, load_providers_error_prefix) {
     True -> Some(LoadRetryProviders)
     False ->
-      case string.starts_with(text, "could not load bots:") {
+      case string.starts_with(text, load_bots_error_prefix) {
         True -> Some(LoadRetryBots)
         False -> None
       }
@@ -2578,9 +2589,14 @@ fn bots_section(
             html.text("loading…"),
           ])
         [], _, LoadFailed, _ ->
+          // The id carries a -bots suffix: `view` keeps BOTH sections
+          // mounted (the inactive one attr.hidden), so this row and the
+          // Providers panel's would otherwise render one id twice —
+          // invalid HTML, and DOM order would make getElementById
+          // resolve to the hidden copy (R1 review).
           load_failed_row(
             "Providers could not be loaded.",
-            "retry-providers-load",
+            "retry-providers-load-bots",
             LoadRetryProviders,
           )
         // Without a provider there is nothing to template: offer a direct

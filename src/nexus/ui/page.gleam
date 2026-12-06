@@ -3143,7 +3143,8 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
   /* Re-critique R1: the Settings load-retry buttons ride their own rule
      so the Wave 3/6 selector lists above stay the stable pin targets —
      same 44px floor, same compact `.open-settings-btn` chrome. */
-  #app #settings-alert-retry, #app #retry-providers-load, #app #retry-bots-load {
+  #app #settings-alert-retry, #app #retry-providers-load,
+  #app #retry-providers-load-bots, #app #retry-bots-load {
     min-height: max(44px, 2.75rem);
   }
   #app .tool-pop .close, #app .info-pop .close, #app .settings-pop .close,

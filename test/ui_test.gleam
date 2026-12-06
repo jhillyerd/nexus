@@ -5037,6 +5037,10 @@ pub fn r1_retry_scopes_and_both_failed_lead_test() {
     |> step(ui.SettingsToggled)
   let html = view_string(both)
   should_contain(html, "Providers could not be loaded.")
+  // The Bots tab's copy of the provider-failed row carries a distinct
+  // id: both sections stay mounted (the inactive one attr.hidden), so
+  // reusing the Providers panel's id would render it twice (R1 review).
+  should_contain(html, "id=\"retry-providers-load-bots\"")
   should.be_false(string.contains(html, "No providers yet"))
   should.be_false(string.contains(html, "No bots yet"))
 }
