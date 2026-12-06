@@ -681,7 +681,16 @@ pub fn m3_page_autoscroll_script_test() {
   // script reads the clamp as a drag, unpins, and following dies for
   // the rest of the turn.
   should.be_true(string.contains(html, "lastSetHeight"))
+  should.be_true(string.contains(html, "lastSetClientHeight"))
+  should.be_true(string.contains(html, "log.scrollTop < lastSetTop - grow - 4"))
   should.be_true(string.contains(html, "log.scrollHeight >= lastSetHeight - 4"))
+  // Client-height growth (viewport taller, composer shrink) clamps scrollTop
+  // downward with scrollHeight unchanged, and #log can resize without a window
+  // resize event — both dragged() and a ResizeObserver on #log handle it, and
+  // onScroll refreshes the baseline whenever a clamp lands at the bottom.
+  should.be_true(string.contains(html, "new ResizeObserver("))
+  should.be_true(string.contains(html, "}).observe(log);"))
+  should.be_true(string.contains(html, "if (pinned && fromBottom <= 4)"))
   // The live thinking block's body is a scroll container of its own (the
   // 40vh cap in css() — the two must agree, or the follow targets
   // nothing): past the cap the trace streams in below the body's fold
