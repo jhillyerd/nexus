@@ -1325,6 +1325,18 @@ fn dialog_js() -> String {
   <> "    if (!root) return;\n"
   <> "    var dlg = topDialog(root);\n"
   <> "    if (!dlg) return;\n"
+  <> "    if (e.key === 'Enter') {\n"
+  <> "      var aeEnter = root.activeElement;\n"
+  <> "      if (\n"
+  <> "        aeEnter &&\n"
+  <> "        aeEnter.tagName === 'INPUT' &&\n"
+  <> "        aeEnter.closest &&\n"
+  <> "        aeEnter.closest('.tool-picker-filter')\n"
+  <> "      ) {\n"
+  <> "        e.preventDefault();\n"
+  <> "        return;\n"
+  <> "      }\n"
+  <> "    }\n"
   <> "    if (e.key === 'Escape') {\n"
   <> "      if (e.defaultPrevented || dlg.querySelector('.combo-list.open')) return;\n"
   <> "      e.preventDefault();\n"
@@ -2156,6 +2168,15 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   border: none; background: none; font-size: var(--pico-font-size); line-height: 1;
   color: var(--pico-muted-color); }
 #app .filter-box #filter-clear:hover { color: var(--pico-color); }
+/* Wave 7 re-critique R4: reusable class sibling of #filter-clear for the
+   tool picker's `.filter-box` (multiple bot dialogs stay mounted under
+   hidden, so an ID would collide). */
+#app .filter-box .filter-clear { position: absolute; top: 50%; right: .2rem;
+  transform: translateY(-50%); padding: 0; min-width: 1.75rem; min-height: 1.75rem;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: none; background: none; font-size: var(--pico-font-size); line-height: 1;
+  color: var(--pico-muted-color); }
+#app .filter-box .filter-clear:hover { color: var(--pico-color); }
 .archive-toggle-row { margin: .65rem 0; }
 #app .toggle { font-size: var(--nexus-text-sm); padding: .32rem .65rem;
   color: var(--pico-muted-color); }
@@ -2240,6 +2261,15 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   color: var(--nexus-status-err);
   border-color: color-mix(in srgb, var(--nexus-status-err) 45%, transparent);
   background: color-mix(in srgb, var(--nexus-status-err) 10%, transparent); }
+/* Wave 7 re-critique R5: DESIGN.md hover-gating rule — touch devices have no
+   hover reveal, so Delete shows its danger ink at rest instead of blending
+   into Edit. */
+@media (hover: none) {
+  #app .ctl.danger-quiet {
+    color: var(--nexus-status-err);
+    border-color: color-mix(in srgb, var(--nexus-status-err) 45%, transparent);
+  }
+}
 .inline-editor { display: flex; flex-wrap: wrap; gap: .4rem; }
 .inline-editor input { flex: 1; min-width: 0; }
 #app .inline-editor button { font-size: var(--nexus-text-meta); padding: .22rem .55rem; flex-shrink: 0; }
@@ -2590,6 +2620,7 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 .tool-picker legend { font-size: var(--nexus-text-label); font-weight: 600; text-transform: uppercase;
   letter-spacing: .07em; color: var(--pico-muted-color); padding: 0 .25rem; }
 .tool-picker-controls { display: flex; align-items: center; gap: .3rem; flex-wrap: wrap; }
+.tool-picker-filter { display: flex; }
 #app .tool-picker-controls button { font-size: var(--nexus-text-label); padding: .15rem .5rem; margin: 0; }
 .tool-picker-count { margin-left: auto; font-variant-numeric: tabular-nums; }
 #app .tool-picker-warn { padding: .42rem .6rem; border-radius: 8px;
@@ -3207,6 +3238,14 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
   #app #retry-providers-load-bots, #app #retry-bots-load {
     min-height: max(44px, 2.75rem);
   }
+  /* Wave 7 re-critique R4: tool-picker filter clear target matches #filter-clear. */
+  #app .filter-box .filter-clear {
+    min-height: max(44px, 2.75rem);
+    min-width: max(44px, 2.75rem);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
   #app .tool-pop .close, #app .info-pop .close, #app .settings-pop .close,
   #app .filter-box #filter-clear, #app #jump-latest,
   #app #archive-undo-dismiss, #app #settings-alert-dismiss,
@@ -3261,6 +3300,10 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
   }
   #app .close, #app #settings-alert-dismiss, #app #settings-status-dismiss,
   #app .filter-box #filter-clear {
+    min-width: 24px;
+  }
+  #app .filter-box .filter-clear {
+    min-height: 24px;
     min-width: 24px;
   }
 }

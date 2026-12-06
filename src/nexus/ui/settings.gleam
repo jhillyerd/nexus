@@ -312,6 +312,13 @@ pub type State {
     bot_tools: ToolCatalogState,
     bot_tools_picked: List(String),
     bot_tools_custom: Bool,
+    /// Client-side filter query for the open bot dialog's tool picker
+    /// (wave7-recritique R4): hides non-matching checkboxes without
+    /// altering `bot_tools_picked` or bumping `dialog_dirty`. `gen`
+    /// rotates on programmatic clear / dialog close so the uncontrolled
+    /// input resets cleanly (the chat `.filter-box` pattern).
+    bot_tools_filter: String,
+    bot_tools_filter_gen: Int,
     /// Armed when the user flips Custom tools OFF → ON with no ticks while
     /// the tool catalog is still loading (`F3`): once `BotToolsLoaded` lands,
     /// seeds `bot_tools_picked` with the deployment defaults unless the user
@@ -400,7 +407,7 @@ pub type Msg {
   EnabledToggled(id: String, enabled: Bool)
   DeleteRequested(id: String)
   DeleteCancelled
-  DeleteConfirmed(id: String)
+  DeleteConfirmed(id: String, name: String)
   /// Row control: call the registry's live model list for this provider
   /// and render ok (+ aliases) or the fixed failure reason. Rows test
   /// independently and in parallel (`F14`) — the reply is keyed by id.
@@ -418,10 +425,10 @@ pub type Msg {
   Created(provider: Provider)
   /// An inline provider edit landed for `id` (closes `edit` only if it
   /// still targets `id`, and asks the parent to reload the list).
-  ProviderEdited(id: String)
+  ProviderEdited(id: String, name: String)
   /// An enable/disable/delete landed (the parent reloads the list; does
   /// not disturb an unrelated open inline editor).
-  Mutated
+  Mutated(name: String)
   /// Any provider mutation failed; `reason` is the registry's fixed
   /// text (e.g. the delete 409 guard) and `field` identifies the
   /// offending form input when the failure is a field validation error.
@@ -512,20 +519,20 @@ pub type Msg {
   BotInboundToggled(id: String, allow: Bool)
   BotDeleteRequested(id: String)
   BotDeleteCancelled
-  BotDeleteConfirmed(id: String)
+  BotDeleteConfirmed(id: String, name: String)
   // ---- Bot registry replies ----
   /// A bot was created (the parent reloads the bot list).
   BotCreated(bot: Bot)
   /// An inline bot edit landed for `id` (closes `bot_edit` only if it
   /// still targets `id`, and asks the parent to reload the list).
-  BotEdited(id: String)
+  BotEdited(id: String, name: String)
   /// A row-level bot mutation (e.g. inbound toggle) landed (the parent
   /// reloads the list; does not disturb an unrelated open inline editor).
-  BotMutated
+  BotMutated(name: String)
   /// A bot DELETED (the parent reloads the bot list AND scrubs the
   /// thread registry's provenance mirror — deletion is the one mutation
   /// whose id the parent needs).
-  BotDeletedOk(id: String)
+  BotDeletedOk(id: String, name: String)
   /// Any bot mutation failed; `reason` is the registry's fixed text and
   /// `field` identifies the offending form input when applicable —
   /// surfaced here AND as a chat-log note via `OpFailed`.
@@ -556,6 +563,9 @@ pub type Msg {
   BotToolsDefaults
   BotToolsAll
   BotToolsNone
+  /// The tool picker's filter input changed or was cleared (R4).
+  BotToolsFilterChanged(query: String)
+  BotToolsFilterCleared
   /// Dismissed the visible Settings alert banner (`#settings-alert`, Wave 6 F13).
   ErrorDismissed
   /// Dismissed the polite Settings confirmation notice (`#settings-status`, Wave 2 F5).
@@ -633,6 +643,8 @@ pub fn init() -> State {
     bot_tools: ToolCatalogIdle,
     bot_tools_picked: [],
     bot_tools_custom: False,
+    bot_tools_filter: "",
+    bot_tools_filter_gen: 0,
     bot_tools_seed_defaults: False,
     bot_cw_draft: None,
     bot_cw_gen: 0,
@@ -722,6 +734,11 @@ fn stand_down_forms(state: State) -> State {
     bot_edit: None,
     bot_edit_sync_pending: False,
     bot_tools_seed_defaults: False,
+    bot_tools_filter: "",
+    bot_tools_filter_gen: bump_if(
+      state.bot_tools_filter_gen,
+      state.bot_tools_filter != "",
+    ),
     bot_cw_draft: None,
     bot_dialog_tab: BotGeneralTab,
     bot_workspace_mode_draft: None,
@@ -800,10 +817,20 @@ fn guard_close(
 
 fn stale_reply_signals(reply: Msg) -> List(Signal) {
   case reply {
-    Created(_) | ProviderEdited(_) | Mutated -> [ProvidersChanged]
-    BotCreated(_) | BotEdited(_) | BotMutated -> [BotsChanged]
-    BotDeletedOk(id) -> [BotsChanged, BotRemoved(id)]
+    Created(_) | ProviderEdited(_, _) | Mutated(_) -> [ProvidersChanged]
+    BotCreated(_) | BotEdited(_, _) | BotMutated(_) -> [BotsChanged]
+    BotDeletedOk(id, _) -> [BotsChanged, BotRemoved(id)]
     _ -> []
+  }
+}
+
+/// Format a polite Settings status notice naming the mutated entity
+/// (`wave7-recritique R8`): every CRUD outcome names what changed,
+/// falling back to the generic wording only if a caller supplies no name.
+fn named_notice(kind: String, name: String, verb: String) -> String {
+  case string.trim(name) {
+    "" -> kind <> " " <> verb <> "."
+    trimmed -> kind <> " \"" <> trimmed <> "\" " <> verb <> "."
   }
 }
 
@@ -1173,24 +1200,24 @@ pub fn update(
         False -> #(state, effect.none(), [])
       }
 
-    DeleteConfirmed(id) ->
+    DeleteConfirmed(id, name) ->
       case state.pending_op {
         Some(_) -> #(state, effect.none(), [])
         None ->
           arm_pending(
             State(..state, confirm: Some(id)),
             DeletingProvider(id),
-            delete_provider_effect(providers, id),
+            delete_provider_effect(providers, id, name),
           )
       }
 
-    ProviderEdited(id) -> {
+    ProviderEdited(id, name) -> {
       let closing = state.edit == Some(id)
       #(
         State(
           ..state,
           pending_op: None,
-          status_notice: Some("Provider saved."),
+          status_notice: Some(named_notice("Provider", name, "saved")),
           edit: case closing {
             True -> None
             False -> state.edit
@@ -1215,7 +1242,7 @@ pub fn update(
       )
     }
 
-    Mutated -> {
+    Mutated(name) -> {
       let was_deleting = case state.pending_op {
         Some(DeletingProvider(_)) -> True
         _ -> False
@@ -1242,10 +1269,12 @@ pub fn update(
         State(
           ..reset_confirm_refs(state, confirmed_id),
           pending_op: None,
-          status_notice: Some(case was_deleting {
-            True -> "Provider deleted."
-            False -> "Provider updated."
-          }),
+          status_notice: Some(
+            named_notice("Provider", name, case was_deleting {
+              True -> "deleted"
+              False -> "updated"
+            }),
+          ),
           last_error: None,
           bot_aliases: dict.new(),
           bot_alias_provider: None,
@@ -1516,6 +1545,11 @@ pub fn update(
         bot_workspace_net_draft: None,
         bot_cw_draft: None,
         bot_tools_seed_defaults: False,
+        bot_tools_filter: "",
+        bot_tools_filter_gen: bump_if(
+          state.bot_tools_filter_gen,
+          state.bot_tools_filter != "",
+        ),
         bot_alias_provider: None,
         bot_add_model_draft: "",
         add_bot_form_gen: state.add_bot_form_gen + 1,
@@ -1681,24 +1715,24 @@ pub fn update(
         _ -> #(State(..state, bot_confirm: None), effect.none(), [])
       }
 
-    BotDeleteConfirmed(id) ->
+    BotDeleteConfirmed(id, name) ->
       case state.pending_op {
         Some(_) -> #(state, effect.none(), [])
         None ->
           arm_pending(
             State(..state, bot_confirm: Some(id)),
             DeletingBot(id),
-            delete_bot_effect(bots, id),
+            delete_bot_effect(bots, id, name),
           )
       }
 
-    BotEdited(id) -> {
+    BotEdited(id, name) -> {
       let closing = state.bot_edit == Some(id)
       #(
         State(
           ..state,
           pending_op: None,
-          status_notice: Some("Bot saved."),
+          status_notice: Some(named_notice("Bot", name, "saved")),
           edit_bot_gen: state.edit_bot_gen + 1,
           bot_edit: case closing {
             True -> None
@@ -1740,6 +1774,14 @@ pub fn update(
             True -> False
             False -> state.bot_tools_seed_defaults
           },
+          bot_tools_filter: case closing {
+            True -> ""
+            False -> state.bot_tools_filter
+          },
+          bot_tools_filter_gen: bump_if(
+            state.bot_tools_filter_gen,
+            closing && state.bot_tools_filter != "",
+          ),
           bot_edit_model_drafts: dict.delete(state.bot_edit_model_drafts, id),
           // Saved and closed (`F1`): nothing left to discard.
           dialog_dirty: case closing {
@@ -1756,20 +1798,20 @@ pub fn update(
       )
     }
 
-    BotMutated -> #(
+    BotMutated(name) -> #(
       // A row-level bot mutation (e.g. inbound toggle) landed: leave any
       // unrelated open inline editor untouched.
       State(
         ..state,
         pending_op: None,
-        status_notice: Some("Bot updated."),
+        status_notice: Some(named_notice("Bot", name, "updated")),
         bot_last_error: None,
       ),
       effect.none(),
       [BotsChanged],
     )
 
-    BotDeletedOk(id) -> #(
+    BotDeletedOk(id, name) -> #(
       State(
         ..state,
         pending_op: None,
@@ -1777,7 +1819,7 @@ pub fn update(
           True -> None
           False -> state.bot_confirm
         },
-        status_notice: Some("Bot deleted."),
+        status_notice: Some(named_notice("Bot", name, "deleted")),
         bot_last_error: None,
         bot_invalid_field: None,
         bot_edit_model_drafts: dict.delete(state.bot_edit_model_drafts, id),
@@ -1875,6 +1917,11 @@ pub fn update(
             ..state,
             bot_tools_custom: False,
             bot_tools_seed_defaults: False,
+            bot_tools_filter: "",
+            bot_tools_filter_gen: bump_if(
+              state.bot_tools_filter_gen,
+              state.bot_tools_filter != "",
+            ),
             bot_edit_sync_pending: False,
             dialog_dirty: True,
           ),
@@ -1993,6 +2040,26 @@ pub fn update(
         bot_tools_seed_defaults: False,
         bot_edit_sync_pending: False,
         dialog_dirty: True,
+      ),
+      effect.none(),
+      [],
+    )
+
+    // Tool picker filter (wave7-recritique R4): display-only — never
+    // alters `bot_tools_picked` and never bumps `dialog_dirty`. Clear
+    // rotates `bot_tools_filter_gen` so the uncontrolled input resets
+    // cleanly (the chat `.filter-box` pattern).
+    BotToolsFilterChanged(query) -> #(
+      State(..state, bot_tools_filter: query),
+      effect.none(),
+      [],
+    )
+
+    BotToolsFilterCleared -> #(
+      State(
+        ..state,
+        bot_tools_filter: "",
+        bot_tools_filter_gen: state.bot_tools_filter_gen + 1,
       ),
       effect.none(),
       [],
@@ -2352,7 +2419,7 @@ fn load_failed_row(copy: String, id: String, msg: Msg) -> Element(Msg) {
 /// tell them apart, and don't need to (the shell's first-load rules do).
 fn loading_line() -> Element(Msg) {
   html.p([attr.class("muted"), attr.role("status")], [
-    html.text("loading…"),
+    html.text("Loading…"),
   ])
 }
 
@@ -2867,7 +2934,7 @@ fn bot_row(
               // confirm above.
               attr.aria("label", "Delete forever — " <> b.name),
               attr.disabled(busy),
-              event.on_click(BotDeleteConfirmed(id)),
+              event.on_click(BotDeleteConfirmed(id, b.name)),
               ..busy_attrs(deleting)
             ],
             [
@@ -2920,7 +2987,7 @@ fn bot_meta_lines(
     // the choice stands out.
     Some([]) ->
       html.span([attr.class("provider-sub")], [
-        html.text("no tools (chat only)"),
+        html.text("chat-only (no tools)"),
       ])
     Some(names) ->
       html.div(
@@ -4308,7 +4375,7 @@ fn bot_tools_picker(
                   case catalog_default_names(catalog) {
                     [] -> [
                       html.span([attr.class("muted")], [
-                        html.text("no built-in tools in this deployment"),
+                        html.text("No built-in tools in this deployment."),
                       ]),
                     ]
                     names ->
@@ -4322,13 +4389,13 @@ fn bot_tools_picker(
             ToolCatalogFailed -> [
               html.span([attr.class("muted")], [
                 html.text(
-                  "the tool list is unavailable, so the preview can't load",
+                  "The tool list is unavailable, so the preview can't load.",
                 ),
               ]),
             ]
             _ -> [
               html.span([attr.class("muted")], [
-                html.text("loading tool list…"),
+                html.text("Loading tool list…"),
               ]),
             ]
           }
@@ -4351,7 +4418,7 @@ fn bot_tools_picker(
                     attr.name("tools"),
                     attr.value(string.join(state.bot_tools_picked, ", ")),
                     attr.placeholder(
-                      "Tools, comma-separated (blank = none, chat only)",
+                      "Tools, comma-separated (blank = chat-only)",
                     ),
                     attr.aria("label", "Bot tools"),
                     touched_input(),
@@ -4362,7 +4429,7 @@ fn bot_tools_picker(
                   "tools-raw-note",
                   html.span([attr.class("muted")], [
                     html.text(
-                      "tool list unavailable — enter names, comma-separated",
+                      "Tool list unavailable — enter names, comma-separated.",
                     ),
                   ]),
                 ),
@@ -4378,7 +4445,12 @@ fn bot_tools_picker(
                       !list.contains(known_names, name)
                     })
                   #(
-                    render_catalog_tools(tools, unknown, state.bot_tools_picked),
+                    render_catalog_tools(
+                      tools,
+                      unknown,
+                      state.bot_tools_picked,
+                      state.bot_tools_filter,
+                    ),
                     list.length(unknown),
                     Some(list.length(tools)),
                   )
@@ -4473,7 +4545,7 @@ fn bot_tools_picker(
                       _ -> [
                         html.span([attr.class("muted")], [
                           html.text(
-                            "unavailable (not listed): "
+                            "Unavailable (not listed): "
                             <> string.join(unavailable, ", "),
                           ),
                         ]),
@@ -4482,9 +4554,14 @@ fn bot_tools_picker(
                   )
                 _ -> [selection_summary]
               }
+              let filter_row = case catalog {
+                ToolCatalogOk(_) -> tool_picker_filter_row(state)
+                _ -> element.none()
+              }
               list.append(
                 [
                   html.div([attr.class("tool-picker-controls")], controls),
+                  filter_row,
                   chat_only_warn,
                   html.div([attr.class("tool-picker-list")], boxes),
                 ],
@@ -4492,7 +4569,7 @@ fn bot_tools_picker(
                   ToolCatalogOk(_) -> []
                   _ -> [
                     html.span([attr.class("muted")], [
-                      html.text("loading tool list…"),
+                      html.text("Loading tool list…"),
                     ]),
                   ]
                 },
@@ -4514,6 +4591,60 @@ fn catalog_default_names(catalog: bot_registry.ToolCatalog) -> List(String) {
   |> list.map(fn(t) { t.name })
 }
 
+/// Tool picker filter input (`wave7-recritique R4`, `.filter-box` pattern):
+/// uncontrolled input keyed on `bot_tools_filter_gen` so programmatic clears
+/// replace the element cleanly without racing typing, plus a clear `×` button
+/// floated inside the right edge. No `name` attribute — never rides form submit.
+fn tool_picker_filter_row(state: State) -> Element(Msg) {
+  keyed.element("div", [attr.class("tool-picker-filter")], [
+    #(
+      "tool-filter-" <> int.to_string(state.bot_tools_filter_gen),
+      html.div([attr.class("filter-box")], [
+        html.input([
+          attr.type_("text"),
+          attr.value(state.bot_tools_filter),
+          attr.placeholder("Filter tools…"),
+          attr.aria("label", "Filter tools"),
+          event.on_input(BotToolsFilterChanged),
+        ]),
+        case string.trim(state.bot_tools_filter) {
+          "" -> element.none()
+          _ ->
+            html.button(
+              [
+                attr.class("filter-clear"),
+                attr.type_("button"),
+                attr.title("Clear tool filter"),
+                attr.aria("label", "Clear tool filter"),
+                event.on_click(BotToolsFilterCleared),
+              ],
+              [html.text("×")],
+            )
+        },
+      ]),
+    ),
+  ])
+}
+
+fn tool_source_label(source: bot_registry.ToolSource) -> String {
+  case source {
+    bot_registry.Builtin -> "built-in"
+    bot_registry.Plugin(p) -> "plugin: " <> p
+    bot_registry.Mcp(s) -> "mcp: " <> s
+  }
+}
+
+fn tool_matches_filter(tool: bot_registry.CatalogTool, needle: String) -> Bool {
+  case needle {
+    "" -> True
+    q ->
+      string.contains(string.lowercase(tool.name), q)
+      || string.contains(string.lowercase(tool.title), q)
+      || string.contains(string.lowercase(tool.description), q)
+      || string.contains(string.lowercase(tool_source_label(tool.source)), q)
+  }
+}
+
 /// Render the settled catalog tools plus any stored-but-unknown picks.
 /// When only built-in tools exist, renders a flat list (zero header
 /// clutter); once any plugin or MCP server contributes tools, groups by
@@ -4524,89 +4655,117 @@ fn render_catalog_tools(
   tools: List(bot_registry.CatalogTool),
   unknown: List(String),
   picked: List(String),
+  filter_query: String,
 ) -> List(Element(Msg)) {
-  let picked_set =
-    list.fold(picked, dict.new(), fn(acc, name) { dict.insert(acc, name, Nil) })
-  let has_external = list.any(tools, fn(t) { t.source != bot_registry.Builtin })
-  let unknown_boxes =
-    list.map(unknown, fn(name) {
-      tool_checkbox(name, True, "(not in catalog)", "", False)
-    })
-  case has_external {
-    False ->
-      list.append(
-        list.map(tools, fn(t) {
-          tool_checkbox(
-            t.name,
-            dict.has_key(picked_set, t.name),
-            t.title,
-            t.description,
-            t.is_default,
+  let trimmed = string.trim(filter_query)
+  let needle = string.lowercase(trimmed)
+  let visible_tools =
+    list.filter(tools, fn(t) { tool_matches_filter(t, needle) })
+  let visible_unknown = case needle {
+    "" -> unknown
+    q ->
+      list.filter(unknown, fn(name) {
+        string.contains(string.lowercase(name), q)
+      })
+  }
+  case visible_tools, visible_unknown, trimmed {
+    [], [], q if q != "" -> [
+      html.span([attr.class("muted tool-picker-empty")], [
+        html.text("No tools match \"" <> q <> "\"."),
+      ]),
+    ]
+    _, _, _ -> {
+      let picked_set =
+        list.fold(picked, dict.new(), fn(acc, name) {
+          dict.insert(acc, name, Nil)
+        })
+      let has_external =
+        list.any(tools, fn(t) { t.source != bot_registry.Builtin })
+      let unknown_boxes =
+        list.map(visible_unknown, fn(name) {
+          tool_checkbox(name, True, "(not in catalog)", "", False)
+        })
+      case has_external {
+        False ->
+          list.append(
+            list.map(visible_tools, fn(t) {
+              tool_checkbox(
+                t.name,
+                dict.has_key(picked_set, t.name),
+                t.title,
+                t.description,
+                t.is_default,
+              )
+            }),
+            unknown_boxes,
           )
-        }),
-        unknown_boxes,
-      )
-    True -> {
-      // Single pass: bucket tools by source in reverse order, then reverse
-      // each bucket when emitting Built-in → Plugin → MCP sections.
-      let #(builtins_rev, plugin_map, mcp_map) =
-        list.fold(tools, #([], dict.new(), dict.new()), fn(acc, t) {
-          let #(builtins, plugins, mcps) = acc
-          case t.source {
-            bot_registry.Builtin -> #([t, ..builtins], plugins, mcps)
-            bot_registry.Plugin(p) -> {
-              let existing = result.unwrap(dict.get(plugins, p), [])
-              #(builtins, dict.insert(plugins, p, [t, ..existing]), mcps)
-            }
-            bot_registry.Mcp(s) -> {
-              let existing = result.unwrap(dict.get(mcps, s), [])
-              #(builtins, plugins, dict.insert(mcps, s, [t, ..existing]))
-            }
+        True -> {
+          // Single pass: bucket visible tools by source in reverse order,
+          // then reverse each bucket when emitting Built-in → Plugin → MCP
+          // sections (empty groups are omitted automatically).
+          let #(builtins_rev, plugin_map, mcp_map) =
+            list.fold(visible_tools, #([], dict.new(), dict.new()), fn(acc, t) {
+              let #(builtins, plugins, mcps) = acc
+              case t.source {
+                bot_registry.Builtin -> #([t, ..builtins], plugins, mcps)
+                bot_registry.Plugin(p) -> {
+                  let existing = result.unwrap(dict.get(plugins, p), [])
+                  #(builtins, dict.insert(plugins, p, [t, ..existing]), mcps)
+                }
+                bot_registry.Mcp(s) -> {
+                  let existing = result.unwrap(dict.get(mcps, s), [])
+                  #(builtins, plugins, dict.insert(mcps, s, [t, ..existing]))
+                }
+              }
+            })
+          let render_bucket = fn(items_rev: List(bot_registry.CatalogTool)) {
+            items_rev
+            |> list.reverse
+            |> list.map(fn(t) {
+              tool_checkbox(
+                t.name,
+                dict.has_key(picked_set, t.name),
+                t.title,
+                t.description,
+                t.is_default,
+              )
+            })
           }
-        })
-      let render_bucket = fn(items_rev: List(bot_registry.CatalogTool)) {
-        items_rev
-        |> list.reverse
-        |> list.map(fn(t) {
-          tool_checkbox(
-            t.name,
-            dict.has_key(picked_set, t.name),
-            t.title,
-            t.description,
-            t.is_default,
-          )
-        })
+          let builtin_section = case builtins_rev {
+            [] -> []
+            _ -> [group_heading("Built-in"), ..render_bucket(builtins_rev)]
+          }
+          let plugin_sections =
+            plugin_map
+            |> dict.keys
+            |> list.sort(string.compare)
+            |> list.flat_map(fn(provider) {
+              let items_rev = result.unwrap(dict.get(plugin_map, provider), [])
+              [
+                group_heading("Plugin: " <> provider),
+                ..render_bucket(items_rev)
+              ]
+            })
+          let mcp_sections =
+            mcp_map
+            |> dict.keys
+            |> list.sort(string.compare)
+            |> list.flat_map(fn(server) {
+              let items_rev = result.unwrap(dict.get(mcp_map, server), [])
+              [group_heading("MCP: " <> server), ..render_bucket(items_rev)]
+            })
+          let unknown_section = case unknown_boxes {
+            [] -> []
+            _ -> [group_heading("Not in catalog"), ..unknown_boxes]
+          }
+          list.flatten([
+            builtin_section,
+            plugin_sections,
+            mcp_sections,
+            unknown_section,
+          ])
+        }
       }
-      let builtin_section = case builtins_rev {
-        [] -> []
-        _ -> [group_heading("Built-in"), ..render_bucket(builtins_rev)]
-      }
-      let plugin_sections =
-        plugin_map
-        |> dict.keys
-        |> list.sort(string.compare)
-        |> list.flat_map(fn(provider) {
-          let items_rev = result.unwrap(dict.get(plugin_map, provider), [])
-          [group_heading("Plugin: " <> provider), ..render_bucket(items_rev)]
-        })
-      let mcp_sections =
-        mcp_map
-        |> dict.keys
-        |> list.sort(string.compare)
-        |> list.flat_map(fn(server) {
-          let items_rev = result.unwrap(dict.get(mcp_map, server), [])
-          [group_heading("MCP: " <> server), ..render_bucket(items_rev)]
-        })
-      let unknown_section = case unknown_boxes {
-        [] -> []
-        _ -> [group_heading("Not in catalog"), ..unknown_boxes]
-      }
-      list.flatten([
-        builtin_section,
-        plugin_sections,
-        mcp_sections,
-        unknown_section,
-      ])
     }
   }
 }
@@ -5222,7 +5381,7 @@ fn provider_row(
                       "lbl",
                       html.label(
                         [attr.for("edit-provider-" <> id <> "-api-key")],
-                        [html.text("API key")],
+                        [html.text("API key (optional)")],
                       ),
                     ),
                     #(
@@ -5231,9 +5390,14 @@ fn provider_row(
                         attr.id("edit-provider-" <> id <> "-api-key"),
                         attr.type_("password"),
                         attr.name("api_key"),
+                        // Wave 7 re-critique R7: drop the duplicate key-fact
+                        // from the transient placeholder and retain the TWO
+                        // persistent carriers — the key-hint `<small>` below
+                        // (explaining blank-keeps / text-replaces) and the
+                        // footer summary's presence indicator.
                         attr.placeholder(case p.has_key {
-                          True -> "Leave blank to keep stored key"
-                          False -> "Optional — no key stored"
+                          True -> "Enter a new API key"
+                          False -> "Enter an API key"
                         }),
                         attr.aria("label", "Replacement API key for " <> p.name),
                         attr.autocomplete("off"),
@@ -5374,10 +5538,28 @@ fn provider_row(
                   }
               }
           }
+          // Wave 7 re-critique R6: name the remedy so both enabled and
+          // already-disabled referenced providers tell the user the next
+          // step (matching the RefsFailed branch).
+          let remedy = case threads > 0, bots > 0 {
+            True, True -> " Re-aim or delete those first."
+            False, True ->
+              case bots {
+                1 -> " Re-aim or delete it first."
+                _ -> " Re-aim or delete those first."
+              }
+            True, False ->
+              case threads {
+                1 -> " Delete that thread first."
+                _ -> " Delete those threads first."
+              }
+            False, False -> ""
+          }
           p.name
           <> " is in use — "
           <> pins
           <> ", so deleting it now is refused."
+          <> remedy
         }
         RefsFailed ->
           // The ask failed: fall back to the guarded delete with the
@@ -5461,7 +5643,7 @@ fn provider_row(
                   // entity follows the dash.
                   attr.aria("label", "Delete forever — " <> p.name),
                   attr.disabled(busy),
-                  event.on_click(DeleteConfirmed(id)),
+                  event.on_click(DeleteConfirmed(id, p.name)),
                   ..busy_attrs(deleting)
                 ],
                 [
@@ -5507,24 +5689,24 @@ fn models_status(
         ModelsIdle -> element.none()
         ModelsLoading(_) ->
           html.div([attr.class("models-status loading"), ..live], [
-            html.text("testing…"),
+            html.text("Testing…"),
           ])
         ModelsOk(_, []) ->
           html.div([attr.class("models-status ok"), ..live], [
-            html.text("ok · connected (0 models advertised)"),
+            html.text("OK · connected (0 models advertised)"),
           ])
         ModelsOk(_, aliases) -> {
           let count = list.length(aliases)
           case count > inline_test_models_limit {
             False ->
               html.div([attr.class("models-status ok"), ..live], [
-                html.text("ok · models: " <> string.join(aliases, ", ")),
+                html.text("OK · models: " <> string.join(aliases, ", ")),
               ])
             True ->
               html.div([attr.class("models-status ok"), ..live], [
                 html.details([attr.class("models-details")], [
                   html.summary([], [
-                    html.text("ok · " <> int.to_string(count) <> " models"),
+                    html.text("OK · " <> int.to_string(count) <> " models"),
                   ]),
                   html.div([attr.class("models-details-list")], [
                     html.text(string.join(aliases, ", ")),
@@ -5535,7 +5717,7 @@ fn models_status(
         }
         ModelsFailed(_, reason) ->
           html.div([attr.class("models-status failed"), ..live], [
-            html.text("failed · " <> reason),
+            html.text("Failed · " <> reason),
           ])
       }
   }
@@ -5752,7 +5934,7 @@ fn update_provider_effect(
     case
       rescue.rescue(fn() { provider_registry.update(providers, id, patch) })
     {
-      Ok(Ok(_)) -> dispatch(ProviderEdited(id))
+      Ok(Ok(updated)) -> dispatch(ProviderEdited(id, updated.name))
       Ok(Error(error)) ->
         dispatch(MutateFailed(
           provider_registry.describe(error),
@@ -5777,7 +5959,7 @@ fn set_provider_enabled_effect(
         provider_registry.set_enabled(providers, id, enabled)
       })
     {
-      Ok(Ok(_)) -> dispatch(Mutated)
+      Ok(Ok(updated)) -> dispatch(Mutated(updated.name))
       Ok(Error(error)) ->
         dispatch(MutateFailed(provider_registry.describe(error), None))
       Error(_) -> dispatch(MutateFailed("request failed — please retry", None))
@@ -5790,10 +5972,11 @@ fn set_provider_enabled_effect(
 fn delete_provider_effect(
   providers: Subject(provider_registry.Msg),
   id: String,
+  name: String,
 ) -> Effect(Msg) {
   effect.from(fn(dispatch) {
     case rescue.rescue(fn() { provider_registry.delete(providers, id) }) {
-      Ok(Ok(_)) -> dispatch(Mutated)
+      Ok(Ok(_)) -> dispatch(Mutated(name))
       Ok(Error(error)) ->
         dispatch(MutateFailed(provider_registry.describe(error), None))
       Error(_) -> dispatch(MutateFailed("request failed — please retry", None))
@@ -6148,7 +6331,7 @@ fn update_bot_effect(
     )
   effect.from(fn(dispatch) {
     case rescue.rescue(fn() { bot_registry.update_bot(bots, id, patch) }) {
-      Ok(Ok(_)) -> dispatch(BotEdited(id))
+      Ok(Ok(updated)) -> dispatch(BotEdited(id, updated.name))
       Ok(Error(error)) ->
         dispatch(BotMutateFailed(
           bot_registry.describe(error),
@@ -6184,7 +6367,7 @@ fn set_bot_inbound_effect(
     )
   effect.from(fn(dispatch) {
     case rescue.rescue(fn() { bot_registry.update_bot(bots, id, patch) }) {
-      Ok(Ok(_)) -> dispatch(BotMutated)
+      Ok(Ok(updated)) -> dispatch(BotMutated(updated.name))
       Ok(Error(error)) ->
         dispatch(BotMutateFailed(bot_registry.describe(error), None))
       Error(_) ->
@@ -6554,12 +6737,13 @@ fn order_toolset(
 fn delete_bot_effect(
   bots: Subject(bot_registry.Msg),
   id: String,
+  name: String,
 ) -> Effect(Msg) {
   effect.from(fn(dispatch) {
     case rescue.rescue(fn() { bot_registry.delete_bot(bots, id) }) {
       // The id rides the reply: the parent scrubs the thread registry's
       // provenance mirror for exactly this bot (BotRemoved).
-      Ok(Ok(_)) -> dispatch(BotDeletedOk(id))
+      Ok(Ok(_)) -> dispatch(BotDeletedOk(id, name))
       Ok(Error(error)) ->
         dispatch(BotMutateFailed(bot_registry.describe(error), None))
       Error(_) ->
@@ -6915,7 +7099,7 @@ fn bot_model_options(
             Ok(AliasOk(models)) if models != [] ->
               html.small([attr.class("muted")], [
                 html.text(
-                  "live suggestions: "
+                  "Live suggestions: "
                   <> option.unwrap(provider_name, "the provider")
                   <> " model list — type to filter, pick one, or enter any model",
                 ),
@@ -6925,12 +7109,12 @@ fn bot_model_options(
               // Retry — the list is not broken, it is empty (`F3`).
               html.small([attr.class("muted")], [
                 html.text(
-                  "the provider reports no models — type the model manually",
+                  "The provider reports no models — type the model manually.",
                 ),
               ])
             Ok(AliasLoading) ->
               html.small([attr.class("muted")], [
-                html.text("loading the model list…"),
+                html.text("Loading the model list…"),
               ])
             Ok(AliasFailed(reason)) ->
               // The failure surfaces here with its fixed reason and a
@@ -6939,9 +7123,9 @@ fn bot_model_options(
               html.div([attr.class("combo-hint-row")], [
                 html.small([attr.class("muted")], [
                   html.text(
-                    "could not load the model list ("
+                    "Could not load the model list ("
                     <> reason
-                    <> ") — type the model manually",
+                    <> ") — type the model manually.",
                   ),
                 ]),
                 html.button(
