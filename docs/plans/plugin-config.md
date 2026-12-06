@@ -31,8 +31,10 @@ and are recorded here as a follow-up phase once compiled-in plugins land.
 ### 1. Typed config schema on compiled-in plugins
 
 Every compiled-in plugin declares its configuration surface alongside its tool
-definitions in a `PluginDefinition` (in `src/nexus/tools/tool_provider.gleam` /
-`src/nexus/tools/plugin.gleam`):
+definitions in a `PluginDefinition` in `src/nexus/tools/tool_provider.gleam`
+(pinned to the leaf module — `plugin.gleam` imports `plugin_example` and
+`plugin_searxng`, so placing these types in `plugin.gleam` would create an
+import cycle):
 
 ```gleam
 pub type FieldKind {
@@ -61,6 +63,10 @@ pub type ResolvedConfig {
   )
 }
 
+pub type BuildContext {
+  BuildContext(http_fetch_timeout_ms: Int)
+}
+
 pub type PluginDefinition {
   PluginDefinition(
     name: String,
@@ -68,10 +74,15 @@ pub type PluginDefinition {
     description: String,
     config_schema: List(ConfigField),
     tools: List(ToolDef),
-    build: fn(ResolvedConfig) -> Result(Plugin, String),
+    build: fn(BuildContext, ResolvedConfig) -> Result(Plugin, String),
   )
 }
 ```
+
+- `BuildContext` passes operational boot config (such as `http_fetch_timeout_ms`
+  for SearxNG's per-request HTTP timeout, which is distinct from the outer
+  `plugin_timeout_ms` adapter deadline) without polluting `config_schema` or
+  `ResolvedConfig`.
 
 - `config.gleam` never grows per-plugin fields again.
 - `searxng` declares:
@@ -129,24 +140,31 @@ With DB-backed config:
   `provider_registry` and `bot_registry`).
 - **Boot**:
   1. `plugin_registry` loads all `plugin` rows from Postgres.
-  2. Decrypt-validates every `secrets_encrypted` envelope loudly at boot
-     (matching `provider_registry` — a wrong `NEXUS_ENCRYPTION_KEY` or tampered
-     row fails boot rather than surfacing on a later tool call).
-  3. Mints a stable `process.Name(tool_provider.Msg)` once per compiled-in
+  2. Mints a stable `process.Name(tool_provider.Msg)` once per compiled-in
      plugin.
-  4. Starts a supervised plugin actor for each row with `enabled = true` whose
-     config validates cleanly (if a stored enabled row has invalid config, log
-     loudly and keep it stopped/errored rather than bricking boot so the user
-     can fix it in Settings).
+  3. For each row with `enabled = true`, decrypt-validates its
+     `secrets_encrypted` envelope, validates its config against `config_schema`,
+     and starts a supervised plugin actor. If decryption, config validation, or
+     actor startup fails for a row, log loudly and record that plugin in an
+     explicit `Errored(reason)` state (unloaded from the enabled `ProviderTable`)
+     rather than bricking boot, so the operator can open Settings to fix or
+     clear it. Disabled rows are not decrypted at boot (their secrets can be
+     overwritten or cleared in Settings without blocking startup).
 - **Live mutations** (`Configure` / `Enable` / `Disable`):
   1. Validate non-secret + merged secret values against `config_schema` and run
-     `definition.build(resolved)` to verify the plugin constructs cleanly.
+     `definition.build(build_ctx, resolved)` to verify the plugin constructs
+     cleanly.
   2. Persist to Postgres first (persistence-first).
   3. Reconcile the supervised actor:
-     - `enabled = true` (was stopped): start actor under its pre-minted `Name`.
+     - `enabled = true` (was stopped or errored): start actor under its
+       pre-minted `Name`.
      - `enabled = true` (was running): stop old child, start new child under the
        same `Name` with the new config.
      - `enabled = false` (was running): stop child.
+     - If actor startup fails after the DB commit, record the plugin in
+       `Errored(reason)` (not in the enabled `ProviderTable`) and return an
+       error to Settings so the operator sees the failure and can retry,
+       reconfigure, or disable it.
   4. Notify `thread_registry` (or let consumers query `plugin_registry`) so
      active tool catalogs reflect the change immediately without restarting.
 
@@ -204,10 +222,17 @@ directly to registry actors via Erlang `Subject`s. No HTTP routes in
 
 ### 6. Clean removal of plugin env vars
 
-Remove from `src/nexus/config.gleam`, docs, and tests:
+Remove from `src/nexus/config.gleam`, tests, `docs/configuration.md`,
+`docs/nixos.md`, `ARCHITECTURE.md`, `AGENTS.md`, `nix/module.nix`, and e2e
+specs (`e2e/browser.spec.mjs`, `e2e/integration.spec.mjs`):
 - `NEXUS_PLUGINS`
 - `NEXUS_SEARXNG_BASE_URL`
 - `NEXUS_SEARXNG_TOKEN`
+
+Upgrade safety: if any of those removed env vars are still set at boot,
+`config.load()` fails loudly with a clear error pointing the operator to
+configure plugins in Settings → Plugins (one-time re-entry) and remove the
+deprecated env vars, so existing installs cannot silently lose `searxng`.
 
 Keep as operational guardrails:
 - `NEXUS_PLUGIN_TIMEOUT_MS`
@@ -216,26 +241,30 @@ Keep as operational guardrails:
 ## Phases
 
 ### Phase 1 — Schema, persistence, and typed plugin definitions
-1. Add `FieldKind`, `ConfigField`, `ResolvedConfig`, and `PluginDefinition` to
-   `tool_provider.gleam` / `plugin.gleam`; update `plugin_example` and
-   `plugin_searxng` to declare their schemas and builders.
+1. Add `FieldKind`, `ConfigField`, `ResolvedConfig`, `BuildContext`, and
+   `PluginDefinition` to `src/nexus/tools/tool_provider.gleam` (leaf module to
+   avoid import cycles); update `plugin_example` and `plugin_searxng` to
+   declare their schemas and builders.
 2. Add migration `sql/migrations/0006_plugin_config.sql` (`plugin` table) and
    SQL queries under `src/nexus/store/sql/` (`list_plugins.sql`,
    `upsert_plugin.sql`, `delete_plugin.sql` if needed), regenerate `sql.gleam`
    via `squirrel`, and extend `src/nexus/store.gleam` + `test/store_mock.gleam`.
 
 ### Phase 2 — `plugin_registry`, dynamic supervision, and catalog wiring
-1. Implement `src/nexus/tools/plugin_registry.gleam` (boot load + decrypt
-   validation, schema validation, encrypted secret merge/clear, dynamic actor
-   start/restart/stop under `plugin_sup`, masked metadata reads, enabled
-   `ProviderTable` projection).
+1. Implement `src/nexus/tools/plugin_registry.gleam` (boot load + enabled-row
+   decrypt validation with `Errored(reason)` fallback, schema validation,
+   encrypted secret merge/clear, dynamic actor start/restart/stop under
+   `plugin_sup`, masked metadata reads, enabled `ProviderTable` projection).
 2. Rewire `src/nexus/boot.gleam` so `plugin_sup` + `plugin_registry` start
    after `store`, and update `bot_registry` and `thread_registry` to read
    enabled plugin tools dynamically.
 3. Implement disabled-plugin filtering on thread hydration and live-thread
    bundle refresh on plugin toggle; update `AGENTS.md` frozen-toolset invariant.
 4. Remove `NEXUS_PLUGINS`, `NEXUS_SEARXNG_BASE_URL`, and `NEXUS_SEARXNG_TOKEN`
-   from `config.gleam` and tests.
+   from `config.gleam` (failing boot loudly if still set), tests,
+   `docs/configuration.md`, `docs/nixos.md`, `ARCHITECTURE.md`, `AGENTS.md`,
+   `nix/module.nix`, and e2e specs (`e2e/browser.spec.mjs`,
+   `e2e/integration.spec.mjs`).
 5. Full offline test coverage (`test/plugin_registry_test.gleam`, updated
    `test/plugin_test.gleam`, `test/config_test.gleam`, registry hydration tests).
 
@@ -254,6 +283,10 @@ Keep as operational guardrails:
 - Move `NEXUS_MCP_SERVERS_JSON` onto the same Postgres + Settings UI pattern
   (`mcp_server` table with encrypted env/auth secrets, `mcp_registry`, **MCP**
   Settings tab) and remove `NEXUS_MCP_SERVERS_JSON`.
+- Preserve the stdio child-environment allowlist (#126): explicitly unset
+  inherited host variables and pass only the approved base environment plus
+  configured per-server entries, with tests verifying `DATABASE_URL` and
+  `NEXUS_ENCRYPTION_KEY` never leak to spawned MCP servers.
 - Tracked separately once compiled-in plugin configuration lands.
 
 ## Invariant checklist
