@@ -5,14 +5,14 @@ status: in-progress
 type: epic
 priority: normal
 created_at: 2026-12-05T20:15:35Z
-updated_at: 2026-12-06T00:00:19Z
+updated_at: 2026-12-06T00:21:47Z
 parent: nexus-2znt
 ---
 
 Findings R1-R9 from the post-Wave-7 dual-agent re-critique (2026-12-05, snapshot: .impeccable/critique/src-nexus-ui-settings-gleam/2026-12-05-wave7-recritique.md). The Settings epic (nexus-2znt) is closed; these are post-epic polish/recovery items, none blocking #233.
 
 ## Checklist (split 2026-12-05 into per-priority child beans; this bean is now the tracking epic)
-- [x] R1 (P1) → nexus-5sut — COMPLETED (commit 1a5310f, branch t3/ui-open-tasks; gleam test 1315, e2e 31)
+- [x] R1 (P1) → nexus-5sut — COMPLETED (initial 1a5310f + review fixes 22ebd05 and the #234 review round, branch t3/ui-open-tasks; PR #234; gleam test 1315, e2e 31)
 - [ ] R2+R3 (P2) → nexus-s2ij
 - [ ] R4–R8 (P3) → nexus-wnvy
 - [x] R9 (P3): DROPPED (2026-12-05) — maintainer: the single pending_op slot is fine, these edits settle near-instantly in practice, so the concurrent-ops slot and the waiting title are both unnecessary
@@ -48,5 +48,5 @@ Maintainer: 'single slot is fine, these edits are instantaneous in practice.' Ke
 - Banner Retry: `load_retry_for` keys off the could-not-load prefixes — the same discriminators `clear_surface_error` uses, so banner and shell cleanup agree on what a load failure is. Mutation failures stay text-only (their remedy is re-running the operation).
 - Failed-settled sections: `load_failed_row` reuses the `.settings-empty-row` + `.open-settings-btn` language of the no-providers dependency row. Each section's Retry survives banner dismissal (dismissal clears settings_error only). A failed REFRESH keeps stale cards — the banner explains the refresh failure; stale data beats no data.
 - Retry wiring: `LoadRetryProviders`/`LoadRetryBots` are intercepted in the shell's Settings(msg) arm BEFORE delegation — the effects, seen flags, and banner are shell state. Retry resets the flag to Loading and drops the matching surface banner; the retry outcome re-arms both. `ui_settings.update` has exhaustiveness no-op arms.
-- CSS: one new 44px touch-target rule for #settings-alert-retry/#retry-providers-load/#retry-bots-load (kept OUT of the pinned Wave 3/6 selector lists).
+- CSS: one new 44px touch-target rule for #settings-alert-retry/#retry-providers-load/#retry-providers-load-bots/#retry-bots-load (kept OUT of the pinned Wave 3/6 selector lists; the -bots id added by the duplicate-id review fix).
 - Tests: 3 new ui_test pins (provider-failure full cycle incl. dismissal resilience; bots arm; retry scoping + both-failed provider lead). gleam test 1315 passed; e2e browser.spec.mjs 31 passed.

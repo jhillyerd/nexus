@@ -311,18 +311,19 @@ pub type Model {
     settings_manual: Bool,
     /// The provider list's load lifecycle (`ui_settings.LoadSeen`):
     /// `Loading` until the connection's first load concludes, `Loaded`
-    /// or `LoadFailed` from then on. The auto-open rule fires only on
-    /// the FIRST load, so a provider list that later becomes empty (e.g.
-    /// external deletes + reconnect refresh) never hijacks a thread in
-    /// progress back into settings; the Settings sections use the
-    /// tri-state to tell "settled empty" from "failed" from "still
-    /// loading" (`F11`, re-critique R1).
+    /// or `LoadFailed` from then on, `Retrying` while a user-asked
+    /// retry is in flight. The auto-open rule fires only while
+    /// `Loading` — the FIRST load, never a retry — so a provider list
+    /// that later becomes empty (e.g. external deletes + reconnect
+    /// refresh) never hijacks a thread in progress back into settings;
+    /// the Settings sections use the states to tell "settled empty"
+    /// from "failed" from "still loading" (`F11`, re-critique R1).
     providers_seen: ui_settings.LoadSeen,
-    /// The bot list's load lifecycle (same tri-state): Settings' Bots
+    /// The bot list's load lifecycle (same states): Settings' Bots
     /// section distinguishes "settled empty" ("No bots yet…"), "failed"
-    /// (the failed-settled retry row), and "still loading" (`F11`,
-    /// re-critique R1) — an empty list before the first load is not
-    /// known to be empty.
+    /// (the failed-settled retry row), "retrying", and "still loading"
+    /// (`F11`, re-critique R1) — an empty list before the first load is
+    /// not known to be empty.
     bots_seen: ui_settings.LoadSeen,
     /// Whether the PREVIOUS load saw an ENABLED provider: the "no
     /// provider configured" note fires on the first empty load and on
@@ -1078,6 +1079,8 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         // The enabled-to-none transition is new information.
         False, True, _ -> Model(..model, log: [no_provider_alert, ..model.log])
         // The FIRST load concluding none is too; later empties are not.
+        // `Loading` alone — never `Retrying`: a retried load that lands
+        // empty must not re-log the note (the OCR review of R1).
         False, False, ui_settings.Loading ->
           Model(..model, log: [no_provider_alert, ..model.log])
         _, _, _ -> model
@@ -1089,6 +1092,9 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       // re-open it (a list that becomes empty mid-thread must not
       // hijack the chat view).
       let model = case providers, model.providers_seen, model.settings_manual {
+        // `Loading` alone — never `Retrying` (the OCR review of R1): a
+        // retried load landing empty must not re-open or re-aim the
+        // settings view; only the pristine first load guides.
         [], ui_settings.Loading, False ->
           Model(
             ..model,
@@ -1312,9 +1318,20 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       #(next, effect.batch([providers_effect(next), bots_effect(next)]))
     }
 
-    RetryLoadProviders -> #(model, providers_effect(model))
+    // The chat alert cards' Retry (OCR review of R1): same lifecycle
+    // reset as the Settings-surface retries — `Retrying`, so a Settings
+    // visit mid-retry shows "loading…", not a stale failed state. The
+    // card itself stays up (it IS the chat's retry-in-flight signal)
+    // until the outcome prunes (success) or refreshes (failure) it.
+    RetryLoadProviders -> #(
+      Model(..model, providers_seen: ui_settings.Retrying),
+      providers_effect(model),
+    )
 
-    RetryLoadBots -> #(model, bots_effect(model))
+    RetryLoadBots -> #(
+      Model(..model, bots_seen: ui_settings.Retrying),
+      bots_effect(model),
+    )
 
     RetryLoadThreads -> #(model, threads_effect(model))
 
@@ -1335,7 +1352,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       #(
         Model(
           ..model,
-          providers_seen: ui_settings.Loading,
+          providers_seen: ui_settings.Retrying,
           settings_error: settings_error,
         ),
         providers_effect(model),
@@ -1351,7 +1368,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       #(
         Model(
           ..model,
-          bots_seen: ui_settings.Loading,
+          bots_seen: ui_settings.Retrying,
           settings_error: settings_error,
         ),
         bots_effect(model),

@@ -4956,10 +4956,11 @@ pub fn r1_failed_provider_load_retries_from_banner_and_section_test() {
   should_contain(failed_html, "id=\"retry-providers-load\"")
   should.be_false(string.contains(failed_html, "No providers yet."))
 
-  // Banner Retry: the seen flag re-enters Loading (the section shows
-  // loading… again) and the matching surface banner drops.
+  // Banner Retry: the seen flag re-enters Retrying (the section shows
+  // loading… again — without re-arming the shell's first-load rules,
+  // which match `Loading` alone) and the matching surface banner drops.
   let retrying = step(failed, ui.Settings(ui_settings.LoadRetryProviders))
-  retrying.providers_seen |> should.equal(ui_settings.Loading)
+  retrying.providers_seen |> should.equal(ui_settings.Retrying)
   retrying.settings_error |> should.equal(None)
   let retry_html = view_string(retrying)
   should_not_contain(retry_html, "id=\"settings-alert\"")
@@ -4968,10 +4969,11 @@ pub fn r1_failed_provider_load_retries_from_banner_and_section_test() {
   // The retry's outcome re-arms both: failure re-renders banner + failed
   // state; success lands the real (and only then honest) empty copy.
   let re_failed = step(retrying, ui.ProvidersFailed("still offline"))
-  should_contain(
-    view_string(re_failed),
-    "could not load providers: still offline",
-  )
+  re_failed.providers_seen |> should.equal(ui_settings.LoadFailed)
+  let re_failed_html = view_string(re_failed)
+  should_contain(re_failed_html, "could not load providers: still offline")
+  should_contain(re_failed_html, "id=\"retry-providers-load\"")
+  should.be_false(string.contains(re_failed_html, "No providers yet."))
   let settled = step(retrying, ui.ProvidersLoaded([]))
   settled.providers_seen |> should.equal(ui_settings.Loaded)
   settled.settings_error |> should.equal(None)
@@ -5006,9 +5008,17 @@ pub fn r1_failed_bots_load_renders_failed_state_test() {
   should.be_false(string.contains(failed_html, "No bots yet."))
 
   let retrying = step(failed, ui.Settings(ui_settings.LoadRetryBots))
-  retrying.bots_seen |> should.equal(ui_settings.Loading)
+  retrying.bots_seen |> should.equal(ui_settings.Retrying)
   retrying.settings_error |> should.equal(None)
   should_contain(view_string(retrying), "loading…")
+  // A failed retry re-settles the section: LoadFailed, its Retry row,
+  // the banner, and no false-empty copy (cubic review of #234).
+  let re_failed = step(retrying, ui.BotsFailed("still down"))
+  re_failed.bots_seen |> should.equal(ui_settings.LoadFailed)
+  let re_failed_html = view_string(re_failed)
+  should_contain(re_failed_html, "could not load bots: still down")
+  should_contain(re_failed_html, "id=\"retry-bots-load\"")
+  should.be_false(string.contains(re_failed_html, "No bots yet."))
   let settled = step(retrying, ui.BotsLoaded([]))
   settled.bots_seen |> should.equal(ui_settings.Loaded)
   should_contain(view_string(settled), "No bots yet.")
@@ -5043,6 +5053,40 @@ pub fn r1_retry_scopes_and_both_failed_lead_test() {
   should_contain(html, "id=\"retry-providers-load-bots\"")
   should.be_false(string.contains(html, "No providers yet"))
   should.be_false(string.contains(html, "No bots yet"))
+}
+
+/// Re-critique R1 (cubic review of #234): a failed REFRESH keeps the
+/// stale cards AND carries its own retry strip, so dismissing the
+/// banner never strands recovery. The strip's ids are shared with the
+/// failed-settled rows safely — the empty and stale states are mutually
+/// exclusive within a section.
+pub fn r1_failed_refresh_keeps_stale_cards_with_retry_test() {
+  let providers_stale =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.ProvidersFailed("store offline"))
+  let providers_html = view_string(providers_stale)
+  should_contain(providers_html, "bifrost")
+  should_contain(
+    providers_html,
+    "The last refresh failed — showing the last known list.",
+  )
+  should_contain(providers_html, "id=\"retry-providers-load\"")
+
+  let bots_stale =
+    providers_stale
+    |> step(ui.BotsFailed("registry down"))
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
+    |> step(ui.BotsLoaded([bot_row("b1", "Helper", "", None)]))
+    |> step(ui.BotsFailed("registry down"))
+  let bots_html = view_string(bots_stale)
+  should_contain(bots_html, "Helper")
+  should_contain(bots_html, "id=\"retry-bots-load\"")
+  // The empty-list failed row and the stale strip are mutually
+  // exclusive: exactly one retry-providers-load row can exist.
+  should_contain(bots_html, "id=\"retry-providers-load\"")
+  should.be_false(string.contains(bots_html, "No bots yet."))
 }
 
 /// The composer's compose-new bot picker: rendered (above the entry
