@@ -58,7 +58,9 @@ import gleam/result
 import gleam/string
 import nexus/config.{type Config}
 import nexus/tools
+import nexus/tools/net
 import nexus/tools/plugin_example
+import nexus/tools/plugin_searxng
 import nexus/tools/tool_provider.{type Plugin, type ToolDef, type ToolReply}
 
 /// The boot-time `ListTools` budget: short and fixed so nothing can
@@ -263,11 +265,30 @@ fn handle(state: SdkState, msg: SdkMsg) -> actor.Next(SdkState, SdkMsg) {
 // ---------------------------------------------------------------------------
 
 /// The compiled-in plugin registry (v1: plugins ship in the release and
-/// are selected by config). An unknown name is a config error — loud at
-/// boot, no silent skip.
-pub fn by_config_name(name: String) -> Result(Plugin, String) {
+/// are selected by config). An unknown name or missing required plugin
+/// config is a config error — loud at boot, no silent skip.
+pub fn by_config_name(name: String, cfg: Config) -> Result(Plugin, String) {
   case name {
     "example" -> Ok(plugin_example.plugin())
+    "searxng" ->
+      case cfg.searxng_base_url {
+        Some(base_url) ->
+          case net.validate_url(base_url, True) {
+            Ok(_) ->
+              Ok(plugin_searxng.plugin(
+                base_url,
+                cfg.searxng_token,
+                cfg.http_fetch_timeout_ms,
+              ))
+            Error(reason) ->
+              Error(
+                "plugin 'searxng' has invalid NEXUS_SEARXNG_BASE_URL: "
+                <> reason,
+              )
+          }
+        None ->
+          Error("plugin 'searxng' requires NEXUS_SEARXNG_BASE_URL to be set")
+      }
     other -> Error("unknown plugin '" <> other <> "' in NEXUS_PLUGINS")
   }
 }
@@ -289,7 +310,7 @@ pub fn boot(cfg: Config) -> Result(tools.ProviderTable, String) {
   case cfg.plugins {
     [] -> Ok(dict.new())
     names -> {
-      use plugins <- result.try(compile_plugins(names))
+      use plugins <- result.try(compile_plugins(cfg, names))
       use table <- result.try(start_and_snapshot(cfg, plugins))
       Ok(table)
     }
@@ -343,14 +364,17 @@ pub fn validate_plugin(p: Plugin) -> Result(Nil, String) {
 
 /// Resolve config names to plugins, refusing duplicates, unknowns, and
 /// (before anything starts) invalid provider names.
-fn compile_plugins(names: List(String)) -> Result(List(Plugin), String) {
+fn compile_plugins(
+  cfg: Config,
+  names: List(String),
+) -> Result(List(Plugin), String) {
   use acc <- result.try(
     list.try_fold(names, #(dict.new(), []), fn(acc, name) {
       let #(seen, plugins) = acc
       case dict.has_key(seen, name) {
         True -> Error("duplicate plugin '" <> name <> "' in NEXUS_PLUGINS")
         False ->
-          case by_config_name(name) {
+          case by_config_name(name, cfg) {
             Error(reason) -> Error(reason)
             Ok(plugin) -> {
               use Nil <- result.try(validate_plugin(plugin))

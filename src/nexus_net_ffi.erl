@@ -42,7 +42,13 @@ bounded_request(Method, Url, Headers, Body, MaxBytes, TimeoutMs) ->
     Deadline = max(0, 2 * TimeoutMs + 2000),
     Owner = self(),
     Ref = make_ref(),
-    Pid = spawn(fun() ->
+    %% Linked to the caller so if the caller itself is killed mid-request
+    %% (e.g. plugin adapter cancel or timeout), the request worker and its
+    %% underlying gen_tcp/ssl sockets die with it instead of leaking.
+    %% All exceptions inside the worker are caught, so normal completion
+    %% never crashes the caller; on the local Deadline path we unlink before
+    %% exit(Pid, kill) so the kill signal does not bounce back to Owner.
+    Pid = spawn_link(fun() ->
         Result = try bounded_request_inner(Method, Url, Headers, Body,
                                            MaxBytes, TimeoutMs) of
             Outcome -> Outcome
@@ -54,6 +60,7 @@ bounded_request(Method, Url, Headers, Body, MaxBytes, TimeoutMs) ->
     receive
         {Ref, Result} -> Result
     after Deadline ->
+        unlink(Pid),
         exit(Pid, kill),
         %% A result that raced the deadline is discarded — the deadline is
         %% the answer. Drain anything already sent so the caller's mailbox

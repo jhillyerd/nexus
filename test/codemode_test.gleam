@@ -535,14 +535,9 @@ pub fn registry_unchanged_with_flag_off_test() {
 }
 
 pub fn registry_appends_codemode_when_enabled_test() {
-  let cfg =
-    config.Config(
-      ..base_config(),
-      codemode: True,
-      searxng_base_url: Some("https://searx.example"),
-    )
+  let cfg = config.Config(..base_config(), codemode: True)
   let names = tools.default(cfg) |> spec_names
-  should.equal(names, ["web_fetch", "web_search", "codemode"])
+  should.equal(names, ["web_fetch", "codemode"])
 }
 
 /// codemode is structurally absent from its own host list: the captured

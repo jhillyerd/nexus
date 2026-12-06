@@ -49,10 +49,12 @@ pub fn default_names_minimal_test() {
   tools.default_names(plain()) |> should.equal(["web_fetch"])
 }
 
-pub fn default_names_searxng_gate_test() {
+pub fn default_names_searxng_does_not_enter_default_test() {
+  // Search is a plugin (`searxng__search`), so setting NEXUS_SEARXNG_BASE_URL
+  // never alters the default toolset.
   let configured = cfg([#("NEXUS_SEARXNG_BASE_URL", "http://127.0.0.1:8888")])
   tools.default_names(configured)
-  |> should.equal(["web_fetch", "web_search"])
+  |> should.equal(["web_fetch"])
 }
 
 pub fn default_names_codemode_gate_test() {
@@ -96,13 +98,12 @@ pub fn default_names_everything_usable_test() {
     "list_dir",
     "read_file",
     "web_fetch",
-    "web_search",
     "write_file",
   ])
-  let smoke = cfg([#("NEXUS_SEARXNG_BASE_URL", "https://searx.example")])
-  tools.default_names(smoke) |> should.equal(["web_fetch", "web_search"])
+  let smoke = cfg([])
+  tools.default_names(smoke) |> should.equal(["web_fetch"])
   tools.bot_default_names(smoke)
-  |> should.equal(["web_fetch", "web_search", "bot_message", "list_bots"])
+  |> should.equal(["web_fetch", "bot_message", "list_bots"])
 }
 
 /// `http_fetch` remains in the compiled catalog as an opt-in raw HTTP tool
@@ -166,14 +167,15 @@ pub fn by_names_codemode_lands_last_wherever_named_test() {
 }
 
 pub fn by_names_ignores_config_gates_test() {
-  // The freeze overrides the gate: a snapshot that pinned web_search or
+  // The freeze overrides the gate: a snapshot that pinned bash or
   // codemode keeps resolving them even after the config gates flip off
-  // (disabling codemode globally cannot brick threads that pinned it).
+  // (disabling codemode or workspace_root globally cannot brick threads
+  // that pinned them).
   let assert Ok(specs) =
-    tools.by_names(plain(), ["web_search", "codemode", "http_fetch"])
+    tools.by_names(plain(), ["bash", "codemode", "http_fetch"])
   // Specs build in the snapshot's GIVEN order; only codemode itself is
   // canonicalized to last.
-  names(specs) |> should.equal(["web_search", "http_fetch", "codemode"])
+  names(specs) |> should.equal(["bash", "http_fetch", "codemode"])
 }
 
 // ---- the pinnable catalog (issue #121) -------------------------------
@@ -253,7 +255,6 @@ pub fn catalog_enumerates_compiled_plugin_and_foreign_test() {
     "nexus_example__raw",
     "read_file",
     "web_fetch",
-    "web_search",
     "write_file",
   ])
   catalog.unavailable |> should.equal(["dead"])
@@ -384,20 +385,17 @@ fn run_toolset_codemode(
 }
 
 /// The host list is built from THIS by_names list, not the config default:
-/// with SearxNG unconfigured the default toolset has no web_search, so a
-/// default-sourced host list would answer `unknown tool` — the resolved
-/// executor's own error proves the per-toolset capture (name-order
-/// assertions alone cannot catch that regression).
+/// `http_fetch` is not in the default toolset, so a default-sourced host list
+/// would answer `unknown tool` — the resolved executor's own error proves the
+/// per-toolset capture (name-order assertions alone cannot catch that
+/// regression).
 pub fn codemode_hosts_come_from_the_requested_toolset_test() {
-  let assert Ok(specs) = tools.by_names(plain(), ["web_search", "codemode"])
+  let assert Ok(specs) = tools.by_names(plain(), ["http_fetch", "codemode"])
   let assert Error(result) =
-    run_toolset_codemode(specs, "await(tools.web_search({query = 'x'}))")
+    run_toolset_codemode(specs, "await(tools.http_fetch({url = ''}))")
   should.be_true(string.contains(result, "Script failed ("))
   // The configured executor RAN (its guard fired) — not `unknown tool`.
-  should.be_true(string.contains(
-    result,
-    "web_search: SearxNG is not configured",
-  ))
+  should.be_true(string.contains(result, "url must be non-empty"))
 }
 
 /// The sibling boundary is the toolset itself: a codemode-only toolset
