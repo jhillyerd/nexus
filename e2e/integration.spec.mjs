@@ -115,7 +115,7 @@ function pickAlias(options, preferences, label) {
   throw new Error(`no ${label} alias in [${options.join(", ")}]`);
 }
 const SYSTEM_PROMPT =
-  "You are nexus. You have web_search and http_fetch tools. " +
+  "You are nexus. You have searxng__search and http_fetch tools. " +
   "Whenever the user asks you to search or fetch, you MUST call the " +
   "matching tool first, then answer from its result. Be concise.";
 
@@ -185,6 +185,7 @@ function startNexus({ port = PORT, systemPrompt = SYSTEM_PROMPT } = {}) {
     NEXUS_HTTP_BIND: "127.0.0.1",
     NEXUS_HTTP_PORT: String(port),
     NEXUS_UI_TOKEN: TOKEN,
+    NEXUS_PLUGINS: "searxng",
     NEXUS_SEARXNG_BASE_URL: SEARXNG,
     NEXUS_MAX_TOOL_ITERATIONS: "8",
     NEXUS_SSE_FIRST_RESPONSE_TIMEOUT_MS: "90000",
@@ -321,13 +322,15 @@ async function popInfo(page_, selector) {
   return info;
 }
 
-async function createThread(alias) {
+async function createThread(alias, tools) {
   // Threads are bot-only: make a bot carrying the alias pin, then
   // compose-new — the draft send creates the thread and starts the
   // first turn.
   const headers = { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
+  const botBody = { name: `ui-${alias}-${Date.now()}`, provider: "bifrost", model: alias };
+  if (tools !== undefined) botBody.tools = tools;
   const botRes = await page.request.post(`${BASE}/bots`, {
-    data: { name: `ui-${alias}-${Date.now()}`, provider: "bifrost", model: alias },
+    data: botBody,
     headers,
   });
   if (botRes.status() !== 201) throw new Error(`bot create failed: ${botRes.status()}`);
@@ -459,14 +462,14 @@ async function main() {
       console.log(`  second-backend alias: ${LLAMACPP_ALIAS}`);
     });
 
-    await test(`tools: web_search round on vLLM (${VLLM_ALIAS}) via real SearxNG`, async () => {
-      await createThread(VLLM_ALIAS);
+    await test(`tools: searxng__search round on vLLM (${VLLM_ALIAS}) via real SearxNG`, async () => {
+      await createThread(VLLM_ALIAS, ["web_fetch", "searxng__search"]);
       await turn(page,
-        "Use the web_search tool to search for 'gleam language release notes', " +
+        "Use the searxng__search tool to search for 'gleam language release notes', " +
         "then summarise the top result in one sentence.",
-        { expectTool: "web_search", retries: 3 },
+        { expectTool: "searxng__search", retries: 3 },
       );
-      const info = await popInfo(page, ".turn.tool[data-tool='web_search']");
+      const info = await popInfo(page, ".turn.tool[data-tool='searxng__search']");
       const result = info.pres[info.pres.length - 1] ?? "";
       console.log(`  card: ${info.status} · result head: ${result.slice(0, 80)}`);
       assert(info.status === "completed", "search card completed");
@@ -519,14 +522,14 @@ async function main() {
         .click();
       await poll(
         async () =>
-          (await page.locator(".turn.tool[data-tool='web_search']").count()) > 0 &&
+          (await page.locator(".turn.tool[data-tool='searxng__search']").count()) > 0 &&
           ((await page
-            .locator(".turn.tool[data-tool='web_search']")
+            .locator(".turn.tool[data-tool='searxng__search']")
             .first()
             .getAttribute("aria-label"))?.includes("completed") ?? false),
-        { timeout: 60_000, message: "web_search chip replayed completed" },
+        { timeout: 60_000, message: "searxng__search chip replayed completed" },
       );
-      const searchPop = await popInfo(page, ".turn.tool[data-tool='web_search']");
+      const searchPop = await popInfo(page, ".turn.tool[data-tool='searxng__search']");
       assert(
         (searchPop.pres[searchPop.pres.length - 1] ?? "").length > 10,
         "replayed search popup carries the stored result",

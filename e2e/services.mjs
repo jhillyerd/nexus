@@ -412,7 +412,7 @@ async function playScenario(res, request, state) {
     case "search": {
       if (!hasToolResult) {
         await streamText("Searching.");
-        await streamToolCall("web_search", JSON.stringify({ query: "controlled query" }));
+        await streamToolCall("searxng__search", JSON.stringify({ query: "controlled query" }));
         finish();
       } else {
         await streamText("Search complete: nexus-e2e stub title found.");

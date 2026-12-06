@@ -185,12 +185,27 @@ fn smoke_config() -> Config {
   config.Config(..base, searxng_base_url: Some("https://searx.example"))
 }
 
+fn captured_web_search_spec() -> tools.ToolSpec {
+  tools.ToolSpec(
+    tool: tools.function_tool(
+      name: "web_search",
+      description: "Search the web and return the top results (title, "
+        <> "url, snippet). Use for current information instead of guessing.",
+      parameters_json: "{\"type\":\"object\",\"properties\":{\"query\":{\"type\":"
+        <> "\"string\",\"description\":\"The search query\"}},\"required\":"
+        <> "[\"query\"]}",
+    ),
+    run: fn(_ctx, _args) { Error("unused in utility replay test") },
+  )
+}
+
 fn loop_options() -> Options {
   // Pin the captured fixture's exact toolset ([http_fetch, web_search]) so
   // the envelope matches the recorded fixture even after `web_fetch` replaced
-  // `http_fetch` in `tools.default_names`.
-  let assert Ok(specs) =
-    tools.by_names(smoke_config(), ["http_fetch", "web_search"])
+  // `http_fetch` in `tools.default_names` and `web_search` moved to the
+  // `searxng` plugin.
+  let assert Ok(http_specs) = tools.by_names(smoke_config(), ["http_fetch"])
+  let specs = list.append(http_specs, [captured_web_search_spec()])
   transcript.Options(
     ..transcript.default_options(),
     stream: True,

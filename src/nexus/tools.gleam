@@ -38,7 +38,6 @@ import nexus/tools/http_fetch
 import nexus/tools/tool_provider
 import nexus/tools/web_fetch
 import nexus/tools/web_fetch_cache
-import nexus/tools/web_search
 import nexus/workspace.{type Environment}
 
 /// Per-turn context handed to every executor alongside the raw arguments.
@@ -143,7 +142,6 @@ pub fn catalog_names() -> List(String) {
   [
     "http_fetch",
     "web_fetch",
-    "web_search",
     "bot_message",
     "list_bots",
     "codemode",
@@ -169,8 +167,8 @@ pub fn is_compiled_name(name: String) -> Bool {
 /// `bot_message` and `list_bots` (the registry injects both into
 /// bot-default threads itself — a plain thread has no delivery identity
 /// to send from, and nobody to list for),
-/// `web_search` without a SearxNG base URL and `codemode` with the flag
-/// off (the existing gates; with the flag off the codemode schema stays
+/// `codemode` with the flag
+/// off (with the flag off the codemode schema stays
 /// out — KV-cache contract rule 4), and the environment tools without a
 /// workspace root to freeze (the same usability gate a create applies
 /// to explicit env names). The result is a pure function of the boot
@@ -186,7 +184,6 @@ pub fn default_names(cfg: Config) -> List(String) {
   |> list.filter(fn(name) {
     case name {
       "bot_message" | "list_bots" | "http_fetch" -> False
-      "web_search" -> option.is_some(cfg.searxng_base_url)
       "codemode" -> cfg.codemode
       name -> !workspace.is_env_name(name) || option.is_some(cfg.workspace_root)
     }
@@ -250,7 +247,6 @@ pub fn by_names_with_cache(
       case name {
         "http_fetch" -> Ok([fetch_spec(cfg)])
         "web_fetch" -> Ok([web_fetch_spec(cfg, cache)])
-        "web_search" -> Ok([web_search_spec(cfg)])
         "bot_message" -> Ok([bot_message_spec()])
         "list_bots" -> Ok([list_bots_spec()])
         // Codemode is built last below, over the full sibling list.
@@ -415,7 +411,6 @@ fn compiled_catalog_tool(name: String) -> CatalogTool {
   let #(title, schema) = case name {
     "http_fetch" -> #(Some(http_fetch.title), Some(http_fetch.schema()))
     "web_fetch" -> #(Some(web_fetch.title), Some(web_fetch.schema()))
-    "web_search" -> #(Some(web_search.title), Some(web_search.schema()))
     "bot_message" -> #(
       Some("Send an async message to another bot"),
       Some(bot_message_spec().tool),
@@ -596,7 +591,6 @@ fn dispatch_entry(
     ToolsetEntry("http_fetch", _, _) -> Ok([fetch_spec(cfg)])
     ToolsetEntry("web_fetch", _, _) ->
       Ok([web_fetch_spec(cfg, web_fetch_cache)])
-    ToolsetEntry("web_search", _, _) -> Ok([web_search_spec(cfg)])
     ToolsetEntry("bot_message", _, _) -> Ok([bot_message_spec()])
     ToolsetEntry("list_bots", _, _) -> Ok([list_bots_spec()])
     // Codemode is built last below, over the full sibling list.
@@ -1038,21 +1032,6 @@ fn web_fetch_spec(
     )
   ToolSpec(tool: web_fetch.schema(), run: fn(_ctx, arguments) {
     web_fetch.run(opts)(arguments)
-  })
-}
-
-fn web_search_spec(cfg: Config) -> ToolSpec {
-  let searxng_base_url = cfg.searxng_base_url
-  let searxng_token = cfg.searxng_token
-  let timeout_ms = cfg.http_fetch_timeout_ms
-  ToolSpec(tool: web_search.schema(), run: fn(_ctx, arguments) {
-    // A snapshot can pin web_search past losing the SearxNG config
-    // (the freeze overrides the gate); the call then fails loudly at
-    // run time — the executor error renders as tool content.
-    case searxng_base_url {
-      Some(base) -> web_search.run(base, searxng_token, timeout_ms)(arguments)
-      None -> Error("web_search: SearxNG is not configured")
-    }
   })
 }
 

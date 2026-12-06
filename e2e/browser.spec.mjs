@@ -383,6 +383,7 @@ function startNexus({ port, bifrostPort, searxPort, maxToolIterations, workspace
     NEXUS_MAX_TOOL_ITERATIONS: String(maxToolIterations),
     // The web_fetch target is a loopback service under our control.
     NEXUS_HTTP_FETCH_ALLOW_PRIVATE: "true",
+    NEXUS_PLUGINS: "searxng",
     NEXUS_SEARXNG_BASE_URL: `http://127.0.0.1:${searxPort}`,
     NEXUS_SYSTEM_PROMPT:
       "You are nexus under e2e test. Follow the case: markers exactly.",
@@ -709,7 +710,9 @@ async function main() {
       // later organize/turn tests expect, and the compose-send flow
       // itself is exercised end-to-end in the bots test below.
       const headers = { authorization: `Bearer ${TOKEN}` };
-      const smartMade = await createBotThread("smart", "smart-bot");
+      const smartMade = await createBotThread("smart", "smart-bot", {
+        tools: ["web_fetch", "searxng__search"],
+      });
       const fastMade = await createBotThread("fast", "fast-bot");
       const smart = smartMade.thread;
       const fast = fastMade.thread;
@@ -1441,10 +1444,10 @@ async function main() {
       }
     });
 
-    // -- 7. web_search tool loop -----------------------------------------------
-    await test("tools: web_search chip completes with stub result", async () => {
+    // -- 7. searxng__search tool loop ------------------------------------------
+    await test("tools: searxng__search chip completes with stub result", async () => {
       await sendAndWaitIdle(page, "case:search look it up");
-      const chip = page.locator(".turn.tool.done[data-tool='web_search']");
+      const chip = page.locator(".turn.tool.done[data-tool='searxng__search']");
       await chip.first().waitFor({ timeout: 30_000 });
       await chip.first().click();
       const pop = page.locator("dialog[open] article.tool-pop");
@@ -1529,13 +1532,13 @@ async function main() {
         })),
       );
       const fetchChips = chips.filter((c) => c.tool === "web_fetch");
-      const searchChips = chips.filter((c) => c.tool === "web_search");
+      const searchChips = chips.filter((c) => c.tool === "searxng__search");
       assert(fetchChips.length === 2, `two fetch chips replayed: ${JSON.stringify(chips)}`);
       eq(searchChips.length, 1, "one search chip replayed");
       assert(chips.every((c) => c.done && c.label.includes("completed")), "all replayed chips completed");
       assert(chips.every((c) => c.id.startsWith("call_")), "stable call ids preserved");
       // A replayed chip still opens its popup with the result attached.
-      await page.locator(".turn.tool.done[data-tool='web_search']").first().click();
+      await page.locator(".turn.tool.done[data-tool='searxng__search']").first().click();
       const pop = page.locator("dialog[open] article.tool-pop");
       await pop.waitFor({ timeout: 10_000 });
       const result = await pop.locator("pre").last().textContent();
@@ -1548,7 +1551,7 @@ async function main() {
       // Tool events must never render as model text.
       const assistantText = await page.$$eval(".turn.assistant", (els) => els.map((e) => e.textContent));
       assert(
-        assistantText.every((t) => !t.includes("call_") && !t.includes("web_fetch") && !t.includes("web_search")),
+        assistantText.every((t) => !t.includes("call_") && !t.includes("web_fetch") && !t.includes("searxng__search")),
         `assistant bubbles free of tool noise: ${assistantText}`,
       );
       const userText = await page.$$eval(".turn.user", (els) => els.map((e) => e.textContent));

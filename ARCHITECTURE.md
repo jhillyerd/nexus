@@ -547,9 +547,9 @@ Key responsibilities:
 - **Bot-only creation & toolset freeze**: every thread is created from a bot
   (`NewThread.bot_id` is required). With the default sentinel (`toolset: None`),
   creation resolves `tools.default_names(cfg)` (every usable compiled tool —
-  `web_fetch`, plus `web_search` if SearxNG is configured, `codemode` if
-  enabled, and the four workspace tools if `NEXUS_WORKSPACE_ROOT` is set;
-  `http_fetch` is opt-in) PLUS `bot_message` and `list_bots`. An explicit bot
+  `web_fetch`, plus `codemode` if enabled, and the four workspace tools if
+  `NEXUS_WORKSPACE_ROOT` is set; `http_fetch` and plugins like `searxng__search`
+  are opt-in) PLUS `bot_message` and `list_bots`. An explicit bot
   toolset is resolved verbatim. `freeze_entries` makes one bounded live
   `ListTools` ask per distinct referenced MCP server and persists the canonical
   manifest in `thread_toolset`; hydration replays frozen entries without
@@ -688,7 +688,7 @@ Owns, per live thread:
 |---|---|---|
 | Postgres | store actor | mandatory; sequential migrations in `sql/migrations/` applied by `nexus/store/migrate` |
 | OpenAI-compatible provider(s) | turn, utility, and compaction workers; provider registry (`ListModels` / `ListModelInfos`) | N rows in `provider`; streaming SSE with cancel + timeouts (`nexus/llm/openai`) |
-| SearxNG | `web_search` tool (turn worker) | optional; omitted from the default toolset when unconfigured (still explicitly pinnable, errors at call time if unconfigured) |
+| SearxNG | `searxng` plugin (`searxng__search`, turn worker via `plugin_sup`) | optional opt-in plugin (`NEXUS_PLUGINS=searxng` + `NEXUS_SEARXNG_BASE_URL`); never in the default toolset |
 | Any web host | `web_fetch` (default, cached via `web_fetch_cache`) & `http_fetch` (opt-in raw HTTP) tools (turn worker) | SSRF-guarded, size- and time-bounded (`nexus/tools/net`) |
 | Local workspace / OS sandbox | `bash`, `read_file`, `write_file`, `list_dir` tools (turn worker) | enabled by `NEXUS_WORKSPACE_ROOT`; optional `bwrap` / `nono` sandbox (`NEXUS_WORKSPACE_SANDBOX`), cgroup v2 / `prlimit` caps, and per-command SSRF-guarded egress proxy |
 | MCP stdio servers | MCP adapter actors (`mcp_sup`) | optional (`NEXUS_MCP_SERVERS_JSON`); newline-delimited JSON-RPC over stdio; schemas freeze per thread at create |
