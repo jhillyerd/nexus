@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: high
 created_at: 2026-12-05T23:59:48Z
-updated_at: 2026-12-06T00:11:21Z
+updated_at: 2026-12-06T00:26:24Z
 parent: nexus-fw8e
 ---
 
@@ -35,3 +35,10 @@ Commit 1a5310f on t3/ui-open-tasks (2026-12-05):
 - [x] Prefix drift: the could-not-load prefixes were hardcoded in 3 places (construction, banner Retry match, clear_surface_error/replace_alert). Now ui_settings.load_providers_error_prefix/load_bots_error_prefix.
 
 gleam test 1315 passed; e2e browser.spec.mjs 31 passed.
+
+## Cubic PR review round (#234, 2026-12-06, commit 426fb5f)
+
+All 8 findings verified valid and fixed:
+- [x] Retrying state added to LoadSeen: retries (Settings banner/section rows AND the chat alert cards) can no longer re-fire the auto-open rule or the enabled-to-none note (first-load rules match Loading alone)
+- [x] Failed REFRESH with stale cards keeps a section-level retry strip (recovery survives banner dismissal in the stale state too)
+- [x] Both retry tests gained failed-outcome branches; new stale-strip pin. gleam test 1316 passed; e2e browser.spec.mjs 31 passed. All 8 cubic threads replied + resolved.
