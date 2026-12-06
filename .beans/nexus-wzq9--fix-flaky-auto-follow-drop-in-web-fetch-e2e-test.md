@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: normal
 created_at: 2026-12-06T20:25:43Z
-updated_at: 2026-12-06T20:38:43Z
+updated_at: 2026-12-06T21:10:12Z
 ---
 
 Investigate and fix flaky e2e browser test failure in `tools: web_fetch chip opens a popup with args, result, and status`: `auto-follow died mid-turn: {"fromBottom":573,"jumpShown":true}`.
@@ -34,3 +34,7 @@ In `src/nexus/ui/page.gleam` (`autoscroll_js`), `dragged()` checked only `log.sc
 - `node --check` on emitted inline JS: passed
 - `gleam test`: 1323 passed, 0 failures
 - `node e2e/browser.spec.mjs`: 31 passed, 0 failed
+
+### Review Follow-ups (Cubic PR #240)
+- Require `lastSetTop >= 0` in `onScroll`'s echo guard so an invalidated baseline after a resize cannot mask an upward scroll as an echo.
+- Pin `}).observe(log);` alongside `new ResizeObserver(` in `test/web_test.gleam`.

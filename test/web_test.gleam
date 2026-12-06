@@ -689,6 +689,7 @@ pub fn m3_page_autoscroll_script_test() {
   // resize event — both dragged() and a ResizeObserver on #log handle it, and
   // onScroll refreshes the baseline whenever a clamp lands at the bottom.
   should.be_true(string.contains(html, "new ResizeObserver("))
+  should.be_true(string.contains(html, "}).observe(log);"))
   should.be_true(string.contains(html, "if (pinned && fromBottom <= 4)"))
   // The live thinking block's body is a scroll container of its own (the
   // 40vh cap in css() — the two must agree, or the follow targets

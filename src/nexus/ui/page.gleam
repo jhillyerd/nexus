@@ -700,6 +700,7 @@ fn autoscroll_js() -> String {
   <> "    // echo window or not.\n"
   <> "    if (\n"
   <> "      pinned &&\n"
+  <> "      lastSetTop >= 0 &&\n"
   <> "      performance.now() - lastSet < ECHO_MS &&\n"
   <> "      log.scrollTop >= lastSetTop - 4\n"
   <> "    )\n"
