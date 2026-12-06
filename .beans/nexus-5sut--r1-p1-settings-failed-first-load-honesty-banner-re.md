@@ -5,7 +5,7 @@ status: completed
 type: task
 priority: high
 created_at: 2026-12-05T23:59:48Z
-updated_at: 2026-12-06T00:00:12Z
+updated_at: 2026-12-06T00:11:21Z
 parent: nexus-fw8e
 ---
 
@@ -27,3 +27,11 @@ Commit 1a5310f on t3/ui-open-tasks (2026-12-05):
 - Retry wiring: LoadRetryProviders/LoadRetryBots are intercepted in the shell's Settings(msg) arm BEFORE delegation — the effects, seen flags, and banner are shell state. Retry resets the flag to Loading and drops the matching surface banner; the retry outcome re-arms both. ui_settings.update has exhaustiveness no-op arms.
 - CSS: one new 44px touch-target rule for #settings-alert-retry/#retry-providers-load/#retry-bots-load (kept OUT of the pinned Wave 3/6 selector lists).
 - Tests: 3 new ui_test pins (provider-failure full cycle incl. dismissal resilience; bots arm; retry scoping + both-failed provider lead). gleam test 1315 passed; e2e browser.spec.mjs 31 passed.
+
+## OCR review (2026-12-05, commit 1a5310f)
+
+2 medium findings, both fixed in commit 22ebd05:
+- [x] Duplicate id: the Bots tab's copy of the provider-failed row reused retry-providers-load (view keeps both sections mounted; DOM order resolved getElementById to the hidden copy). Now retry-providers-load-bots, same touch-target rule, pinned in ui_test.
+- [x] Prefix drift: the could-not-load prefixes were hardcoded in 3 places (construction, banner Retry match, clear_surface_error/replace_alert). Now ui_settings.load_providers_error_prefix/load_bots_error_prefix.
+
+gleam test 1315 passed; e2e browser.spec.mjs 31 passed.
