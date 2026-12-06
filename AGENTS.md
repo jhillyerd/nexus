@@ -318,7 +318,7 @@ deltas; the rules that bite silently:
 - **Env tools join the default set only while a root can be frozen.**
   `bash`, `read_file`, `write_file`, `list_dir` resolve through the
   catalog config-INDEPENDENTLY (a snapshot pins past a removed
-  `NEXUS_WORKSPACE_ROOT`, like `web_search` past SearxNG) — but a
+  `NEXUS_WORKSPACE_ROOT`, like `codemode` past `NEXUS_CODEMODE=false`) — but a
   CREATE or BOT SAVE naming them refuses while no root can be frozen
   ("workspace tools require NEXUS_WORKSPACE_ROOT to be set", a 400).
   The default toolset is every usable COMPILED-IN catalog tool

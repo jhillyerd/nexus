@@ -168,3 +168,15 @@ pub fn boot_refuses_searxng_without_base_url_test() {
   let assert Error(reason) = plugin.boot(cfg)
   should.be_true(string.contains(reason, "NEXUS_SEARXNG_BASE_URL"))
 }
+
+pub fn boot_refuses_searxng_with_invalid_base_url_test() {
+  let cfg =
+    config.Config(
+      ..test_config(),
+      plugins: ["searxng"],
+      searxng_base_url: Some("searx.example"),
+    )
+  let assert Error(reason) = plugin.boot(cfg)
+  should.be_true(string.contains(reason, "NEXUS_SEARXNG_BASE_URL"))
+  should.be_true(string.contains(reason, "scheme"))
+}

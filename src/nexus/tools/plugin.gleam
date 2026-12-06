@@ -58,6 +58,7 @@ import gleam/result
 import gleam/string
 import nexus/config.{type Config}
 import nexus/tools
+import nexus/tools/net
 import nexus/tools/plugin_example
 import nexus/tools/plugin_searxng
 import nexus/tools/tool_provider.{type Plugin, type ToolDef, type ToolReply}
@@ -272,11 +273,19 @@ pub fn by_config_name(name: String, cfg: Config) -> Result(Plugin, String) {
     "searxng" ->
       case cfg.searxng_base_url {
         Some(base_url) ->
-          Ok(plugin_searxng.plugin(
-            base_url,
-            cfg.searxng_token,
-            cfg.plugin_timeout_ms,
-          ))
+          case net.validate_url(base_url, True) {
+            Ok(_) ->
+              Ok(plugin_searxng.plugin(
+                base_url,
+                cfg.searxng_token,
+                cfg.http_fetch_timeout_ms,
+              ))
+            Error(reason) ->
+              Error(
+                "plugin 'searxng' has invalid NEXUS_SEARXNG_BASE_URL: "
+                <> reason,
+              )
+          }
         None ->
           Error("plugin 'searxng' requires NEXUS_SEARXNG_BASE_URL to be set")
       }

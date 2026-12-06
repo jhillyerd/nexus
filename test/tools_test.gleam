@@ -395,7 +395,7 @@ pub fn codemode_hosts_come_from_the_requested_toolset_test() {
     run_toolset_codemode(specs, "await(tools.http_fetch({url = ''}))")
   should.be_true(string.contains(result, "Script failed ("))
   // The configured executor RAN (its guard fired) — not `unknown tool`.
-  should.be_false(string.contains(result, "unknown tool"))
+  should.be_true(string.contains(result, "url must be non-empty"))
 }
 
 /// The sibling boundary is the toolset itself: a codemode-only toolset
