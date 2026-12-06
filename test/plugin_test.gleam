@@ -332,8 +332,8 @@ pub fn by_names_with_merges_catalogs_test() {
   should.equal(reason, "unknown tool name: p__missing")
   // The empty table is exactly `by_names`.
   let assert Ok(compiled_only) =
-    tools.by_names_with(cfg, dict.new(), ["web_search"])
-  should.equal(list.map(compiled_only, tools.tool_name), ["web_search"])
+    tools.by_names_with(cfg, dict.new(), ["web_fetch"])
+  should.equal(list.map(compiled_only, tools.tool_name), ["web_fetch"])
 }
 
 /// Codemode still registers LAST over the full sibling list — provider
@@ -349,7 +349,7 @@ pub fn by_names_with_codemode_last_over_providers_test() {
 /// The reserved-separator invariant this all rests on: qualified names
 /// are disjoint from compiled names by construction.
 pub fn compiled_names_have_no_separator_test() {
-  list.each(["http_fetch", "web_search", "bot_message", "codemode"], fn(name) {
+  list.each(["http_fetch", "web_fetch", "bot_message", "codemode"], fn(name) {
     should.be_false(string.contains(name, "__"))
   })
   should.be_true(tools.is_compiled_name("codemode"))

@@ -1,9 +1,11 @@
-//// The `web_search` tool adapter (M3): SearxNG-backed search.
+//// The `searxng` plugin: SearxNG-backed web search (`searxng__search`).
 ////
-//// The SearxNG base URL and optional bearer token come from the global
-//// config (admin-controlled, not model-controlled), so no SSRF guard is
-//// needed here — but the token is only ever placed in the Authorization
-//// header: it must never appear in result content or error strings.
+//// Compiled into the release and enabled by `NEXUS_PLUGINS=searxng` alongside
+//// `NEXUS_SEARXNG_BASE_URL` (and optional `NEXUS_SEARXNG_TOKEN`). The base
+//// URL and bearer token come from admin config (not model-controlled), so no
+//// SSRF guard is needed here — but the token is only ever placed in the
+//// Authorization header: it must never appear in result content or error
+//// strings.
 
 import gleam/dynamic/decode
 import gleam/int
@@ -13,9 +15,8 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import gleam/uri
-import glopenai/chat
-import glopenai/shared.{FunctionObject}
 import nexus/tools/net
+import nexus/tools/tool_provider
 
 /// Concise human-facing title for the bot-configuration UI (issue #162).
 /// Never sent in the LLM request envelope.
@@ -36,17 +37,33 @@ const max_results = 5
 
 const searxng_max_bytes = 200_000
 
-pub fn schema() -> chat.ChatCompletionTool {
-  let params = case json.parse(parameters, decode.dynamic) {
-    Ok(dynamic) -> Some(dynamic)
-    Error(_) -> None
-  }
-  chat.FunctionTool(function: FunctionObject(
-    name: "web_search",
-    description: Some(description),
-    parameters: params,
-    strict: None,
-  ))
+pub fn plugin(
+  base_url: String,
+  token: Option(String),
+  timeout_ms: Int,
+) -> tool_provider.Plugin {
+  let execute = run(base_url, token, timeout_ms)
+  tool_provider.Plugin(
+    name: "searxng",
+    tools: [
+      tool_provider.ToolDef(
+        name: "search",
+        title: Some(title),
+        description: description,
+        parameters_json: parameters,
+      ),
+    ],
+    call: fn(tool, arguments) {
+      case tool {
+        "search" -> execute(arguments)
+        // Unreachable through the catalog (the spec executor is bound to a
+        // validated ToolDef); honest refusal if a caller bypasses it.
+        other -> Error("unknown plugin tool: " <> other)
+      }
+    },
+    // No override: the config default (`plugin_timeout_ms`) governs.
+    timeout_ms: None,
+  )
 }
 
 pub fn run(
@@ -140,7 +157,7 @@ fn percent_encode(text: String) -> String {
 
 fn trim_slashes(text: String) -> String {
   case string.ends_with(text, "/") {
-    True -> string.drop_end(text, 1)
+    True -> trim_slashes(string.drop_end(text, 1))
     False -> text
   }
 }

@@ -2085,7 +2085,7 @@ pub fn toolset_snapshot_survives_changed_default_config_test() {
   // Created under a default of ["web_fetch"], the thread pinned a
   // DIFFERENT explicit toolset.
   let assert Ok(Nil) =
-    seam.insert_thread(stored_with_toolset("s-pin", ["web_search"]), "sys")
+    seam.insert_thread(stored_with_toolset("s-pin", ["http_fetch"]), "sys")
 
   // The next boot runs with codemode ON — its default tuple is now
   // ["codemode", "web_fetch"] (the sorted catalog order; codemode's
@@ -2098,7 +2098,7 @@ pub fn toolset_snapshot_survives_changed_default_config_test() {
   let spec_captor = process.new_subject()
   let booted = boot_with_config(seam, codemode_on, spec_captor)
 
-  // The thread starts — with ITS snapshot ("web_search" resolves
+  // The thread starts — with ITS snapshot ("http_fetch" resolves
   // config-independently), not the new default. The captured child spec
   // is the observable that the persisted tuple SELECTED the bundle: a
   // fallback-to-default design would hand the actor
@@ -2106,9 +2106,9 @@ pub fn toolset_snapshot_survives_changed_default_config_test() {
   // pinned by tools_test, the wire bytes by loop_test.
   thread_registry.get(booted.registry, "s-pin") |> should.be_ok
   let assert Ok(spec) = process.receive(spec_captor, 5000)
-  should.equal(spec.toolset.names, ["web_search"])
+  should.equal(spec.toolset.names, ["http_fetch"])
   let assert Ok(stored) = seam.get_thread("s-pin")
-  should.equal(entry_names(stored.summary.toolset), ["web_search"])
+  should.equal(entry_names(stored.summary.toolset), ["http_fetch"])
 }
 
 /// The create seam carries the WHOLE toolset bundle (#76): the created

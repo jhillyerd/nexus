@@ -84,9 +84,10 @@ pub type Config {
     /// web_fetch: in-memory extracted-document cache TTL in ms (`0` disables
     /// the cache).
     web_fetch_cache_ttl_ms: Int,
-    /// M3 web_search: SearxNG base URL (e.g. `https://searx.example`).
+    /// `searxng` plugin: SearxNG base URL (e.g. `https://searx.example`).
+    /// Required at boot when `searxng` is listed in `NEXUS_PLUGINS`.
     searxng_base_url: Option(String),
-    /// M3 web_search: optional bearer token; never logged or echoed.
+    /// `searxng` plugin: optional bearer token; never logged or echoed.
     searxng_token: Option(String),
     /// Phase 2 persistence: Postgres host. Defaults match the repo's
     /// docker-compose.yml (postgres:17 on host port 5433). Persistence is
