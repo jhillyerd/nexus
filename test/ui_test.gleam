@@ -11177,10 +11177,7 @@ pub fn settings_wave6_discard_strip_renders_test() {
   // buttons used to render as identical ghost buttons) and Keep editing
   // is marked as the safe action for `inline_focus_js`.
   should_contain(html, "class=\"discard-confirm-discard danger\"")
-  should_contain(
-    html,
-    "class=\"discard-confirm-keep\" data-confirm-cancel",
-  )
+  should_contain(html, "class=\"discard-confirm-keep\" data-confirm-cancel")
   // Disarmed dialogs render no strip.
   let clean =
     view_string(model |> step(ui.Settings(ui_settings.DiscardCancelled)))
