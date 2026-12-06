@@ -2,25 +2,22 @@
 # nexus-fw8e
 title: Settings re-critique follow-ups (post-epic)
 status: in-progress
-type: task
+type: epic
 priority: normal
 created_at: 2026-12-05T20:15:35Z
-updated_at: 2026-12-05T23:50:50Z
+updated_at: 2026-12-06T00:00:19Z
 parent: nexus-2znt
 ---
 
 Findings R1-R9 from the post-Wave-7 dual-agent re-critique (2026-12-05, snapshot: .impeccable/critique/src-nexus-ui-settings-gleam/2026-12-05-wave7-recritique.md). The Settings epic (nexus-2znt) is closed; these are post-epic polish/recovery items, none blocking #233.
 
-## Checklist
-- [x] R1 (P1): DONE (2026-12-05) — tri-state LoadSeen (Loading/Loaded/LoadFailed) on both lists; #settings-alert renders a Retry for load failures (could not load providers/bots: prefixes, the same ones clear_surface_error matches); failed-settled section rows ('Providers/Bots could not be loaded.' + own Retry in the .settings-empty-row shape) so recovery survives banner dismissal
-- [ ] R2 (P2): make F6's meta hierarchy actually RENDER — key the custom prompt excerpt (mono 'prompt:' label or '>') and truly dim the defaults line (color-mix toward card bg); .provider-sub and .provider-sub.muted compute identically today
-- [ ] R3 (P2): give discard_confirm_strip its chrome — .danger (or first-child rule) on Discard, and add .discard-confirm to inline_focus_js's safe-action selector
-- [ ] R4 (P3): tool picker filter input (client-side hide, the chat .filter-box pattern) or collapsible per-source groups
-- [ ] R5 (P3): (hover: none) branch for .ctl.danger-quiet so touch devices see the danger ink at rest
-- [ ] R6 (P3): referenced-provider confirm copy names the remedy ('Re-aim or delete those first.'); disabled+referenced arm needs a next step beyond Keep
-- [ ] R7 (P3): edit-provider key label gains '(optional)'; drop the redundant key-hint small (placeholder + footer carry it)
-- [ ] R8 (P3): copy register pass — name entities in every status notice, sentence-case standalone line states, one chat-only phrase
+## Checklist (split 2026-12-05 into per-priority child beans; this bean is now the tracking epic)
+- [x] R1 (P1) → nexus-5sut — COMPLETED (commit 1a5310f, branch t3/ui-open-tasks; gleam test 1315, e2e 31)
+- [ ] R2+R3 (P2) → nexus-s2ij
+- [ ] R4–R8 (P3) → nexus-wnvy
 - [x] R9 (P3): DROPPED (2026-12-05) — maintainer: the single pending_op slot is fine, these edits settle near-instantly in practice, so the concurrent-ops slot and the waiting title are both unnecessary
+
+The per-finding details and the R1 as-built notes live in the child beans; the Q1–Q3 resolution history below stays here for the record.
 
 ## Open questions for the maintainer
 1. Edit marks Name/Model '(required)' but blank silently keeps stored (PATCH) while Add refuses — intentional?
