@@ -1046,6 +1046,7 @@ fn inline_focus_js() -> String {
   <> "  var keepButtonOf = function (box) {\n"
   <> "    return box.querySelector('[data-confirm-cancel], button:not(.danger)');\n"
   <> "  };\n"
+  <> "  var lastStrip = null;\n"
   <> "  var confirmReturnTarget = function (box) {\n"
   <> "    var saved = box.__nexusReturnFocus;\n"
   <> "    if (saved && saved.isConnected && !saved.disabled && isVisible(saved)) return saved;\n"
@@ -1110,6 +1111,55 @@ fn inline_focus_js() -> String {
   <> "          cAe === null || cAe === document.body || cAe === host || box.contains(cAe);\n"
   <> "        if (ret && lostFocus) ret.focus();\n"
   <> "      }\n"
+  <> "    }\n"
+  // wave7-recritique R3: the dialog discard-confirm strip gets the same
+  // safe-action treatment — focus "Keep editing" when it mounts, restore
+  // the arming focus (the ✕, the rail tab, the field the user Esc'd from)
+  // when it unmounts. Unlike .confirm-delete the strip is conditionally
+  // RENDERED, not hidden-toggled, so the close path runs from a
+  // closure-held node (it is already detached when this observer fires).
+  // This script is emitted BEFORE dialog_js, so on the patch batch that
+  // unmounts strip and dialog together (Discard) this restore runs
+  // first — that is the pinned order (web_test wave2 pins it). Keep
+  // editing restores the arming focus directly. Discard splits: an
+  // in-dialog arming target (✕, the Esc'd-from field) is disconnected
+  // by then, so the isConnected guard defers to dialog_js's dialog-close
+  // return focus; an OUTSIDE target (the rail tab a dirty switch armed
+  // from) is still connected and wins deliberately — the user asked for
+  // that tab — while dialog_js's own opener restore then no-ops (its
+  // opener sits in the now-hidden old tab section) or is skipped by the
+  // not-lost guard. Net outcome is identical in either observer order
+  // for all current paths; if the emission order ever changes, revisit
+  // this branch.
+  <> "    var strip = null;\n"
+  <> "    var strips = root.querySelectorAll('.discard-confirm');\n"
+  <> "    for (var k = 0; k < strips.length; k++) {\n"
+  <> "      if (isVisible(strips[k])) { strip = strips[k]; break; }\n"
+  <> "    }\n"
+  <> "    if (strip) {\n"
+  <> "      if (!strip.__nexusOpen) {\n"
+  <> "        strip.__nexusOpen = true;\n"
+  <> "        var sAe = root.activeElement;\n"
+  <> "        if (sAe && !strip.contains(sAe)) strip.__nexusReturnFocus = sAe;\n"
+  <> "        // keepButtonOf skips Discard only because Discard carries\n"
+  <> "        // .danger — without it the destructive button is the first\n"
+  <> "        // button:not(.danger) match and strip mount would focus it.\n"
+  <> "        var sKeep = keepButtonOf(strip);\n"
+  <> "        if (sKeep && !sKeep.disabled) sKeep.focus();\n"
+  <> "      }\n"
+  <> "      lastStrip = strip;\n"
+  <> "    } else if (lastStrip) {\n"
+  <> "      lastStrip.__nexusOpen = false;\n"
+  <> "      var sRet = lastStrip.__nexusReturnFocus;\n"
+  <> "      lastStrip.__nexusReturnFocus = null;\n"
+  <> "      var sAe2 = root.activeElement;\n"
+  <> "      var sLost =\n"
+  <> "        !sAe2 || sAe2 === document.body || sAe2 === host || lastStrip.contains(sAe2);\n"
+  <> "      if (sRet && sRet.isConnected && !sRet.disabled && sLost\n"
+  <> "        && isVisible(sRet)) {\n"
+  <> "        sRet.focus();\n"
+  <> "      }\n"
+  <> "      lastStrip = null;\n"
   <> "    }\n"
   <> "  };\n"
   <> "  var isTextInput = function (el) {\n"
@@ -2208,7 +2258,10 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 /* Wave 6 (settings F1): the one-step inline discard confirm, rendered
    between the open dialog's header and form when a close attempt lands
    with uncommitted input. Warn-tinted strip; the destructive action
-   keeps the shared .danger tint, Keep editing stays quiet. */
+   keeps the shared .danger tint, Keep editing stays quiet.
+   (wave7-recritique R3: the tint ships via .danger ON the Discard
+   button — there is deliberately no separate .discard-confirm-discard
+   rule — and inline_focus_js focuses the safe action on mount.) */
 .discard-confirm {
   display: flex; flex-wrap: wrap; align-items: center; gap: .6rem;
   margin: .7rem 1rem 0; padding: .55rem .8rem;
@@ -2327,6 +2380,13 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 .provider-head { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
 .provider-name { overflow-wrap: anywhere; }
 .provider-sub { font-size: var(--nexus-text-meta); color: var(--pico-muted-color); overflow-wrap: anywhere; }
+/* wave7-recritique R2: the F6 defaults lines must actually compute
+   DIMMER than plain .provider-sub — both rules set the same
+   --pico-muted-color at (0,1,0), so .provider-sub.muted was a no-op
+   and a stock bot card read identically to a customized one. Mixing
+   the muted ink toward the card background is the promised one dim
+   line; the workspace summary's warn badge keeps its own colors. */
+.provider-sub.muted { color: color-mix(in srgb, var(--pico-muted-color) 60%, var(--pico-card-background-color)); }
 /* Wave 5 (F14): identity/meta facts — provider URLs, `provider · model`,
    token counts — read as data, not prose: monospace face and tabular
    figures, riding `.provider-sub` for size, color, and wrap. */

@@ -1530,7 +1530,8 @@ pub fn m3_android_chrome_ws_scheme_and_mobile_polish_test() {
 /// - `#offline-banner-settings` renders in-flow (no `position: fixed`) and dims
 ///   Settings controls while offline; `#settings-status` styles polite notices.
 /// - `inline_focus_js` manages focus-on-open (Keep button), focus restoration,
-///   and Escape dismissal for inline `.confirm-delete`.
+///   and Escape dismissal for inline `.confirm-delete`, plus the dialog
+///   discard strip's safe-action focus (wave7-recritique R3).
 /// - `thread_js` guards `popstate`, retry expiry, and `persist` while in
 ///   `SettingsView` (`settings-mode`).
 pub fn m3_settings_wave2_page_shell_test() {
@@ -1587,6 +1588,25 @@ pub fn m3_settings_wave2_page_shell_test() {
     html,
     "root.querySelectorAll('.confirm-delete:not([hidden])')",
   ))
+  // wave7-recritique R3: the dialog discard-confirm strip rides the same
+  // safe-action path — focus Keep editing on mount, restore the arming
+  // focus on unmount (the strip is rendered, not hidden-toggled, so the
+  // close path runs from the closure-held node).
+  should.be_true(string.contains(
+    html,
+    "root.querySelectorAll('.discard-confirm')",
+  ))
+  should.be_true(string.contains(html, "var lastStrip = null;"))
+  should.be_true(string.contains(html, "var sKeep = keepButtonOf(strip);"))
+  should.be_true(string.contains(html, "sRet.isConnected &&"))
+  // OCR (nexus-s2ij review): the strip restore's interaction with
+  // dialog_js's dialog-close return focus depends on this script being
+  // emitted BEFORE dialog_js — the shared Discard patch batch runs the
+  // observers in registration order. Pin the order so a reorder fails
+  // here instead of silently flipping the Discard focus outcome.
+  let assert Ok(#(_, after_strip_marker)) =
+    string.split_once(html, "var lastStrip = null;")
+  should.be_true(string.contains(after_strip_marker, "var topDialog = function"))
   // F11: thread_js guards popstate, retry expiry, and persist in SettingsView
   should.be_true(string.contains(html, "var inSettings = function () {"))
   should.be_true(string.contains(html, "if (inSettings()) return;"))
@@ -1815,6 +1835,15 @@ pub fn settings_wave5_typography_layout_and_meta_css_test() {
   should.be_true(string.contains(
     html,
     ".provider-list { display: flex; flex-direction: column; gap: .5rem; }",
+  ))
+  // wave7-recritique R2: `.provider-sub.muted` must compute DIMMER than
+  // plain .provider-sub — both rules set the same --pico-muted-color, so
+  // the F6 defaults lines read at full meta weight. Mixed toward the
+  // card background; a bare `.muted` restyle would not survive Pico's
+  // dark-mode token swap.
+  should.be_true(string.contains(
+    html,
+    ".provider-sub.muted { color: color-mix(in srgb, var(--pico-muted-color) 60%, var(--pico-card-background-color)); }",
   ))
   should.be_true(string.contains(html, ".badge.warn {"))
   should.be_true(string.contains(

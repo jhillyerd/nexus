@@ -11173,6 +11173,14 @@ pub fn settings_wave6_discard_strip_renders_test() {
   should_contain(html, "Discard changes?")
   should_contain(html, "Discard</button>")
   should_contain(html, "Keep editing</button>")
+  // wave7-recritique R3: Discard carries the shared danger tint (both
+  // buttons used to render as identical ghost buttons) and Keep editing
+  // is marked as the safe action for `inline_focus_js`.
+  should_contain(html, "class=\"discard-confirm-discard danger\"")
+  should_contain(
+    html,
+    "class=\"discard-confirm-keep\" data-confirm-cancel",
+  )
   // Disarmed dialogs render no strip.
   let clean =
     view_string(model |> step(ui.Settings(ui_settings.DiscardCancelled)))
@@ -11504,8 +11512,14 @@ pub fn settings_wave7_bot_card_meta_hierarchy_test() {
     |> step(ui.SettingsToggled)
     |> view_string
   // The excerpt renders at FULL weight (plain .provider-sub, not the
-  // muted variant) and the toolset keeps its chips.
+  // muted variant) and the toolset keeps its chips. wave7-recritique
+  // R2: it is KEYED by a mono `prompt:` label — without it the excerpt
+  // computed identically to the description prose line above.
   should_contain(customized_html, "You are a terse assistant.")
+  should_contain(
+    customized_html,
+    "class=\"mono-meta\">prompt: </span>You are a terse assistant.",
+  )
   should_not_contain(
     customized_html,
     "class=\"provider-sub muted\">You are a terse assistant.",
