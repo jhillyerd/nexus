@@ -5,7 +5,7 @@ status: in-progress
 type: epic
 priority: normal
 created_at: 2026-12-05T20:15:35Z
-updated_at: 2026-12-06T00:21:47Z
+updated_at: 2026-12-06T00:49:14Z
 parent: nexus-2znt
 ---
 
@@ -13,7 +13,7 @@ Findings R1-R9 from the post-Wave-7 dual-agent re-critique (2026-12-05, snapshot
 
 ## Checklist (split 2026-12-05 into per-priority child beans; this bean is now the tracking epic)
 - [x] R1 (P1) → nexus-5sut — COMPLETED (initial 1a5310f + review fixes 22ebd05 and the #234 review round, branch t3/ui-open-tasks; PR #234; gleam test 1315, e2e 31)
-- [ ] R2+R3 (P2) → nexus-s2ij
+- [x] R2+R3 (P2) → nexus-s2ij — COMPLETED (branch t3/nexus-s2ij, 6fcaac0; gleam test 1316, e2e 31)
 - [ ] R4–R8 (P3) → nexus-wnvy
 - [x] R9 (P3): DROPPED (2026-12-05) — maintainer: the single pending_op slot is fine, these edits settle near-instantly in practice, so the concurrent-ops slot and the waiting title are both unnecessary
 
