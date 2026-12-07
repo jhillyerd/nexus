@@ -809,11 +809,11 @@ pub fn stdio_configured_env_overrides_passthrough_test() {
 }
 
 pub fn boot_collision_with_plugin_name_refuses_test() {
-  // Config-level check, no tree started: a server named like a plugin
-  // is refused loudly at boot (both are user config, deterministic —
-  // the loud-refusal rule, not the degrade rule).
+  // Config-level check, no tree started: a server named like a compiled-in
+  // plugin is refused loudly at boot (deterministic — the loud-refusal rule,
+  // not the degrade rule).
   let cfg =
-    config.Config(..test_config(), plugins: ["example"], mcp_servers: [
+    config.Config(..test_config(), mcp_servers: [
       config.McpServer(
         name: "example",
         command: "./x",
@@ -823,7 +823,21 @@ pub fn boot_collision_with_plugin_name_refuses_test() {
       ),
     ])
   let assert Error(reason) = mcp_adapter.boot(cfg)
-  should.be_true(string.contains(reason, "NEXUS_PLUGINS"))
+  should.be_true(string.contains(reason, "compiled-in plugin"))
+
+  // Also verify "searxng" collides regardless of DB/enabled state.
+  let cfg2 =
+    config.Config(..test_config(), mcp_servers: [
+      config.McpServer(
+        name: "searxng",
+        command: "./x",
+        args: [],
+        env: [],
+        timeout_ms: None,
+      ),
+    ])
+  let assert Error(reason2) = mcp_adapter.boot(cfg2)
+  should.be_true(string.contains(reason2, "compiled-in plugin"))
 }
 
 pub fn boot_empty_config_starts_nothing_test() {

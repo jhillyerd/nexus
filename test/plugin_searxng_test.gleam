@@ -11,14 +11,16 @@ import gleam/http/response.{type Response}
 import gleam/int
 import gleam/json
 import gleam/option.{type Option, None, Some}
+import gleam/otp/factory_supervisor
 import gleam/string
 import gleeunit/should
 import glopenai/chat
 import mist
 import nexus/config.{type Config}
 import nexus/tools
-import nexus/tools/plugin
+import nexus/tools/plugin_registry
 import nexus/tools/plugin_searxng
+import store_mock
 
 const port = 18_051
 
@@ -131,18 +133,41 @@ pub fn adapter_roundtrips_test() {
   should.be_true(string.contains(bad, "query"))
 }
 
+fn start_plugin_registry() -> process.Subject(plugin_registry.Msg) {
+  let mock = store_mock.start()
+  let factory_name = process.new_name("searxng_test_factory")
+  let assert Ok(_) =
+    factory_supervisor.start(plugin_registry.factory_builder(factory_name))
+  let assert Ok(started) =
+    plugin_registry.start(
+      test_config(),
+      factory_supervisor.get_by_name(factory_name),
+      store_mock.seam(mock),
+      process.new_name("searxng_test_registry"),
+      fn(_) { Nil },
+    )
+  started.data
+}
+
 pub fn boot_mounts_searxng_search_and_executes_test() {
   let boot_port = port + 1
   start_service(boot_port)
 
-  let cfg =
-    config.Config(
-      ..test_config(),
-      plugins: ["searxng"],
-      searxng_base_url: Some(base(boot_port)),
-      searxng_token: Some(token),
+  let reg = start_plugin_registry()
+  let assert Ok(info) =
+    plugin_registry.configure(
+      reg,
+      "searxng",
+      plugin_registry.ConfigureParams(
+        enabled: True,
+        settings: dict.from_list([#("base_url", base(boot_port))]),
+        secret_updates: dict.from_list([#("token", token)]),
+        clear_secrets: [],
+      ),
     )
-  let assert Ok(table) = plugin.boot(cfg)
+  info.status |> should.equal(plugin_registry.Running)
+
+  let table = plugin_registry.provider_table(reg)
   let assert Ok(tools.ProviderTool(title: title, spec: spec)) =
     dict.get(table, "searxng__search")
   should.equal(title, Some(plugin_searxng.title))
@@ -163,20 +188,34 @@ pub fn boot_mounts_searxng_search_and_executes_test() {
 }
 
 pub fn boot_refuses_searxng_without_base_url_test() {
-  let cfg =
-    config.Config(..test_config(), plugins: ["searxng"], searxng_base_url: None)
-  let assert Error(reason) = plugin.boot(cfg)
-  should.be_true(string.contains(reason, "NEXUS_SEARXNG_BASE_URL"))
+  let reg = start_plugin_registry()
+  let assert Error(plugin_registry.ValidationError(reason)) =
+    plugin_registry.configure(
+      reg,
+      "searxng",
+      plugin_registry.ConfigureParams(
+        enabled: True,
+        settings: dict.new(),
+        secret_updates: dict.new(),
+        clear_secrets: [],
+      ),
+    )
+  should.be_true(string.contains(reason, "Base URL"))
 }
 
 pub fn boot_refuses_searxng_with_invalid_base_url_test() {
-  let cfg =
-    config.Config(
-      ..test_config(),
-      plugins: ["searxng"],
-      searxng_base_url: Some("searx.example"),
+  let reg = start_plugin_registry()
+  let assert Error(plugin_registry.ValidationError(reason)) =
+    plugin_registry.configure(
+      reg,
+      "searxng",
+      plugin_registry.ConfigureParams(
+        enabled: True,
+        settings: dict.from_list([#("base_url", "searx.example")]),
+        secret_updates: dict.new(),
+        clear_secrets: [],
+      ),
     )
-  let assert Error(reason) = plugin.boot(cfg)
-  should.be_true(string.contains(reason, "NEXUS_SEARXNG_BASE_URL"))
+  should.be_true(string.contains(reason, "Base URL"))
   should.be_true(string.contains(reason, "scheme"))
 }

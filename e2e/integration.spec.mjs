@@ -27,6 +27,7 @@
 // since the P3 hard cut (no BIFROST_* env reaches the server).
 
 import { spawn } from "node:child_process";
+import { resetDatabase as resetDb, seedPlugin } from "./lib.mjs";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { chromium } from "playwright";
 
@@ -43,24 +44,7 @@ const DATABASE_URL = process.env.E2E_DATABASE_URL ?? "postgres://nexus@127.0.0.1
 /// threads/providers from earlier runs (this suite or the browser one)
 /// must not leak into list assertions or provider resolution. Requires
 /// `psql` next to the (already mandatory) Postgres.
-function resetDatabase() {
-  return new Promise((resolve, reject) => {
-    const child = spawn(
-      "psql",
-      ["-q", DATABASE_URL, "-c", "truncate thread_message, thread, provider cascade;"],
-      { stdio: ["ignore", "pipe", "pipe"] },
-    );
-    let out = "";
-    child.stdout.on("data", (d) => (out += d));
-    child.stderr.on("data", (d) => (out += d));
-    child.on("error", (err) => reject(new Error(`psql not found (${err.message}) — it ships with the Postgres the suite already requires`)));
-    child.on("exit", (code) =>
-      code === 0
-        ? resolve()
-        : reject(new Error(`database reset failed (${code}):\n${out}`)),
-    );
-  });
-}
+const resetDatabase = () => resetDb(DATABASE_URL);
 
 /// Seed the live gateway as a provider row (key encrypted under the same
 /// master key the server boots with). Idempotent by name; re-points the
@@ -185,8 +169,11 @@ function startNexus({ port = PORT, systemPrompt = SYSTEM_PROMPT } = {}) {
     NEXUS_HTTP_BIND: "127.0.0.1",
     NEXUS_HTTP_PORT: String(port),
     NEXUS_UI_TOKEN: TOKEN,
-    NEXUS_PLUGINS: "searxng",
-    NEXUS_SEARXNG_BASE_URL: SEARXNG,
+    // Hard cut: blank legacy plugin env vars so a caller's shell exports
+    // cannot survive the spread and fail boot.
+    NEXUS_PLUGINS: "",
+    NEXUS_SEARXNG_BASE_URL: "",
+    NEXUS_SEARXNG_TOKEN: "",
     NEXUS_MAX_TOOL_ITERATIONS: "8",
     NEXUS_SSE_FIRST_RESPONSE_TIMEOUT_MS: "90000",
     // Production posture: the SSRF guard stays armed.
@@ -404,6 +391,7 @@ async function main() {
   console.log(`  searxng: ${SEARXNG}`);
   await resetDatabase();
   await seedProvider();
+  await seedPlugin(DATABASE_URL, "searxng", { base_url: SEARXNG });
   const nexus = startNexus();
   const cacheCapture = { alias: null, system: null, turns: [], metrics: [], usage: [] };
   const cacheThreads = [];

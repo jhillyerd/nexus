@@ -1,7 +1,7 @@
 //// The `searxng` plugin: SearxNG-backed web search (`searxng__search`).
 ////
-//// Compiled into the release and enabled by `NEXUS_PLUGINS=searxng` alongside
-//// `NEXUS_SEARXNG_BASE_URL` (and optional `NEXUS_SEARXNG_TOKEN`). The base
+//// Compiled into the release and configured in Postgres / Settings → Plugins
+//// (required `base_url` and optional encrypted `token`). The base
 //// URL and bearer token come from admin config (not model-controlled), so no
 //// SSRF guard is needed here — but the token is only ever placed in the
 //// Authorization header: it must never appear in result content or error

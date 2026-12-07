@@ -11,6 +11,11 @@ output. Track tasks, bugs, and multi-step work in `.beans/` (config in
 `.beans.yml`, prefix `nexus-`), and include updated bean files in the same
 commit as the code changes.
 
+## Code review (`open-code-review`)
+
+When running `ocr review` on this repo, pass `--concurrency 3` (or `2`) to
+avoid HTTP 429 rate-limit failures from the default 8-way burst.
+
 ## Database schema naming (decided, follow it)
 
 The persistence layer lives in `sql/migrations/` + `src/nexus/store/sql/`.
@@ -245,23 +250,29 @@ Pinned by the e2e browser suite (`docs/plans/completed/m3-verification.md`);
   (`AssistantFull` / `commit_bubble` in `src/nexus/ui.gleam`) — one
   skipped shape per path, or a reload resurrects the empty pill.
 - **One frozen toolset per thread** (amended by bots plan P2;
-  `docs/plans/completed/bots.md`; amended again — threads are bot-only).
+  `docs/plans/completed/bots.md`; amended again — threads are bot-only;
+  amended by plugin-config plan P2 — `docs/plans/plugin-config.md`).
   The toolset is persisted at creation as resolved manifest entries
   (the default set's, or the creating bot's; never NULL-for-default)
   and resolved through the registry's manifest path (`tools.by_names`
   covers the compiled-in names; provider and MCP entries are frozen as
   manifest entries at the create-time freeze) into runner bundles
-  cached by the name tuple, so each distinct
+  cached by the entry tuple, so each distinct
   toolset builds exactly once — the default-create tuple is now the
   default set PLUS `bot_message`/`list_bots` (a different cache entry
   than the boot-seeded human default, which only boot-time hydration
   of pre-bot-only rows still hits).
-  `tools` / `tool_choice` never vary mid-thread — that is the part the
-  KV-cache byte contract needs. Divergent heads across DIFFERENT
-  toolsets are fine (they simply don't share cache spans); a chat-only
-  (`'{}'`) thread's envelope omits both fields, frozen at creation.
-  A snapshot naming a tool absent from the compiled code fails
-  hydration loudly — no silent skip.
+  `tools` / `tool_choice` stay byte-identical across normal turns
+  (preserving KV-cache prefix hits on the hot path); explicit admin
+  plugin toggles in Settings → Plugins may filter disabled compiled-in
+  plugin tools out of hydrated threads and refresh live thread bundles
+  between turns (paying a one-time re-prefill rather than sending dead
+  tool schemas). Divergent heads across DIFFERENT toolsets are fine
+  (they simply don't share cache spans); a chat-only (`'{}'`) thread's
+  envelope omits both fields, frozen at creation.
+  A snapshot naming a genuinely unknown tool (not a known compiled-in
+  plugin) or an unmounted MCP server still fails hydration loudly — no
+  silent skip.
 - **The shadow root stays open** (`open_shadow_root(True)` in
   `src/nexus/ui/runtime.gleam`), pierceable by the browser suite and
   devtools. A closed root broke the whole browser suite once
@@ -513,11 +524,11 @@ the rules that bite silently:
   `nexus_plugin_<name>` from a string mints a DIFFERENT atom. The
   supervisor child, the boot `ListTools` ask, and the spec executor all
   close over the same value.
-- **Providers never join the default toolset.** `NEXUS_PLUGINS` gates
-  availability; membership only via explicit create toolsets or bot
-  templates, resolved through `tools.by_names_with` (compiled ∪ the
-  boot-built provider table) — the default envelope cannot change under
-  config drift.
+- **Providers never join the default toolset.** DB-backed plugin enablement
+  (`plugin_registry` / Settings → Plugins) gates availability; membership is
+  only via explicit create toolsets or bot templates, resolved through
+  `tools.by_names_with` (compiled ∪ live enabled `ProviderTable`) — the
+  default envelope cannot change under config drift.
 - **Provider failure is a tool error, not a loop error.** The adapter
   (`tool_provider.run`) arms its monitor BEFORE dispatch, re-signals the
   cancel subject on the Cancel path (the codemode rule — the loop's
@@ -526,13 +537,16 @@ the rules that bite silently:
   hygiene only: it does not bound allocation for in-process plugins
   (trusted code, the same trust as compiled tools); external
   transports (MCP, Phase 2) must cap while READING. Boot asks are
-  bounded; a compiled plugin that will not start or answer fails boot.
-- **`plugin_sup` is a separate OneForOne tree linked to boot** (see
-  ARCHITECTURE.md §2) — the provider table must be one value shared by
-  the bot registry's validation closure and the thread registry; root
-  children cannot hand values to each other. Phase 2 adds a SECOND
-  provider tree, `mcp_sup` (also OneForOne, linked to boot), with the
-  opposite failure posture: its adapter actors never crash-boot — an
+  bounded; an enabled plugin row that fails decryption, validation, or
+  actor startup enters `Errored(reason)` (excluded from the enabled
+  `ProviderTable`) so the operator can fix or disable it in Settings
+  without bricking boot.
+- **`plugin_sup` (`factory_supervisor`, Transient) + `plugin_registry` sit
+  inside the root supervisor right after `store`** (see ARCHITECTURE.md §2) —
+  a crashing plugin restarts alone under its pre-minted `Name`, while
+  `bot_registry` and `thread_registry` read enabled plugin tools dynamically
+  from `plugin_registry`. Phase 2's `mcp_sup` (OneForOne, linked to boot)
+  keeps its degrade-on-failure posture: its adapter actors never crash-boot — an
   unreachable MCP server DEGRADES (loud log; every configured server
   still mounts, so frozen threads hydrate without it, and creates
   re-ask live and refuse with the honest reason) because it is an
@@ -735,7 +749,7 @@ log.info("store", "boot sweep deleted idle nodes", [
 - **`nexus/support/log` is a leaf module** (imports `gleam_stdlib` only) so any
   module, including `nexus/config`, can import it without cycles.
 - **Never log secrets** — `NEXUS_ENCRYPTION_KEY`, provider API keys,
-  `NEXUS_UI_TOKEN`, `NEXUS_SEARXNG_TOKEN`, `NEXUS_PG_PASSWORD`, node
+  `NEXUS_UI_TOKEN`, plugin secrets, `NEXUS_PG_PASSWORD`, node
   tokens, and pairing codes must never appear in messages or fields.
 
 ## Gleam API pitfalls (training data lags the pinned toolchain)

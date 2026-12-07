@@ -54,6 +54,7 @@ import nexus/thread/compaction
 import nexus/thread/thread_create
 import nexus/thread/thread_registry
 import nexus/thread/transcript
+import nexus/tools/plugin_registry.{type PluginInfo}
 import nexus/ui/markdown
 import nexus/ui/settings as ui_settings
 import nexus/workspace
@@ -81,6 +82,9 @@ pub type Flags {
     /// The bot registry: the Settings Bots section's CRUD and the
     /// composer's compose-new picker both go through it.
     bots: Subject(bot_registry.Msg),
+    /// The plugin registry: the Settings Plugins section reads masked
+    /// metadata and applies live enable/configure mutations through it.
+    plugins: Subject(plugin_registry.Msg),
     models_timeout_ms: Int,
     thread: Option(String),
     /// The store seam (tui-pairing plan Phase C): the info pane's
@@ -250,6 +254,8 @@ pub type Model {
     /// The store seam (see Flags): the info pane's Environments reads
     /// and grant/node writes go through it, from unlinked workers only.
     store: store.Store,
+    /// The plugin registry subject (see Flags).
+    plugins: Subject(plugin_registry.Msg),
     /// The shared live-model budget (`thread_create.models_timeout`):
     /// every list_models call this connection makes — the picker
     /// reload, the Settings Test control, the bot-form comboboxes.
@@ -271,6 +277,8 @@ pub type Model {
     /// compose-new picker, and bot-name resolution for thread
     /// subtitles). Reloaded whenever a bot mutation lands.
     bot_list: List(Bot),
+    /// All compiled-in plugins as masked metadata (Settings → Plugins).
+    plugin_list: List(PluginInfo),
     /// The bot selected in the COMPOSER's picker (compose-new mode — no
     /// thread selected): the bot the next send will start the thread
     /// from, sourcing provider/model/prompt/toolset exactly like the
@@ -325,6 +333,11 @@ pub type Model {
     /// (`F11`, re-critique R1) — an empty list before the first load is
     /// not known to be empty.
     bots_seen: ui_settings.LoadSeen,
+    /// The plugin list's load lifecycle (Settings → Plugins).
+    plugins_seen: ui_settings.LoadSeen,
+    /// Monotonic generation stamped onto `plugins_effect` replies so out-of-order
+    /// loads from unlinked spawned workers never overwrite newer state.
+    plugins_gen: Int,
     /// Whether the PREVIOUS load saw an ENABLED provider: the "no
     /// provider configured" note fires on the first empty load and on
     /// the enabled-to-none TRANSITION — never per refresh. Tracking the
@@ -589,6 +602,9 @@ pub type Msg {
   /// picker, thread subtitle provenance names).
   BotsLoaded(List(Bot))
   BotsFailed(String)
+  // ---- Plugins (docs/plans/plugin-config.md, Phase 3) ----
+  PluginsLoaded(gen: Int, plugins: List(PluginInfo))
+  PluginsFailed(gen: Int, reason: String)
   /// The composer's bot select changed (compose-new mode): the bot the
   /// next send starts the thread from. A pure model write — the draft
   /// in the uncontrolled textarea is untouched.
@@ -876,12 +892,14 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       providers: flags.providers,
       registry: flags.registry,
       bots: flags.bots,
+      plugins: flags.plugins,
       store: flags.store,
       models_timeout_ms: flags.models_timeout_ms,
       pair_base: flags.pair_base,
       events: None,
       provider_list: [],
       bot_list: [],
+      plugin_list: [],
       create_bot: None,
       pending_send: None,
       create_pending: False,
@@ -891,6 +909,8 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       settings_manual: False,
       providers_seen: ui_settings.Loading,
       bots_seen: ui_settings.Loading,
+      plugins_seen: ui_settings.Loading,
+      plugins_gen: 0,
       providers_enabled_last: False,
       suppress_autoselect: False,
       threads: [],
@@ -1010,7 +1030,13 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       // the first `ProvidersLoaded` re-aims the picker (None → some
       // enabled row) and fetches that row's models, so a transient
       // registry/model-list failure still refreshes on every reconnect.
-      let model = Model(..model, events: Some(subject), visit: model.visit + 1)
+      let model =
+        Model(
+          ..model,
+          events: Some(subject),
+          visit: model.visit + 1,
+          plugins_gen: model.plugins_gen + 1,
+        )
       let eff = case model.selected {
         Some(id) ->
           effect.batch([
@@ -1019,12 +1045,14 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             // picker and pulls the selected provider's models with it.
             providers_effect(model),
             bots_effect(model),
+            plugins_effect(model),
             threads_effect(model),
           ])
         None ->
           effect.batch([
             providers_effect(model),
             bots_effect(model),
+            plugins_effect(model),
             threads_effect(model),
           ])
       }
@@ -1249,6 +1277,42 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         bot_id -> #(Model(..model, create_bot: Some(bot_id)), effect.none())
       }
 
+    PluginsLoaded(gen, plugins) ->
+      case gen == model.plugins_gen {
+        False -> #(model, effect.none())
+        True -> #(
+          Model(
+            ..model,
+            plugin_list: plugins,
+            plugins_seen: ui_settings.Loaded,
+            settings_error: clear_surface_error(
+              model.settings_error,
+              ui_settings.load_plugins_error_prefix,
+            ),
+          ),
+          effect.none(),
+        )
+      }
+
+    PluginsFailed(gen, reason) ->
+      case gen == model.plugins_gen {
+        False -> #(model, effect.none())
+        True -> {
+          let text = ui_settings.load_plugins_error_prefix <> " " <> reason
+          #(
+            Model(
+              ..model,
+              plugins_seen: ui_settings.LoadFailed,
+              settings_error: case model.view {
+                SettingsView -> Some(text)
+                ChatView -> model.settings_error
+              },
+            ),
+            effect.none(),
+          )
+        }
+      }
+
     SettingsToggled -> {
       // Manual toggle, both directions: it also latches `settings_manual`,
       // which stops the first-run auto-open rule from re-opening the
@@ -1269,6 +1333,10 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         Model(
           ..model,
           view: next_view,
+          plugins_gen: case next_view {
+            SettingsView -> model.plugins_gen + 1
+            ChatView -> model.plugins_gen
+          },
           settings: ui_settings.clear_status(model.settings),
           settings_manual: True,
           settings_error: case next_view {
@@ -1285,7 +1353,11 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         )
       let eff = case next_view {
         SettingsView ->
-          effect.batch([providers_effect(next), bots_effect(next)])
+          effect.batch([
+            providers_effect(next),
+            bots_effect(next),
+            plugins_effect(next),
+          ])
         ChatView ->
           effect.batch([
             providers_effect(next),
@@ -1307,6 +1379,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         Model(
           ..model,
           view: SettingsView,
+          plugins_gen: model.plugins_gen + 1,
           settings: settings,
           settings_manual: True,
           pane_open: False,
@@ -1315,7 +1388,14 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           env_loading: False,
           confirm_revoke: None,
         )
-      #(next, effect.batch([providers_effect(next), bots_effect(next)]))
+      #(
+        next,
+        effect.batch([
+          providers_effect(next),
+          bots_effect(next),
+          plugins_effect(next),
+        ]),
+      )
     }
 
     // The chat alert cards' Retry (OCR review of R1): same lifecycle
@@ -1375,6 +1455,22 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       )
     }
 
+    Settings(ui_settings.LoadRetryPlugins) -> {
+      let settings_error =
+        clear_surface_error(
+          model.settings_error,
+          ui_settings.load_plugins_error_prefix,
+        )
+      let next =
+        Model(
+          ..model,
+          plugins_seen: ui_settings.Retrying,
+          plugins_gen: model.plugins_gen + 1,
+          settings_error: settings_error,
+        )
+      #(next, plugins_effect(next))
+    }
+
     Settings(msg) -> {
       // The lifted Settings sub-component: delegate, then fold its
       // signals (list reload / bot cleanup / Settings-view alert) into this
@@ -1382,17 +1478,20 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       let prev_had_error =
         option.is_some(model.settings.last_error)
         || option.is_some(model.settings.bot_last_error)
+        || option.is_some(model.settings.plugin_last_error)
       let #(settings, inner_eff, signals) =
         ui_settings.update(
           model.settings,
           msg,
           model.providers,
           model.bots,
+          model.plugins,
           model.models_timeout_ms,
         )
       let next_has_error =
         option.is_some(settings.last_error)
         || option.is_some(settings.bot_last_error)
+        || option.is_some(settings.plugin_last_error)
       let base_settings_error = case prev_had_error && !next_has_error {
         True -> None
         False -> model.settings_error
@@ -1434,6 +1533,18 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                 ),
                 [bots_effect(model), ..effs],
               )
+              ui_settings.PluginsChanged -> {
+                let next =
+                  Model(
+                    ..model,
+                    plugins_gen: model.plugins_gen + 1,
+                    settings_error: clear_surface_error(
+                      model.settings_error,
+                      ui_settings.load_plugins_error_prefix,
+                    ),
+                  )
+                #(next, [plugins_effect(next), ..effs])
+              }
               ui_settings.BotRemoved(id) -> #(model, [
                 // The bot delete already NULLed the stored rows (the
                 // FK's SET NULL fired inside the delete itself); scrub
@@ -3543,6 +3654,22 @@ fn bots_effect(model: Model) -> Effect(Msg) {
   })
 }
 
+/// All compiled-in plugins as masked metadata (Settings → Plugins).
+fn plugins_effect(model: Model) -> Effect(Msg) {
+  let plugins = model.plugins
+  let gen = model.plugins_gen
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      case rescue.rescue(fn() { plugin_registry.list_plugins(plugins) }) {
+        Ok(all) -> dispatch(PluginsLoaded(gen, all))
+        Error(_) ->
+          dispatch(PluginsFailed(gen, "plugin registry is unavailable"))
+      }
+    })
+    Nil
+  })
+}
+
 // ---------------------------------------------------------------------------
 // Thread / registry effects
 // ---------------------------------------------------------------------------
@@ -4445,8 +4572,10 @@ pub fn view(model: Model) -> Element(Msg) {
               model.settings,
               model.provider_list,
               model.bot_list,
+              model.plugin_list,
               model.providers_seen,
               model.bots_seen,
+              model.plugins_seen,
               model.settings_error,
             ),
             Settings,

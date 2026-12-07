@@ -27,7 +27,7 @@ import nexus/thread/thread_create
 import nexus/thread/thread_registry
 import nexus/thread/transcript
 import nexus/tools
-import nexus/tools/plugin
+import nexus/tools/plugin_registry
 import nexus/workspace
 import store_mock
 
@@ -49,8 +49,6 @@ fn test_config() -> config.Config {
     web_fetch_max_chars: 32_000,
     web_fetch_max_decompressed_bytes: 8_388_608,
     web_fetch_cache_ttl_ms: 600_000,
-    searxng_base_url: None,
-    searxng_token: None,
     pg_host: "127.0.0.1",
     pg_port: 5433,
     pg_database: "nexus",
@@ -65,7 +63,6 @@ fn test_config() -> config.Config {
     codemode: False,
     codemode_timeout_ms: 30_000,
     codemode_max_output_chars: 32_768,
-    plugins: [],
     plugin_timeout_ms: 30_000,
     plugin_max_output_chars: 32_768,
     mcp_servers: [],
@@ -1754,8 +1751,8 @@ pub fn unknown_toolset_create_refused_test() {
 }
 
 /// Plugin-api Phase 1, at the registry seam: an explicit create naming
-/// a plugin's qualified tool resolves through the boot-built provider
-/// table (a real `plugin.boot` actor — the full stack), persists the
+/// a plugin's qualified tool resolves through the `plugin_registry` provider
+/// table (real supervised actor — the full stack), persists the
 /// resolved names like any toolset, and a plugin-shaped name the table
 /// does not know refuses with the SAME `UnknownToolset` error as any
 /// other unknown name — one refusal vocabulary, no new semantics.
@@ -1764,10 +1761,22 @@ pub fn plugin_toolset_create_resolves_through_provider_table_test() {
   let seam = store_mock.seam(mock)
   store_mock.ensure_fixture_provider(seam)
   store_mock.ensure_fixture_bot(seam)
-  // The production boot path: config-listed plugin → supervised actor →
-  // bounded ListTools → validated table.
-  let assert Ok(providers) =
-    plugin.boot(config.Config(..test_config(), plugins: ["example"]))
+  // The production path: plugin_registry enables example → supervised actor →
+  // bounded ListTools → validated ProviderTable.
+  let plugin_factory = process.new_name("nexus_plugin_sup_factory")
+  let assert Ok(_) =
+    factory_supervisor.start(plugin_registry.factory_builder(plugin_factory))
+  let assert Ok(plug_reg_started) =
+    plugin_registry.start(
+      test_config(),
+      factory_supervisor.get_by_name(plugin_factory),
+      seam,
+      process.new_name("nexus_plugin_reg_test"),
+      fn(_) { Nil },
+    )
+  let assert Ok(_) =
+    plugin_registry.set_enabled(plug_reg_started.data, "example", True)
+  let providers = plugin_registry.provider_table(plug_reg_started.data)
 
   let factory_name = process.new_name("nexus_plugin_factory")
   let assert Ok(_factory) =

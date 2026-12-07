@@ -200,9 +200,7 @@ fn smoke_config() -> Config {
         _ -> Error(Nil)
       }
     })
-  // The smoke server ran with SearxNG configured, so the registry froze
-  // [http_fetch, web_search] — same order, same schemas, as production.
-  config.Config(..base, searxng_base_url: Some("https://searx.example"))
+  base
 }
 
 fn captured_web_search_spec() -> tools.ToolSpec {

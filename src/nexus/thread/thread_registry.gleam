@@ -64,6 +64,7 @@ import nexus/thread/delivery
 import nexus/thread/transcript.{type Transcript}
 import nexus/thread/utility
 import nexus/tools
+import nexus/tools/plugin
 import nexus/tools/tool_provider
 import nexus/tools/web_fetch_cache
 import nexus/workspace
@@ -322,6 +323,11 @@ pub type Msg {
   /// killed a moment ago answers from its meta rather than blocking.
   /// No lazy start — `Get` owns that, and the routes ask it first.
   SummaryOf(id: String, reply: Subject(Result(thread.ThreadSummary, Nil)))
+  /// Admin plugin toggle (docs/plans/plugin-config.md, Phase 2): update the
+  /// live enabled `ProviderTable`, drop affected cached bundles, and refresh
+  /// running thread actors whose manifest mentions compiled-in plugin tools
+  /// (applied between turns without disturbing in-flight workers).
+  PluginsChanged(providers: tools.ProviderTable)
   /// Selector plumbing for non-process monitors; always ignored.
   MonitorNoise
 }
@@ -385,6 +391,16 @@ type Record {
     /// insert failed at create) keep Phase 1 restart semantics — empty
     /// transcript, no rehydration attempts.
     persisted: Bool,
+    /// The thread's full persisted/requested toolset manifest (unfiltered),
+    /// retained so live plugin toggles can re-filter and rebuild this
+    /// thread's bundle (re-enabling a plugin restores its tools).
+    entries: List(tools.ToolsetEntry),
+    /// Frozen workspace metadata retained so live plugin refreshes preserve
+    /// the thread's env wrapper identically.
+    workspace_root: Option(String),
+    workspaces: Option(store.ThreadWorkspaces),
+    workspace_net: bot.WorkspaceNet,
+    workspace_domains: List(String),
   )
 }
 
@@ -1515,6 +1531,11 @@ fn finish_start_new_thread(
           start_error: None,
           meta: meta,
           persisted: persisted,
+          entries: entries,
+          workspace_root: workspace_root,
+          workspaces: workspaces,
+          workspace_net: requested.workspace_net,
+          workspace_domains: requested.workspace_domains,
         )
       #(
         State(
@@ -2422,6 +2443,11 @@ fn handle_rest(state: State, msg: Msg) -> actor.Next(State, Msg) {
       actor.continue(state)
     }
 
+    PluginsChanged(new_providers) -> {
+      let next_state = handle_plugins_changed(state, new_providers)
+      actor.continue(next_state)
+    }
+
     MonitorNoise -> actor.continue(state)
 
     // Create, Deliver, and RouteEnv cases are handled in `handle`
@@ -2584,21 +2610,13 @@ fn lazy_start(state: State, summary: StoredSummary) -> Resolved {
       ])
       Missing
     }
-    Ok(endpoint) ->
-      // Resolve the dormant thread's PERSISTED toolset manifest
-      // (plugin-api plan Phase 2, carrying the bots plan P2 snapshot
-      // forward) into its bundle — through the same cache a create
-      // uses, so a rehydrated thread's envelope is byte-identical to
-      // the one it was created with. The manifest wins over today's
-      // config AND over any server's current catalog: a foreign entry
-      // hydrates from its FROZEN schema (no server contact — the
-      // environments plan's property), and a name absent from the
-      // compiled code or a server no longer mounted fails hydration
-      // LOUDLY — no silent skip, no envelope change; the remedy is
-      // recreating the thread or hand-editing its row. The thread
-      // stays dormant and a later Get retries, exactly like the
-      // provider-failure path above.
-      case resolve_entries(state, summary.toolset) {
+    Ok(endpoint) -> {
+      // Filter out known compiled-in plugin tools that are currently
+      // disabled (docs/plans/plugin-config.md, Phase 2). Genuine unknown
+      // tool names and unmounted MCP servers still fail hydration loudly.
+      let effective_entries =
+        filter_disabled_plugin_entries(summary.toolset, state.providers)
+      case resolve_entries(state, effective_entries) {
         Error(reason) -> {
           log.warn("registry", "lazy_start failed", [
             log.str("thread_id", summary.id),
@@ -2703,6 +2721,11 @@ fn lazy_start(state: State, summary: StoredSummary) -> Resolved {
                       start_error: None,
                       meta: summary.meta,
                       persisted: True,
+                      entries: summary.toolset,
+                      workspace_root: summary.workspace_root,
+                      workspaces: summary.workspaces,
+                      workspace_net: summary.workspace_net,
+                      workspace_domains: summary.workspace_domains,
                     )
                   Started(
                     State(
@@ -2724,6 +2747,7 @@ fn lazy_start(state: State, summary: StoredSummary) -> Resolved {
           }
         }
       }
+    }
   }
 }
 
@@ -4077,6 +4101,118 @@ fn try_send_named(to: process.Name(msg), msg: msg) -> Bool {
       rescue.rescue(fn() { process.send(process.named_subject(to), msg) })
       |> result.is_ok
   }
+}
+
+/// Fire-and-forget notification from `plugin_registry` when the enabled
+/// `ProviderTable` changes. Rescued named send so a stopped or restarting
+/// `thread_registry` never crashes `plugin_registry`.
+pub fn notify_plugins_changed(
+  name: process.Name(Msg),
+  providers: tools.ProviderTable,
+) -> Nil {
+  let _ = try_send_named(name, PluginsChanged(providers))
+  Nil
+}
+
+/// Direct subject variant of `notify_plugins_changed` (for offline tests).
+pub fn refresh_plugins(
+  registry: Subject(Msg),
+  providers: tools.ProviderTable,
+) -> Nil {
+  process.send(registry, PluginsChanged(providers))
+}
+
+fn filter_disabled_plugin_entries(
+  entries: List(tools.ToolsetEntry),
+  providers: tools.ProviderTable,
+) -> List(tools.ToolsetEntry) {
+  list.filter(entries, fn(entry) {
+    case dict.has_key(providers, entry.name) {
+      True -> True
+      False -> !plugin.is_compiled_plugin_tool(entry.name)
+    }
+  })
+}
+
+fn handle_plugins_changed(
+  state: State,
+  new_providers: tools.ProviderTable,
+) -> State {
+  // Drop cached bundles that mention any compiled-in plugin tool so they
+  // rebuild against the new ProviderTable on demand.
+  let kept_toolsets =
+    dict.filter(state.toolsets, fn(entries, _toolset) {
+      !list.any(entries, fn(entry) {
+        plugin.is_compiled_plugin_tool(entry.name)
+      })
+    })
+  let state = State(..state, providers: new_providers, toolsets: kept_toolsets)
+  list.fold(dict.to_list(state.threads), state, fn(acc, pair) {
+    let #(id, record) = pair
+    case
+      list.any(record.entries, fn(entry) {
+        plugin.is_compiled_plugin_tool(entry.name)
+      })
+    {
+      False -> acc
+      True -> {
+        let effective =
+          filter_disabled_plugin_entries(record.entries, acc.providers)
+        case resolve_entries(acc, effective) {
+          Error(reason) -> {
+            // No UpdateToolset was sent and record.spec still carries the
+            // pre-toggle bundle: a disabled plugin's tools remain callable on
+            // this thread (live and across a Down-restart) until a later
+            // PluginsChanged re-resolves. Surface it loudly.
+            log.error("registry", "live plugin refresh failed", [
+              log.str("thread_id", id),
+              log.str("reason", reason),
+            ])
+            acc
+          }
+          Ok(#(acc, base_toolset)) -> {
+            let wrapped = case record.workspace_root, record.persisted {
+              Some(root), True ->
+                env_toolset(
+                  base_toolset,
+                  record.id,
+                  root,
+                  record.workspaces,
+                  record.workspace_net,
+                  record.workspace_domains,
+                  acc.self,
+                  acc.cfg,
+                )
+              _, _ -> base_toolset
+            }
+            let wrapped = case record.persisted, record.meta.bot_id {
+              True, Some(bot_id) ->
+                delivery_toolset(
+                  acc.self,
+                  acc.bots_name,
+                  wrapped,
+                  record.id,
+                  bot_id,
+                )
+              _, _ -> wrapped
+            }
+            let updated_spec =
+              thread.ThreadSpec(..record.spec, toolset: wrapped)
+            let updated_record = Record(..record, spec: updated_spec)
+            case record.start_error {
+              None -> {
+                let _ =
+                  try_send_named(record.name, thread.UpdateToolset(wrapped))
+                Nil
+              }
+              Some(_) -> Nil
+            }
+            State(..acc, threads: dict.insert(acc.threads, id, updated_record))
+          }
+        }
+      }
+    }
+  })
 }
 
 // ---------------------------------------------------------------------------

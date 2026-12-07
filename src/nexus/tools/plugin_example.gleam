@@ -1,6 +1,6 @@
 //// The example plugin (plugin-api plan Phase 1): the reference
 //// implementation and test vehicle for the tier-1 SDK. Compiled into
-//// the release and listed by config (`NEXUS_PLUGINS=example`), which
+//// the release and enabled via Postgres / Settings → Plugins, which
 //// gates its AVAILABILITY — never default membership (a plugin tool
 //// enters a thread only via a bot template or an explicit create
 //// toolset, like every provider tool).

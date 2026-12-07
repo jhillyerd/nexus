@@ -32,6 +32,8 @@ import nexus/thread/loop
 import nexus/thread/thread_registry
 import nexus/thread/transcript
 import nexus/tools
+import nexus/tools/plugin_registry
+import nexus/tools/tool_provider
 import nexus/ui
 import nexus/ui/page
 import nexus/ui/runtime as ui_runtime
@@ -39,12 +41,28 @@ import nexus/ui/settings as ui_settings
 import nexus/workspace
 import store_mock
 
+fn stub_plugins() -> process.Subject(plugin_registry.Msg) {
+  let assert Ok(started) =
+    actor.new(Nil)
+    |> actor.on_message(fn(state, msg) {
+      case msg {
+        plugin_registry.List(reply) -> process.send(reply, [])
+        plugin_registry.ProviderTable(reply) -> process.send(reply, dict.new())
+        _ -> Nil
+      }
+      actor.continue(state)
+    })
+    |> actor.start
+  started.data
+}
+
 fn new_model() -> ui.Model {
   let #(model, _effect) =
     ui.init(ui.Flags(
       registry: process.new_subject(),
       providers: process.new_subject(),
       bots: process.new_subject(),
+      plugins: process.new_subject(),
       models_timeout_ms: 60_000,
       thread: None,
       store: store_mock.seam(store_mock.start()),
@@ -61,6 +79,7 @@ fn new_model_with_thread(id: Option(String)) -> ui.Model {
       registry: process.new_subject(),
       providers: process.new_subject(),
       bots: process.new_subject(),
+      plugins: process.new_subject(),
       models_timeout_ms: 60_000,
       thread: id,
       store: store_mock.seam(store_mock.start()),
@@ -3359,6 +3378,7 @@ pub fn meta_updated_refreshes_sidebar_test() {
         registry: registry,
         providers: providers,
         bots: bots,
+        plugins: stub_plugins(),
         models_timeout_ms: 60_000,
         thread: None,
         store: seam,
@@ -3509,6 +3529,7 @@ pub fn send_moves_previous_day_row_into_today_immediately_test() {
         registry: registry,
         providers: providers,
         bots: bots,
+        plugins: stub_plugins(),
         models_timeout_ms: 60_000,
         thread: Some("s-old"),
         store: seam,
@@ -3609,6 +3630,7 @@ pub fn connect_with_configured_provider_never_notes_no_provider_test() {
         registry: registry,
         providers: providers,
         bots: bots,
+        plugins: stub_plugins(),
         models_timeout_ms: 60_000,
         thread: None,
         store: seam,
@@ -3780,6 +3802,7 @@ pub fn thread_switch_drops_left_thread_stream_test() {
         registry: registry,
         providers: providers,
         bots: bots,
+        plugins: stub_plugins(),
         models_timeout_ms: 60_000,
         thread: Some(a.id),
         store: seam,
@@ -3872,6 +3895,7 @@ pub fn meta_updated_from_other_thread_refreshes_sidebar_test() {
         registry: registry,
         providers: providers,
         bots: bots,
+        plugins: stub_plugins(),
         models_timeout_ms: 60_000,
         thread: Some(a.id),
         store: seam,
@@ -3979,8 +4003,6 @@ fn test_config() -> config.Config {
     web_fetch_max_chars: 32_000,
     web_fetch_max_decompressed_bytes: 8_388_608,
     web_fetch_cache_ttl_ms: 600_000,
-    searxng_base_url: None,
-    searxng_token: None,
     pg_host: "127.0.0.1",
     pg_port: 5433,
     pg_database: "nexus",
@@ -3991,7 +4013,6 @@ fn test_config() -> config.Config {
     codemode: False,
     codemode_timeout_ms: 30_000,
     codemode_max_output_chars: 32_768,
-    plugins: [],
     plugin_timeout_ms: 30_000,
     plugin_max_output_chars: 32_768,
     mcp_servers: [],
@@ -4674,6 +4695,7 @@ pub fn bot_picker_submit_roundtrip_test() {
         registry: registry,
         providers: providers,
         bots: bots,
+        plugins: stub_plugins(),
         models_timeout_ms: 60_000,
         thread: None,
         store: seam,
@@ -5679,6 +5701,7 @@ fn boot_create_runtime(
         registry: registry,
         providers: providers,
         bots: bots,
+        plugins: stub_plugins(),
         models_timeout_ms: 60_000,
         thread: None,
         store: store_mock.seam(store_mock.start()),
@@ -11957,4 +11980,245 @@ pub fn settings_recritique_r8_copy_register_test() {
     "Tool list unavailable — enter names, comma-separated.",
   )
   should_not_contain(degraded_html, "chat only")
+}
+
+// ---------------------------------------------------------------------------
+// Plugin config Phase 3: Settings UI PluginsTab & schema-driven editor
+// ---------------------------------------------------------------------------
+
+fn sample_plugin_info(
+  name: String,
+  title: String,
+  description: String,
+  enabled: Bool,
+  status: plugin_registry.PluginStatus,
+  settings: dict.Dict(String, String),
+  configured_secrets: List(String),
+) -> plugin_registry.PluginInfo {
+  plugin_registry.PluginInfo(
+    name: name,
+    title: title,
+    description: description,
+    enabled: enabled,
+    status: status,
+    config_schema: [
+      tool_provider.ConfigField(
+        key: "base_url",
+        label: "Base URL",
+        description: "Instance URL",
+        kind: tool_provider.UrlField,
+        required: True,
+        default: None,
+      ),
+      tool_provider.ConfigField(
+        key: "token",
+        label: "Bearer Token",
+        description: "Optional auth token",
+        kind: tool_provider.SecretField,
+        required: False,
+        default: None,
+      ),
+      tool_provider.ConfigField(
+        key: "prefix",
+        label: "Prefix",
+        description: "Custom prefix",
+        kind: tool_provider.StringField,
+        required: False,
+        default: Some("def"),
+      ),
+      tool_provider.ConfigField(
+        key: "retries",
+        label: "Retries",
+        description: "Retry count",
+        kind: tool_provider.IntField,
+        required: False,
+        default: Some("3"),
+      ),
+      tool_provider.ConfigField(
+        key: "strict",
+        label: "Strict mode",
+        description: "Reject warnings",
+        kind: tool_provider.BoolField,
+        required: False,
+        default: Some("false"),
+      ),
+    ],
+    settings: settings,
+    configured_secrets: configured_secrets,
+    tools: [
+      tool_provider.ToolDef(
+        name: "search",
+        title: Some("Search"),
+        description: "Search the web",
+        parameters_json: "{\"type\":\"object\",\"properties\":{}}",
+      ),
+    ],
+  )
+}
+
+pub fn settings_plugins_tab_list_and_schema_dialog_test() {
+  let sx =
+    sample_plugin_info(
+      "searxng",
+      "SearxNG",
+      "Web search via SearxNG.",
+      True,
+      plugin_registry.Running,
+      dict.from_list([
+        #("base_url", "http://localhost:8080"),
+        #("strict", "true"),
+      ]),
+      ["token"],
+    )
+  let broken =
+    sample_plugin_info(
+      "broken",
+      "Broken Plugin",
+      "Failed at boot",
+      True,
+      plugin_registry.Errored("decryption failed"),
+      dict.new(),
+      [],
+    )
+
+  let model =
+    new_model()
+    |> step(ui.PluginsLoaded(0, [sx, broken]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.PluginsTab)))
+
+  let list_html = view_string(model)
+  should_contain(list_html, "id=\"tab-plugins\"")
+  should_contain(list_html, "id=\"plugins-panel\"")
+  should_contain(list_html, "SearxNG")
+  should_contain(list_html, "Web search via SearxNG.")
+  should_contain(list_html, "Tools: searxng__search")
+  should_contain(list_html, ">enabled</span>")
+  should_contain(list_html, ">error</span>")
+  should_contain(list_html, "Error: decryption failed")
+
+  // Open the schema-driven <dialog open> editor for searxng.
+  let dialog_model =
+    step(model, ui.Settings(ui_settings.PluginEditToggled("searxng")))
+  let dialog_html = view_string(dialog_model)
+  should_contain(
+    dialog_html,
+    "class=\"settings-dialog\" id=\"edit-plugin-searxng-dialog\" open",
+  )
+  should_contain(
+    dialog_html,
+    "checked id=\"edit-plugin-searxng-enabled\" name=\"enabled\" role=\"switch\" type=\"checkbox\"",
+  )
+  // All 5 FieldKinds rendered from schema:
+  should_contain(dialog_html, "name=\"setting:base_url\"")
+  should_contain(dialog_html, "type=\"url\"")
+  should_contain(dialog_html, "value=\"http://localhost:8080\"")
+  should_contain(dialog_html, "name=\"secret:token\"")
+  should_contain(dialog_html, "type=\"password\"")
+  should_contain(dialog_html, "Configured (leave blank to keep)")
+  should_contain(dialog_html, "name=\"clear:token\"")
+  should_contain(dialog_html, "Clear saved secret")
+  should_contain(dialog_html, "name=\"setting:prefix\"")
+  should_contain(dialog_html, "type=\"text\"")
+  should_contain(dialog_html, "name=\"setting:retries\"")
+  should_contain(dialog_html, "type=\"number\"")
+  should_contain(dialog_html, "checked id=\"edit-plugin-searxng-field-strict\"")
+
+  // Unconfigured secret omits clear checkbox and shows "Not set".
+  let broken_dialog =
+    step(model, ui.Settings(ui_settings.PluginEditToggled("broken")))
+    |> view_string
+  should_contain(broken_dialog, "placeholder=\"Not set\"")
+  should_not_contain(broken_dialog, "name=\"clear:token\"")
+}
+
+pub fn settings_plugins_errors_refresh_bot_catalog_and_hostile_text_test() {
+  let hostile =
+    sample_plugin_info(
+      "xss",
+      "<script>alert(1)</script>",
+      "Desc <img src=x onerror=alert(1)>",
+      False,
+      plugin_registry.Disabled,
+      dict.from_list([#("prefix", "<script>bad()</script>")]),
+      [],
+    )
+
+  let base =
+    new_model()
+    |> step(ui.PluginsLoaded(0, [hostile]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.PluginsTab)))
+
+  // Hostile text in title, description, and settings is escaped as text nodes.
+  let hostile_html =
+    step(base, ui.Settings(ui_settings.PluginEditToggled("xss")))
+    |> view_string
+  should_not_contain(hostile_html, "<script>alert(1)</script>")
+  should_contain(hostile_html, "&lt;script&gt;alert(1)&lt;/script&gt;")
+  should_not_contain(hostile_html, "<img src=x")
+
+  // Inline validation error inside open dialog does NOT duplicate in #settings-alert.
+  let err_model =
+    base
+    |> step(ui.Settings(ui_settings.PluginEditToggled("xss")))
+    |> step(
+      ui.Settings(ui_settings.PluginConfigured(
+        "xss",
+        Error("Base URL: scheme must be http or https"),
+      )),
+    )
+  let err_html = view_string(err_model)
+  should_contain(err_html, "id=\"edit-plugin-xss-error\"")
+  should_contain(err_html, "Base URL: scheme must be http or https")
+  should_not_contain(err_html, "id=\"settings-alert\"")
+
+  // Quick toggle failure (with no dialog open) surfaces in #settings-alert.
+  let toggle_err_html =
+    base
+    |> step(
+      ui.Settings(ui_settings.PluginToggled(
+        "xss",
+        True,
+        Error("Base URL is required"),
+      )),
+    )
+    |> view_string
+  should_contain(toggle_err_html, "id=\"settings-alert\"")
+  should_contain(
+    toggle_err_html,
+    "plugin operation failed: Base URL is required",
+  )
+
+  // Successful plugin toggle resets cached bot tool catalog so Bot dialog
+  // tool picker picks up the newly enabled/disabled plugin tools.
+  let with_cached_tools =
+    ui_settings.State(
+      ..base.settings,
+      bot_tools: ui_settings.ToolCatalogOk(
+        bot_registry.ToolCatalog(tools: [], unavailable: []),
+      ),
+    )
+  let #(after_toggle, _eff, signals) =
+    ui_settings.update(
+      with_cached_tools,
+      ui_settings.PluginToggled("xss", True, Ok(hostile)),
+      process.new_subject(),
+      process.new_subject(),
+      process.new_subject(),
+      1000,
+    )
+  after_toggle.bot_tools |> should.equal(ui_settings.ToolCatalogIdle)
+  should.be_true(list.contains(signals, ui_settings.PluginsChanged))
+
+  // Load failure renders failed-settled retry row (matching current gen = 2
+  // after SettingsToggled + TabSelected bumped plugins_gen).
+  let load_failed_html =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.PluginsTab)))
+    |> step(ui.PluginsFailed(2, "plugin registry is unavailable"))
+    |> view_string
+  should_contain(load_failed_html, "Plugins could not be loaded.")
+  should_contain(load_failed_html, "id=\"retry-plugins-load\"")
 }

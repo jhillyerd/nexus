@@ -84,11 +84,6 @@ pub type Config {
     /// web_fetch: in-memory extracted-document cache TTL in ms (`0` disables
     /// the cache).
     web_fetch_cache_ttl_ms: Int,
-    /// `searxng` plugin: SearxNG base URL (e.g. `https://searx.example`).
-    /// Required at boot when `searxng` is listed in `NEXUS_PLUGINS`.
-    searxng_base_url: Option(String),
-    /// `searxng` plugin: optional bearer token; never logged or echoed.
-    searxng_token: Option(String),
     /// Phase 2 persistence: Postgres host. Defaults match the repo's
     /// docker-compose.yml (postgres:17 on host port 5433). Persistence is
     /// mandatory — an unreachable database fails boot; there is no silent
@@ -120,12 +115,6 @@ pub type Config {
     /// omission noted; item/console separators are budgeted with their
     /// segments — issue #53).
     codemode_max_output_chars: Int,
-    /// Plugins (plugin-api plan Phase 1): compiled-in plugin names to
-    /// start as tool providers (`NEXUS_PLUGINS`, comma-separated).
-    /// Empty — the default — starts no provider and keeps the boot
-    /// byte-identical to the pre-plugin world. Gates availability
-    /// only, never default membership.
-    plugins: List(String),
     /// Plugins: per-call wall-clock deadline in ms (the adapter's
     /// timeout), the config default a provider may override.
     plugin_timeout_ms: Int,
@@ -522,13 +511,11 @@ fn parse_env(
     32_768,
     min: 0,
   ))
-  // ---- Plugins (plugin-api plan Phase 1). `NEXUS_PLUGINS` gates a
-  // provider's AVAILABILITY, never default membership: plugin tools
-  // enter a thread only via a bot template or an explicit create
-  // toolset, so the default envelope cannot change under config drift.
-  // Unknown names here fail boot loudly in `plugin.boot` (the
-  // compiled-in registry), not silently at first use.
-  let plugins = optional_string_list(get, "NEXUS_PLUGINS")
+  // ---- Plugins (plugin-config plan Phase 2): plugin enablement and
+  // per-plugin settings/secrets live in Postgres (Settings → Plugins).
+  // Fail boot loudly if the removed env vars are still set so existing
+  // installs cannot silently lose searxng or other plugins on upgrade.
+  use Nil <- result.try(reject_removed_plugin_env(get))
   use plugin_timeout_ms <- result.try(optional_min_int(
     get,
     "NEXUS_PLUGIN_TIMEOUT_MS",
@@ -673,8 +660,6 @@ fn parse_env(
     web_fetch_default_chars: web_fetch_default_chars,
     web_fetch_max_chars: web_fetch_max_chars,
     web_fetch_cache_ttl_ms: web_fetch_cache_ttl_ms,
-    searxng_base_url: optional_string(get, "NEXUS_SEARXNG_BASE_URL"),
-    searxng_token: optional_string(get, "NEXUS_SEARXNG_TOKEN"),
     pg_host: pg_host,
     pg_port: pg_port,
     pg_database: pg_database,
@@ -685,7 +670,6 @@ fn parse_env(
     codemode: codemode,
     codemode_timeout_ms: codemode_timeout_ms,
     codemode_max_output_chars: codemode_max_output_chars,
-    plugins: plugins,
     plugin_timeout_ms: plugin_timeout_ms,
     plugin_max_output_chars: plugin_max_output_chars,
     mcp_servers: mcp_servers,
@@ -947,23 +931,26 @@ fn optional_string(
   }
 }
 
-fn optional_string_list(
+fn reject_removed_plugin_env(
   get: fn(String) -> Result(String, Nil),
-  name: String,
-) -> List(String) {
-  // Comma-separated with tolerant trimming and empty-segment
-  // dropping, so `NEXUS_PLUGINS="a, b,,"` means ["a", "b"].
-  case optional_string(get, name) {
-    None -> []
-    Some(raw) ->
-      raw
-      |> string.split(",")
-      |> list.filter_map(fn(piece) {
-        case string.trim(piece) {
-          "" -> Error(Nil)
-          name -> Ok(name)
-        }
-      })
+) -> Result(Nil, String) {
+  let removed = [
+    "NEXUS_PLUGINS",
+    "NEXUS_SEARXNG_BASE_URL",
+    "NEXUS_SEARXNG_TOKEN",
+  ]
+  let present =
+    list.filter(removed, fn(name) { option.is_some(optional_string(get, name)) })
+  case present {
+    [] -> Ok(Nil)
+    names -> {
+      let joined = string.join(names, ", ")
+      Error(
+        joined
+        <> " removed: configure plugins in Settings → Plugins and unset "
+        <> joined,
+      )
+    }
   }
 }
 

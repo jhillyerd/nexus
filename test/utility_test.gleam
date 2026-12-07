@@ -181,8 +181,7 @@ fn smoke_config() -> Config {
         _ -> Error(Nil)
       }
     })
-  // The smoke server ran with SearxNG configured.
-  config.Config(..base, searxng_base_url: Some("https://searx.example"))
+  base
 }
 
 fn captured_web_search_spec() -> tools.ToolSpec {

@@ -69,8 +69,6 @@ DATABASE_URL=postgres://nexus@127.0.0.1:5433/nexus
 | `NEXUS_WEB_FETCH_DEFAULT_CHARS` | `12000` | `web_fetch` default `max_length` returned per call in characters (`> 0`). |
 | `NEXUS_WEB_FETCH_MAX_CHARS` | `32000` | `web_fetch` hard upper clamp on `max_length` (`>= NEXUS_WEB_FETCH_DEFAULT_CHARS`). |
 | `NEXUS_WEB_FETCH_CACHE_TTL_MS` | `600000` | `web_fetch` in-memory extracted-document cache TTL in ms (`0` disables caching). |
-| `NEXUS_SEARXNG_BASE_URL` | unset | SearxNG base URL for the `searxng` plugin (`searxng__search`). Required when `searxng` is listed in `NEXUS_PLUGINS`. |
-| `NEXUS_SEARXNG_TOKEN` | unset | Optional SearxNG bearer token for the `searxng` plugin; never logged or echoed. |
 
 ## Utility titles & tags
 
@@ -89,12 +87,18 @@ DATABASE_URL=postgres://nexus@127.0.0.1:5433/nexus
 
 ## Plugins & MCP
 
-Plugin and MCP tools never enter the default toolset; attach them via a
-bot template's explicit toolset.
+Compiled-in plugins (such as `searxng` and `example`) are configured and
+enabled live in **Settings → Plugins** (persisted in Postgres with AES-256-GCM
+encrypted secrets). Plugin and MCP tools never enter the default toolset;
+attach them via a bot template's explicit toolset.
+
+> Note: `NEXUS_PLUGINS`, `NEXUS_SEARXNG_BASE_URL`, and `NEXUS_SEARXNG_TOKEN`
+> have been removed; if any of them are still set to a non-empty value at boot,
+> Nexus exits with a clear error so existing installs cannot silently lose
+> plugin configuration.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `NEXUS_PLUGINS` | unset | Comma-separated compiled-in plugins to start as tool providers (e.g. `example`, `searxng`). |
 | `NEXUS_PLUGIN_TIMEOUT_MS` | `30000` | Per-call wall-clock deadline in ms for plugins (`>= 100`). |
 | `NEXUS_PLUGIN_MAX_OUTPUT_CHARS` | `32768` | Output cap in characters for plugin and MCP tool results/errors (`>= 0`). |
 | `NEXUS_MCP_SERVERS_JSON` | unset | JSON array of stdio MCP servers: `[{"name","command","args"?,"env"?,"timeout_ms"?}]`. Unreachable servers degrade loudly at boot; frozen thread manifests still hydrate without contacting the server. A server child receives only `PATH` (defaulted when the host has none), `HOME`, `TMPDIR`, `TZ` and `SSL_CERT_FILE`/`SSL_CERT_DIR` when set in nexus's environment, with its `env` pairs overriding those values — nothing else nexus holds (the rest is explicitly unset), so name anything else a server needs in `env`. |
