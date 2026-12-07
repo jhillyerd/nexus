@@ -7784,11 +7784,15 @@ fn plugin_edit_dialog(
                 "enabled-" <> edit_gen,
                 html.div([attr.class("form-field")], [
                   html.label(
-                    [attr.for("edit-plugin-" <> p.name <> "-enabled")],
+                    [
+                      attr.class("checkbox-field"),
+                      attr.for("edit-plugin-" <> p.name <> "-enabled"),
+                    ],
                     [
                       html.input([
                         attr.id("edit-plugin-" <> p.name <> "-enabled"),
                         attr.type_("checkbox"),
+                        attr.role("switch"),
                         attr.name("enabled"),
                         attr.checked(p.enabled),
                         touched_input(),

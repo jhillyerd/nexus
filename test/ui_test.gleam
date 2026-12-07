@@ -12105,6 +12105,10 @@ pub fn settings_plugins_tab_list_and_schema_dialog_test() {
     dialog_html,
     "class=\"settings-dialog\" id=\"edit-plugin-searxng-dialog\" open",
   )
+  should_contain(
+    dialog_html,
+    "checked id=\"edit-plugin-searxng-enabled\" name=\"enabled\" role=\"switch\" type=\"checkbox\"",
+  )
   // All 5 FieldKinds rendered from schema:
   should_contain(dialog_html, "name=\"setting:base_url\"")
   should_contain(dialog_html, "type=\"url\"")
