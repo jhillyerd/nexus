@@ -11,6 +11,11 @@ output. Track tasks, bugs, and multi-step work in `.beans/` (config in
 `.beans.yml`, prefix `nexus-`), and include updated bean files in the same
 commit as the code changes.
 
+## Code review (`open-code-review`)
+
+When running `ocr review` on this repo, pass `--concurrency 3` (or `2`) to
+avoid HTTP 429 rate-limit failures from the default 8-way burst.
+
 ## Database schema naming (decided, follow it)
 
 The persistence layer lives in `sql/migrations/` + `src/nexus/store/sql/`.

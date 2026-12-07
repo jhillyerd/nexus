@@ -373,7 +373,7 @@ function seedProvider(bifrostPort) {
   });
 }
 
-function startNexus({ port, bifrostPort, searxPort, maxToolIterations, workspaceRoot }) {
+function startNexus({ port, maxToolIterations, workspaceRoot }) {
   const env = {
     ...process.env,
     NEXUS_ENCRYPTION_KEY: ENC_KEY,
@@ -383,6 +383,11 @@ function startNexus({ port, bifrostPort, searxPort, maxToolIterations, workspace
     NEXUS_MAX_TOOL_ITERATIONS: String(maxToolIterations),
     // The web_fetch target is a loopback service under our control.
     NEXUS_HTTP_FETCH_ALLOW_PRIVATE: "true",
+    // Hard cut: blank legacy plugin env vars so a caller's shell exports
+    // (treated as unset when blank) cannot survive the spread and fail boot.
+    NEXUS_PLUGINS: "",
+    NEXUS_SEARXNG_BASE_URL: "",
+    NEXUS_SEARXNG_TOKEN: "",
     NEXUS_SYSTEM_PROMPT:
       "You are nexus under e2e test. Follow the case: markers exactly.",
     ...pgEnvFromUrl(DATABASE_URL),
@@ -580,8 +585,8 @@ async function main() {
   await seedPlugin(DATABASE_URL, "searxng", {
     base_url: `http://127.0.0.1:${services.searxPort}`,
   });
-  const main = startNexus({ port: 18081, maxToolIterations: 8, ...pick(services) });
-  let guard = startNexus({ port: guardPort, maxToolIterations: 2, ...pick(services) });
+  const main = startNexus({ port: 18081, maxToolIterations: 8 });
+  let guard = startNexus({ port: guardPort, maxToolIterations: 2 });
   const guardBase = `http://127.0.0.1:${guardPort}`;
   // The pairing-pane instance (tui-pairing Phase C): its own
   // NEXUS_WORKSPACE_ROOT — the mint surface needs an env-carrying
@@ -591,7 +596,6 @@ async function main() {
   const pair = startNexus({
     port: pairPort,
     maxToolIterations: 8,
-    ...pick(services),
     workspaceRoot: mkdtempSync(join(tmpdir(), "nexus-e2e-pair-")),
   });
   const pairBase = `http://127.0.0.1:${pairPort}`;
@@ -2118,7 +2122,7 @@ async function main() {
         "connection label while offline",
       );
 
-      guard = startNexus({ port: guardPort, maxToolIterations: 2, ...pick(services) });
+      guard = startNexus({ port: guardPort, maxToolIterations: 2 });
       await waitHealthy(guardPort);
       // The client runtime auto-reconnects (500ms backoff) and remounts the
       // server view, whose dot renders live again.
@@ -3877,13 +3881,6 @@ async function main() {
     const failed = results.length - passed;
     return { passed, failed };
   }
-}
-
-function pick(services) {
-  return {
-    bifrostPort: services.bifrostPort,
-    searxPort: services.searxPort,
-  };
 }
 
 main();

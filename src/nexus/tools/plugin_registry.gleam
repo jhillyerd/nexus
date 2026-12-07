@@ -52,7 +52,11 @@ const stop_timeout_ms = 2000
 /// Argument passed to the `plugin_sup` factory supervisor when starting one
 /// compiled-in plugin actor under its pre-minted registered name.
 pub type ChildArgument {
-  ChildArgument(plugin: Plugin, name: Name(tool_provider.Msg))
+  ChildArgument(
+    plugin: Plugin,
+    name: Name(tool_provider.Msg),
+    on_start: fn(Pid, Subject(plugin.SdkMsg)) -> Nil,
+  )
 }
 
 pub type Factory =
@@ -61,12 +65,20 @@ pub type Factory =
 /// Builder for the dynamic `plugin_sup` factory supervisor. Uses `Transient`
 /// restarts so an unexpected crash restarts the plugin actor under the same
 /// registered `Name`, while an intentional `plugin.stop` (disable or
-/// reconfigure) exits normally and stays stopped.
+/// reconfigure) exits normally and stays stopped. `on_start` fires on every
+/// initial start AND supervisor restart so `plugin_registry` keeps a live
+/// `(pid, subject)` handle for graceful stops.
 pub fn factory_builder(
   name: Name(factory_supervisor.Message(ChildArgument, Subject(plugin.SdkMsg))),
 ) -> factory_supervisor.Builder(ChildArgument, Subject(plugin.SdkMsg)) {
   factory_supervisor.worker_child(fn(arg: ChildArgument) {
-    plugin.start_named(arg.plugin, arg.name)
+    case plugin.start_named(arg.plugin, arg.name) {
+      Ok(started) -> {
+        let _ = rescue.rescue(fn() { arg.on_start(started.pid, started.data) })
+        Ok(started)
+      }
+      Error(err) -> Error(err)
+    }
   })
   |> factory_supervisor.restart_strategy(supervision.Transient)
   |> factory_supervisor.restart_tolerance(intensity: 10, period: 60)
@@ -154,6 +166,10 @@ pub type Msg {
     enabled: Bool,
     reply: Subject(Result(PluginInfo, RegistryError)),
   )
+  /// Internal: fired by `plugin_sup` on every actor start/restart so
+  /// `rec.running` never holds a stale `(pid, subject)` after a `Transient`
+  /// crash-restart.
+  ActorStarted(name: String, pid: Pid, subject: Subject(plugin.SdkMsg))
 }
 
 type RunningActor {
@@ -182,6 +198,7 @@ type State {
     key: BitArray,
     factory: Factory,
     store: Store,
+    self: Subject(Msg),
     order: List(String),
     records: Dict(String, PluginRecord),
     on_change: fn(tools.ProviderTable) -> Nil,
@@ -219,7 +236,11 @@ pub fn start_with_definitions(
   definitions: List(PluginDefinition),
   on_change: fn(tools.ProviderTable) -> Nil,
 ) -> actor.StartResult(Subject(Msg)) {
-  actor.new_with_initialiser(10_000, fn(self) {
+  // N plugins × boot budget + slack: a hung plugin costs up to boot_ask_ms
+  // here, and exhausting the initialiser timeout would fail the OneForAll
+  // boot instead of degrading the row to Errored.
+  let init_budget_ms = 10_000 + boot_ask_ms * list.length(definitions)
+  actor.new_with_initialiser(init_budget_ms, fn(self) {
     case crypto.decode_key(cfg.encryption_key) {
       Error(error) -> Error(crypto.describe(error))
       Ok(key) ->
@@ -231,18 +252,34 @@ pub fn start_with_definitions(
                 dict.insert(acc, row.name, row)
               })
             let order = list.map(definitions, fn(d) { d.name })
-            let records =
-              list.fold(definitions, dict.new(), fn(acc, def) {
+            let #(records, _claimed) =
+              list.fold(definitions, #(dict.new(), []), fn(acc, def) {
+                let #(recs, claimed) = acc
                 let proc_name = tool_provider.name(def.name)
                 let row = dict.get(row_map, def.name) |> option.from_result
-                let record = boot_record(cfg, key, factory, def, proc_name, row)
-                dict.insert(acc, def.name, record)
+                let record =
+                  boot_record(
+                    cfg,
+                    key,
+                    factory,
+                    self,
+                    def,
+                    proc_name,
+                    row,
+                    claimed,
+                  )
+                let next_claimed = case record.running {
+                  Some(r) -> list.append(dict.keys(r.entries), claimed)
+                  None -> claimed
+                }
+                #(dict.insert(recs, def.name, record), next_claimed)
               })
             actor.initialised(State(
               cfg: cfg,
               key: key,
               factory: factory,
               store: persistence,
+              self: self,
               order: order,
               records: records,
               on_change: on_change,
@@ -340,6 +377,21 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
       process.send(reply, res)
       actor.continue(next_state)
     }
+
+    ActorStarted(name, pid, subject) ->
+      case dict.get(state.records, name) {
+        Ok(PluginRecord(running: Some(running), ..) as rec) -> {
+          let updated =
+            PluginRecord(
+              ..rec,
+              running: Some(RunningActor(..running, pid: pid, subject: subject)),
+            )
+          actor.continue(
+            State(..state, records: dict.insert(state.records, name, updated)),
+          )
+        }
+        _ -> actor.continue(state)
+      }
   }
 }
 
@@ -351,9 +403,11 @@ fn boot_record(
   cfg: Config,
   key: BitArray,
   factory: Factory,
+  self: Subject(Msg),
   def: PluginDefinition,
   proc_name: Name(tool_provider.Msg),
   row: Option(StoredPlugin),
+  claimed_tools: List(String),
 ) -> PluginRecord {
   case row {
     None ->
@@ -383,7 +437,18 @@ fn boot_record(
           )
 
         True ->
-          case boot_start_enabled(cfg, key, factory, def, proc_name, stored) {
+          case
+            boot_start_enabled(
+              cfg,
+              key,
+              factory,
+              self,
+              def,
+              proc_name,
+              stored,
+              claimed_tools,
+            )
+          {
             Ok(#(settings, secret_keys, running)) ->
               PluginRecord(
                 def: def,
@@ -419,9 +484,11 @@ fn boot_start_enabled(
   cfg: Config,
   key: BitArray,
   factory: Factory,
+  self: Subject(Msg),
   def: PluginDefinition,
   proc_name: Name(tool_provider.Msg),
   stored: StoredPlugin,
+  claimed_tools: List(String),
 ) -> Result(#(Dict(String, String), List(String), RunningActor), String) {
   use settings <- result.try(
     parse_string_dict(stored.settings_json)
@@ -439,7 +506,14 @@ fn boot_start_enabled(
     True,
   ))
   use built <- result.try(build_and_validate_plugin(cfg, def, resolved))
-  use running <- result.try(start_actor(cfg, factory, built, proc_name))
+  use running <- result.try(start_actor(
+    cfg,
+    factory,
+    self,
+    built,
+    proc_name,
+    claimed_tools,
+  ))
   Ok(#(resolved.settings, sorted_keys(secrets), running))
 }
 
@@ -676,8 +750,18 @@ fn reconcile_after_persist(
       #(next_state, Ok(to_info(next_state.key, updated_rec)))
     }
 
-    Some(built) ->
-      case start_actor(state.cfg, state.factory, built, rec.proc_name) {
+    Some(built) -> {
+      let claimed_by_others = claimed_tool_names_excluding(state, rec.def.name)
+      case
+        start_actor(
+          state.cfg,
+          state.factory,
+          state.self,
+          built,
+          rec.proc_name,
+          claimed_by_others,
+        )
+      {
         Ok(running) -> {
           let updated_rec =
             PluginRecord(
@@ -720,6 +804,7 @@ fn reconcile_after_persist(
           #(next_state, Error(StartFailed(reason)))
         }
       }
+    }
   }
 }
 
@@ -730,10 +815,16 @@ fn reconcile_after_persist(
 fn start_actor(
   cfg: Config,
   factory: Factory,
+  self: Subject(Msg),
   built: Plugin,
   proc_name: Name(tool_provider.Msg),
+  claimed_tools: List(String),
 ) -> Result(RunningActor, String) {
-  let arg = ChildArgument(plugin: built, name: proc_name)
+  let plugin_name = built.name
+  let arg =
+    ChildArgument(plugin: built, name: proc_name, on_start: fn(pid, subject) {
+      process.send(self, ActorStarted(plugin_name, pid, subject))
+    })
   use started <- result.try(
     case rescue.rescue(fn() { factory_supervisor.start_child(factory, arg) }) {
       Error(crash) -> Error("plugin_sup start crashed: " <> crash)
@@ -764,13 +855,42 @@ fn start_actor(
           Error(reason)
         }
         Ok(entries) ->
-          Ok(RunningActor(
-            pid: started.pid,
-            subject: started.data,
-            entries: entries,
-          ))
+          case
+            list.find(dict.keys(entries), fn(q) {
+              list.contains(claimed_tools, q)
+            })
+          {
+            Ok(dup) -> {
+              stop_pid_subject(started.pid, started.data)
+              Error(
+                "plugin '"
+                <> built.name
+                <> "' refused registration: duplicate qualified tool '"
+                <> dup
+                <> "' already claimed by another plugin",
+              )
+            }
+            Error(Nil) ->
+              Ok(RunningActor(
+                pid: started.pid,
+                subject: started.data,
+                entries: entries,
+              ))
+          }
       }
   }
+}
+
+fn claimed_tool_names_excluding(
+  state: State,
+  exclude_plugin: String,
+) -> List(String) {
+  dict.fold(state.records, [], fn(acc, name, rec) {
+    case name == exclude_plugin, rec.running {
+      False, Some(running) -> list.append(dict.keys(running.entries), acc)
+      _, _ -> acc
+    }
+  })
 }
 
 fn stop_actor(running: RunningActor) -> Nil {

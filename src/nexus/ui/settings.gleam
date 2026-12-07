@@ -607,6 +607,8 @@ pub type Msg {
   // ---- Plugins (docs/plans/plugin-config.md, Phase 3) ----
   /// Open or close a plugin's `<dialog open>` configuration editor.
   PluginEditToggled(name: String)
+  /// Footer Cancel: unconditional discard of the plugin config dialog (`F1`).
+  PluginEditCancelled(name: String)
   /// Quick enable/disable toggle on a plugin row.
   PluginEnabledToggled(name: String, enabled: Bool)
   /// Schema-driven configuration form submitted.
@@ -2257,6 +2259,22 @@ pub fn update(
           }
       }
 
+    PluginEditCancelled(_name) -> #(
+      State(
+        ..state,
+        plugin_edit: None,
+        edit_plugin_gen: bump_if(
+          state.edit_plugin_gen,
+          option.is_some(state.plugin_edit),
+        ),
+        dialog_dirty: False,
+        discard_pending: None,
+        plugin_last_error: None,
+      ),
+      effect.none(),
+      [],
+    )
+
     PluginEnabledToggled(name, enabled) ->
       case state.pending_op {
         Some(_) -> #(state, effect.none(), [])
@@ -2303,7 +2321,17 @@ pub fn update(
 
     PluginConfigured(_name, Ok(info)) -> #(
       State(
-        ..stand_down_forms(state),
+        // Close ONLY this plugin's dialog (the `Created` convention):
+        // unrelated open editors/dialogs/confirms survive the landing.
+        ..state,
+        plugin_edit: None,
+        edit_plugin_gen: bump_if(
+          state.edit_plugin_gen,
+          option.is_some(state.plugin_edit),
+        ),
+        dialog_dirty: False,
+        discard_pending: None,
+        plugin_last_error: None,
         pending_op: None,
         // Reset cached bot tool catalog so newly enabled/disabled plugin tools
         // appear immediately the next time a Bot dialog opens.
@@ -7791,7 +7819,8 @@ fn plugin_edit_dialog(
                     attr.type_("button"),
                     attr.class("secondary"),
                     attr.disabled(saving),
-                    event.on_click(PluginEditToggled(p.name)),
+                    // Footer Cancel is the unconditional discard (`F1`).
+                    event.on_click(PluginEditCancelled(p.name)),
                   ],
                   [html.text("Cancel")],
                 ),

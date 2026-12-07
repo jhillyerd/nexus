@@ -824,6 +824,20 @@ pub fn boot_collision_with_plugin_name_refuses_test() {
     ])
   let assert Error(reason) = mcp_adapter.boot(cfg)
   should.be_true(string.contains(reason, "compiled-in plugin"))
+
+  // Also verify "searxng" collides regardless of DB/enabled state.
+  let cfg2 =
+    config.Config(..test_config(), mcp_servers: [
+      config.McpServer(
+        name: "searxng",
+        command: "./x",
+        args: [],
+        env: [],
+        timeout_ms: None,
+      ),
+    ])
+  let assert Error(reason2) = mcp_adapter.boot(cfg2)
+  should.be_true(string.contains(reason2, "compiled-in plugin"))
 }
 
 pub fn boot_empty_config_starts_nothing_test() {

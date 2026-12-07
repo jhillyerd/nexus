@@ -67,6 +67,10 @@ unquoted paths into `/nix/store`. Use quoted strings or paths exposed by
     secrets at rest.
   - `NEXUS_UI_TOKEN` (strongly recommended if reachable beyond localhost):
     bearer token protecting the UI and HTTP API.
+  - > **Upgrading:** `NEXUS_PLUGINS`, `NEXUS_SEARXNG_BASE_URL`, and
+    > `NEXUS_SEARXNG_TOKEN` have been removed. If any of them are still set in
+    > this file, Nexus refuses to boot; remove them and configure plugins in
+    > **Settings → Plugins**.
 - **`database.passwordFile`** — single-line PostgreSQL password loaded via
   systemd `LoadCredential` (`pg-password`) and exported as
   `NEXUS_PG_PASSWORD` to both `nexus-migrate` and `nexus`.
@@ -170,15 +174,16 @@ A few directives are deliberately relaxed only when required:
 
 ## Optional integrations & reverse proxy
 
-Additional module options cover `codemode`, `utility`, `searxng.baseUrl`,
-`plugins`, `mcpServers`, `nodeIdleDays`, `logLevel`, `systemPrompt`,
-`openFirewall`, and `extraEnvironment` (see
-[nix/module.nix](../nix/module.nix) for all options and
-[docs/configuration.md](configuration.md) for environment variable
-semantics). Stdio servers configured in `mcpServers` run with an
-allowlisted child environment (`PATH`, `HOME`, `TMPDIR`, `TZ`,
-`SSL_CERT_FILE`, `SSL_CERT_DIR`, plus their configured `env` entries) so
-BEAM secrets never leak to MCP subprocesses.
+Additional module options cover `codemode`, `utility`, `mcpServers`,
+`nodeIdleDays`, `logLevel`, `systemPrompt`, `openFirewall`, and
+`extraEnvironment` (see [nix/module.nix](../nix/module.nix) for all options and
+[docs/configuration.md](configuration.md) for environment variable semantics).
+Compiled-in plugins (`searxng`, `example`) are enabled and configured live in
+**Settings → Plugins** (persisted in Postgres with encrypted secrets) rather
+than via NixOS module options. Stdio servers configured in `mcpServers` run
+with an allowlisted child environment (`PATH`, `HOME`, `TMPDIR`, `TZ`,
+`SSL_CERT_FILE`, `SSL_CERT_DIR`, plus their configured `env` entries) so BEAM
+secrets never leak to MCP subprocesses.
 
 By default Nexus binds to `127.0.0.1:8080`. When placing it behind a
 reverse proxy, enable WebSocket upgrades for `/ws` (web UI) and

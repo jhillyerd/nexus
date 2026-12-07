@@ -4160,7 +4160,11 @@ fn handle_plugins_changed(
           filter_disabled_plugin_entries(record.entries, acc.providers)
         case resolve_entries(acc, effective) {
           Error(reason) -> {
-            log.warn("registry", "live plugin refresh failed", [
+            // No UpdateToolset was sent and record.spec still carries the
+            // pre-toggle bundle: a disabled plugin's tools remain callable on
+            // this thread (live and across a Down-restart) until a later
+            // PluginsChanged re-resolves. Surface it loudly.
+            log.error("registry", "live plugin refresh failed", [
               log.str("thread_id", id),
               log.str("reason", reason),
             ])

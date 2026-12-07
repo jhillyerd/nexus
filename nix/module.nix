@@ -183,6 +183,13 @@ let
     );
 in
 {
+  imports = [
+    (lib.mkRemovedOptionModule [ "services" "nexus-agent" "searxng" ]
+      "Configure the searxng plugin in the Nexus web UI (Settings -> Plugins).")
+    (lib.mkRemovedOptionModule [ "services" "nexus-agent" "plugins" ]
+      "Plugins are now enabled and configured in the Nexus web UI (Settings -> Plugins).")
+  ];
+
   options.services.nexus-agent = {
     enable = lib.mkEnableOption "nexus, a self-hosted Gleam-on-BEAM AI agent harness";
 

@@ -494,14 +494,14 @@ pub fn hydration_filters_disabled_compiled_plugin_and_live_refresh_toggles_test(
   // Live toggle OFF: plugin_registry notifies thread_registry; the live
   // thread's active toolset drops example__echo without restarting the actor.
   let assert Ok(_) = plugin_registry.set_enabled(plug_reg, "example", False)
-  process.sleep(30)
-  let assert Ok(after_off) = thread_registry.summary_of(tr, created.id)
+  let assert Ok(after_off) =
+    poll_summary_toolset(tr, created.id, ["web_fetch"], 200)
   after_off.toolset |> should.equal(["web_fetch"])
 
   // Live toggle ON: restoring the plugin restores example__echo on the live thread.
   let assert Ok(_) = plugin_registry.set_enabled(plug_reg, "example", True)
-  process.sleep(30)
-  let assert Ok(after_on) = thread_registry.summary_of(tr, created.id)
+  let assert Ok(after_on) =
+    poll_summary_toolset(tr, created.id, ["web_fetch", "example__echo"], 200)
   after_on.toolset |> should.equal(["web_fetch", "example__echo"])
 
   // Hydration test: start a fresh thread_registry with NO enabled plugins and
@@ -586,4 +586,76 @@ pub fn hydration_filters_disabled_compiled_plugin_and_live_refresh_toggles_test(
       None,
     )
   thread_registry.get(tr3_started.data, "t-bogus") |> should.be_error
+}
+
+pub fn cross_plugin_duplicate_qualified_tool_refuses_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  let shared_tool =
+    tool_provider.ToolDef(
+      name: "ping",
+      title: None,
+      description: "ping",
+      parameters_json: "{\"type\":\"object\",\"properties\":{}}",
+    )
+  let make_def = fn(def_name) {
+    tool_provider.PluginDefinition(
+      name: def_name,
+      title: def_name,
+      description: "",
+      config_schema: [],
+      tools: [shared_tool],
+      build: fn(_ctx, _cfg) {
+        // Both emit Plugin(name: "same", ...) -> qualified "same__ping".
+        Ok(tool_provider.Plugin(
+          name: "same",
+          tools: [shared_tool],
+          call: fn(_, _) { Ok("ok") },
+          timeout_ms: None,
+        ))
+      },
+    )
+  }
+  let factory_name = process.new_name("dup_plug_factory")
+  let assert Ok(_) =
+    factory_supervisor.start(plugin_registry.factory_builder(factory_name))
+  let assert Ok(started) =
+    plugin_registry.start_with_definitions(
+      test_config(),
+      factory_supervisor.get_by_name(factory_name),
+      seam,
+      process.new_name("dup_plug_reg"),
+      [make_def("first"), make_def("second")],
+      fn(_) { Nil },
+    )
+  let reg = started.data
+
+  let assert Ok(first_info) = plugin_registry.set_enabled(reg, "first", True)
+  first_info.status |> should.equal(plugin_registry.Running)
+
+  // Enabling the second plugin fails loudly with StartFailed and leaves it Errored.
+  let assert Error(plugin_registry.StartFailed(reason)) =
+    plugin_registry.set_enabled(reg, "second", True)
+  should.be_true(string.contains(reason, "duplicate qualified tool"))
+  let assert Ok(second_info) = plugin_registry.get_plugin(reg, "second")
+  let assert plugin_registry.Errored(_) = second_info.status
+}
+
+fn poll_summary_toolset(
+  tr: process.Subject(thread_registry.Msg),
+  id: String,
+  expected: List(String),
+  attempts: Int,
+) -> Result(thread.ThreadSummary, Nil) {
+  case thread_registry.summary_of(tr, id) {
+    Ok(s) if s.toolset == expected -> Ok(s)
+    other ->
+      case attempts <= 0 {
+        True -> other
+        False -> {
+          process.sleep(10)
+          poll_summary_toolset(tr, id, expected, attempts - 1)
+        }
+      }
+  }
 }
