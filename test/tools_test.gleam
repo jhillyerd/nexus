@@ -49,14 +49,6 @@ pub fn default_names_minimal_test() {
   tools.default_names(plain()) |> should.equal(["web_fetch"])
 }
 
-pub fn default_names_searxng_does_not_enter_default_test() {
-  // Search is a plugin (`searxng__search`), so setting NEXUS_SEARXNG_BASE_URL
-  // never alters the default toolset.
-  let configured = cfg([#("NEXUS_SEARXNG_BASE_URL", "http://127.0.0.1:8888")])
-  tools.default_names(configured)
-  |> should.equal(["web_fetch"])
-}
-
 pub fn default_names_codemode_gate_test() {
   let enabled = cfg([#("NEXUS_CODEMODE", "true")])
   // Sorted catalog order; codemode's SCHEMA still registers last in
@@ -88,7 +80,6 @@ pub fn default_names_everything_usable_test() {
   let everything =
     cfg([
       #("NEXUS_CODEMODE", "true"),
-      #("NEXUS_SEARXNG_BASE_URL", "http://127.0.0.1:8888"),
       #("NEXUS_WORKSPACE_ROOT", "/srv/workspaces"),
     ])
   tools.default_names(everything)

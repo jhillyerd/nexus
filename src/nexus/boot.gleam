@@ -48,7 +48,7 @@ import nexus/support/log
 import nexus/thread/thread_registry
 import nexus/tools
 import nexus/tools/mcp_adapter
-import nexus/tools/plugin
+import nexus/tools/plugin_registry
 import nexus/tools/tool_provider
 import nexus/tools/web_fetch_cache
 import nexus/web
@@ -117,27 +117,13 @@ pub fn main() -> Nil {
     Ok(cfg) -> {
       log.set_level(cfg.log_level)
       log.info("boot", "starting", [])
-      // Plugins FIRST (plugin-api plan Phase 1): the provider table must
-      // exist before the root tree's closures capture it. Loud on every
-      // failure — an unknown name, a provider that will not start or
-      // answer, an invalid ToolDef — because a compiled plugin is part
-      // of the release (the no-silent-fallback philosophy). With no
-      // configured plugins this is the empty table and no tree.
-      let providers = case plugin.boot(cfg) {
-        Ok(table) -> table
-        Error(reason) -> {
-          log.error("boot", "plugin boot error", [log.str("error", reason)])
-          halt(2)
-        }
-      }
-      // MCP servers SECOND (plugin-api plan Phase 2): their adapters
+      // MCP servers (plugin-api plan Phase 2): their adapters
       // live in their own linked tree, but a server that will not
       // spawn or answer DEGRADES (external dependency — the loud log
       // and the honest 400 at create are the contract), never fails
-      // boot. The foreign map — like the provider table — is ONE value
-      // shared by the bot registry's validation and the thread
-      // registry's freeze. With no configured servers this is the
-      // empty map and no tree.
+      // boot. The foreign map is ONE value shared by the bot
+      // registry's validation and the thread registry's freeze. With no
+      // configured servers this is the empty map and no tree.
       let foreign = case mcp_adapter.boot(cfg) {
         Ok(mounts) -> dict.from_list(mounts)
         Error(reason) -> {
@@ -145,13 +131,15 @@ pub fn main() -> Nil {
           halt(2)
         }
       }
-      // Web-fetch cache THIRD (web-fetch plan): its own unlinked OneForOne
+      // Web-fetch cache (web-fetch plan): its own unlinked OneForOne
       // supervisor outside the OneForAll root so a cache crash or crash-loop
       // never restarts threads or halts boot. Disabled when
       // `web_fetch_cache_ttl_ms == 0`.
       let fetch_cache = web_fetch_cache.boot(cfg.web_fetch_cache_ttl_ms)
       // Names are stable across restarts of the supervisor itself.
       let store_name = process.new_name("nexus_store")
+      let plugin_factory_name = process.new_name("nexus_plugin_factory")
+      let plugin_registry_name = process.new_name("nexus_plugin_registry")
       let provider_registry_name = process.new_name("nexus_provider_registry")
       let bot_registry_name = process.new_name("nexus_bot_registry")
       let factory_name = process.new_name("nexus_factory")
@@ -178,6 +166,33 @@ pub fn main() -> Nil {
         // here (no silent ephemeral mode).
         |> supervisor.add(
           supervision.supervisor(fn() { persist.supervised(cfg, store_name) }),
+        )
+        |> supervisor.add(
+          // Plugin factory supervisor (plugin-config plan Phase 2): dynamic
+          // Transient supervisor for enabled compiled-in plugin actors,
+          // started after the store and before plugin_registry.
+          supervision.supervisor(fn() {
+            factory_supervisor.start(plugin_registry.factory_builder(
+              plugin_factory_name,
+            ))
+          }),
+        )
+        |> supervisor.add(
+          // Plugin registry (plugin-config plan Phase 2): loads plugin rows
+          // from Postgres, decrypts/validates/starts enabled plugins (placing
+          // broken rows in Errored rather than bricking boot), and notifies
+          // thread_registry on live toggles.
+          supervision.supervisor(fn() {
+            plugin_registry.start(
+              cfg,
+              factory_supervisor.get_by_name(plugin_factory_name),
+              persist.seam(process.named_subject(store_name)),
+              plugin_registry_name,
+              fn(table) {
+                thread_registry.notify_plugins_changed(registry_name, table)
+              },
+            )
+          }),
         )
         |> supervisor.add(
           // Provider registry second (multi-provider plan §7): after the
@@ -219,16 +234,21 @@ pub fn main() -> Nil {
               // mounted MCP server passes here (no LIVE ask at bot
               // validation — a bot save must not depend on a server's
               // mood); the freeze happens per THREAD at create.
-              bot_validate_tools(cfg, providers, foreign),
-              // The pinnable-catalog enumeration (issue #121): the
-              // forms' checkbox list reads the same ONE provider/foreign
-              // values the validate closure captured, through the same
-              // injected-fn rule (the actor stays tool-module-free).
-              // Unlike validation this DOES ask live per mounted server
-              // (bounded by the freeze budget inside tools.catalog) so
-              // the picker shows the servers' current tools; a failed
-              // server degrades into the catalog's `unavailable` list.
+              fn(names) {
+                let providers =
+                  plugin_registry.provider_table(process.named_subject(
+                    plugin_registry_name,
+                  ))
+                bot_validate_tools(cfg, providers, foreign)(names)
+              },
+              // The pinnable-catalog enumeration (issue #121): reads live
+              // enabled plugin tools from `plugin_registry` alongside
+              // compiled-in tools and mounted MCP servers.
               fn() {
+                let providers =
+                  plugin_registry.provider_table(process.named_subject(
+                    plugin_registry_name,
+                  ))
                 let tools.Catalog(catalog_tools, unavailable) =
                   tools.catalog(providers, foreign, tools.freeze_ask_ms + 2000)
                 let defaults = tools.bot_default_names(cfg)
@@ -274,7 +294,9 @@ pub fn main() -> Nil {
               // tool's sender-name closure, which resolves it at ask time
               // inside the unlinked turn worker (the TagCorpus pattern).
               bot_registry_name,
-              providers,
+              plugin_registry.provider_table(process.named_subject(
+                plugin_registry_name,
+              )),
               // The mounted MCP servers (plugin-api plan Phase 2): the
               // freeze seam for create-time schema snapshots.
               foreign,

@@ -30,6 +30,8 @@ fn set_all(pairs: List(#(String, String))) -> Nil {
   envoy.unset("NEXUS_CODEMODE_TIMEOUT_MS")
   envoy.unset("NEXUS_CODEMODE_MAX_OUTPUT_CHARS")
   envoy.unset("NEXUS_PLUGINS")
+  envoy.unset("NEXUS_SEARXNG_BASE_URL")
+  envoy.unset("NEXUS_SEARXNG_TOKEN")
   envoy.unset("NEXUS_PLUGIN_TIMEOUT_MS")
   envoy.unset("NEXUS_PLUGIN_MAX_OUTPUT_CHARS")
   envoy.unset("NEXUS_MCP_SERVERS_JSON")
@@ -263,31 +265,50 @@ pub fn load_codemode_defaults_test() {
   cfg.codemode_max_output_chars |> should.equal(32_768)
 }
 
-/// Plugin-api Phase 1: no plugins by default (the boot is the
-/// pre-plugin boot, byte for byte), with the timeout/cap defaults.
+/// Plugin-config Phase 2: operational plugin guardrails keep their defaults.
 pub fn load_plugin_defaults_test() {
   set_all([#("NEXUS_ENCRYPTION_KEY", key_b64)])
   let assert Ok(cfg) = config.load()
-  cfg.plugins |> should.equal([])
   cfg.plugin_timeout_ms |> should.equal(30_000)
   cfg.plugin_max_output_chars |> should.equal(32_768)
 }
 
-/// Comma-separated with tolerant trimming and empty-segment dropping:
-/// `NEXUS_PLUGINS="a, b,,"` means ["a", "b"]. (Unknown names are NOT
-/// a load error — they fail boot loudly in `plugin.boot`, which owns
-/// the compiled-in registry.)
-pub fn load_plugin_list_parses_test() {
+/// Removed plugin env vars fail boot loudly so upgrading operators cannot
+/// silently lose searxng or other plugins; operational guardrails still parse.
+pub fn load_rejects_removed_plugin_env_vars_test() {
   set_all([
     #("NEXUS_ENCRYPTION_KEY", key_b64),
-    #("NEXUS_PLUGINS", " example , b ,, "),
     #("NEXUS_PLUGIN_TIMEOUT_MS", "1234"),
     #("NEXUS_PLUGIN_MAX_OUTPUT_CHARS", "512"),
   ])
   let assert Ok(cfg) = config.load()
-  cfg.plugins |> should.equal(["example", "b"])
   cfg.plugin_timeout_ms |> should.equal(1234)
   cfg.plugin_max_output_chars |> should.equal(512)
+
+  // Each removed env var fails loudly pointing to Settings → Plugins.
+  set_all([
+    #("NEXUS_ENCRYPTION_KEY", key_b64),
+    #("NEXUS_PLUGINS", "searxng"),
+  ])
+  let assert Error(err1) = config.load()
+  should.be_true(string.contains(err1.message, "NEXUS_PLUGINS"))
+  should.be_true(string.contains(err1.message, "Settings"))
+
+  set_all([
+    #("NEXUS_ENCRYPTION_KEY", key_b64),
+    #("NEXUS_SEARXNG_BASE_URL", "http://127.0.0.1:8080"),
+  ])
+  let assert Error(err2) = config.load()
+  should.be_true(string.contains(err2.message, "NEXUS_SEARXNG_BASE_URL"))
+  should.be_true(string.contains(err2.message, "Settings"))
+
+  set_all([
+    #("NEXUS_ENCRYPTION_KEY", key_b64),
+    #("NEXUS_SEARXNG_TOKEN", "secret-token"),
+  ])
+  let assert Error(err3) = config.load()
+  should.be_true(string.contains(err3.message, "NEXUS_SEARXNG_TOKEN"))
+  should.be_true(string.contains(err3.message, "Settings"))
 }
 
 /// A sub-100ms adapter deadline could never serve a call — fail the

@@ -1,5 +1,5 @@
-//// The tier-1 plugin SDK + the boot-side catalog assembly (plugin-api
-//// plan Phase 1).
+//// The tier-1 plugin SDK + compiled-in plugin catalog (plugin-api plan
+//// Phase 1, DB-backed plugin-config plan Phase 2).
 ////
 //// **Tier 1** is for the fetch-shaped plugin: declare a name, ToolDefs,
 //// and one synchronous call fn, and `start_named` builds the provider
@@ -16,26 +16,10 @@
 //// speak `tool_provider.Msg` in your own actor — the protocol is the
 //// whole contract.
 ////
-//// **Boot** (`boot`) is load-mechanism-agnostic on purpose: v1 plugins
-//// are compiled into the release and listed by config
-//// (`NEXUS_PLUGINS`); a future load mechanism only has to produce the
-//// same two things (register the name, speak `Msg`). It starts a
-//// separate OneForOne `plugin_sup` tree linked to the caller, then
-//// asks each provider `ListTools` ONCE with a short fixed timeout,
-//// validates every ToolDef at the boundary (charset, reserved `__`,
-//// object-rooted parseable schema under the byte bound, no collisions),
-//// and returns the catalog's provider table (`tools.ProviderTable`).
-//// Anything wrong fails LOUDLY — a compiled plugin is part of the
-//// release — via the same mechanism the root tree relies on: a
-//// crash-looping plugin exhausts the supervisor's tolerance, the tree
-//// dies, and the linked boot process (or test) goes down with it.
-////
-//// Why a separate tree rather than a child of the OneForAll root: the
-//// table must be ONE value shared by the thread registry's resolution
-//// and the bot registry's validation closure, but root-tree children
-//// cannot hand values to each other — they only start in order. A
-//// linked standalone tree lets boot mint the names once, build the
-//// table once, and thread both consumers off the same value.
+//// **Lifecycle**: `nexus/tools/plugin_registry` owns the DB-backed
+//// configuration, encrypted secrets, and dynamic `plugin_sup`
+//// (`factory_supervisor`) lifecycle for every compiled-in plugin
+//// declared in `definitions()`.
 ////
 //// Naming mechanics: the actor's PUBLIC address is the pre-minted
 //// `Name(tool_provider.Msg)`; the actor's own message type is the
@@ -52,22 +36,15 @@ import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/otp/actor
-import gleam/otp/static_supervisor as supervisor
-import gleam/otp/supervision
 import gleam/result
 import gleam/string
-import nexus/config.{type Config}
+import nexus/config
 import nexus/tools
-import nexus/tools/net
 import nexus/tools/plugin_example
 import nexus/tools/plugin_searxng
-import nexus/tools/tool_provider.{type Plugin, type ToolDef, type ToolReply}
-
-/// The boot-time `ListTools` budget: short and fixed so nothing can
-/// hang boot — an MCP adapter that will not answer (Phase 2) degrades
-/// like an unreachable server, while a compiled plugin failing here
-/// fails boot outright.
-const boot_ask_ms = 5000
+import nexus/tools/tool_provider.{
+  type Plugin, type PluginDefinition, type ToolDef, type ToolReply,
+}
 
 // ---------------------------------------------------------------------------
 // Tier 1: the SDK actor (the Plugin declaration lives in `tool_provider`)
@@ -98,6 +75,13 @@ pub type SdkMsg {
 pub type Internal {
   WorkerDone(ref: Reference, outcome: Result(String, String))
   WorkerDown(process.Down)
+  Stop
+}
+
+/// Gracefully stop a running tier-1 plugin actor (normal exit so a
+/// `supervision.Transient` factory supervisor does not restart it).
+pub fn stop(subject: Subject(SdkMsg)) -> Nil {
+  process.send(subject, Internal(Stop))
 }
 
 type SdkState {
@@ -140,6 +124,8 @@ pub fn start_named(
             |> actor.returning(self)
             |> actor.selecting(
               process.new_selector()
+              // Actor's own subject (e.g. graceful Stop from plugin_registry)…
+              |> process.select(self)
               // Public protocol via the named subject…
               |> process.select_map(process.named_subject(name), Provider)
               // …worker reports and monitor downs privately.
@@ -257,63 +243,49 @@ fn handle(state: SdkState, msg: SdkMsg) -> actor.Next(SdkState, SdkMsg) {
         // Nothing this actor monitors is a port; ignored for totality.
         _ -> actor.continue(state)
       }
-  }
-}
 
-// ---------------------------------------------------------------------------
-// Boot: the compiled-in registry, supervision, the catalog snapshot
-// ---------------------------------------------------------------------------
-
-/// The compiled-in plugin registry (v1: plugins ship in the release and
-/// are selected by config). An unknown name or missing required plugin
-/// config is a config error — loud at boot, no silent skip.
-pub fn by_config_name(name: String, cfg: Config) -> Result(Plugin, String) {
-  case name {
-    "example" -> Ok(plugin_example.plugin())
-    "searxng" ->
-      case cfg.searxng_base_url {
-        Some(base_url) ->
-          case net.validate_url(base_url, True) {
-            Ok(_) ->
-              Ok(plugin_searxng.plugin(
-                base_url,
-                cfg.searxng_token,
-                cfg.http_fetch_timeout_ms,
-              ))
-            Error(reason) ->
-              Error(
-                "plugin 'searxng' has invalid NEXUS_SEARXNG_BASE_URL: "
-                <> reason,
-              )
-          }
-        None ->
-          Error("plugin 'searxng' requires NEXUS_SEARXNG_BASE_URL to be set")
-      }
-    other -> Error("unknown plugin '" <> other <> "' in NEXUS_PLUGINS")
-  }
-}
-
-/// Boot the plugin subsystem and build the catalog's provider table:
-///
-/// 1. `NEXUS_PLUGINS` empty (the default) → no tree, empty table — the
-///    pre-plugin boot, byte for byte.
-/// 2. Otherwise resolve each name through the compiled-in registry,
-///    mint its process name ONCE, start the OneForOne `plugin_sup`
-///    (linked to the caller), ask every provider `ListTools` under the
-///    fixed boot budget, validate at the boundary, and build the specs
-///    whose executors address providers by name.
-///
-/// Failures are loud: an unknown plugin name, a duplicate, a provider
-/// that will not start or answer, an invalid ToolDef, or a collision
-/// all return `Error` — boot exits, exactly like a config error.
-pub fn boot(cfg: Config) -> Result(tools.ProviderTable, String) {
-  case cfg.plugins {
-    [] -> Ok(dict.new())
-    names -> {
-      use plugins <- result.try(compile_plugins(cfg, names))
-      use table <- result.try(start_and_snapshot(cfg, plugins))
-      Ok(table)
+    Internal(Stop) -> {
+      // Kill any in-flight workers cleanly before exiting normally so the
+      // Transient supervisor does not restart this actor.
+      dict.each(state.pending, fn(_ref, entry) {
+        process.kill(entry.worker)
+        process.demonitor_process(entry.monitor)
+      })
+      actor.stop()
     }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Compiled-in plugin registry & boundary validation
+// ---------------------------------------------------------------------------
+
+/// Every compiled-in plugin shipped in this release, in display order.
+/// `plugin_registry` merges this list with persisted `plugin` rows (row
+/// absence = disabled with schema defaults).
+pub fn definitions() -> List(PluginDefinition) {
+  [plugin_searxng.definition(), plugin_example.definition()]
+}
+
+/// True when `name` matches a compiled-in plugin name (regardless of
+/// enabled state). Used by `mcp_adapter` to prevent MCP server names from
+/// colliding with compiled-in plugins.
+pub fn is_compiled_plugin_name(name: String) -> Bool {
+  list.any(definitions(), fn(def) { def.name == name })
+}
+
+/// True when `qualified_name` (`<provider>__<tool>`) belongs to a known
+/// compiled-in plugin definition (regardless of whether that plugin is
+/// currently enabled). Used by thread hydration and live-thread refresh
+/// to filter out disabled compiled-in plugin tools while still failing
+/// loudly on genuinely unknown tool names.
+pub fn is_compiled_plugin_tool(qualified_name: String) -> Bool {
+  case tool_provider.split(qualified_name) {
+    Error(Nil) -> False
+    Ok(#(provider, tool)) ->
+      list.any(definitions(), fn(def) {
+        def.name == provider && list.any(def.tools, fn(t) { t.name == tool })
+      })
   }
 }
 
@@ -362,72 +334,19 @@ pub fn validate_plugin(p: Plugin) -> Result(Nil, String) {
   }
 }
 
-/// Resolve config names to plugins, refusing duplicates, unknowns, and
-/// (before anything starts) invalid provider names.
-fn compile_plugins(
-  cfg: Config,
-  names: List(String),
-) -> Result(List(Plugin), String) {
-  use acc <- result.try(
-    list.try_fold(names, #(dict.new(), []), fn(acc, name) {
-      let #(seen, plugins) = acc
-      case dict.has_key(seen, name) {
-        True -> Error("duplicate plugin '" <> name <> "' in NEXUS_PLUGINS")
-        False ->
-          case by_config_name(name, cfg) {
-            Error(reason) -> Error(reason)
-            Ok(plugin) -> {
-              use Nil <- result.try(validate_plugin(plugin))
-              Ok(#(dict.insert(seen, name, Nil), [plugin, ..plugins]))
-            }
-          }
-      }
-    }),
-  )
-  Ok(list.reverse({ acc }.1))
-}
-
-/// Start `plugin_sup` (one worker per plugin, OneForOne — a crashing
-/// plugin restarts alone; a crash LOOP exhausts the tolerance and takes
-/// the linked caller down), then run the bounded snapshot.
-fn start_and_snapshot(
-  cfg: Config,
-  plugins: List(Plugin),
-) -> Result(tools.ProviderTable, String) {
-  let entries = list.map(plugins, fn(p) { #(p, tool_provider.name(p.name)) })
-  let sup =
-    list.fold(entries, supervisor.new(supervisor.OneForOne), fn(sup, entry) {
-      let #(p, name) = entry
-      supervisor.add(sup, supervision.worker(fn() { start_named(p, name) }))
-    })
-  use _started <- result.try(
-    supervisor.start(sup)
-    |> result.replace_error("plugin_sup failed to start"),
-  )
-  list.try_fold(entries, dict.new(), fn(table, entry) {
-    let #(p, name) = entry
-    use defs <- result.try(
-      tool_provider.list_tools(name, boot_ask_ms)
-      |> result.map_error(fn(reason) {
-        "plugin '" <> p.name <> "' did not answer ListTools: " <> reason
-      }),
-    )
-    catalog_entries(cfg, p, name, table, defs)
-  })
-}
-
 /// Validate one provider's ToolDefs at the boundary and fold them into
 /// the table as specs. Every refusal names the provider and the rule —
 /// before any name enters the catalog, where a bad entry could freeze
 /// into a thread's envelope.
-fn catalog_entries(
-  cfg: Config,
+pub fn catalog_entries(
+  default_timeout_ms: Int,
+  max_output_chars: Int,
   p: Plugin,
   name: Name(tool_provider.Msg),
   table: tools.ProviderTable,
   defs: List(ToolDef),
 ) -> Result(tools.ProviderTable, String) {
-  let timeout_ms = option.unwrap(p.timeout_ms, cfg.plugin_timeout_ms)
+  let timeout_ms = option.unwrap(p.timeout_ms, default_timeout_ms)
   list.try_fold(defs, table, fn(table, def) {
     use Nil <- result.try(case tool_provider.valid_name(def.name) {
       True -> Ok(Nil)
@@ -479,7 +398,6 @@ fn catalog_entries(
     // `tool_provider.name` call would mint a different atom: never
     // re-derive it) — and truncates centrally at the adapter.
     let tool_name = def.name
-    let max_output_chars = cfg.plugin_max_output_chars
     let spec =
       tools.ToolSpec(
         tool: tools.function_tool(

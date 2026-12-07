@@ -161,12 +161,6 @@ let
     // lib.optionalAttrs (cfg.systemPrompt != null) {
       NEXUS_SYSTEM_PROMPT = cfg.systemPrompt;
     }
-    // lib.optionalAttrs (cfg.searxng.baseUrl != null) {
-      NEXUS_SEARXNG_BASE_URL = cfg.searxng.baseUrl;
-    }
-    // lib.optionalAttrs (cfg.plugins != [ ]) {
-      NEXUS_PLUGINS = lib.concatStringsSep "," cfg.plugins;
-    }
     // lib.optionalAttrs (cfg.mcpServers != [ ]) {
       NEXUS_MCP_SERVERS_JSON = builtins.toJSON (map encodeMcpServer cfg.mcpServers);
     }
@@ -252,8 +246,7 @@ in
       example = "/run/secrets/nexus.env";
       description = ''
         Path to a systemd `EnvironmentFile` containing secrets such as
-        `NEXUS_ENCRYPTION_KEY` (required), `NEXUS_UI_TOKEN`, and
-        `NEXUS_SEARXNG_TOKEN`. Pass a quoted string path (e.g.
+        `NEXUS_ENCRYPTION_KEY` (required) and `NEXUS_UI_TOKEN`. Pass a quoted string path (e.g.
         `"/run/secrets/nexus.env"` or `config.sops.secrets.*.path`) so the
         file is not copied into the Nix store.
       '';
@@ -442,25 +435,6 @@ in
         default = 1500;
         description = "Debounce delay in milliseconds after turn commit (`NEXUS_UTILITY_DELAY_MS`).";
       };
-    };
-
-    searxng = {
-      baseUrl = lib.mkOption {
-        type = lib.types.nullOr lib.types.str;
-        default = null;
-        example = "https://searx.example";
-        description = ''
-          Optional SearxNG base URL for the `searxng` plugin (`NEXUS_SEARXNG_BASE_URL`).
-          Add `"searxng"` to `plugins` to mount `searxng__search`, and put
-          `NEXUS_SEARXNG_TOKEN` in `environmentFile` if your instance requires auth.
-        '';
-      };
-    };
-
-    plugins = lib.mkOption {
-      type = lib.types.listOf lib.types.str;
-      default = [ ];
-      description = "Compiled-in plugin names to mount at boot (`NEXUS_PLUGINS`).";
     };
 
     mcpServers = lib.mkOption {

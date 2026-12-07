@@ -49,7 +49,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright";
-import { pgEnvFromUrl, resetDatabase as resetDb } from "./lib.mjs";
+import { pgEnvFromUrl, resetDatabase as resetDb, seedPlugin } from "./lib.mjs";
 import { startServices, REASONING_LONG_STEPS, UTILITY_REPLY_DELAY_MS } from "./services.mjs";
 
 const ROOT = new URL("..", import.meta.url).pathname;
@@ -383,8 +383,6 @@ function startNexus({ port, bifrostPort, searxPort, maxToolIterations, workspace
     NEXUS_MAX_TOOL_ITERATIONS: String(maxToolIterations),
     // The web_fetch target is a loopback service under our control.
     NEXUS_HTTP_FETCH_ALLOW_PRIVATE: "true",
-    NEXUS_PLUGINS: "searxng",
-    NEXUS_SEARXNG_BASE_URL: `http://127.0.0.1:${searxPort}`,
     NEXUS_SYSTEM_PROMPT:
       "You are nexus under e2e test. Follow the case: markers exactly.",
     ...pgEnvFromUrl(DATABASE_URL),
@@ -579,6 +577,9 @@ async function main() {
   const guardPort = 18082;
   await resetDatabase();
   await seedProvider(services.bifrostPort);
+  await seedPlugin(DATABASE_URL, "searxng", {
+    base_url: `http://127.0.0.1:${services.searxPort}`,
+  });
   const main = startNexus({ port: 18081, maxToolIterations: 8, ...pick(services) });
   let guard = startNexus({ port: guardPort, maxToolIterations: 2, ...pick(services) });
   const guardBase = `http://127.0.0.1:${guardPort}`;

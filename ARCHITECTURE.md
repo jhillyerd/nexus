@@ -72,44 +72,37 @@ The rest of this document names every process, its lifetime, and its edges.
 
 ## 2. The supervision tree
 
-`nexus/boot` builds one `OneForAll` root preceded by up to three standalone
+`nexus/boot` builds one `OneForAll` root preceded by up to two standalone
 `OneForOne` supervisors. Start order matters and is commented in the code: the
-registries hydrate from the store, threads resolve providers through the
+registries hydrate from the store, plugins start dynamically from Postgres rows
+via `plugin_sup` + `plugin_registry`, threads resolve providers through the
 provider registry, and HTTP traffic must find live registries.
 
 ```mermaid
 flowchart TB
-    PSUP["plugin_sup (OneForOne, linked to boot)<br/>nexus/tools/plugin — only when NEXUS_PLUGINS is set"]
     MSUP["mcp_sup (OneForOne, linked to boot)<br/>nexus/tools/mcp_adapter — only when NEXUS_MCP_SERVERS_JSON is set"]
     WSUP["web_fetch_cache sup (OneForOne, UNLINKED from boot)<br/>nexus/tools/web_fetch_cache — when NEXUS_WEB_FETCH_CACHE_TTL_MS > 0"]
     ROOT["root supervisor (OneForAll)<br/>nexus/boot"]
-    PSUP -.->|"boot runs plugin.boot: starts the tree, then<br/>bounded ListTools snapshot -> provider table<br/>(fail-loud: bad plugin halts boot)"| ROOT
     MSUP -.->|"boot runs mcp_adapter.boot: starts the tree, then<br/>concurrent ListTools probes -> foreign map<br/>(degrades: failed probe logs loudly, server stays<br/>mounted for hydration while creates re-ask live)"| ROOT
     WSUP -.->|"boot runs web_fetch_cache.boot: unlinked tree -> optional<br/>rescued Seam (crash-loop degrades to uncached fetches)"| ROOT
     ROOT -->|"1 — persistence is mandatory;<br/>unreachable DB fails boot"| STORE["store actor<br/>nexus/store/persist"]
-    ROOT -->|"2 — loads + decrypt-validates<br/>every provider row"| PROV["provider registry<br/>nexus/llm/provider_registry"]
-    ROOT -->|"3 — loads every bot row"| BOT["bot registry<br/>nexus/bot_registry"]
-    ROOT -->|"4"| FACT["thread factory supervisor<br/>(temporary children)"]
-    ROOT -->|"5 — prunes never-used threads,<br/>hydrates dormant set, then serves"| REG["thread registry<br/>nexus/thread/thread_registry"]
-    ROOT -->|"6 — no shared UI child:<br/>UI runtimes and node adapters are per-connection"| MIST["mist HTTP + WS server<br/>nexus/web"]
+    ROOT -->|"2 — dynamic Transient supervisor<br/>for enabled compiled-in plugins"| PSUP["plugin factory supervisor<br/>nexus/tools/plugin_registry"]
+    ROOT -->|"3 — loads plugin rows, decrypts/starts<br/>enabled plugins (Errored fallback)"| PLUG["plugin registry<br/>nexus/tools/plugin_registry"]
+    ROOT -->|"4 — loads + decrypt-validates<br/>every provider row"| PROV["provider registry<br/>nexus/llm/provider_registry"]
+    ROOT -->|"5 — loads every bot row"| BOT["bot registry<br/>nexus/bot_registry"]
+    ROOT -->|"6"| FACT["thread factory supervisor<br/>(temporary children)"]
+    ROOT -->|"7 — prunes never-used threads,<br/>hydrates dormant set, then serves"| REG["thread registry<br/>nexus/thread/thread_registry"]
+    ROOT -->|"8 — no shared UI child:<br/>UI runtimes and node adapters are per-connection"| MIST["mist HTTP + WS server<br/>nexus/web"]
     FACT -.->|"starts on demand"| SA["thread actors<br/>nexus/thread"]
     REG -.->|"monitors; restarts a dead<br/>actor via the factory,<br/>rehydrating from the store"| SA
 ```
 
-Three standalone trees sit beside the `OneForAll` root, started before it in
+Two standalone trees sit beside the `OneForAll` root, started before it in
 `nexus/boot`:
 
-1. **`plugin_sup`** (`nexus/tools/plugin`, when `NEXUS_PLUGINS` is set): a
-   `OneForOne` supervisor over compiled-in tool-provider actors, **linked to
-   boot** — a crash-looping plugin exhausts its tolerance and takes boot down
-   (fail loudly), while a single crashing plugin restarts alone instead of
-   restarting every thread actor. Boot calls `plugin.boot`, which starts the
-   tree and runs each provider's bounded `ListTools` ask, returning the
-   provider table as one value handed to both the bot registry's validation
-   closure and the thread registry's resolution.
-2. **`mcp_sup`** (`nexus/tools/mcp_adapter`, when `NEXUS_MCP_SERVERS_JSON` is
+1. **`mcp_sup`** (`nexus/tools/mcp_adapter`, when `NEXUS_MCP_SERVERS_JSON` is
    set): a `OneForOne` supervisor over configured MCP stdio server adapters,
-   **linked to boot** — with the opposite failure posture, because an MCP
+   **linked to boot** — with a degrade-on-failure posture, because an MCP
    server is an external dependency. The adapter actors never crash: at boot,
    concurrent bounded `ListTools` probes check readiness, and a server that
    fails to spawn, answer, or produce a valid catalog logs loudly while
@@ -120,7 +113,7 @@ Three standalone trees sit beside the `OneForAll` root, started before it in
    its adapter into a `Down` phase and renders tool errors until the next
    nexus restart re-spawns it. Only a server absent from config is absent from
    the foreign map.
-3. **`web_fetch_cache` supervisor** (`nexus/tools/web_fetch_cache`, when
+2. **`web_fetch_cache` supervisor** (`nexus/tools/web_fetch_cache`, when
    `NEXUS_WEB_FETCH_CACHE_TTL_MS > 0`): a `OneForOne` supervisor over the
    single named cache actor, **unlinked from boot** after startup. If startup
    fails or the cache actor crash-loops and exhausts its supervisor, caching
@@ -151,7 +144,8 @@ tied to what**.
 | Process | Actor? | Count | Lifetime | Scope / tied to |
 |---|---|---|---|---|
 | store actor (`nexus/store/persist`) | y | 1 per VM | boot → shutdown | shared by everything; owns the Postgres pool |
-| `plugin_sup` (`nexus/tools/plugin`) | y (supervisor) | 0..1 per VM (`NEXUS_PLUGINS` set) | boot → shutdown | separate `OneForOne` tree **linked to boot main**: a crash-looping plugin exhausts it and halts boot |
+| `plugin_sup` (`nexus/tools/plugin_registry`) | y (factory supervisor) | 1 per VM | boot → shutdown | `Transient` factory inside root after `store`; restarts crashed plugin actors alone while intentional stops stay stopped |
+| `plugin_registry` (`nexus/tools/plugin_registry`) | y | 1 per VM | boot → shutdown | shared; owns DB-backed plugin rows, AES-256-GCM secret encryption, dynamic `plugin_sup` lifecycle, and live `ProviderTable` projection |
 | plugin provider actor (`nexus/tools/plugin` SDK) | y | 1 per configured plugin | boot → shutdown (supervised) | one plugin's tools; registered under `nexus_plugin_<name>`, addressed by name; restart re-registers |
 | plugin tool worker (`nexus/tools/plugin`) | n | 0..N per provider | one tool call | one tool call; **unlinked** + monitored by the provider actor (crash answers `plugin tool crashed`) |
 | `mcp_sup` (`nexus/tools/mcp_adapter`) | y (supervisor) | 0..1 per VM (`NEXUS_MCP_SERVERS_JSON` set) | boot → shutdown | separate `OneForOne` tree **linked to boot main**; adapters never crash — failed servers log loudly, stay mounted for hydration, and fail live asks honestly |
@@ -688,7 +682,7 @@ Owns, per live thread:
 |---|---|---|
 | Postgres | store actor | mandatory; sequential migrations in `sql/migrations/` applied by `nexus/store/migrate` |
 | OpenAI-compatible provider(s) | turn, utility, and compaction workers; provider registry (`ListModels` / `ListModelInfos`) | N rows in `provider`; streaming SSE with cancel + timeouts (`nexus/llm/openai`) |
-| SearxNG | `searxng` plugin (`searxng__search`, turn worker via `plugin_sup`) | optional opt-in plugin (`NEXUS_PLUGINS=searxng` + `NEXUS_SEARXNG_BASE_URL`); never in the default toolset |
+| SearxNG | `searxng` plugin (`searxng__search`, turn worker via `plugin_sup`) | optional opt-in plugin configured in Postgres / Settings → Plugins; never in the default toolset |
 | Any web host | `web_fetch` (default, cached via `web_fetch_cache`) & `http_fetch` (opt-in raw HTTP) tools (turn worker) | SSRF-guarded, size- and time-bounded (`nexus/tools/net`) |
 | Local workspace / OS sandbox | `bash`, `read_file`, `write_file`, `list_dir` tools (turn worker) | enabled by `NEXUS_WORKSPACE_ROOT`; optional `bwrap` / `nono` sandbox (`NEXUS_WORKSPACE_SANDBOX`), cgroup v2 / `prlimit` caps, and per-command SSRF-guarded egress proxy |
 | MCP stdio servers | MCP adapter actors (`mcp_sup`) | optional (`NEXUS_MCP_SERVERS_JSON`); newline-delimited JSON-RPC over stdio; schemas freeze per thread at create |

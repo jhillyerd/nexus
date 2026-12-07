@@ -12,15 +12,18 @@ import gleam/erlang/reference
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/otp/actor
+import gleam/otp/factory_supervisor
 import gleam/string
 import gleeunit/should
 import nexus/config
 import nexus/support/log
 import nexus/tools
 import nexus/tools/plugin
+import nexus/tools/plugin_registry
 import nexus/tools/tool_provider.{
   type Plugin, type ToolDef, Call, Cancelled, Plugin, ToolDef,
 }
+import store_mock
 
 const schema = "{\"type\":\"object\",\"properties\":{}}"
 
@@ -51,8 +54,6 @@ fn test_config() -> config.Config {
     web_fetch_max_chars: 32_000,
     web_fetch_max_decompressed_bytes: 8_388_608,
     web_fetch_cache_ttl_ms: 600_000,
-    searxng_base_url: None,
-    searxng_token: None,
     pg_host: "127.0.0.1",
     pg_port: 5433,
     pg_database: "nexus",
@@ -64,7 +65,6 @@ fn test_config() -> config.Config {
     codemode_timeout_ms: 30_000,
     codemode_max_output_chars: 32_768,
     max_bot_hops: 4,
-    plugins: [],
     plugin_timeout_ms: 2000,
     plugin_max_output_chars: 32_768,
     mcp_servers: [],
@@ -88,8 +88,20 @@ fn test_config() -> config.Config {
   )
 }
 
-fn with_plugins(plugins: List(String)) -> config.Config {
-  config.Config(..test_config(), plugins: plugins)
+fn start_plugin_registry() -> process.Subject(plugin_registry.Msg) {
+  let mock = store_mock.start()
+  let factory_name = process.new_name("plugin_test_factory")
+  let assert Ok(_) =
+    factory_supervisor.start(plugin_registry.factory_builder(factory_name))
+  let assert Ok(started) =
+    plugin_registry.start(
+      test_config(),
+      factory_supervisor.get_by_name(factory_name),
+      store_mock.seam(mock),
+      process.new_name("plugin_test_registry"),
+      fn(_) { Nil },
+    )
+  started.data
 }
 
 // ---------------------------------------------------------------------------
@@ -250,31 +262,31 @@ pub fn sdk_cancelled_kills_worker_and_stays_live_test() {
 }
 
 // ---------------------------------------------------------------------------
-// Boot
+// Registry boot & full-stack execution
 // ---------------------------------------------------------------------------
 
-pub fn boot_empty_config_is_empty_table_test() {
-  let assert Ok(table) = plugin.boot(test_config())
+pub fn boot_empty_store_is_empty_table_test() {
+  let reg = start_plugin_registry()
+  let table = plugin_registry.provider_table(reg)
   should.equal(dict.size(table), 0)
 }
 
-pub fn boot_unknown_plugin_is_loud_test() {
-  let assert Error(reason) = plugin.boot(with_plugins(["nope"]))
-  should.be_true(string.contains(reason, "unknown plugin"))
-  should.be_true(string.contains(reason, "nope"))
+pub fn configure_unknown_plugin_refuses_test() {
+  let reg = start_plugin_registry()
+  let assert Error(plugin_registry.Unknown) =
+    plugin_registry.set_enabled(reg, "nope", True)
 }
 
-pub fn boot_duplicate_plugin_is_loud_test() {
-  let assert Error(reason) = plugin.boot(with_plugins(["example", "example"]))
-  should.be_true(string.contains(reason, "duplicate plugin"))
-}
-
-/// The full stack, exactly as production boots it: config-listed
-/// plugin → plugin_sup actor → bounded ListTools → validated table
-/// entry → the spec's executor (adapter select loop) → SDK worker →
-/// the tool.
+/// The full stack, exactly as production runs it: DB-backed plugin enable →
+/// plugin_sup actor → bounded ListTools → validated table entry → the spec's
+/// executor (adapter select loop) → SDK worker → the tool.
 pub fn boot_example_plugin_full_stack_test() {
-  let assert Ok(table) = plugin.boot(with_plugins(["example"]))
+  let reg = start_plugin_registry()
+  let assert Ok(info) = plugin_registry.set_enabled(reg, "example", True)
+  info.enabled |> should.equal(True)
+  info.status |> should.equal(plugin_registry.Running)
+
+  let table = plugin_registry.provider_table(reg)
   let assert Ok(tools.ProviderTool(title: title, spec: spec)) =
     dict.get(table, "example__echo")
   should.equal(title, Some("Echo text back verbatim (example plugin)"))

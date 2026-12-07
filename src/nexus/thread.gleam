@@ -854,6 +854,11 @@ pub type Msg {
   /// to stop a live actor: the in-flight turn is preserved untouched.
   /// Display state only — no transcript or request-byte change.
   SetArchived(archived: Bool, reply: Subject(Nil))
+  /// Admin plugin toggle (docs/plans/plugin-config.md, Phase 2): replace the
+  /// active toolset bundle for subsequent turns without disturbing any
+  /// in-flight turn worker (which already captured its own runner before
+  /// spawning).
+  UpdateToolset(toolset: Toolset)
   /// Attach a target to the live roster (environments plan Phase 2a).
   /// The name is validated (charset, `workspace` reserved, no duplicate
   /// live) and the change applies immediately when the thread is idle, or
@@ -1520,6 +1525,18 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
       // stops a turn (the no-cancel rule). Display state only.
       process.send(reply, Nil)
       actor.continue(State(..state, archived: archived))
+    }
+
+    UpdateToolset(toolset) -> {
+      actor.continue(
+        State(
+          ..state,
+          runner: toolset.runner,
+          utility_runner: toolset.utility_runner,
+          compaction_runner: toolset.compaction_runner,
+          base_opts: loop.frozen_options(toolset.specs),
+        ),
+      )
     }
 
     Stop -> {

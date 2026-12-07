@@ -63,11 +63,10 @@ unquoted paths into `/nix/store`. Use quoted strings or paths exposed by
 - **`environmentFile`** — systemd `EnvironmentFile` holding runtime
   secrets:
   - `NEXUS_ENCRYPTION_KEY` (**required**): base64 of 32 random bytes
-    (`openssl rand -base64 32`), used to encrypt provider API keys at rest.
+    (`openssl rand -base64 32`), used to encrypt provider API keys and plugin
+    secrets at rest.
   - `NEXUS_UI_TOKEN` (strongly recommended if reachable beyond localhost):
     bearer token protecting the UI and HTTP API.
-  - `NEXUS_SEARXNG_TOKEN` (optional): bearer token if `searxng.baseUrl`
-    requires auth.
 - **`database.passwordFile`** — single-line PostgreSQL password loaded via
   systemd `LoadCredential` (`pg-password`) and exported as
   `NEXUS_PG_PASSWORD` to both `nexus-migrate` and `nexus`.

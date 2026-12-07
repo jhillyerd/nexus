@@ -27,6 +27,7 @@
 // since the P3 hard cut (no BIFROST_* env reaches the server).
 
 import { spawn } from "node:child_process";
+import { seedPlugin } from "./lib.mjs";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { chromium } from "playwright";
 
@@ -47,7 +48,7 @@ function resetDatabase() {
   return new Promise((resolve, reject) => {
     const child = spawn(
       "psql",
-      ["-q", DATABASE_URL, "-c", "truncate thread_message, thread, provider cascade;"],
+      ["-q", DATABASE_URL, "-c", "truncate thread_message, thread, provider, plugin cascade;"],
       { stdio: ["ignore", "pipe", "pipe"] },
     );
     let out = "";
@@ -185,8 +186,6 @@ function startNexus({ port = PORT, systemPrompt = SYSTEM_PROMPT } = {}) {
     NEXUS_HTTP_BIND: "127.0.0.1",
     NEXUS_HTTP_PORT: String(port),
     NEXUS_UI_TOKEN: TOKEN,
-    NEXUS_PLUGINS: "searxng",
-    NEXUS_SEARXNG_BASE_URL: SEARXNG,
     NEXUS_MAX_TOOL_ITERATIONS: "8",
     NEXUS_SSE_FIRST_RESPONSE_TIMEOUT_MS: "90000",
     // Production posture: the SSRF guard stays armed.
@@ -404,6 +403,7 @@ async function main() {
   console.log(`  searxng: ${SEARXNG}`);
   await resetDatabase();
   await seedProvider();
+  await seedPlugin(DATABASE_URL, "searxng", { base_url: SEARXNG });
   const nexus = startNexus();
   const cacheCapture = { alias: null, system: null, turns: [], metrics: [], usage: [] };
   const cacheThreads = [];

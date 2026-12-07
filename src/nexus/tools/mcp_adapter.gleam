@@ -49,6 +49,7 @@ import nexus/config.{type Config}
 import nexus/support/log
 import nexus/tools
 import nexus/tools/mcp
+import nexus/tools/plugin
 import nexus/tools/tool_provider.{type ToolDef, type ToolReply}
 
 /// The boot-time `ListTools` budget per server. A bit over the plugin
@@ -764,12 +765,14 @@ pub fn boot(
     [] -> Ok([])
     servers -> {
       use Nil <- result.try(
-        case list.find(servers, fn(s) { list.contains(cfg.plugins, s.name) }) {
+        case
+          list.find(servers, fn(s) { plugin.is_compiled_plugin_name(s.name) })
+        {
           Ok(s) ->
             Error(
               "mcp server '"
               <> s.name
-              <> "' refused: name already used by NEXUS_PLUGINS",
+              <> "' refused: name collides with compiled-in plugin",
             )
           Error(Nil) -> Ok(Nil)
         },
