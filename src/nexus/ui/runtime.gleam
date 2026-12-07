@@ -36,6 +36,7 @@ import nexus/bot_registry
 import nexus/llm/provider_registry
 import nexus/store
 import nexus/thread/thread_registry
+import nexus/tools/plugin_registry
 import nexus/ui
 
 pub type Flags =
@@ -74,6 +75,7 @@ pub fn websocket(
   registry: Subject(thread_registry.Msg),
   providers: Subject(provider_registry.Msg),
   bots: Subject(bot_registry.Msg),
+  plugins: Subject(plugin_registry.Msg),
   models_timeout_ms: Int,
   store: store.Store,
   pair_base: String,
@@ -86,6 +88,7 @@ pub fn websocket(
         registry,
         providers,
         bots,
+        plugins,
         models_timeout_ms,
         store,
         pair_base,
@@ -108,6 +111,7 @@ fn runtime_flags(
   registry: Subject(thread_registry.Msg),
   providers: Subject(provider_registry.Msg),
   bots: Subject(bot_registry.Msg),
+  plugins: Subject(plugin_registry.Msg),
   models_timeout_ms: Int,
   store: store.Store,
   pair_base: String,
@@ -116,6 +120,7 @@ fn runtime_flags(
     registry: registry,
     providers: providers,
     bots: bots,
+    plugins: plugins,
     models_timeout_ms: models_timeout_ms,
     thread: query_param(req, "thread"),
     store: store,

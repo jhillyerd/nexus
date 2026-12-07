@@ -45,6 +45,12 @@ import nexus/llm/provider.{type Provider}
 import nexus/llm/provider_registry
 import nexus/support/rescue
 import nexus/thread/utility
+import nexus/tools/plugin_registry.{
+  type ConfigureParams, type PluginInfo, ConfigureParams,
+}
+import nexus/tools/tool_provider.{
+  type ConfigField, BoolField, IntField, SecretField, StringField, UrlField,
+}
 
 /// Which settings category the page's tab rail shows. Bots comes first
 /// and is the default: once providers are configured, users spend most
@@ -54,6 +60,7 @@ import nexus/thread/utility
 pub type SettingsTab {
   BotsTab
   ProvidersTab
+  PluginsTab
 }
 
 /// The load lifecycle of one of the parent-owned lists (providers /
@@ -86,6 +93,8 @@ pub type LoadSeen {
 pub const load_providers_error_prefix = "could not load providers:"
 
 pub const load_bots_error_prefix = "could not load bots:"
+
+pub const load_plugins_error_prefix = "could not load plugins:"
 
 /// Which section tab is active inside the Add/Edit Bot `<dialog open>`.
 /// Inactive panels stay mounted inside the `<form>` under `attr.hidden`
@@ -165,6 +174,8 @@ pub type PendingOp {
   EditingBot(id: String)
   TogglingBotInbound(id: String)
   DeletingBot(id: String)
+  ConfiguringPlugin(name: String)
+  TogglingPlugin(name: String)
 }
 
 /// What a confirmed discard (`F1`) does: re-close the dialog that armed
@@ -351,6 +362,15 @@ pub type State {
     /// DOM (the inactive one `hidden`, like the forms) so uncontrolled
     /// form state survives tab switches; this only picks the visible one.
     tab: SettingsTab,
+    // ---- Plugins (docs/plans/plugin-config.md, Phase 3) ----
+    /// Which compiled-in plugin's `<dialog open>` config editor is open.
+    plugin_edit: Option(String),
+    /// Latest plugin mutation error (shown inline inside an open plugin
+    /// dialog, or in `#settings-alert` when no plugin dialog is open).
+    plugin_last_error: Option(String),
+    /// Key generation for the plugin config dialog's uncontrolled inputs:
+    /// bumped on close/save/tab-switch so Cancel guarantees a clean reset.
+    edit_plugin_gen: Int,
   )
 }
 
@@ -371,6 +391,7 @@ pub type Msg {
   /// in `nexus/ui` intercepts them before delegation.
   LoadRetryProviders
   LoadRetryBots
+  LoadRetryPlugins
   /// The add-provider form toggled.
   AddToggled
   /// The footer Cancel of an open dialog: closes unconditionally
@@ -583,6 +604,17 @@ pub type Msg {
   BotToolsLoaded(catalog: bot_registry.ToolCatalog)
   /// The fetch failed: the picker degrades to the free-text field.
   BotToolsFetchFailed
+  // ---- Plugins (docs/plans/plugin-config.md, Phase 3) ----
+  /// Open or close a plugin's `<dialog open>` configuration editor.
+  PluginEditToggled(name: String)
+  /// Quick enable/disable toggle on a plugin row.
+  PluginEnabledToggled(name: String, enabled: Bool)
+  /// Schema-driven configuration form submitted.
+  PluginConfigureSubmitted(name: String, params: ConfigureParams)
+  /// Settled reply from `plugin_registry.configure`.
+  PluginConfigured(name: String, result: Result(PluginInfo, String))
+  /// Settled reply from `plugin_registry.set_enabled`.
+  PluginToggled(name: String, enabled: Bool, result: Result(PluginInfo, String))
 }
 
 /// What the sub-component asks the parent (chat) model to do. Signals
@@ -593,6 +625,8 @@ pub type Signal {
   ProvidersChanged
   /// The bot list must be reloaded (a bot mutation landed).
   BotsChanged
+  /// The plugin list must be reloaded (a plugin mutation landed).
+  PluginsChanged
   /// A bot was deleted: besides the list reload (`BotsChanged` also
   /// rides), the parent scrubs the deleted id from the thread registry's
   /// in-memory provenance mirror — the store's rows were already fixed
@@ -653,6 +687,9 @@ pub fn init() -> State {
     bot_workspace_mode_draft: None,
     bot_workspace_net_draft: None,
     tab: BotsTab,
+    plugin_edit: None,
+    plugin_last_error: None,
+    edit_plugin_gen: 0,
   )
 }
 
@@ -763,6 +800,12 @@ fn stand_down_forms(state: State) -> State {
     // The combobox slot goes with the forms; the per-provider alias cache
     // survives (still valid for the next open).
     bot_alias_provider: None,
+    plugin_edit: None,
+    plugin_last_error: None,
+    edit_plugin_gen: bump_if(
+      state.edit_plugin_gen,
+      option.is_some(state.plugin_edit),
+    ),
   )
 }
 
@@ -820,6 +863,7 @@ fn stale_reply_signals(reply: Msg) -> List(Signal) {
     Created(_) | ProviderEdited(_, _) | Mutated(_) -> [ProvidersChanged]
     BotCreated(_) | BotEdited(_, _) | BotMutated(_) -> [BotsChanged]
     BotDeletedOk(id, _) -> [BotsChanged, BotRemoved(id)]
+    PluginConfigured(_, Ok(_)) | PluginToggled(_, _, Ok(_)) -> [PluginsChanged]
     _ -> []
   }
 }
@@ -919,6 +963,7 @@ pub fn update(
   msg: Msg,
   providers: Subject(provider_registry.Msg),
   bots: Subject(bot_registry.Msg),
+  plugins: Subject(plugin_registry.Msg),
   models_timeout_ms: Int,
 ) -> #(State, Effect(Msg), List(Signal)) {
   case msg {
@@ -929,7 +974,11 @@ pub fn update(
     // R1 — the reload effects, seen flags, and surface banner are all
     // shell state). This arm exists only for exhaustiveness; a forwarded
     // retry is a no-op here, never a crash.
-    LoadRetryProviders | LoadRetryBots -> #(state, effect.none(), [])
+    LoadRetryProviders | LoadRetryBots | LoadRetryPlugins -> #(
+      state,
+      effect.none(),
+      [],
+    )
 
     // Re-clicking the active tab does nothing: a stray double click on
     // a tab must not close a form the user is mid-way through. Only a
@@ -944,9 +993,9 @@ pub fn update(
         #(
           select_tab(state, tab),
           effect.none(),
-          // Refresh both lists on tab switch so another session's new
-          // providers or bots appear without a page reload.
-          [ProvidersChanged, BotsChanged],
+          // Refresh lists on tab switch so another session's changes
+          // appear without a page reload.
+          [ProvidersChanged, BotsChanged, PluginsChanged],
         )
       })
 
@@ -1019,11 +1068,13 @@ pub fn update(
             msg,
             providers,
             bots,
+            plugins,
             models_timeout_ms,
           )
         Some(DiscardSwitchTab(tab)) -> #(select_tab(state, tab), effect.none(), [
           ProvidersChanged,
           BotsChanged,
+          PluginsChanged,
         ])
       }
 
@@ -2072,6 +2123,7 @@ pub fn update(
         provider_invalid_field: None,
         bot_last_error: None,
         bot_invalid_field: None,
+        plugin_last_error: None,
       ),
       effect.none(),
       [ErrorCleared],
@@ -2125,6 +2177,17 @@ pub fn update(
               effect.none(),
               [OpFailed("bot operation failed: " <> reason)],
             )
+            ConfiguringPlugin(_) | TogglingPlugin(_) -> #(
+              State(
+                ..state,
+                pending_op: None,
+                pending_op_gen: next_gen,
+                status_notice: None,
+                plugin_last_error: Some(reason),
+              ),
+              effect.none(),
+              [OpFailed("plugin operation failed: " <> reason)],
+            )
           }
         }
         _, _ -> #(state, effect.none(), [])
@@ -2132,7 +2195,8 @@ pub fn update(
 
     Settled(gen, reply) ->
       case gen == state.pending_op_gen {
-        True -> update(state, reply, providers, bots, models_timeout_ms)
+        True ->
+          update(state, reply, providers, bots, plugins, models_timeout_ms)
         False -> #(state, effect.none(), stale_reply_signals(reply))
       }
 
@@ -2174,6 +2238,123 @@ pub fn update(
         effect.none(),
         [],
       )
+
+    // ---- Plugins (docs/plans/plugin-config.md, Phase 3) ----
+    PluginEditToggled(name) ->
+      case state.pending_op {
+        Some(ConfiguringPlugin(n)) if n == name -> #(state, effect.none(), [])
+        _ ->
+          case state.plugin_edit == Some(name) {
+            True ->
+              guard_close(state, DiscardClose(PluginEditToggled(name)), fn(s) {
+                #(stand_down_forms(s), effect.none(), [])
+              })
+            False -> #(
+              State(..stand_down_forms(state), plugin_edit: Some(name)),
+              effect.none(),
+              [ErrorCleared],
+            )
+          }
+      }
+
+    PluginEnabledToggled(name, enabled) ->
+      case state.pending_op {
+        Some(_) -> #(state, effect.none(), [])
+        None -> {
+          let next_gen = state.pending_op_gen + 1
+          #(
+            State(
+              ..state,
+              pending_op: Some(TogglingPlugin(name)),
+              pending_op_gen: next_gen,
+              plugin_last_error: None,
+              status_notice: None,
+            ),
+            effect.batch([
+              toggle_plugin_effect(plugins, next_gen, name, enabled),
+              pending_op_watchdog_effect(next_gen),
+            ]),
+            [ErrorCleared],
+          )
+        }
+      }
+
+    PluginConfigureSubmitted(name, params) ->
+      case state.pending_op {
+        Some(_) -> #(state, effect.none(), [])
+        None -> {
+          let next_gen = state.pending_op_gen + 1
+          #(
+            State(
+              ..state,
+              pending_op: Some(ConfiguringPlugin(name)),
+              pending_op_gen: next_gen,
+              plugin_last_error: None,
+              status_notice: None,
+            ),
+            effect.batch([
+              configure_plugin_effect(plugins, next_gen, name, params),
+              pending_op_watchdog_effect(next_gen),
+            ]),
+            [ErrorCleared],
+          )
+        }
+      }
+
+    PluginConfigured(_name, Ok(info)) -> #(
+      State(
+        ..stand_down_forms(state),
+        pending_op: None,
+        // Reset cached bot tool catalog so newly enabled/disabled plugin tools
+        // appear immediately the next time a Bot dialog opens.
+        bot_tools: ToolCatalogIdle,
+        status_notice: Some(named_notice("Plugin", info.title, "saved")),
+      ),
+      effect.none(),
+      [PluginsChanged, ErrorCleared],
+    )
+
+    PluginConfigured(_name, Error(reason)) -> #(
+      State(
+        ..state,
+        pending_op: None,
+        status_notice: None,
+        plugin_last_error: Some(reason),
+      ),
+      effect.none(),
+      [OpFailed("plugin operation failed: " <> reason)],
+    )
+
+    PluginToggled(_name, enabled, Ok(info)) -> {
+      let verb = case enabled {
+        True -> "enabled"
+        False -> "disabled"
+      }
+      #(
+        State(
+          ..state,
+          pending_op: None,
+          plugin_last_error: None,
+          // Reset cached bot tool catalog so enabled/disabled plugin tools
+          // reflect immediately in the Bot dialog tool picker.
+          bot_tools: ToolCatalogIdle,
+          status_notice: Some(named_notice("Plugin", info.title, verb)),
+        ),
+        effect.none(),
+        [PluginsChanged, ErrorCleared],
+      )
+    }
+
+    PluginToggled(_name, _enabled, Error(reason)) -> #(
+      State(
+        ..state,
+        pending_op: None,
+        status_notice: None,
+        plugin_last_error: Some(reason),
+      ),
+      effect.none(),
+      [OpFailed("plugin operation failed: " <> reason)],
+    )
   }
 }
 
@@ -2199,18 +2380,32 @@ pub fn view(
   state: State,
   provider_list: List(Provider),
   bot_list: List(Bot),
+  plugin_list: List(PluginInfo),
   providers_seen: LoadSeen,
   bots_seen: LoadSeen,
+  plugins_seen: LoadSeen,
   shell_error: Option(String),
 ) -> Element(Msg) {
   html.div([attr.id("settings-page"), attr.class("settings-page")], [
-    settings_nav(state.tab, list.length(bot_list), list.length(provider_list)),
+    settings_nav(
+      state.tab,
+      list.length(bot_list),
+      list.length(provider_list),
+      list.length(plugin_list),
+    ),
     html.div([attr.class("settings-body")], [
       settings_offline_banner(),
-      settings_alert_banner(state, provider_list, bot_list, shell_error),
+      settings_alert_banner(
+        state,
+        provider_list,
+        bot_list,
+        plugin_list,
+        shell_error,
+      ),
       settings_status_banner(state),
       bots_section(state, provider_list, bot_list, providers_seen, bots_seen),
       providers_section(state, provider_list, bot_list, providers_seen),
+      plugins_section(state, plugin_list, plugins_seen),
     ]),
   ])
 }
@@ -2301,6 +2496,7 @@ fn settings_alert_banner(
   state: State,
   provider_list: List(Provider),
   bot_list: List(Bot),
+  plugin_list: List(PluginInfo),
   shell_error: Option(String),
 ) -> Element(Msg) {
   let provider_form_open =
@@ -2321,12 +2517,22 @@ fn settings_alert_banner(
         None -> False
       }
     }
+  let plugin_form_open =
+    state.tab == PluginsTab
+    && case state.plugin_edit {
+      Some(name) -> list.any(plugin_list, fn(p) { p.name == name })
+      None -> False
+    }
   let inline_covered = case provider_form_open, state.last_error {
     True, Some(err) -> Some("provider operation failed: " <> err)
     _, _ ->
       case bot_form_open, state.bot_last_error {
         True, Some(err) -> Some("bot operation failed: " <> err)
-        _, _ -> None
+        _, _ ->
+          case plugin_form_open, state.plugin_last_error {
+            True, Some(err) -> Some("plugin operation failed: " <> err)
+            _, _ -> None
+          }
       }
   }
   let banner_text = case shell_error, inline_covered {
@@ -2334,10 +2540,17 @@ fn settings_alert_banner(
     Some(text), _ -> Some(text)
     None, Some(_) -> None
     None, None ->
-      case state.tab, state.last_error, state.bot_last_error {
-        ProvidersTab, Some(err), _ -> Some("provider operation failed: " <> err)
-        BotsTab, _, Some(err) -> Some("bot operation failed: " <> err)
-        _, _, _ -> None
+      case
+        state.tab,
+        state.last_error,
+        state.bot_last_error,
+        state.plugin_last_error
+      {
+        ProvidersTab, Some(err), _, _ ->
+          Some("provider operation failed: " <> err)
+        BotsTab, _, Some(err), _ -> Some("bot operation failed: " <> err)
+        PluginsTab, _, _, Some(err) -> Some("plugin operation failed: " <> err)
+        _, _, _, _ -> None
       }
   }
   case banner_text {
@@ -2457,7 +2670,11 @@ fn load_retry_for(text: String) -> Option(Msg) {
     False ->
       case string.starts_with(text, load_bots_error_prefix) {
         True -> Some(LoadRetryBots)
-        False -> None
+        False ->
+          case string.starts_with(text, load_plugins_error_prefix) {
+            True -> Some(LoadRetryPlugins)
+            False -> None
+          }
       }
   }
 }
@@ -2471,6 +2688,7 @@ fn settings_nav(
   active: SettingsTab,
   bot_count: Int,
   provider_count: Int,
+  plugin_count: Int,
 ) -> Element(Msg) {
   html.div(
     [
@@ -2482,6 +2700,7 @@ fn settings_nav(
     [
       tab_button("bots", "Bots", BotsTab, active, bot_count),
       tab_button("providers", "Providers", ProvidersTab, active, provider_count),
+      tab_button("plugins", "Plugins", PluginsTab, active, plugin_count),
     ],
   )
 }
@@ -7350,4 +7569,445 @@ fn truncate_preview(text: String, limit: Int) -> String {
     True -> string.slice(collapsed, 0, limit) <> "…"
     False -> collapsed
   }
+}
+
+// ---------------------------------------------------------------------------
+// Plugins section (docs/plans/plugin-config.md, Phase 3)
+// ---------------------------------------------------------------------------
+
+fn plugins_section(
+  state: State,
+  plugin_list: List(PluginInfo),
+  plugins_seen: LoadSeen,
+) -> Element(Msg) {
+  html.section(
+    [
+      attr.id("plugins-panel"),
+      attr.role("tabpanel"),
+      attr.aria("labelledby", "tab-plugins"),
+      attr.hidden(state.tab != PluginsTab),
+    ],
+    [
+      html.div([attr.class("section-head")], [
+        html.h3([], [html.text("Plugins")]),
+      ]),
+      html.p([attr.class("muted")], [
+        html.text(
+          "Enable and configure compiled-in plugins. Enabled plugin tools "
+          <> "appear in the Bot tool picker.",
+        ),
+      ]),
+      case plugin_list, plugins_seen {
+        [], Loading | [], Retrying -> loading_line()
+        [], LoadFailed ->
+          load_failed_row(
+            "Plugins could not be loaded.",
+            "retry-plugins-load",
+            LoadRetryPlugins,
+          )
+        [], Loaded ->
+          html.p([attr.class("muted")], [
+            html.text("No compiled-in plugins are available."),
+          ])
+        plugins, _ ->
+          element.fragment([
+            keyed.element(
+              "div",
+              [attr.class("provider-list")],
+              list.map(plugins, fn(p) { #(p.name, plugin_row(state, p)) }),
+            ),
+            ..case plugins_seen {
+              LoadFailed -> [
+                stale_refresh_row("retry-plugins-load", LoadRetryPlugins),
+              ]
+              _ -> []
+            }
+          ])
+      },
+    ],
+  )
+}
+
+fn plugin_row(state: State, p: PluginInfo) -> Element(Msg) {
+  let is_edit = state.plugin_edit == Some(p.name)
+  let saving = state.pending_op == Some(ConfiguringPlugin(p.name))
+  let toggling = state.pending_op == Some(TogglingPlugin(p.name))
+  let busy = option.is_some(state.pending_op)
+  let tool_names =
+    list.map(p.tools, fn(t) { tool_provider.qualified(p.name, t.name) })
+  html.div([attr.class("provider-row"), attr.data("plugin-name", p.name)], [
+    html.div([attr.class("provider-main")], [
+      html.div([attr.class("provider-head")], [
+        html.strong([attr.class("provider-name")], [html.text(p.title)]),
+        case p.status {
+          plugin_registry.Running -> span_badge("", "enabled")
+          plugin_registry.Disabled -> span_badge("off", "disabled")
+          plugin_registry.Errored(_) -> span_badge("off", "error")
+        },
+      ]),
+      html.span([attr.class("provider-sub")], [html.text(p.description)]),
+      case p.status {
+        plugin_registry.Errored(reason) ->
+          html.p([attr.class("field-error"), attr.role("alert")], [
+            html.text("Error: " <> reason),
+          ])
+        _ -> element.none()
+      },
+      case tool_names {
+        [] -> element.none()
+        names ->
+          html.span([attr.class("provider-sub mono-meta")], [
+            html.text("Tools: " <> string.join(names, ", ")),
+          ])
+      },
+    ]),
+    html.div([attr.class("row-controls")], [
+      settings_control(
+        case toggling, p.enabled {
+          True, _ -> "Saving…"
+          False, True -> "Disable"
+          False, False -> "Enable"
+        },
+        case p.enabled {
+          True -> "Disable this plugin"
+          False -> "Enable this plugin"
+        },
+        case p.enabled {
+          True -> "Disable plugin " <> p.title
+          False -> "Enable plugin " <> p.title
+        },
+        busy,
+        toggling,
+        PluginEnabledToggled(p.name, !p.enabled),
+        [],
+      ),
+      settings_control(
+        "Configure",
+        "Configure this plugin",
+        "Configure plugin " <> p.title,
+        saving || toggling,
+        False,
+        PluginEditToggled(p.name),
+        edit_disclosure(is_edit, "edit-plugin-" <> p.name <> "-dialog"),
+      ),
+    ]),
+    case is_edit {
+      True -> plugin_edit_dialog(state, p, saving)
+      False -> element.none()
+    },
+  ])
+}
+
+fn plugin_edit_dialog(
+  state: State,
+  p: PluginInfo,
+  saving: Bool,
+) -> Element(Msg) {
+  let edit_gen = int.to_string(state.edit_plugin_gen)
+  let dialog_id = "edit-plugin-" <> p.name <> "-dialog"
+  let title_id = dialog_id <> "-title"
+  html.dialog(
+    [
+      attr.id(dialog_id),
+      attr.class("settings-dialog"),
+      attr.open(True),
+      attr.aria("labelledby", title_id),
+    ],
+    [
+      html.div(
+        [
+          attr.class("settings-pop-hit"),
+          attr.aria("hidden", "true"),
+          event.on_click(PluginEditToggled(p.name)),
+        ],
+        [],
+      ),
+      html.article([attr.class("settings-pop provider-pop")], [
+        provider_dialog_header(
+          title_id,
+          "Configure plugin",
+          Some(p.title),
+          PluginEditToggled(p.name),
+          saving,
+        ),
+        case state.discard_pending {
+          Some(_) -> discard_confirm_strip()
+          None -> element.none()
+        },
+        html.form(
+          [
+            attr.id("edit-plugin-" <> p.name <> "-form"),
+            attr.class("provider-form"),
+            attr.action("#"),
+            plugin_config_submitted(p.name, p.config_schema),
+          ],
+          [
+            keyed.element("div", [attr.class("settings-pop-body")], [
+              #(
+                "enabled-" <> edit_gen,
+                html.div([attr.class("form-field")], [
+                  html.label(
+                    [attr.for("edit-plugin-" <> p.name <> "-enabled")],
+                    [
+                      html.input([
+                        attr.id("edit-plugin-" <> p.name <> "-enabled"),
+                        attr.type_("checkbox"),
+                        attr.name("enabled"),
+                        attr.checked(p.enabled),
+                        touched_input(),
+                      ]),
+                      html.text(" Enable " <> p.title),
+                    ],
+                  ),
+                ]),
+              ),
+              ..list.append(
+                list.map(p.config_schema, fn(field) {
+                  #(
+                    "field-" <> field.key <> "-" <> edit_gen,
+                    plugin_config_field(p, field),
+                  )
+                }),
+                [
+                  #("plugin-err", case state.plugin_last_error {
+                    Some(err) ->
+                      html.p(
+                        [
+                          attr.id("edit-plugin-" <> p.name <> "-error"),
+                          attr.class("field-error"),
+                          attr.role("alert"),
+                        ],
+                        [html.text(err)],
+                      )
+                    None -> element.none()
+                  }),
+                ],
+              )
+            ]),
+            html.footer([attr.class("settings-pop-foot")], [
+              html.div([attr.class("form-actions")], [
+                html.button(
+                  [
+                    attr.type_("button"),
+                    attr.class("secondary"),
+                    attr.disabled(saving),
+                    event.on_click(PluginEditToggled(p.name)),
+                  ],
+                  [html.text("Cancel")],
+                ),
+                html.button(
+                  [
+                    attr.type_("submit"),
+                    attr.disabled(saving),
+                    attr.aria("busy", case saving {
+                      True -> "true"
+                      False -> "false"
+                    }),
+                  ],
+                  [
+                    html.text(case saving {
+                      True -> "Saving…"
+                      False -> "Save"
+                    }),
+                  ],
+                ),
+              ]),
+            ]),
+          ],
+        ),
+      ]),
+    ],
+  )
+}
+
+fn plugin_config_field(p: PluginInfo, field: ConfigField) -> Element(Msg) {
+  let input_id = "edit-plugin-" <> p.name <> "-field-" <> field.key
+  let current =
+    dict.get(p.settings, field.key)
+    |> result.unwrap(option.unwrap(field.default, ""))
+  case field.kind {
+    BoolField -> {
+      let checked = string.lowercase(string.trim(current)) == "true"
+      html.div([attr.class("form-field")], [
+        html.label([attr.for(input_id)], [
+          html.input([
+            attr.id(input_id),
+            attr.type_("checkbox"),
+            attr.name("bool:" <> field.key),
+            attr.checked(checked),
+            touched_input(),
+          ]),
+          html.text(" " <> field.label),
+        ]),
+        html.small([attr.class("muted")], [html.text(field.description)]),
+      ])
+    }
+
+    SecretField -> {
+      let has_secret = list.contains(p.configured_secrets, field.key)
+      html.div([attr.class("form-field")], [
+        html.label([attr.for(input_id)], [
+          html.text(field.label),
+          case field.required {
+            True -> required_mark()
+            False -> element.none()
+          },
+        ]),
+        html.input([
+          attr.id(input_id),
+          attr.type_("password"),
+          attr.name("secret:" <> field.key),
+          attr.value(""),
+          attr.placeholder(case has_secret {
+            True -> "Configured (leave blank to keep)"
+            False -> "Not set"
+          }),
+          attr.autocomplete("new-password"),
+          touched_input(),
+        ]),
+        html.small([attr.class("muted")], [html.text(field.description)]),
+        case has_secret {
+          True ->
+            html.label([attr.for(input_id <> "-clear")], [
+              html.input([
+                attr.id(input_id <> "-clear"),
+                attr.type_("checkbox"),
+                attr.name("clear:" <> field.key),
+                touched_input(),
+              ]),
+              html.text(" Clear saved secret"),
+            ])
+          False -> element.none()
+        },
+      ])
+    }
+
+    StringField | UrlField | IntField -> {
+      let input_type = case field.kind {
+        UrlField -> "url"
+        IntField -> "number"
+        _ -> "text"
+      }
+      html.div([attr.class("form-field")], [
+        html.label([attr.for(input_id)], [
+          html.text(field.label),
+          case field.required {
+            True -> required_mark()
+            False -> element.none()
+          },
+        ]),
+        html.input([
+          attr.id(input_id),
+          attr.type_(input_type),
+          attr.name("setting:" <> field.key),
+          attr.value(current),
+          attr.aria("required", case field.required {
+            True -> "true"
+            False -> "false"
+          }),
+          touched_input(),
+        ]),
+        html.small([attr.class("muted")], [html.text(field.description)]),
+      ])
+    }
+  }
+}
+
+fn plugin_config_submitted(
+  plugin_name: String,
+  schema: List(ConfigField),
+) -> attr.Attribute(Msg) {
+  event.on_submit(fn(entries) {
+    let enabled = result.is_ok(form_field(entries, "enabled"))
+    let #(settings, secret_updates, clear_secrets) =
+      list.fold(schema, #(dict.new(), dict.new(), []), fn(acc, field) {
+        let #(s_acc, sec_acc, clr_acc) = acc
+        case field.kind {
+          BoolField -> {
+            let val = case form_field(entries, "bool:" <> field.key) {
+              Ok(_) -> "true"
+              Error(_) -> "false"
+            }
+            #(dict.insert(s_acc, field.key, val), sec_acc, clr_acc)
+          }
+          SecretField ->
+            case form_field(entries, "clear:" <> field.key) {
+              Ok(_) -> #(s_acc, sec_acc, [field.key, ..clr_acc])
+              Error(_) ->
+                case form_field(entries, "secret:" <> field.key) {
+                  Ok(raw) ->
+                    case string.trim(raw) {
+                      "" -> #(s_acc, sec_acc, clr_acc)
+                      trimmed -> #(
+                        s_acc,
+                        dict.insert(sec_acc, field.key, trimmed),
+                        clr_acc,
+                      )
+                    }
+                  Error(_) -> #(s_acc, sec_acc, clr_acc)
+                }
+            }
+          StringField | UrlField | IntField -> {
+            let val =
+              form_field(entries, "setting:" <> field.key)
+              |> result.unwrap("")
+            #(dict.insert(s_acc, field.key, val), sec_acc, clr_acc)
+          }
+        }
+      })
+    PluginConfigureSubmitted(
+      plugin_name,
+      ConfigureParams(
+        enabled: enabled,
+        settings: settings,
+        secret_updates: secret_updates,
+        clear_secrets: list.reverse(clear_secrets),
+      ),
+    )
+  })
+  |> server_component.include(["detail.formData"])
+}
+
+fn configure_plugin_effect(
+  plugins: Subject(plugin_registry.Msg),
+  gen: Int,
+  name: String,
+  params: ConfigureParams,
+) -> Effect(Msg) {
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      let outcome = case
+        rescue.rescue(fn() { plugin_registry.configure(plugins, name, params) })
+      {
+        Ok(Ok(info)) -> Ok(info)
+        Ok(Error(err)) -> Error(plugin_registry.describe(err))
+        Error(_) -> Error("plugin registry is unavailable")
+      }
+      dispatch(Settled(gen, PluginConfigured(name, outcome)))
+    })
+    Nil
+  })
+}
+
+fn toggle_plugin_effect(
+  plugins: Subject(plugin_registry.Msg),
+  gen: Int,
+  name: String,
+  enabled: Bool,
+) -> Effect(Msg) {
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      let outcome = case
+        rescue.rescue(fn() {
+          plugin_registry.set_enabled(plugins, name, enabled)
+        })
+      {
+        Ok(Ok(info)) -> Ok(info)
+        Ok(Error(err)) -> Error(plugin_registry.describe(err))
+        Error(_) -> Error("plugin registry is unavailable")
+      }
+      dispatch(Settled(gen, PluginToggled(name, enabled, outcome)))
+    })
+    Nil
+  })
 }

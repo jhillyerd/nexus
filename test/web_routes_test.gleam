@@ -248,6 +248,7 @@ fn start_server_rig(
       registry_name,
       providers_name,
       bots_name,
+      process.new_name("nexus_routes_plugins"),
       persistence,
     ))
     |> mist.bind("127.0.0.1")
