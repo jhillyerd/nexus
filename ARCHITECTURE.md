@@ -72,48 +72,36 @@ The rest of this document names every process, its lifetime, and its edges.
 
 ## 2. The supervision tree
 
-`nexus/boot` builds one `OneForAll` root preceded by up to two standalone
-`OneForOne` supervisors. Start order matters and is commented in the code: the
-registries hydrate from the store, plugins start dynamically from Postgres rows
-via `plugin_sup` + `plugin_registry`, threads resolve providers through the
-provider registry, and HTTP traffic must find live registries.
+`nexus/boot` builds one `OneForAll` root preceded by one optional standalone
+`OneForOne` supervisor (`web_fetch_cache`). Start order matters and is
+commented in the code: the registries hydrate from the store, plugins and MCP
+servers start dynamically from Postgres rows via `plugin_sup` +
+`plugin_registry` and `mcp_sup` + `mcp_registry`, threads resolve providers
+through the provider registry, and HTTP traffic must find live registries.
 
 ```mermaid
 flowchart TB
-    MSUP["mcp_sup (OneForOne, linked to boot)<br/>nexus/tools/mcp_adapter — only when NEXUS_MCP_SERVERS_JSON is set"]
     WSUP["web_fetch_cache sup (OneForOne, UNLINKED from boot)<br/>nexus/tools/web_fetch_cache — when NEXUS_WEB_FETCH_CACHE_TTL_MS > 0"]
     ROOT["root supervisor (OneForAll)<br/>nexus/boot"]
-    MSUP -.->|"boot runs mcp_adapter.boot: starts the tree, then<br/>concurrent ListTools probes -> foreign map<br/>(degrades: failed probe logs loudly, server stays<br/>mounted for hydration while creates re-ask live)"| ROOT
     WSUP -.->|"boot runs web_fetch_cache.boot: unlinked tree -> optional<br/>rescued Seam (crash-loop degrades to uncached fetches)"| ROOT
     ROOT -->|"1 — persistence is mandatory;<br/>unreachable DB fails boot"| STORE["store actor<br/>nexus/store/persist"]
     ROOT -->|"2 — dynamic Transient supervisor<br/>for enabled compiled-in plugins"| PSUP["plugin factory supervisor<br/>nexus/tools/plugin_registry"]
     ROOT -->|"3 — loads plugin rows, decrypts/starts<br/>enabled plugins (Errored fallback)"| PLUG["plugin registry<br/>nexus/tools/plugin_registry"]
-    ROOT -->|"4 — loads + decrypt-validates<br/>every provider row"| PROV["provider registry<br/>nexus/llm/provider_registry"]
-    ROOT -->|"5 — loads every bot row"| BOT["bot registry<br/>nexus/bot_registry"]
-    ROOT -->|"6"| FACT["thread factory supervisor<br/>(temporary children)"]
-    ROOT -->|"7 — prunes never-used threads,<br/>hydrates dormant set, then serves"| REG["thread registry<br/>nexus/thread/thread_registry"]
-    ROOT -->|"8 — no shared UI child:<br/>UI runtimes and node adapters are per-connection"| MIST["mist HTTP + WS server<br/>nexus/web"]
+    ROOT -->|"4 — dynamic Transient supervisor<br/>for enabled stdio MCP servers"| MSUP["mcp factory supervisor<br/>nexus/tools/mcp_registry"]
+    ROOT -->|"5 — loads mcp_server rows, decrypts/starts<br/>enabled adapters (Errored fallback)"| MCP["mcp registry<br/>nexus/tools/mcp_registry"]
+    ROOT -->|"6 — loads + decrypt-validates<br/>every provider row"| PROV["provider registry<br/>nexus/llm/provider_registry"]
+    ROOT -->|"7 — loads every bot row"| BOT["bot registry<br/>nexus/bot_registry"]
+    ROOT -->|"8"| FACT["thread factory supervisor<br/>(temporary children)"]
+    ROOT -->|"9 — prunes never-used threads,<br/>hydrates dormant set, then serves"| REG["thread registry<br/>nexus/thread/thread_registry"]
+    ROOT -->|"10 — no shared UI child:<br/>UI runtimes and node adapters are per-connection"| MIST["mist HTTP + WS server<br/>nexus/web"]
     FACT -.->|"starts on demand"| SA["thread actors<br/>nexus/thread"]
     REG -.->|"monitors; restarts a dead<br/>actor via the factory,<br/>rehydrating from the store"| SA
 ```
 
-Two standalone trees sit beside the `OneForAll` root, started before it in
+One standalone tree sits beside the `OneForAll` root, started before it in
 `nexus/boot`:
 
-1. **`mcp_sup`** (`nexus/tools/mcp_adapter`, when `NEXUS_MCP_SERVERS_JSON` is
-   set): a `OneForOne` supervisor over configured MCP stdio server adapters,
-   **linked to boot** — with a degrade-on-failure posture, because an MCP
-   server is an external dependency. The adapter actors never crash: at boot,
-   concurrent bounded `ListTools` probes check readiness, and a server that
-   fails to spawn, answer, or produce a valid catalog logs loudly while
-   **staying mounted in the foreign map** so hydration of previously frozen
-   threads still works from the persisted manifest (`thread_toolset`) without
-   contacting the server. Creates re-ask `ListTools` live and refuse with an
-   honest 400 if the server is unavailable; a server that dies mid-life moves
-   its adapter into a `Down` phase and renders tool errors until the next
-   nexus restart re-spawns it. Only a server absent from config is absent from
-   the foreign map.
-2. **`web_fetch_cache` supervisor** (`nexus/tools/web_fetch_cache`, when
+1. **`web_fetch_cache` supervisor** (`nexus/tools/web_fetch_cache`, when
    `NEXUS_WEB_FETCH_CACHE_TTL_MS > 0`): a `OneForOne` supervisor over the
    single named cache actor, **unlinked from boot** after startup. If startup
    fails or the cache actor crash-loops and exhausts its supervisor, caching
@@ -148,8 +136,9 @@ tied to what**.
 | `plugin_registry` (`nexus/tools/plugin_registry`) | y | 1 per VM | boot → shutdown | shared; owns DB-backed plugin rows, AES-256-GCM secret encryption, dynamic `plugin_sup` lifecycle, and live `ProviderTable` projection |
 | plugin provider actor (`nexus/tools/plugin` SDK) | y | 1 per enabled plugin | enable → disable / shutdown (supervised) | one plugin's tools; registered under `nexus_plugin_<name>`, addressed by name; restart re-registers |
 | plugin tool worker (`nexus/tools/plugin`) | n | 0..N per provider | one tool call | one tool call; **unlinked** + monitored by the provider actor (crash answers `plugin tool crashed`) |
-| `mcp_sup` (`nexus/tools/mcp_adapter`) | y (supervisor) | 0..1 per VM (`NEXUS_MCP_SERVERS_JSON` set) | boot → shutdown | separate `OneForOne` tree **linked to boot main**; adapters never crash — failed servers log loudly, stay mounted for hydration, and fail live asks honestly |
-| MCP adapter actor (`nexus/tools/mcp_adapter`) | y | 1 per configured server | boot → shutdown (supervised) | one stdio server's tools; registered under `nexus_plugin_<name>`, addressed by name; owns the server's BEAM port; `Down` phase on child exit, retry = nexus restart |
+| `mcp_sup` (`nexus/tools/mcp_registry`) | y (factory supervisor) | 1 per VM | boot → shutdown | `Transient` factory inside root after `plugin_registry`; restarts crashed MCP adapter actors alone while intentional stops (disable/edit/delete) stay stopped |
+| `mcp_registry` (`nexus/tools/mcp_registry`) | y | 1 per VM | boot → shutdown | shared; owns DB-backed `mcp_server` rows, AES-256-GCM env encryption, dynamic `mcp_sup` lifecycle, and live `ForeignServer` projection |
+| MCP adapter actor (`nexus/tools/mcp_adapter`) | y | 1 per enabled server | enable → disable / shutdown (supervised) | one stdio server's tools; registered under `nexus_plugin_<name>`, addressed by name; owns the server's BEAM port; `Down` phase on child exit |
 | `web_fetch_cache` sup + actor (`nexus/tools/web_fetch_cache`) | y | 0..1 per VM (`NEXUS_WEB_FETCH_CACHE_TTL_MS > 0`) | boot → shutdown | separate `OneForOne` tree **unlinked from boot**; named `nexus_web_fetch_cache`; bounded TTL+LRU cache of converted `web_fetch` docs (64 entries / 16 MiB default) |
 | provider registry (`nexus/llm/provider_registry`) | y | 1 per VM | boot → shutdown | shared; owns provider rows + plaintext key decrypt memo |
 | bot registry (`nexus/bot_registry`) | y | 1 per VM | boot → shutdown | shared; owns bot rows (no secrets — the stored row is the public shape) |
@@ -685,7 +674,7 @@ Owns, per live thread:
 | SearxNG | `searxng` plugin (`searxng__search`, turn worker via `plugin_sup`) | optional opt-in plugin configured in Postgres / Settings → Plugins; never in the default toolset |
 | Any web host | `web_fetch` (default, cached via `web_fetch_cache`) & `http_fetch` (opt-in raw HTTP) tools (turn worker) | SSRF-guarded, size- and time-bounded (`nexus/tools/net`) |
 | Local workspace / OS sandbox | `bash`, `read_file`, `write_file`, `list_dir` tools (turn worker) | enabled by `NEXUS_WORKSPACE_ROOT`; optional `bwrap` / `nono` sandbox (`NEXUS_WORKSPACE_SANDBOX`), cgroup v2 / `prlimit` caps, and per-command SSRF-guarded egress proxy |
-| MCP stdio servers | MCP adapter actors (`mcp_sup`) | optional (`NEXUS_MCP_SERVERS_JSON`); newline-delimited JSON-RPC over stdio; schemas freeze per thread at create |
+| MCP stdio servers | MCP adapter actors (`mcp_sup` via `mcp_registry`) | optional opt-in servers configured in Postgres / Settings → MCP; newline-delimited JSON-RPC over stdio with allowlisted child env; schemas freeze per thread at create |
 | Browser | UI runtime via `/ws`; scripting API via JSON | client scripts and Pico CSS served self-hosted from `priv/` |
 | Remote node TUI ([nexus-tui](https://github.com/jhillyerd/nexus-tui)) | node adapter via `/node/ws`; pairing via `/nodes/pair` and `/nodes` | outbound WebSocket client; `env` role serves remote workspace calls, `viewer` role joins read/send only |
 

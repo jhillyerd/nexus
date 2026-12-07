@@ -55,6 +55,8 @@ pub type Event {
   EvDeleteNodeGrant(id: String)
   EvDeleteIdleNodes(days: Int)
   EvUpsertPlugin(name: String)
+  EvUpsertMcpServer(name: String)
+  EvDeleteMcpServer(name: String)
 }
 
 pub type MockMsg {
@@ -174,6 +176,13 @@ pub type MockMsg {
   // ---- plugin rows (docs/plans/plugin-config.md, Phase 1) ----
   ListPlugins(reply: Subject(Result(List(store.StoredPlugin), String)))
   UpsertPlugin(plugin: store.StoredPlugin, reply: Subject(Result(Nil, String)))
+  // ---- mcp_server rows (docs/plans/plugin-config.md, Phase 4) ----
+  ListMcpServers(reply: Subject(Result(List(store.StoredMcpServer), String)))
+  UpsertMcpServer(
+    server: store.StoredMcpServer,
+    reply: Subject(Result(Nil, String)),
+  )
+  DeleteMcpServer(name: String, reply: Subject(Result(Nil, String)))
   // ---- test-only introspection ----
   Events(reply: Subject(List(Event)))
   Rows(reply: Subject(List(#(String, List(store.MessageRow)))))
@@ -190,6 +199,8 @@ pub type MockMsg {
   Workspaces(reply: Subject(List(store.StoredWorkspace)))
   /// Every stored plugin, name-sorted — for direct row assertions.
   Plugins(reply: Subject(List(store.StoredPlugin)))
+  /// Every stored MCP server, name-sorted — for direct row assertions.
+  McpServers(reply: Subject(List(store.StoredMcpServer)))
   /// Test-only: truncate a thread's stored rows back to `keep_rows` and
   /// its persisted message count to `messages` to model a crash between
   /// commits — the next Commit re-emits the delta, which is exactly the
@@ -227,6 +238,7 @@ type State {
     grants: Dict(String, store.StoredGrant),
     workspaces: Dict(String, store.StoredWorkspace),
     plugins: Dict(String, store.StoredPlugin),
+    mcp_servers: Dict(String, store.StoredMcpServer),
     events: List(Event),
   )
 }
@@ -322,6 +334,7 @@ pub fn start() -> Subject(MockMsg) {
           grants: dict.new(),
           workspaces: dict.new(),
           plugins: dict.new(),
+          mcp_servers: dict.new(),
           events: [],
         ),
       )
@@ -431,6 +444,13 @@ pub fn seam(mock: Subject(MockMsg)) -> Store {
     },
     list_plugins: fn() { call(mock, 5000, ListPlugins) },
     upsert_plugin: fn(row) { call(mock, 5000, fn(r) { UpsertPlugin(row, r) }) },
+    list_mcp_servers: fn() { call(mock, 5000, ListMcpServers) },
+    upsert_mcp_server: fn(row) {
+      call(mock, 5000, fn(r) { UpsertMcpServer(row, r) })
+    },
+    delete_mcp_server: fn(name) {
+      call(mock, 5000, fn(r) { DeleteMcpServer(name, r) })
+    },
   )
 }
 
@@ -479,6 +499,12 @@ pub fn workspaces(mock: Subject(MockMsg)) -> List(store.StoredWorkspace) {
 /// (envelopes included: the mock holds ciphertext, like the real store).
 pub fn plugins(mock: Subject(MockMsg)) -> List(store.StoredPlugin) {
   call(mock, 5000, Plugins)
+}
+
+/// Every stored MCP server, name-sorted — for direct row assertions
+/// (envelopes included: the mock holds ciphertext, like the real store).
+pub fn mcp_servers(mock: Subject(MockMsg)) -> List(store.StoredMcpServer) {
+  call(mock, 5000, McpServers)
 }
 
 /// Truncate a thread's stored rows (models a crash between commits so
@@ -2126,6 +2152,57 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
         |> dict.values
         |> list.sort(fn(a, b) { string.compare(a.name, b.name) })
       process.send(reply, plugins)
+      actor.continue(state)
+    }
+
+    // ---- mcp_server rows (docs/plans/plugin-config.md, Phase 4) ----
+    ListMcpServers(reply) -> {
+      let servers =
+        state.mcp_servers
+        |> dict.values
+        |> list.sort(fn(a, b) { string.compare(a.name, b.name) })
+      process.send(reply, Ok(servers))
+      actor.continue(state)
+    }
+
+    UpsertMcpServer(server, reply) -> {
+      let stored = case dict.get(state.mcp_servers, server.name) {
+        Error(_) ->
+          store.StoredMcpServer(..server, updated_at: server.created_at)
+        Ok(existing) ->
+          store.StoredMcpServer(
+            ..server,
+            created_at: existing.created_at,
+            updated_at: timing.wall_now_s(),
+          )
+      }
+      process.send(reply, Ok(Nil))
+      actor.continue(
+        State(
+          ..state,
+          mcp_servers: dict.insert(state.mcp_servers, server.name, stored),
+          events: [EvUpsertMcpServer(server.name), ..state.events],
+        ),
+      )
+    }
+
+    DeleteMcpServer(name, reply) -> {
+      process.send(reply, Ok(Nil))
+      actor.continue(
+        State(
+          ..state,
+          mcp_servers: dict.delete(state.mcp_servers, name),
+          events: [EvDeleteMcpServer(name), ..state.events],
+        ),
+      )
+    }
+
+    McpServers(reply) -> {
+      let servers =
+        state.mcp_servers
+        |> dict.values
+        |> list.sort(fn(a, b) { string.compare(a.name, b.name) })
+      process.send(reply, servers)
       actor.continue(state)
     }
 

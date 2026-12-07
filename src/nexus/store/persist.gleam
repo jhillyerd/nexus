@@ -164,6 +164,13 @@ pub type Msg {
   // ---- plugin rows (docs/plans/plugin-config.md, Phase 1) ----
   ListPlugins(reply: Subject(Result(List(store.StoredPlugin), String)))
   UpsertPlugin(plugin: store.StoredPlugin, reply: Subject(Result(Nil, String)))
+  // ---- mcp_server rows (docs/plans/plugin-config.md, Phase 4) ----
+  ListMcpServers(reply: Subject(Result(List(store.StoredMcpServer), String)))
+  UpsertMcpServer(
+    server: store.StoredMcpServer,
+    reply: Subject(Result(Nil, String)),
+  )
+  DeleteMcpServer(name: String, reply: Subject(Result(Nil, String)))
 }
 
 type State {
@@ -452,6 +459,19 @@ pub fn seam(store_actor: Subject(Msg)) -> store.Store {
     upsert_plugin: fn(plugin) {
       actor.call(store_actor, call_timeout_ms, fn(reply) {
         UpsertPlugin(plugin, reply)
+      })
+    },
+    list_mcp_servers: fn() {
+      actor.call(store_actor, call_timeout_ms, ListMcpServers)
+    },
+    upsert_mcp_server: fn(server) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        UpsertMcpServer(server, reply)
+      })
+    },
+    delete_mcp_server: fn(name) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        DeleteMcpServer(name, reply)
       })
     },
   )
@@ -1304,6 +1324,59 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           plugin.key_version,
           int.to_float(plugin.created_at),
         )
+        |> result.map(fn(_) { Nil })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    // ---- mcp_server rows (docs/plans/plugin-config.md, Phase 4) ----
+    ListMcpServers(reply) -> {
+      let result =
+        sql.list_mcp_servers(state.db)
+        |> result.map(fn(returned) {
+          returned.rows
+          |> list.map(fn(row) {
+            store.StoredMcpServer(
+              name: row.name,
+              enabled: row.enabled,
+              command: row.command,
+              args_json: row.args_json,
+              env_encrypted: row.env_encrypted,
+              timeout_ms: row.timeout_ms,
+              key_version: row.key_version,
+              created_at: row.created_s,
+              updated_at: row.updated_s,
+            )
+          })
+        })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    UpsertMcpServer(server, reply) -> {
+      let result =
+        sql.upsert_mcp_server(
+          state.db,
+          server.name,
+          server.enabled,
+          server.command,
+          server.args_json,
+          key_param(server.env_encrypted),
+          option.unwrap(server.timeout_ms, 0),
+          server.key_version,
+          int.to_float(server.created_at),
+        )
+        |> result.map(fn(_) { Nil })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    DeleteMcpServer(name, reply) -> {
+      let result =
+        sql.delete_mcp_server(state.db, name)
         |> result.map(fn(_) { Nil })
         |> result.map_error(query_error)
       process.send(reply, result)

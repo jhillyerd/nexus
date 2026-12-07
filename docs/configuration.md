@@ -87,21 +87,27 @@ DATABASE_URL=postgres://nexus@127.0.0.1:5433/nexus
 
 ## Plugins & MCP
 
-Compiled-in plugins (such as `searxng` and `example`) are configured and
-enabled live in **Settings → Plugins** (persisted in Postgres with AES-256-GCM
-encrypted secrets). Plugin and MCP tools never enter the default toolset;
+Compiled-in plugins (such as `searxng` and `example`) and stdio MCP servers
+are configured and enabled live in **Settings → Plugins** and
+**Settings → MCP** (persisted in Postgres with AES-256-GCM encrypted secrets /
+environment variables). Plugin and MCP tools never enter the default toolset;
 attach them via a bot template's explicit toolset.
 
-> Note: `NEXUS_PLUGINS`, `NEXUS_SEARXNG_BASE_URL`, and `NEXUS_SEARXNG_TOKEN`
-> have been removed; if any of them are still set to a non-empty value at boot,
-> Nexus exits with a clear error so existing installs cannot silently lose
-> plugin configuration.
+An MCP server child receives only `PATH` (defaulted when the host has none),
+`HOME`, `TMPDIR`, `TZ`, and `SSL_CERT_FILE`/`SSL_CERT_DIR` when set in nexus's
+environment, with its configured encrypted `env` pairs overriding those values —
+nothing else nexus holds (`DATABASE_URL`, `NEXUS_ENCRYPTION_KEY`, etc.) is
+inherited (the rest is explicitly unset).
+
+> Note: `NEXUS_PLUGINS`, `NEXUS_SEARXNG_BASE_URL`, `NEXUS_SEARXNG_TOKEN`, and
+> `NEXUS_MCP_SERVERS_JSON` have been removed; if any of them are still set to a
+> non-empty value at boot, Nexus exits with a clear error so existing installs
+> cannot silently lose plugin or MCP server configuration.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `NEXUS_PLUGIN_TIMEOUT_MS` | `30000` | Per-call wall-clock deadline in ms for plugins (`>= 100`). |
+| `NEXUS_PLUGIN_TIMEOUT_MS` | `30000` | Per-call wall-clock deadline in ms for plugins and MCP servers (`>= 100`). |
 | `NEXUS_PLUGIN_MAX_OUTPUT_CHARS` | `32768` | Output cap in characters for plugin and MCP tool results/errors (`>= 0`). |
-| `NEXUS_MCP_SERVERS_JSON` | unset | JSON array of stdio MCP servers: `[{"name","command","args"?,"env"?,"timeout_ms"?}]`. Unreachable servers degrade loudly at boot; frozen thread manifests still hydrate without contacting the server. A server child receives only `PATH` (defaulted when the host has none), `HOME`, `TMPDIR`, `TZ` and `SSL_CERT_FILE`/`SSL_CERT_DIR` when set in nexus's environment, with its `env` pairs overriding those values — nothing else nexus holds (the rest is explicitly unset), so name anything else a server needs in `env`. |
 
 ## Workspaces & sandboxing
 

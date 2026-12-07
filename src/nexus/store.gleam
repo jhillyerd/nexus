@@ -296,6 +296,31 @@ pub type StoredPlugin {
   )
 }
 
+/// A stored stdio MCP server row — **ciphertext only** for env
+/// (`docs/plans/plugin-config.md`, Phase 4). `env_encrypted` is the
+/// `nexus/support/crypto` envelope (AAD = `"mcp_server:" <> name`); the store
+/// never sees plaintext env values (encryption lives in `mcp_registry`, so
+/// this seam and its mocks stay secret-free). `None` = no configured env.
+pub type StoredMcpServer {
+  StoredMcpServer(
+    name: String,
+    enabled: Bool,
+    command: String,
+    /// CLI arguments serialized as a JSON string array (`"[]"` when empty).
+    args_json: String,
+    /// AES-256-GCM envelope of the JSON env object; `None` = no env overrides.
+    env_encrypted: Option(BitArray),
+    /// Optional per-call timeout override in ms (`None` = config default).
+    timeout_ms: Option(Int),
+    /// Envelope key version — 1 today; exists so rotation is additive.
+    key_version: Int,
+    /// Epoch seconds.
+    created_at: Int,
+    /// Epoch seconds; bumped on update.
+    updated_at: Int,
+  )
+}
+
 /// Sanitized store error (already safe to log; never contains secrets).
 pub type StoreError =
   String
@@ -483,6 +508,14 @@ pub type Store {
     list_plugins: fn() -> Result(List(StoredPlugin), StoreError),
     /// Insert or update a plugin's configuration row (write-through).
     upsert_plugin: fn(StoredPlugin) -> Result(Nil, StoreError),
+    // ---- mcp_server rows (docs/plans/plugin-config.md, Phase 4) ----
+    /// Every stored MCP server row, ordered by name (registry boot load).
+    /// Ciphertext rides along: decryption lives in `mcp_registry`.
+    list_mcp_servers: fn() -> Result(List(StoredMcpServer), StoreError),
+    /// Insert or update an MCP server row (write-through).
+    upsert_mcp_server: fn(StoredMcpServer) -> Result(Nil, StoreError),
+    /// Hard delete one MCP server row by name (write-through).
+    delete_mcp_server: fn(String) -> Result(Nil, StoreError),
   )
 }
 

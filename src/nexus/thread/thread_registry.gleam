@@ -328,6 +328,7 @@ pub type Msg {
   /// running thread actors whose manifest mentions compiled-in plugin tools
   /// (applied between turns without disturbing in-flight workers).
   PluginsChanged(providers: tools.ProviderTable)
+  McpChanged(foreign: Dict(String, tools.ForeignServer))
   /// Selector plumbing for non-process monitors; always ignored.
   MonitorNoise
 }
@@ -2448,6 +2449,11 @@ fn handle_rest(state: State, msg: Msg) -> actor.Next(State, Msg) {
       actor.continue(next_state)
     }
 
+    McpChanged(new_foreign) -> {
+      let next_state = handle_mcp_changed(state, new_foreign)
+      actor.continue(next_state)
+    }
+
     MonitorNoise -> actor.continue(state)
 
     // Create, Deliver, and RouteEnv cases are handled in `handle`
@@ -2611,11 +2617,15 @@ fn lazy_start(state: State, summary: StoredSummary) -> Resolved {
       Missing
     }
     Ok(endpoint) -> {
-      // Filter out known compiled-in plugin tools that are currently
-      // disabled (docs/plans/plugin-config.md, Phase 2). Genuine unknown
-      // tool names and unmounted MCP servers still fail hydration loudly.
+      // Filter out known compiled-in plugin tools and unmounted/disabled MCP
+      // server tools (docs/plans/plugin-config.md, Phases 2 & 4). Genuine
+      // unknown plain tool names still fail hydration loudly.
       let effective_entries =
-        filter_disabled_plugin_entries(summary.toolset, state.providers)
+        filter_unavailable_entries(
+          summary.toolset,
+          state.providers,
+          state.foreign,
+        )
       case resolve_entries(state, effective_entries) {
         Error(reason) -> {
           log.warn("registry", "lazy_start failed", [
@@ -4122,14 +4132,42 @@ pub fn refresh_plugins(
   process.send(registry, PluginsChanged(providers))
 }
 
-fn filter_disabled_plugin_entries(
+/// Fire-and-forget notification from `mcp_registry` when the mounted
+/// `ForeignServer` map changes. Rescued named send so a stopped or restarting
+/// `thread_registry` never crashes `mcp_registry`.
+pub fn notify_mcp_changed(
+  name: process.Name(Msg),
+  foreign: Dict(String, tools.ForeignServer),
+) -> Nil {
+  let _ = try_send_named(name, McpChanged(foreign))
+  Nil
+}
+
+/// Direct subject variant of `notify_mcp_changed` (for offline tests).
+pub fn refresh_mcp(
+  registry: Subject(Msg),
+  foreign: Dict(String, tools.ForeignServer),
+) -> Nil {
+  process.send(registry, McpChanged(foreign))
+}
+
+fn filter_unavailable_entries(
   entries: List(tools.ToolsetEntry),
   providers: tools.ProviderTable,
+  foreign: Dict(String, tools.ForeignServer),
 ) -> List(tools.ToolsetEntry) {
   list.filter(entries, fn(entry) {
-    case dict.has_key(providers, entry.name) {
-      True -> True
-      False -> !plugin.is_compiled_plugin_tool(entry.name)
+    case entry.schema_json {
+      Some(_) ->
+        case tool_provider.split(entry.name) {
+          Ok(#(server, _)) -> dict.has_key(foreign, server)
+          Error(Nil) -> False
+        }
+      None ->
+        case dict.has_key(providers, entry.name) {
+          True -> True
+          False -> !plugin.is_compiled_plugin_tool(entry.name)
+        }
     }
   })
 }
@@ -4147,24 +4185,41 @@ fn handle_plugins_changed(
       })
     })
   let state = State(..state, providers: new_providers, toolsets: kept_toolsets)
+  refresh_live_threads(state, fn(entries) {
+    list.any(entries, fn(entry) { plugin.is_compiled_plugin_tool(entry.name) })
+  })
+}
+
+fn handle_mcp_changed(
+  state: State,
+  new_foreign: Dict(String, tools.ForeignServer),
+) -> State {
+  // Drop cached bundles that mention any frozen MCP/foreign tool so they
+  // rebuild against the new ForeignServer map on demand.
+  let kept_toolsets =
+    dict.filter(state.toolsets, fn(entries, _toolset) {
+      !list.any(entries, fn(entry) { option.is_some(entry.schema_json) })
+    })
+  let state = State(..state, foreign: new_foreign, toolsets: kept_toolsets)
+  refresh_live_threads(state, fn(entries) {
+    list.any(entries, fn(entry) { option.is_some(entry.schema_json) })
+  })
+}
+
+fn refresh_live_threads(
+  state: State,
+  affected: fn(List(tools.ToolsetEntry)) -> Bool,
+) -> State {
   list.fold(dict.to_list(state.threads), state, fn(acc, pair) {
     let #(id, record) = pair
-    case
-      list.any(record.entries, fn(entry) {
-        plugin.is_compiled_plugin_tool(entry.name)
-      })
-    {
+    case affected(record.entries) {
       False -> acc
       True -> {
         let effective =
-          filter_disabled_plugin_entries(record.entries, acc.providers)
+          filter_unavailable_entries(record.entries, acc.providers, acc.foreign)
         case resolve_entries(acc, effective) {
           Error(reason) -> {
-            // No UpdateToolset was sent and record.spec still carries the
-            // pre-toggle bundle: a disabled plugin's tools remain callable on
-            // this thread (live and across a Down-restart) until a later
-            // PluginsChanged re-resolves. Surface it loudly.
-            log.error("registry", "live plugin refresh failed", [
+            log.error("registry", "live toolset refresh failed", [
               log.str("thread_id", id),
               log.str("reason", reason),
             ])

@@ -175,7 +175,6 @@ fn test_config() -> config.Config {
     codemode_max_output_chars: 32_768,
     plugin_timeout_ms: 30_000,
     plugin_max_output_chars: 32_768,
-    mcp_servers: [],
     workspace_root: None,
     workspace_sandbox: config.SandboxNone,
     workspace_sandbox_bin: None,

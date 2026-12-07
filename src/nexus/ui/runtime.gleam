@@ -36,6 +36,7 @@ import nexus/bot_registry
 import nexus/llm/provider_registry
 import nexus/store
 import nexus/thread/thread_registry
+import nexus/tools/mcp_registry
 import nexus/tools/plugin_registry
 import nexus/ui
 
@@ -76,6 +77,7 @@ pub fn websocket(
   providers: Subject(provider_registry.Msg),
   bots: Subject(bot_registry.Msg),
   plugins: Subject(plugin_registry.Msg),
+  mcp: Subject(mcp_registry.Msg),
   models_timeout_ms: Int,
   store: store.Store,
   pair_base: String,
@@ -89,6 +91,7 @@ pub fn websocket(
         providers,
         bots,
         plugins,
+        mcp,
         models_timeout_ms,
         store,
         pair_base,
@@ -112,6 +115,7 @@ fn runtime_flags(
   providers: Subject(provider_registry.Msg),
   bots: Subject(bot_registry.Msg),
   plugins: Subject(plugin_registry.Msg),
+  mcp: Subject(mcp_registry.Msg),
   models_timeout_ms: Int,
   store: store.Store,
   pair_base: String,
@@ -121,6 +125,7 @@ fn runtime_flags(
     providers: providers,
     bots: bots,
     plugins: plugins,
+    mcp: mcp,
     models_timeout_ms: models_timeout_ms,
     thread: query_param(req, "thread"),
     store: store,

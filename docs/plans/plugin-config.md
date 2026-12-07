@@ -1,8 +1,8 @@
 ---
 title: Nexus — DB-backed plugin configuration and Settings UI
-status: active
+status: completed
 tags: [computing, self-hosting, local-llm, agents, gleam, beam, plugins, settings, ui]
-updated: 2026-12-06
+updated: 2026-12-07
 ---
 
 # Plugin Configuration: Postgres + Settings UI (replacing env vars)
@@ -279,15 +279,17 @@ Keep as operational guardrails:
    rendering, secret keep/clear, enable/disable, error handling, and hostile
    text rendering.
 
-### Phase 4 — Follow-up: MCP server DB config & Settings UI (deferred)
-- Move `NEXUS_MCP_SERVERS_JSON` onto the same Postgres + Settings UI pattern
-  (`mcp_server` table with encrypted env/auth secrets, `mcp_registry`, **MCP**
-  Settings tab) and remove `NEXUS_MCP_SERVERS_JSON`.
-- Preserve the stdio child-environment allowlist (#126): explicitly unset
+### Phase 4 — Follow-up: MCP server DB config & Settings UI (shipped)
+- Moved `NEXUS_MCP_SERVERS_JSON` onto the same Postgres + Settings UI pattern
+  (`sql/migrations/0007_mcp_server.sql`, `mcp_server` table with AES-256-GCM
+  encrypted `env_encrypted` using AAD `"mcp_server:" <> name`, `mcp_registry`
+  with dynamic `mcp_sup` `factory_supervisor`, **Settings → MCP** tab) and
+  removed `NEXUS_MCP_SERVERS_JSON` (failing boot loudly if still set).
+- Preserved the stdio child-environment allowlist (#126): explicitly unset
   inherited host variables and pass only the approved base environment plus
-  configured per-server entries, with tests verifying `DATABASE_URL` and
-  `NEXUS_ENCRYPTION_KEY` never leak to spawned MCP servers.
-- Tracked separately once compiled-in plugin configuration lands.
+  configured per-server entries, with tests in `test/mcp_registry_test.gleam`
+  verifying `DATABASE_URL` and `NEXUS_ENCRYPTION_KEY` never leak to spawned
+  MCP servers.
 
 ## Invariant checklist
 

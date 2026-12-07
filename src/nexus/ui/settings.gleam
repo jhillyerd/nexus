@@ -45,6 +45,9 @@ import nexus/llm/provider.{type Provider}
 import nexus/llm/provider_registry
 import nexus/support/rescue
 import nexus/thread/utility
+import nexus/tools/mcp_registry.{
+  type AddParams, type McpServerInfo, type UpdateParams, AddParams, UpdateParams,
+}
 import nexus/tools/plugin_registry.{
   type ConfigureParams, type PluginInfo, ConfigureParams,
 }
@@ -61,6 +64,7 @@ pub type SettingsTab {
   BotsTab
   ProvidersTab
   PluginsTab
+  McpTab
 }
 
 /// The load lifecycle of one of the parent-owned lists (providers /
@@ -95,6 +99,8 @@ pub const load_providers_error_prefix = "could not load providers:"
 pub const load_bots_error_prefix = "could not load bots:"
 
 pub const load_plugins_error_prefix = "could not load plugins:"
+
+pub const load_mcp_error_prefix = "could not load MCP servers:"
 
 /// Which section tab is active inside the Add/Edit Bot `<dialog open>`.
 /// Inactive panels stay mounted inside the `<form>` under `attr.hidden`
@@ -176,6 +182,10 @@ pub type PendingOp {
   DeletingBot(id: String)
   ConfiguringPlugin(name: String)
   TogglingPlugin(name: String)
+  AddingMcp
+  EditingMcp(name: String)
+  TogglingMcp(name: String)
+  DeletingMcp(name: String)
 }
 
 /// What a confirmed discard (`F1`) does: re-close the dialog that armed
@@ -371,6 +381,18 @@ pub type State {
     /// Key generation for the plugin config dialog's uncontrolled inputs:
     /// bumped on close/save/tab-switch so Cancel guarantees a clean reset.
     edit_plugin_gen: Int,
+    // ---- MCP servers (docs/plans/plugin-config.md, Phase 4) ----
+    /// Whether the Add MCP server `<dialog open>` form is open.
+    mcp_open: Bool,
+    /// Which MCP server's Edit `<dialog open>` editor is open.
+    mcp_edit: Option(String),
+    /// Which MCP server's two-step delete confirmation is armed.
+    mcp_confirm: Option(String),
+    /// Latest MCP server mutation error.
+    mcp_last_error: Option(String),
+    /// Key generations for Add / Edit MCP server dialogs' uncontrolled inputs.
+    add_mcp_form_gen: Int,
+    edit_mcp_gen: Int,
   )
 }
 
@@ -392,6 +414,7 @@ pub type Msg {
   LoadRetryProviders
   LoadRetryBots
   LoadRetryPlugins
+  LoadRetryMcp
   /// The add-provider form toggled.
   AddToggled
   /// The footer Cancel of an open dialog: closes unconditionally
@@ -617,6 +640,34 @@ pub type Msg {
   PluginConfigured(name: String, result: Result(PluginInfo, String))
   /// Settled reply from `plugin_registry.set_enabled`.
   PluginToggled(name: String, enabled: Bool, result: Result(PluginInfo, String))
+  // ---- MCP servers (docs/plans/plugin-config.md, Phase 4) ----
+  /// Open or close the Add MCP server `<dialog open>` form.
+  McpAddToggled
+  /// Footer Cancel: unconditional discard of the Add MCP server dialog.
+  McpAddCancelled
+  /// Open or close an MCP server's Edit `<dialog open>` form.
+  McpEditToggled(name: String)
+  /// Footer Cancel: unconditional discard of the Edit MCP server dialog.
+  McpEditCancelled(name: String)
+  /// Arm or disarm two-step delete confirmation for an MCP server.
+  McpDeleteArmed(name: String)
+  McpDeleteCancelled
+  /// Confirm deletion of an MCP server.
+  McpDeleteConfirmed(name: String)
+  /// Quick enable/disable toggle on an MCP server row.
+  McpEnabledToggled(name: String, enabled: Bool)
+  /// Add MCP server form submitted (already parsed or carrying a parse error).
+  McpAddSubmitted(result: Result(AddParams, String))
+  /// Edit MCP server form submitted (already parsed or carrying a parse error).
+  McpEditSubmitted(name: String, result: Result(UpdateParams, String))
+  /// Settled reply from `mcp_registry.add_server`.
+  McpAdded(result: Result(McpServerInfo, String))
+  /// Settled reply from `mcp_registry.update_server`.
+  McpUpdated(name: String, result: Result(McpServerInfo, String))
+  /// Settled reply from `mcp_registry.set_enabled`.
+  McpToggled(name: String, enabled: Bool, result: Result(McpServerInfo, String))
+  /// Settled reply from `mcp_registry.delete_server`.
+  McpDeleted(name: String, result: Result(Nil, String))
 }
 
 /// What the sub-component asks the parent (chat) model to do. Signals
@@ -629,6 +680,8 @@ pub type Signal {
   BotsChanged
   /// The plugin list must be reloaded (a plugin mutation landed).
   PluginsChanged
+  /// The MCP server list must be reloaded (an MCP server mutation landed).
+  McpChanged
   /// A bot was deleted: besides the list reload (`BotsChanged` also
   /// rides), the parent scrubs the deleted id from the thread registry's
   /// in-memory provenance mirror — the store's rows were already fixed
@@ -692,6 +745,12 @@ pub fn init() -> State {
     plugin_edit: None,
     plugin_last_error: None,
     edit_plugin_gen: 0,
+    mcp_open: False,
+    mcp_edit: None,
+    mcp_confirm: None,
+    mcp_last_error: None,
+    add_mcp_form_gen: 0,
+    edit_mcp_gen: 0,
   )
 }
 
@@ -808,6 +867,12 @@ fn stand_down_forms(state: State) -> State {
       state.edit_plugin_gen,
       option.is_some(state.plugin_edit),
     ),
+    mcp_open: False,
+    mcp_edit: None,
+    mcp_confirm: None,
+    mcp_last_error: None,
+    add_mcp_form_gen: bump_if(state.add_mcp_form_gen, state.mcp_open),
+    edit_mcp_gen: bump_if(state.edit_mcp_gen, option.is_some(state.mcp_edit)),
   )
 }
 
@@ -866,6 +931,10 @@ fn stale_reply_signals(reply: Msg) -> List(Signal) {
     BotCreated(_) | BotEdited(_, _) | BotMutated(_) -> [BotsChanged]
     BotDeletedOk(id, _) -> [BotsChanged, BotRemoved(id)]
     PluginConfigured(_, Ok(_)) | PluginToggled(_, _, Ok(_)) -> [PluginsChanged]
+    McpAdded(Ok(_))
+    | McpUpdated(_, Ok(_))
+    | McpToggled(_, _, Ok(_))
+    | McpDeleted(_, Ok(_)) -> [McpChanged]
     _ -> []
   }
 }
@@ -966,6 +1035,7 @@ pub fn update(
   providers: Subject(provider_registry.Msg),
   bots: Subject(bot_registry.Msg),
   plugins: Subject(plugin_registry.Msg),
+  mcp: Subject(mcp_registry.Msg),
   models_timeout_ms: Int,
 ) -> #(State, Effect(Msg), List(Signal)) {
   case msg {
@@ -976,7 +1046,7 @@ pub fn update(
     // R1 — the reload effects, seen flags, and surface banner are all
     // shell state). This arm exists only for exhaustiveness; a forwarded
     // retry is a no-op here, never a crash.
-    LoadRetryProviders | LoadRetryBots | LoadRetryPlugins -> #(
+    LoadRetryProviders | LoadRetryBots | LoadRetryPlugins | LoadRetryMcp -> #(
       state,
       effect.none(),
       [],
@@ -997,7 +1067,7 @@ pub fn update(
           effect.none(),
           // Refresh lists on tab switch so another session's changes
           // appear without a page reload.
-          [ProvidersChanged, BotsChanged, PluginsChanged],
+          [ProvidersChanged, BotsChanged, PluginsChanged, McpChanged],
         )
       })
 
@@ -1071,12 +1141,14 @@ pub fn update(
             providers,
             bots,
             plugins,
+            mcp,
             models_timeout_ms,
           )
         Some(DiscardSwitchTab(tab)) -> #(select_tab(state, tab), effect.none(), [
           ProvidersChanged,
           BotsChanged,
           PluginsChanged,
+          McpChanged,
         ])
       }
 
@@ -2126,6 +2198,7 @@ pub fn update(
         bot_last_error: None,
         bot_invalid_field: None,
         plugin_last_error: None,
+        mcp_last_error: None,
       ),
       effect.none(),
       [ErrorCleared],
@@ -2190,6 +2263,21 @@ pub fn update(
               effect.none(),
               [OpFailed("plugin operation failed: " <> reason)],
             )
+            AddingMcp | EditingMcp(_) | TogglingMcp(_) | DeletingMcp(_) -> #(
+              State(
+                ..state,
+                pending_op: None,
+                pending_op_gen: next_gen,
+                mcp_confirm: case op {
+                  DeletingMcp(_) -> None
+                  _ -> state.mcp_confirm
+                },
+                status_notice: None,
+                mcp_last_error: Some(reason),
+              ),
+              effect.none(),
+              [OpFailed("MCP server operation failed: " <> reason)],
+            )
           }
         }
         _, _ -> #(state, effect.none(), [])
@@ -2198,7 +2286,7 @@ pub fn update(
     Settled(gen, reply) ->
       case gen == state.pending_op_gen {
         True ->
-          update(state, reply, providers, bots, plugins, models_timeout_ms)
+          update(state, reply, providers, bots, plugins, mcp, models_timeout_ms)
         False -> #(state, effect.none(), stale_reply_signals(reply))
       }
 
@@ -2392,6 +2480,300 @@ pub fn update(
       effect.none(),
       [OpFailed("plugin operation failed: " <> reason)],
     )
+
+    // ---- MCP servers (docs/plans/plugin-config.md, Phase 4) ----
+    McpAddToggled ->
+      case state.pending_op {
+        Some(AddingMcp) -> #(state, effect.none(), [])
+        _ ->
+          case state.mcp_open {
+            True ->
+              guard_close(state, DiscardClose(McpAddToggled), fn(s) {
+                #(stand_down_forms(s), effect.none(), [])
+              })
+            False -> #(
+              State(..stand_down_forms(state), mcp_open: True),
+              effect.none(),
+              [ErrorCleared],
+            )
+          }
+      }
+
+    McpAddCancelled -> #(stand_down_forms(state), effect.none(), [])
+
+    McpEditToggled(name) ->
+      case state.pending_op {
+        Some(EditingMcp(n)) if n == name -> #(state, effect.none(), [])
+        _ ->
+          case state.mcp_edit == Some(name) {
+            True ->
+              guard_close(state, DiscardClose(McpEditToggled(name)), fn(s) {
+                #(stand_down_forms(s), effect.none(), [])
+              })
+            False -> #(
+              State(..stand_down_forms(state), mcp_edit: Some(name)),
+              effect.none(),
+              [ErrorCleared],
+            )
+          }
+      }
+
+    McpEditCancelled(_name) -> #(stand_down_forms(state), effect.none(), [])
+
+    McpDeleteArmed(name) ->
+      case state.pending_op {
+        Some(_) -> #(state, effect.none(), [])
+        None -> #(
+          State(..stand_down_forms(state), mcp_confirm: Some(name)),
+          effect.none(),
+          [],
+        )
+      }
+
+    McpDeleteCancelled -> #(
+      State(..state, mcp_confirm: None),
+      effect.none(),
+      [],
+    )
+
+    McpDeleteConfirmed(name) ->
+      case state.pending_op {
+        Some(_) -> #(state, effect.none(), [])
+        None -> {
+          let next_gen = state.pending_op_gen + 1
+          #(
+            State(
+              ..state,
+              pending_op: Some(DeletingMcp(name)),
+              pending_op_gen: next_gen,
+              mcp_last_error: None,
+              status_notice: None,
+            ),
+            effect.batch([
+              delete_mcp_effect(mcp, next_gen, name),
+              pending_op_watchdog_effect(next_gen),
+            ]),
+            [ErrorCleared],
+          )
+        }
+      }
+
+    McpEnabledToggled(name, enabled) ->
+      case state.pending_op {
+        Some(_) -> #(state, effect.none(), [])
+        None -> {
+          let next_gen = state.pending_op_gen + 1
+          #(
+            State(
+              ..state,
+              pending_op: Some(TogglingMcp(name)),
+              pending_op_gen: next_gen,
+              mcp_last_error: None,
+              status_notice: None,
+            ),
+            effect.batch([
+              toggle_mcp_effect(mcp, next_gen, name, enabled),
+              pending_op_watchdog_effect(next_gen),
+            ]),
+            [ErrorCleared],
+          )
+        }
+      }
+
+    McpAddSubmitted(Error(reason)) -> #(
+      State(..state, mcp_last_error: Some(reason), status_notice: None),
+      effect.none(),
+      [OpFailed("MCP server operation failed: " <> reason)],
+    )
+
+    McpAddSubmitted(Ok(params)) ->
+      case state.pending_op {
+        Some(_) -> #(state, effect.none(), [])
+        None -> {
+          let next_gen = state.pending_op_gen + 1
+          #(
+            State(
+              ..state,
+              pending_op: Some(AddingMcp),
+              pending_op_gen: next_gen,
+              mcp_last_error: None,
+              status_notice: None,
+            ),
+            effect.batch([
+              add_mcp_effect(mcp, next_gen, params),
+              pending_op_watchdog_effect(next_gen),
+            ]),
+            [ErrorCleared],
+          )
+        }
+      }
+
+    McpEditSubmitted(_name, Error(reason)) -> #(
+      State(..state, mcp_last_error: Some(reason), status_notice: None),
+      effect.none(),
+      [OpFailed("MCP server operation failed: " <> reason)],
+    )
+
+    McpEditSubmitted(name, Ok(params)) ->
+      case state.pending_op {
+        Some(_) -> #(state, effect.none(), [])
+        None -> {
+          let next_gen = state.pending_op_gen + 1
+          #(
+            State(
+              ..state,
+              pending_op: Some(EditingMcp(name)),
+              pending_op_gen: next_gen,
+              mcp_last_error: None,
+              status_notice: None,
+            ),
+            effect.batch([
+              update_mcp_effect(mcp, next_gen, name, params),
+              pending_op_watchdog_effect(next_gen),
+            ]),
+            [ErrorCleared],
+          )
+        }
+      }
+
+    McpAdded(Ok(info)) -> {
+      let #(next_bot_tools, catalog_eff) =
+        refresh_bot_tools_after_plugin(state, bots)
+      let closing_add = state.mcp_open
+      #(
+        State(
+          ..state,
+          mcp_open: False,
+          add_mcp_form_gen: bump_if(state.add_mcp_form_gen, closing_add),
+          dialog_dirty: case closing_add {
+            True -> False
+            False -> state.dialog_dirty
+          },
+          discard_pending: case closing_add {
+            True -> None
+            False -> state.discard_pending
+          },
+          mcp_last_error: None,
+          pending_op: None,
+          bot_tools: next_bot_tools,
+          status_notice: Some(named_notice("MCP server", info.name, "added")),
+        ),
+        catalog_eff,
+        [McpChanged, ErrorCleared],
+      )
+    }
+
+    McpAdded(Error(reason)) -> #(
+      State(
+        ..state,
+        pending_op: None,
+        status_notice: None,
+        mcp_last_error: Some(reason),
+      ),
+      effect.none(),
+      [OpFailed("MCP server operation failed: " <> reason)],
+    )
+
+    McpUpdated(name, Ok(info)) -> {
+      let #(next_bot_tools, catalog_eff) =
+        refresh_bot_tools_after_plugin(state, bots)
+      let closing_this = state.mcp_edit == Some(name)
+      #(
+        State(
+          ..state,
+          mcp_edit: case closing_this {
+            True -> None
+            False -> state.mcp_edit
+          },
+          edit_mcp_gen: bump_if(state.edit_mcp_gen, closing_this),
+          dialog_dirty: case closing_this {
+            True -> False
+            False -> state.dialog_dirty
+          },
+          discard_pending: case closing_this {
+            True -> None
+            False -> state.discard_pending
+          },
+          mcp_last_error: None,
+          pending_op: None,
+          bot_tools: next_bot_tools,
+          status_notice: Some(named_notice("MCP server", info.name, "saved")),
+        ),
+        catalog_eff,
+        [McpChanged, ErrorCleared],
+      )
+    }
+
+    McpUpdated(_name, Error(reason)) -> #(
+      State(
+        ..state,
+        pending_op: None,
+        status_notice: None,
+        mcp_last_error: Some(reason),
+      ),
+      effect.none(),
+      [OpFailed("MCP server operation failed: " <> reason)],
+    )
+
+    McpToggled(_name, enabled, Ok(info)) -> {
+      let verb = case enabled {
+        True -> "enabled"
+        False -> "disabled"
+      }
+      let #(next_bot_tools, catalog_eff) =
+        refresh_bot_tools_after_plugin(state, bots)
+      #(
+        State(
+          ..state,
+          pending_op: None,
+          mcp_last_error: None,
+          bot_tools: next_bot_tools,
+          status_notice: Some(named_notice("MCP server", info.name, verb)),
+        ),
+        catalog_eff,
+        [McpChanged, ErrorCleared],
+      )
+    }
+
+    McpToggled(_name, _enabled, Error(reason)) -> #(
+      State(
+        ..state,
+        pending_op: None,
+        status_notice: None,
+        mcp_last_error: Some(reason),
+      ),
+      effect.none(),
+      [OpFailed("MCP server operation failed: " <> reason)],
+    )
+
+    McpDeleted(name, Ok(Nil)) -> {
+      let #(next_bot_tools, catalog_eff) =
+        refresh_bot_tools_after_plugin(state, bots)
+      #(
+        State(
+          ..state,
+          pending_op: None,
+          mcp_confirm: None,
+          mcp_last_error: None,
+          bot_tools: next_bot_tools,
+          status_notice: Some(named_notice("MCP server", name, "deleted")),
+        ),
+        catalog_eff,
+        [McpChanged, ErrorCleared],
+      )
+    }
+
+    McpDeleted(_name, Error(reason)) -> #(
+      State(
+        ..state,
+        pending_op: None,
+        mcp_confirm: None,
+        status_notice: None,
+        mcp_last_error: Some(reason),
+      ),
+      effect.none(),
+      [OpFailed("MCP server operation failed: " <> reason)],
+    )
   }
 }
 
@@ -2418,9 +2800,11 @@ pub fn view(
   provider_list: List(Provider),
   bot_list: List(Bot),
   plugin_list: List(PluginInfo),
+  mcp_list: List(McpServerInfo),
   providers_seen: LoadSeen,
   bots_seen: LoadSeen,
   plugins_seen: LoadSeen,
+  mcp_seen: LoadSeen,
   shell_error: Option(String),
 ) -> Element(Msg) {
   html.div([attr.id("settings-page"), attr.class("settings-page")], [
@@ -2429,6 +2813,7 @@ pub fn view(
       list.length(bot_list),
       list.length(provider_list),
       list.length(plugin_list),
+      list.length(mcp_list),
     ),
     html.div([attr.class("settings-body")], [
       settings_offline_banner(),
@@ -2437,12 +2822,14 @@ pub fn view(
         provider_list,
         bot_list,
         plugin_list,
+        mcp_list,
         shell_error,
       ),
       settings_status_banner(state),
       bots_section(state, provider_list, bot_list, providers_seen, bots_seen),
       providers_section(state, provider_list, bot_list, providers_seen),
       plugins_section(state, plugin_list, plugins_seen),
+      mcp_section(state, mcp_list, mcp_seen),
     ]),
   ])
 }
@@ -2534,6 +2921,7 @@ fn settings_alert_banner(
   provider_list: List(Provider),
   bot_list: List(Bot),
   plugin_list: List(PluginInfo),
+  mcp_list: List(McpServerInfo),
   shell_error: Option(String),
 ) -> Element(Msg) {
   let provider_form_open =
@@ -2560,6 +2948,15 @@ fn settings_alert_banner(
       Some(name) -> list.any(plugin_list, fn(p) { p.name == name })
       None -> False
     }
+  let mcp_form_open =
+    state.tab == McpTab
+    && {
+      state.mcp_open
+      || case state.mcp_edit {
+        Some(name) -> list.any(mcp_list, fn(s) { s.name == name })
+        None -> False
+      }
+    }
   let inline_covered = case provider_form_open, state.last_error {
     True, Some(err) -> Some("provider operation failed: " <> err)
     _, _ ->
@@ -2568,7 +2965,11 @@ fn settings_alert_banner(
         _, _ ->
           case plugin_form_open, state.plugin_last_error {
             True, Some(err) -> Some("plugin operation failed: " <> err)
-            _, _ -> None
+            _, _ ->
+              case mcp_form_open, state.mcp_last_error {
+                True, Some(err) -> Some("MCP server operation failed: " <> err)
+                _, _ -> None
+              }
           }
       }
   }
@@ -2581,13 +2982,17 @@ fn settings_alert_banner(
         state.tab,
         state.last_error,
         state.bot_last_error,
-        state.plugin_last_error
+        state.plugin_last_error,
+        state.mcp_last_error
       {
-        ProvidersTab, Some(err), _, _ ->
+        ProvidersTab, Some(err), _, _, _ ->
           Some("provider operation failed: " <> err)
-        BotsTab, _, Some(err), _ -> Some("bot operation failed: " <> err)
-        PluginsTab, _, _, Some(err) -> Some("plugin operation failed: " <> err)
-        _, _, _, _ -> None
+        BotsTab, _, Some(err), _, _ -> Some("bot operation failed: " <> err)
+        PluginsTab, _, _, Some(err), _ ->
+          Some("plugin operation failed: " <> err)
+        McpTab, _, _, _, Some(err) ->
+          Some("MCP server operation failed: " <> err)
+        _, _, _, _, _ -> None
       }
   }
   case banner_text {
@@ -2710,7 +3115,11 @@ fn load_retry_for(text: String) -> Option(Msg) {
         False ->
           case string.starts_with(text, load_plugins_error_prefix) {
             True -> Some(LoadRetryPlugins)
-            False -> None
+            False ->
+              case string.starts_with(text, load_mcp_error_prefix) {
+                True -> Some(LoadRetryMcp)
+                False -> None
+              }
           }
       }
   }
@@ -2726,6 +3135,7 @@ fn settings_nav(
   bot_count: Int,
   provider_count: Int,
   plugin_count: Int,
+  mcp_count: Int,
 ) -> Element(Msg) {
   html.div(
     [
@@ -2738,6 +3148,7 @@ fn settings_nav(
       tab_button("bots", "Bots", BotsTab, active, bot_count),
       tab_button("providers", "Providers", ProvidersTab, active, provider_count),
       tab_button("plugins", "Plugins", PluginsTab, active, plugin_count),
+      tab_button("mcp", "MCP", McpTab, active, mcp_count),
     ],
   )
 }
@@ -8066,4 +8477,816 @@ fn refresh_bot_tools_after_plugin(
     True -> #(ToolCatalogLoading, bot_tools_effect(bots))
     False -> #(ToolCatalogIdle, effect.none())
   }
+}
+
+// ---------------------------------------------------------------------------
+// MCP Servers section (docs/plans/plugin-config.md, Phase 4)
+// ---------------------------------------------------------------------------
+
+fn mcp_section(
+  state: State,
+  mcp_list: List(McpServerInfo),
+  mcp_seen: LoadSeen,
+) -> Element(Msg) {
+  let adding = state.pending_op == Some(AddingMcp)
+  html.section(
+    [
+      attr.id("mcp-panel"),
+      attr.role("tabpanel"),
+      attr.aria("labelledby", "tab-mcp"),
+      attr.hidden(state.tab != McpTab),
+    ],
+    [
+      html.div([attr.class("section-head")], [
+        html.h3([], [html.text("MCP Servers")]),
+        html.button(
+          [
+            attr.id("add-mcp-btn"),
+            attr.type_("button"),
+            attr.disabled(option.is_some(state.pending_op)),
+            event.on_click(McpAddToggled),
+          ],
+          [html.text("Add MCP server")],
+        ),
+      ]),
+      html.p([attr.class("muted")], [
+        html.text(
+          "Configure stdio MCP servers. Enabled server tools appear in the "
+          <> "Bot tool picker. Environment variables are encrypted at rest "
+          <> "and children run with a scrubbed allowlist environment.",
+        ),
+      ]),
+      case state.mcp_open {
+        True -> mcp_add_dialog(state, adding)
+        False -> element.none()
+      },
+      case mcp_list, mcp_seen {
+        [], Loading | [], Retrying -> loading_line()
+        [], LoadFailed ->
+          load_failed_row(
+            "MCP servers could not be loaded.",
+            "retry-mcp-load",
+            LoadRetryMcp,
+          )
+        [], Loaded ->
+          html.p([attr.class("muted")], [
+            html.text("No MCP servers configured yet."),
+          ])
+        servers, _ ->
+          element.fragment([
+            keyed.element(
+              "div",
+              [attr.class("provider-list")],
+              list.map(servers, fn(s) { #(s.name, mcp_row(state, s)) }),
+            ),
+            ..case mcp_seen {
+              LoadFailed -> [stale_refresh_row("retry-mcp-load", LoadRetryMcp)]
+              _ -> []
+            }
+          ])
+      },
+    ],
+  )
+}
+
+fn mcp_row(state: State, s: McpServerInfo) -> Element(Msg) {
+  let is_edit = state.mcp_edit == Some(s.name)
+  let is_confirm = state.mcp_confirm == Some(s.name)
+  let saving = state.pending_op == Some(EditingMcp(s.name))
+  let toggling = state.pending_op == Some(TogglingMcp(s.name))
+  let deleting = state.pending_op == Some(DeletingMcp(s.name))
+  let busy = option.is_some(state.pending_op)
+  let tool_names =
+    list.map(s.tools, fn(t) { tool_provider.qualified(s.name, t.name) })
+  let cmd_preview = case s.args {
+    [] -> s.command
+    args -> s.command <> " " <> string.join(args, " ")
+  }
+  html.div([attr.class("provider-row"), attr.data("mcp-name", s.name)], [
+    html.div([attr.class("provider-main")], [
+      html.div([attr.class("provider-head")], [
+        html.strong([attr.class("provider-name")], [html.text(s.name)]),
+        case s.status {
+          mcp_registry.Running -> span_badge("", "enabled")
+          mcp_registry.Disabled -> span_badge("off", "disabled")
+          mcp_registry.Errored(_) -> span_badge("off", "error")
+        },
+      ]),
+      html.span([attr.class("provider-sub mono-meta")], [html.text(cmd_preview)]),
+      case s.status {
+        mcp_registry.Errored(reason) ->
+          html.p([attr.class("field-error"), attr.role("alert")], [
+            html.text("Error: " <> reason),
+          ])
+        _ -> element.none()
+      },
+      case tool_names {
+        [] -> element.none()
+        names ->
+          html.span([attr.class("provider-sub mono-meta")], [
+            html.text("Tools: " <> string.join(names, ", ")),
+          ])
+      },
+      case s.configured_env_keys {
+        [] -> element.none()
+        keys ->
+          html.span([attr.class("provider-sub mono-meta")], [
+            html.text("Env keys: " <> string.join(keys, ", ")),
+          ])
+      },
+    ]),
+    html.div([attr.class("row-controls")], [
+      settings_control(
+        case toggling, s.enabled {
+          True, _ -> "Saving…"
+          False, True -> "Disable"
+          False, False -> "Enable"
+        },
+        case s.enabled {
+          True -> "Disable this MCP server"
+          False -> "Enable this MCP server"
+        },
+        case s.enabled {
+          True -> "Disable MCP server " <> s.name
+          False -> "Enable MCP server " <> s.name
+        },
+        busy,
+        toggling,
+        McpEnabledToggled(s.name, !s.enabled),
+        [],
+      ),
+      settings_control(
+        "Edit",
+        "Edit this MCP server",
+        "Edit MCP server " <> s.name,
+        saving || toggling || deleting,
+        False,
+        McpEditToggled(s.name),
+        edit_disclosure(is_edit, "edit-mcp-" <> s.name <> "-dialog"),
+      ),
+      settings_control(
+        "Delete",
+        "Delete this MCP server",
+        "Delete MCP server " <> s.name,
+        busy,
+        deleting,
+        McpDeleteArmed(s.name),
+        [attr.class("danger-btn")],
+      ),
+    ]),
+    case is_confirm {
+      True ->
+        html.div([attr.class("confirm-strip"), attr.role("alert")], [
+          html.span([], [
+            html.text("Delete MCP server \"" <> s.name <> "\"?"),
+          ]),
+          html.div([attr.class("confirm-actions")], [
+            html.button(
+              [
+                attr.type_("button"),
+                attr.class("secondary"),
+                attr.disabled(deleting),
+                event.on_click(McpDeleteCancelled),
+              ],
+              [html.text("Cancel")],
+            ),
+            html.button(
+              [
+                attr.type_("button"),
+                attr.class("danger-btn"),
+                attr.disabled(deleting),
+                attr.aria("busy", case deleting {
+                  True -> "true"
+                  False -> "false"
+                }),
+                event.on_click(McpDeleteConfirmed(s.name)),
+              ],
+              [
+                html.text(case deleting {
+                  True -> "Deleting…"
+                  False -> "Delete"
+                }),
+              ],
+            ),
+          ]),
+        ])
+      False -> element.none()
+    },
+    case is_edit {
+      True -> mcp_edit_dialog(state, s, saving)
+      False -> element.none()
+    },
+  ])
+}
+
+fn mcp_add_dialog(state: State, saving: Bool) -> Element(Msg) {
+  let gen = int.to_string(state.add_mcp_form_gen)
+  let dialog_id = "add-mcp-dialog"
+  let title_id = dialog_id <> "-title"
+  html.dialog(
+    [
+      attr.id(dialog_id),
+      attr.class("settings-dialog"),
+      attr.open(True),
+      attr.aria("labelledby", title_id),
+    ],
+    [
+      html.div(
+        [
+          attr.class("settings-pop-hit"),
+          attr.aria("hidden", "true"),
+          event.on_click(McpAddToggled),
+        ],
+        [],
+      ),
+      html.article([attr.class("settings-pop provider-pop")], [
+        provider_dialog_header(
+          title_id,
+          "Add MCP server",
+          None,
+          McpAddToggled,
+          saving,
+        ),
+        case state.discard_pending {
+          Some(_) -> discard_confirm_strip()
+          None -> element.none()
+        },
+        html.form(
+          [
+            attr.id("add-mcp-form"),
+            attr.class("provider-form"),
+            attr.action("#"),
+            mcp_add_submitted(),
+          ],
+          [
+            keyed.element("div", [attr.class("settings-pop-body")], [
+              #(
+                "name-" <> gen,
+                html.div([attr.class("form-field")], [
+                  html.label([attr.for("add-mcp-name")], [
+                    html.text("Server name"),
+                    required_mark(),
+                  ]),
+                  html.input([
+                    attr.id("add-mcp-name"),
+                    attr.type_("text"),
+                    attr.name("name"),
+                    attr.value(""),
+                    attr.placeholder("e.g. github"),
+                    attr.aria("required", "true"),
+                    touched_input(),
+                  ]),
+                  html.small([attr.class("muted")], [
+                    html.text(
+                      "Prefix for qualified tool names (<name>__<tool>). "
+                      <> "Letters, digits, '-' or '_' (no '__').",
+                    ),
+                  ]),
+                ]),
+              ),
+              #(
+                "enabled-" <> gen,
+                html.div([attr.class("form-field")], [
+                  html.label(
+                    [attr.class("checkbox-field"), attr.for("add-mcp-enabled")],
+                    [
+                      html.input([
+                        attr.id("add-mcp-enabled"),
+                        attr.type_("checkbox"),
+                        attr.role("switch"),
+                        attr.name("enabled"),
+                        attr.checked(True),
+                        touched_input(),
+                      ]),
+                      html.text(" Enable immediately"),
+                    ],
+                  ),
+                ]),
+              ),
+              #(
+                "command-" <> gen,
+                html.div([attr.class("form-field")], [
+                  html.label([attr.for("add-mcp-command")], [
+                    html.text("Command"),
+                    required_mark(),
+                  ]),
+                  html.input([
+                    attr.id("add-mcp-command"),
+                    attr.type_("text"),
+                    attr.name("command"),
+                    attr.value(""),
+                    attr.placeholder("e.g. npx or /usr/local/bin/mcp-server"),
+                    attr.aria("required", "true"),
+                    touched_input(),
+                  ]),
+                ]),
+              ),
+              #(
+                "args-" <> gen,
+                html.div([attr.class("form-field")], [
+                  html.label([attr.for("add-mcp-args")], [
+                    html.text("Arguments (one per line)"),
+                  ]),
+                  html.textarea(
+                    [
+                      attr.id("add-mcp-args"),
+                      attr.name("args"),
+                      attr.rows(3),
+                      attr.placeholder(
+                        "-y\n@modelcontextprotocol/server-github",
+                      ),
+                      touched_input(),
+                    ],
+                    "",
+                  ),
+                ]),
+              ),
+              #(
+                "timeout-" <> gen,
+                html.div([attr.class("form-field")], [
+                  html.label([attr.for("add-mcp-timeout")], [
+                    html.text("Timeout override (ms, optional)"),
+                  ]),
+                  html.input([
+                    attr.id("add-mcp-timeout"),
+                    attr.type_("number"),
+                    attr.name("timeout_ms"),
+                    attr.value(""),
+                    attr.placeholder("Default"),
+                    touched_input(),
+                  ]),
+                ]),
+              ),
+              #(
+                "env-" <> gen,
+                html.div([attr.class("form-field")], [
+                  html.label([attr.for("add-mcp-env")], [
+                    html.text("Environment variables (KEY=VALUE, one per line)"),
+                  ]),
+                  html.textarea(
+                    [
+                      attr.id("add-mcp-env"),
+                      attr.name("env"),
+                      attr.rows(3),
+                      attr.autocomplete("off"),
+                      attr.attribute("spellcheck", "false"),
+                      attr.placeholder("GITHUB_PERSONAL_ACCESS_TOKEN=ghp_..."),
+                      touched_input(),
+                    ],
+                    "",
+                  ),
+                  html.small([attr.class("muted")], [
+                    html.text(
+                      "Values are encrypted at rest with AES-256-GCM and never "
+                      <> "returned after saving.",
+                    ),
+                  ]),
+                ]),
+              ),
+              #("mcp-add-err", case state.mcp_last_error {
+                Some(err) ->
+                  html.p(
+                    [
+                      attr.id("add-mcp-error"),
+                      attr.class("field-error"),
+                      attr.role("alert"),
+                    ],
+                    [html.text(err)],
+                  )
+                None -> element.none()
+              }),
+            ]),
+            html.footer([attr.class("settings-pop-foot")], [
+              html.div([attr.class("form-actions")], [
+                html.button(
+                  [
+                    attr.type_("button"),
+                    attr.class("secondary"),
+                    attr.disabled(saving),
+                    event.on_click(McpAddCancelled),
+                  ],
+                  [html.text("Cancel")],
+                ),
+                html.button(
+                  [
+                    attr.type_("submit"),
+                    attr.disabled(saving),
+                    attr.aria("busy", case saving {
+                      True -> "true"
+                      False -> "false"
+                    }),
+                  ],
+                  [
+                    html.text(case saving {
+                      True -> "Saving…"
+                      False -> "Add server"
+                    }),
+                  ],
+                ),
+              ]),
+            ]),
+          ],
+        ),
+      ]),
+    ],
+  )
+}
+
+fn mcp_edit_dialog(
+  state: State,
+  s: McpServerInfo,
+  saving: Bool,
+) -> Element(Msg) {
+  let gen = int.to_string(state.edit_mcp_gen)
+  let dialog_id = "edit-mcp-" <> s.name <> "-dialog"
+  let title_id = dialog_id <> "-title"
+  let timeout_val = case s.timeout_ms {
+    Some(ms) -> int.to_string(ms)
+    None -> ""
+  }
+  html.dialog(
+    [
+      attr.id(dialog_id),
+      attr.class("settings-dialog"),
+      attr.open(True),
+      attr.aria("labelledby", title_id),
+    ],
+    [
+      html.div(
+        [
+          attr.class("settings-pop-hit"),
+          attr.aria("hidden", "true"),
+          event.on_click(McpEditToggled(s.name)),
+        ],
+        [],
+      ),
+      html.article([attr.class("settings-pop provider-pop")], [
+        provider_dialog_header(
+          title_id,
+          "Edit MCP server",
+          Some(s.name),
+          McpEditToggled(s.name),
+          saving,
+        ),
+        case state.discard_pending {
+          Some(_) -> discard_confirm_strip()
+          None -> element.none()
+        },
+        html.form(
+          [
+            attr.id("edit-mcp-" <> s.name <> "-form"),
+            attr.class("provider-form"),
+            attr.action("#"),
+            mcp_edit_submitted(s.name, s.configured_env_keys),
+          ],
+          [
+            keyed.element("div", [attr.class("settings-pop-body")], [
+              #(
+                "enabled-" <> gen,
+                html.div([attr.class("form-field")], [
+                  html.label(
+                    [
+                      attr.class("checkbox-field"),
+                      attr.for("edit-mcp-" <> s.name <> "-enabled"),
+                    ],
+                    [
+                      html.input([
+                        attr.id("edit-mcp-" <> s.name <> "-enabled"),
+                        attr.type_("checkbox"),
+                        attr.role("switch"),
+                        attr.name("enabled"),
+                        attr.checked(s.enabled),
+                        touched_input(),
+                      ]),
+                      html.text(" Enable " <> s.name),
+                    ],
+                  ),
+                ]),
+              ),
+              #(
+                "command-" <> gen,
+                html.div([attr.class("form-field")], [
+                  html.label([attr.for("edit-mcp-" <> s.name <> "-command")], [
+                    html.text("Command"),
+                    required_mark(),
+                  ]),
+                  html.input([
+                    attr.id("edit-mcp-" <> s.name <> "-command"),
+                    attr.type_("text"),
+                    attr.name("command"),
+                    attr.value(s.command),
+                    attr.aria("required", "true"),
+                    touched_input(),
+                  ]),
+                ]),
+              ),
+              #(
+                "args-" <> gen,
+                html.div([attr.class("form-field")], [
+                  html.label([attr.for("edit-mcp-" <> s.name <> "-args")], [
+                    html.text("Arguments (one per line)"),
+                  ]),
+                  html.textarea(
+                    [
+                      attr.id("edit-mcp-" <> s.name <> "-args"),
+                      attr.name("args"),
+                      attr.rows(3),
+                      touched_input(),
+                    ],
+                    string.join(s.args, "\n"),
+                  ),
+                ]),
+              ),
+              #(
+                "timeout-" <> gen,
+                html.div([attr.class("form-field")], [
+                  html.label([attr.for("edit-mcp-" <> s.name <> "-timeout")], [
+                    html.text("Timeout override (ms, optional)"),
+                  ]),
+                  html.input([
+                    attr.id("edit-mcp-" <> s.name <> "-timeout"),
+                    attr.type_("number"),
+                    attr.name("timeout_ms"),
+                    attr.value(timeout_val),
+                    attr.placeholder("Default"),
+                    touched_input(),
+                  ]),
+                ]),
+              ),
+              #("env-clear-" <> gen, case s.configured_env_keys {
+                [] -> element.none()
+                keys ->
+                  html.div([attr.class("form-field")], [
+                    html.label([], [html.text("Saved environment variables")]),
+                    ..list.map(keys, fn(k) {
+                      let cid = "edit-mcp-" <> s.name <> "-clear-" <> k
+                      html.label([attr.for(cid)], [
+                        html.input([
+                          attr.id(cid),
+                          attr.type_("checkbox"),
+                          attr.name("clear_env:" <> k),
+                          touched_input(),
+                        ]),
+                        html.text(" Clear " <> k),
+                      ])
+                    })
+                  ])
+              }),
+              #(
+                "env-updates-" <> gen,
+                html.div([attr.class("form-field")], [
+                  html.label([attr.for("edit-mcp-" <> s.name <> "-env")], [
+                    html.text(
+                      "Add or update environment variables (KEY=VALUE, one per line)",
+                    ),
+                  ]),
+                  html.textarea(
+                    [
+                      attr.id("edit-mcp-" <> s.name <> "-env"),
+                      attr.name("env"),
+                      attr.rows(3),
+                      attr.autocomplete("off"),
+                      attr.attribute("spellcheck", "false"),
+                      attr.placeholder("Leave blank to keep existing values"),
+                      touched_input(),
+                    ],
+                    "",
+                  ),
+                ]),
+              ),
+              #("mcp-edit-err", case state.mcp_last_error {
+                Some(err) ->
+                  html.p(
+                    [
+                      attr.id("edit-mcp-" <> s.name <> "-error"),
+                      attr.class("field-error"),
+                      attr.role("alert"),
+                    ],
+                    [html.text(err)],
+                  )
+                None -> element.none()
+              }),
+            ]),
+            html.footer([attr.class("settings-pop-foot")], [
+              html.div([attr.class("form-actions")], [
+                html.button(
+                  [
+                    attr.type_("button"),
+                    attr.class("secondary"),
+                    attr.disabled(saving),
+                    event.on_click(McpEditCancelled(s.name)),
+                  ],
+                  [html.text("Cancel")],
+                ),
+                html.button(
+                  [
+                    attr.type_("submit"),
+                    attr.disabled(saving),
+                    attr.aria("busy", case saving {
+                      True -> "true"
+                      False -> "false"
+                    }),
+                  ],
+                  [
+                    html.text(case saving {
+                      True -> "Saving…"
+                      False -> "Save"
+                    }),
+                  ],
+                ),
+              ]),
+            ]),
+          ],
+        ),
+      ]),
+    ],
+  )
+}
+
+fn mcp_add_submitted() -> attr.Attribute(Msg) {
+  event.on_submit(fn(entries) {
+    let name = form_field(entries, "name") |> result.unwrap("")
+    let enabled = result.is_ok(form_field(entries, "enabled"))
+    let command = form_field(entries, "command") |> result.unwrap("")
+    let args =
+      form_field(entries, "args") |> result.unwrap("") |> parse_args_lines
+    let timeout_raw = form_field(entries, "timeout_ms") |> result.unwrap("")
+    let env_raw = form_field(entries, "env") |> result.unwrap("")
+    let parsed = {
+      use timeout_ms <- result.try(parse_optional_timeout(timeout_raw))
+      use env <- result.try(parse_env_lines(env_raw))
+      Ok(AddParams(
+        name: name,
+        enabled: enabled,
+        command: command,
+        args: args,
+        env: env,
+        timeout_ms: timeout_ms,
+      ))
+    }
+    McpAddSubmitted(parsed)
+  })
+  |> server_component.include(["detail.formData"])
+}
+
+fn mcp_edit_submitted(
+  name: String,
+  existing_keys: List(String),
+) -> attr.Attribute(Msg) {
+  event.on_submit(fn(entries) {
+    let enabled = result.is_ok(form_field(entries, "enabled"))
+    let command = form_field(entries, "command") |> result.unwrap("")
+    let args =
+      form_field(entries, "args") |> result.unwrap("") |> parse_args_lines
+    let timeout_raw = form_field(entries, "timeout_ms") |> result.unwrap("")
+    let env_raw = form_field(entries, "env") |> result.unwrap("")
+    let clear_env =
+      list.filter(existing_keys, fn(k) {
+        result.is_ok(form_field(entries, "clear_env:" <> k))
+      })
+    let parsed = {
+      use timeout_ms <- result.try(parse_optional_timeout(timeout_raw))
+      use env_updates <- result.try(parse_env_lines(env_raw))
+      Ok(UpdateParams(
+        enabled: enabled,
+        command: command,
+        args: args,
+        env_updates: env_updates,
+        clear_env: clear_env,
+        timeout_ms: timeout_ms,
+      ))
+    }
+    McpEditSubmitted(name, parsed)
+  })
+  |> server_component.include(["detail.formData"])
+}
+
+fn parse_args_lines(raw: String) -> List(String) {
+  raw
+  |> string.split("\n")
+  |> list.map(fn(line) { string.trim_end(line) })
+  |> list.filter(fn(line) { string.trim(line) != "" })
+}
+
+fn parse_env_lines(raw: String) -> Result(Dict(String, String), String) {
+  raw
+  |> string.split("\n")
+  |> list.try_fold(dict.new(), fn(acc, line) {
+    let stripped = case string.ends_with(line, "\r") {
+      True -> string.drop_end(line, 1)
+      False -> line
+    }
+    case string.trim(stripped) {
+      "" -> Ok(acc)
+      _ ->
+        case string.split_once(stripped, "=") {
+          Error(Nil) ->
+            Error("each environment variable line must be KEY=VALUE")
+          Ok(#(raw_key, val)) -> {
+            let key = string.trim(raw_key)
+            case key {
+              "" -> Error("environment variable key must not be empty")
+              _ ->
+                case dict.get(acc, key) {
+                  Ok(_) -> Error("duplicate environment variable key: " <> key)
+                  Error(Nil) -> Ok(dict.insert(acc, key, val))
+                }
+            }
+          }
+        }
+    }
+  })
+}
+
+fn parse_optional_timeout(raw: String) -> Result(Option(Int), String) {
+  case string.trim(raw) {
+    "" -> Ok(None)
+    trimmed ->
+      case int.parse(trimmed) {
+        Ok(ms) -> Ok(Some(ms))
+        Error(Nil) -> Error("timeout must be an integer in milliseconds")
+      }
+  }
+}
+
+fn add_mcp_effect(
+  mcp: Subject(mcp_registry.Msg),
+  gen: Int,
+  params: AddParams,
+) -> Effect(Msg) {
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      let outcome = case
+        rescue.rescue(fn() { mcp_registry.add_server(mcp, params) })
+      {
+        Ok(Ok(info)) -> Ok(info)
+        Ok(Error(err)) -> Error(mcp_registry.describe(err))
+        Error(_) -> Error("MCP registry is unavailable")
+      }
+      dispatch(Settled(gen, McpAdded(outcome)))
+    })
+    Nil
+  })
+}
+
+fn update_mcp_effect(
+  mcp: Subject(mcp_registry.Msg),
+  gen: Int,
+  name: String,
+  params: UpdateParams,
+) -> Effect(Msg) {
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      let outcome = case
+        rescue.rescue(fn() { mcp_registry.update_server(mcp, name, params) })
+      {
+        Ok(Ok(info)) -> Ok(info)
+        Ok(Error(err)) -> Error(mcp_registry.describe(err))
+        Error(_) -> Error("MCP registry is unavailable")
+      }
+      dispatch(Settled(gen, McpUpdated(name, outcome)))
+    })
+    Nil
+  })
+}
+
+fn toggle_mcp_effect(
+  mcp: Subject(mcp_registry.Msg),
+  gen: Int,
+  name: String,
+  enabled: Bool,
+) -> Effect(Msg) {
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      let outcome = case
+        rescue.rescue(fn() { mcp_registry.set_enabled(mcp, name, enabled) })
+      {
+        Ok(Ok(info)) -> Ok(info)
+        Ok(Error(err)) -> Error(mcp_registry.describe(err))
+        Error(_) -> Error("MCP registry is unavailable")
+      }
+      dispatch(Settled(gen, McpToggled(name, enabled, outcome)))
+    })
+    Nil
+  })
+}
+
+fn delete_mcp_effect(
+  mcp: Subject(mcp_registry.Msg),
+  gen: Int,
+  name: String,
+) -> Effect(Msg) {
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      let outcome = case
+        rescue.rescue(fn() { mcp_registry.delete_server(mcp, name) })
+      {
+        Ok(Ok(Nil)) -> Ok(Nil)
+        Ok(Error(err)) -> Error(mcp_registry.describe(err))
+        Error(_) -> Error("MCP registry is unavailable")
+      }
+      dispatch(Settled(gen, McpDeleted(name, outcome)))
+    })
+    Nil
+  })
 }

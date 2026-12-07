@@ -41,6 +41,7 @@ import nexus/thread
 import nexus/thread/thread_create
 import nexus/thread/thread_registry
 import nexus/thread/transcript
+import nexus/tools/mcp_registry
 import nexus/tools/plugin_registry
 import nexus/ui/page
 import nexus/ui/runtime as ui_runtime
@@ -58,12 +59,14 @@ pub fn handler(
   providers_name: process.Name(provider_registry.Msg),
   bots_name: process.Name(bot_registry.Msg),
   plugins_name: process.Name(plugin_registry.Msg),
+  mcp_name: process.Name(mcp_registry.Msg),
   store store: store.Store,
 ) -> fn(Request(mist.Connection)) -> Response(mist.ResponseData) {
   let registry = process.named_subject(registry_name)
   let providers = process.named_subject(providers_name)
   let bots = process.named_subject(bots_name)
   let plugins = process.named_subject(plugins_name)
+  let mcp = process.named_subject(mcp_name)
   fn(req: Request(mist.Connection)) -> Response(mist.ResponseData) {
     case req.method, request.path_segments(req) {
       Get, [] -> protected(cfg, req, fn() { page_response(cfg.ui_token) })
@@ -142,6 +145,7 @@ pub fn handler(
             providers,
             bots,
             plugins,
+            mcp,
             thread_create.models_timeout(cfg),
             store,
             pair_base(cfg),
