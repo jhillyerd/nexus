@@ -7,6 +7,7 @@
 //// Authorization header: it must never appear in result content or error
 //// strings.
 
+import gleam/dict
 import gleam/dynamic/decode
 import gleam/int
 import gleam/json
@@ -37,6 +38,74 @@ const max_results = 5
 
 const searxng_max_bytes = 200_000
 
+fn tool_defs() -> List(tool_provider.ToolDef) {
+  [
+    tool_provider.ToolDef(
+      name: "search",
+      title: Some(title),
+      description: description,
+      parameters_json: parameters,
+    ),
+  ]
+}
+
+/// Static declaration for DB-backed plugin configuration and Settings UI.
+pub fn definition() -> tool_provider.PluginDefinition {
+  tool_provider.PluginDefinition(
+    name: "searxng",
+    title: "SearxNG",
+    description: "Web search via a self-hosted SearxNG instance.",
+    config_schema: [
+      tool_provider.ConfigField(
+        key: "base_url",
+        label: "Base URL",
+        description: "Base URL of your SearxNG instance (e.g. http://localhost:8080).",
+        kind: tool_provider.UrlField,
+        required: True,
+        default: None,
+      ),
+      tool_provider.ConfigField(
+        key: "token",
+        label: "Bearer Token",
+        description: "Optional bearer token sent in the Authorization header.",
+        kind: tool_provider.SecretField,
+        required: False,
+        default: None,
+      ),
+    ],
+    tools: tool_defs(),
+    build: build_from_config,
+  )
+}
+
+fn build_from_config(
+  ctx: tool_provider.BuildContext,
+  cfg: tool_provider.ResolvedConfig,
+) -> Result(tool_provider.Plugin, String) {
+  let base_url =
+    dict.get(cfg.settings, "base_url")
+    |> result.unwrap("")
+    |> string.trim
+  case base_url {
+    "" -> Error("base_url is required")
+    url -> {
+      use _ <- result.try(
+        net.validate_url(url, True)
+        |> result.map_error(fn(reason) { "invalid base_url: " <> reason }),
+      )
+      let token = case dict.get(cfg.secrets, "token") {
+        Ok(raw) ->
+          case string.trim(raw) {
+            "" -> None
+            trimmed -> Some(trimmed)
+          }
+        Error(Nil) -> None
+      }
+      Ok(plugin(url, token, ctx.http_fetch_timeout_ms))
+    }
+  }
+}
+
 pub fn plugin(
   base_url: String,
   token: Option(String),
@@ -45,14 +114,7 @@ pub fn plugin(
   let execute = run(base_url, token, timeout_ms)
   tool_provider.Plugin(
     name: "searxng",
-    tools: [
-      tool_provider.ToolDef(
-        name: "search",
-        title: Some(title),
-        description: description,
-        parameters_json: parameters,
-      ),
-    ],
+    tools: tool_defs(),
     call: fn(tool, arguments) {
       case tool {
         "search" -> execute(arguments)

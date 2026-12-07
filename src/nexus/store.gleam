@@ -274,6 +274,28 @@ pub type StoredNode =
 pub type StoredGrant =
   node.Grant
 
+/// A stored compiled-in plugin row — **ciphertext only**
+/// (`docs/plans/plugin-config.md`, Phase 1). `secrets_encrypted` is the
+/// `nexus/support/crypto` envelope (AAD = `"plugin:" <> name`); the store
+/// never sees plaintext secrets (encryption lives in `plugin_registry`, so
+/// this seam and its mocks stay secret-free). `None` = no secrets set.
+pub type StoredPlugin {
+  StoredPlugin(
+    name: String,
+    enabled: Bool,
+    /// Non-secret config fields serialized as a JSON object (`"{}"` when empty).
+    settings_json: String,
+    /// AES-256-GCM envelope of the JSON secrets object; `None` = no secrets.
+    secrets_encrypted: Option(BitArray),
+    /// Envelope key version — 1 today; exists so rotation is additive.
+    key_version: Int,
+    /// Epoch seconds.
+    created_at: Int,
+    /// Epoch seconds; bumped on update.
+    updated_at: Int,
+  )
+}
+
 /// Sanitized store error (already safe to log; never contains secrets).
 pub type StoreError =
   String
@@ -455,6 +477,12 @@ pub type Store {
     /// never-connected). Returns the swept NAMES (logged at boot); `0`
     /// idle days never reaches this call (the caller checks the config).
     delete_idle_nodes: fn(Int) -> Result(List(String), StoreError),
+    // ---- plugin rows (docs/plans/plugin-config.md, Phase 1) ----
+    /// Every stored plugin row, ordered by name (registry boot load). The
+    /// ciphertext rides along: decryption lives in `plugin_registry`.
+    list_plugins: fn() -> Result(List(StoredPlugin), StoreError),
+    /// Insert or update a plugin's configuration row (write-through).
+    upsert_plugin: fn(StoredPlugin) -> Result(Nil, StoreError),
   )
 }
 

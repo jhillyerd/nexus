@@ -1905,6 +1905,70 @@ order by id
   |> pog.execute(db)
 }
 
+/// A row you get from running the `list_plugins` query
+/// defined in `./src/nexus/store/sql/list_plugins.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type ListPluginsRow {
+  ListPluginsRow(
+    name: String,
+    enabled: Bool,
+    settings_json: String,
+    secrets_encrypted: Option(BitArray),
+    key_version: Int,
+    created_s: Int,
+    updated_s: Int,
+  )
+}
+
+/// All configured plugin rows (boot load), ordered by name.
+/// Ciphertext rides along untouched: decryption lives in plugin_registry.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn list_plugins(
+  db: pog.Connection,
+) -> Result(pog.Returned(ListPluginsRow), pog.QueryError) {
+  let decoder = {
+    use name <- decode.field(0, decode.string)
+    use enabled <- decode.field(1, decode.bool)
+    use settings_json <- decode.field(2, decode.string)
+    use secrets_encrypted <- decode.field(3, decode.optional(decode.bit_array))
+    use key_version <- decode.field(4, decode.int)
+    use created_s <- decode.field(5, decode.int)
+    use updated_s <- decode.field(6, decode.int)
+    decode.success(ListPluginsRow(
+      name:,
+      enabled:,
+      settings_json:,
+      secrets_encrypted:,
+      key_version:,
+      created_s:,
+      updated_s:,
+    ))
+  }
+
+  "-- All configured plugin rows (boot load), ordered by name.
+-- Ciphertext rides along untouched: decryption lives in plugin_registry.
+select
+  name,
+  enabled,
+  settings_json,
+  secrets_encrypted,
+  key_version,
+  extract(epoch from created_at)::int8 as created_s,
+  extract(epoch from updated_at)::int8 as updated_s
+from plugin
+order by name
+"
+  |> pog.query
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `list_providers` query
 /// defined in `./src/nexus/store/sql/list_providers.sql`.
 ///
@@ -2879,6 +2943,67 @@ where id = $1
   |> pog.parameter(pog.bytea(arg_5))
   |> pog.parameter(pog.int(arg_6))
   |> pog.parameter(pog.bool(arg_7))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Insert or update a plugin's configuration row.
+/// `secrets_encrypted` uses the '' bytea sentinel to write NULL (squirrel
+/// parameters cannot be nullable — same pattern as insert_provider.sql).
+/// `created_at` is set on insert and preserved on conflict; `updated_at` is
+/// server-side now() on update.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn upsert_plugin(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: Bool,
+  arg_3: String,
+  arg_4: BitArray,
+  arg_5: Int,
+  arg_6: Float,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Insert or update a plugin's configuration row.
+-- `secrets_encrypted` uses the '' bytea sentinel to write NULL (squirrel
+-- parameters cannot be nullable — same pattern as insert_provider.sql).
+-- `created_at` is set on insert and preserved on conflict; `updated_at` is
+-- server-side now() on update.
+insert into plugin (
+  name,
+  enabled,
+  settings_json,
+  secrets_encrypted,
+  key_version,
+  created_at,
+  updated_at
+)
+values (
+  $1,
+  $2,
+  $3,
+  nullif($4, ''::bytea),
+  $5,
+  to_timestamp($6),
+  to_timestamp($6)
+)
+on conflict (name) do update set
+  enabled = excluded.enabled,
+  settings_json = excluded.settings_json,
+  secrets_encrypted = excluded.secrets_encrypted,
+  key_version = excluded.key_version,
+  updated_at = now()
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.bool(arg_2))
+  |> pog.parameter(pog.text(arg_3))
+  |> pog.parameter(pog.bytea(arg_4))
+  |> pog.parameter(pog.int(arg_5))
+  |> pog.parameter(pog.float(arg_6))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
