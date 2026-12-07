@@ -28,6 +28,7 @@
 //// arrives from the caller, and providers only ever RECEIVE messages;
 //// plugins never see a Gleam subject they don't own.
 
+import gleam/dict.{type Dict}
 import gleam/dynamic/decode
 import gleam/erlang/process.{type Name, type Subject}
 import gleam/erlang/reference.{type Reference}
@@ -98,6 +99,60 @@ pub type Plugin {
     tools: List(ToolDef),
     call: fn(String, String) -> Result(String, String),
     timeout_ms: Option(Int),
+  )
+}
+
+/// The UI/validation type of one plugin configuration field
+/// (`docs/plans/plugin-config.md`, Phase 1). Hosted in this leaf module so
+/// compiled-in plugin declarations (`plugin_example`, `plugin_searxng`, …)
+/// import only `tool_provider` without creating a cycle through `plugin`.
+pub type FieldKind {
+  StringField
+  UrlField
+  SecretField
+  IntField
+  BoolField
+}
+
+/// One configuration field declared by a compiled-in plugin. Drives both
+/// schema validation in `plugin_registry` and generic form rendering in
+/// Settings → Plugins.
+pub type ConfigField {
+  ConfigField(
+    key: String,
+    label: String,
+    description: String,
+    kind: FieldKind,
+    required: Bool,
+    default: Option(String),
+  )
+}
+
+/// Validated, decrypted configuration handed to a plugin's `build` function:
+/// non-secret fields in `settings`, decrypted `SecretField` values in
+/// `secrets`.
+pub type ResolvedConfig {
+  ResolvedConfig(settings: Dict(String, String), secrets: Dict(String, String))
+}
+
+/// Operational boot context passed to a plugin's `build` function alongside
+/// its DB-backed `ResolvedConfig` (values that come from server guardrails
+/// rather than per-plugin Settings forms).
+pub type BuildContext {
+  BuildContext(http_fetch_timeout_ms: Int)
+}
+
+/// Static declaration of a compiled-in plugin: metadata, config schema,
+/// exposed tools (visible in Settings even when disabled), and a pure builder
+/// that turns operational context + resolved config into a runnable `Plugin`.
+pub type PluginDefinition {
+  PluginDefinition(
+    name: String,
+    title: String,
+    description: String,
+    config_schema: List(ConfigField),
+    tools: List(ToolDef),
+    build: fn(BuildContext, ResolvedConfig) -> Result(Plugin, String),
   )
 }
 

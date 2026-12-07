@@ -16,22 +16,38 @@ import gleam/json
 import gleam/option.{None, Some}
 import nexus/tools/tool_provider
 
+fn tool_defs() -> List(tool_provider.ToolDef) {
+  [
+    tool_provider.ToolDef(
+      name: "echo",
+      title: Some("Echo text back verbatim (example plugin)"),
+      description: "Echo the `text` argument back, verbatim. The example"
+        <> " plugin's reference tool: it does nothing else, so the"
+        <> " plugin-api contract can be exercised end to end.",
+      parameters_json: "{\"type\":\"object\",\"properties\":{\"text\":"
+        <> "{\"type\":\"string\",\"description\":\"Text to return"
+        <> " unchanged\"}},\"required\":[\"text\"],"
+        <> "\"additionalProperties\":false}",
+    ),
+  ]
+}
+
+/// Static declaration for DB-backed plugin configuration and Settings UI.
+pub fn definition() -> tool_provider.PluginDefinition {
+  tool_provider.PluginDefinition(
+    name: "example",
+    title: "Example",
+    description: "Reference tier-1 plugin exposing an echo tool for testing.",
+    config_schema: [],
+    tools: tool_defs(),
+    build: fn(_ctx, _cfg) { Ok(plugin()) },
+  )
+}
+
 pub fn plugin() -> tool_provider.Plugin {
   tool_provider.Plugin(
     name: "example",
-    tools: [
-      tool_provider.ToolDef(
-        name: "echo",
-        title: Some("Echo text back verbatim (example plugin)"),
-        description: "Echo the `text` argument back, verbatim. The example"
-          <> " plugin's reference tool: it does nothing else, so the"
-          <> " plugin-api contract can be exercised end to end.",
-        parameters_json: "{\"type\":\"object\",\"properties\":{\"text\":"
-          <> "{\"type\":\"string\",\"description\":\"Text to return"
-          <> " unchanged\"}},\"required\":[\"text\"],"
-          <> "\"additionalProperties\":false}",
-      ),
-    ],
+    tools: tool_defs(),
     call: run,
     // No override: the config default (`plugin_timeout_ms`) governs.
     timeout_ms: None,

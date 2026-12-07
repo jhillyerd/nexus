@@ -54,6 +54,7 @@ pub type Event {
   EvTouchNodeGrant(id: String)
   EvDeleteNodeGrant(id: String)
   EvDeleteIdleNodes(days: Int)
+  EvUpsertPlugin(name: String)
 }
 
 pub type MockMsg {
@@ -170,6 +171,9 @@ pub type MockMsg {
   DeleteNodeGrant(id: String, reply: Subject(Result(Nil, String)))
   DeleteExpiredNodeGrants(reply: Subject(Result(Nil, String)))
   DeleteIdleNodes(days: Int, reply: Subject(Result(List(String), String)))
+  // ---- plugin rows (docs/plans/plugin-config.md, Phase 1) ----
+  ListPlugins(reply: Subject(Result(List(store.StoredPlugin), String)))
+  UpsertPlugin(plugin: store.StoredPlugin, reply: Subject(Result(Nil, String)))
   // ---- test-only introspection ----
   Events(reply: Subject(List(Event)))
   Rows(reply: Subject(List(#(String, List(store.MessageRow)))))
@@ -184,6 +188,8 @@ pub type MockMsg {
   /// Every stored workspace (live + tombstoned), id-sorted — for direct
   /// row assertions.
   Workspaces(reply: Subject(List(store.StoredWorkspace)))
+  /// Every stored plugin, name-sorted — for direct row assertions.
+  Plugins(reply: Subject(List(store.StoredPlugin)))
   /// Test-only: truncate a thread's stored rows back to `keep_rows` and
   /// its persisted message count to `messages` to model a crash between
   /// commits — the next Commit re-emits the delta, which is exactly the
@@ -220,6 +226,7 @@ type State {
     nodes: Dict(String, store.StoredNode),
     grants: Dict(String, store.StoredGrant),
     workspaces: Dict(String, store.StoredWorkspace),
+    plugins: Dict(String, store.StoredPlugin),
     events: List(Event),
   )
 }
@@ -314,6 +321,7 @@ pub fn start() -> Subject(MockMsg) {
           nodes: dict.new(),
           grants: dict.new(),
           workspaces: dict.new(),
+          plugins: dict.new(),
           events: [],
         ),
       )
@@ -421,6 +429,8 @@ pub fn seam(mock: Subject(MockMsg)) -> Store {
     delete_idle_nodes: fn(days) {
       call(mock, 5000, fn(r) { DeleteIdleNodes(days, r) })
     },
+    list_plugins: fn() { call(mock, 5000, ListPlugins) },
+    upsert_plugin: fn(row) { call(mock, 5000, fn(r) { UpsertPlugin(row, r) }) },
   )
 }
 
@@ -463,6 +473,12 @@ pub fn grants(mock: Subject(MockMsg)) -> List(store.StoredGrant) {
 /// row assertions.
 pub fn workspaces(mock: Subject(MockMsg)) -> List(store.StoredWorkspace) {
   call(mock, 5000, Workspaces)
+}
+
+/// Every stored plugin, name-sorted — for direct row assertions
+/// (envelopes included: the mock holds ciphertext, like the real store).
+pub fn plugins(mock: Subject(MockMsg)) -> List(store.StoredPlugin) {
+  call(mock, 5000, Plugins)
 }
 
 /// Truncate a thread's stored rows (models a crash between commits so
@@ -2072,6 +2088,45 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
           events: [EvDeleteIdleNodes(days), ..state.events],
         ),
       )
+    }
+
+    // ---- plugin rows (docs/plans/plugin-config.md, Phase 1) ----
+    ListPlugins(reply) -> {
+      let plugins =
+        state.plugins
+        |> dict.values
+        |> list.sort(fn(a, b) { string.compare(a.name, b.name) })
+      process.send(reply, Ok(plugins))
+      actor.continue(state)
+    }
+
+    UpsertPlugin(plugin, reply) -> {
+      let stored = case dict.get(state.plugins, plugin.name) {
+        Error(_) -> store.StoredPlugin(..plugin, updated_at: plugin.created_at)
+        Ok(existing) ->
+          store.StoredPlugin(
+            ..plugin,
+            created_at: existing.created_at,
+            updated_at: timing.wall_now_s(),
+          )
+      }
+      process.send(reply, Ok(Nil))
+      actor.continue(
+        State(
+          ..state,
+          plugins: dict.insert(state.plugins, plugin.name, stored),
+          events: [EvUpsertPlugin(plugin.name), ..state.events],
+        ),
+      )
+    }
+
+    Plugins(reply) -> {
+      let plugins =
+        state.plugins
+        |> dict.values
+        |> list.sort(fn(a, b) { string.compare(a.name, b.name) })
+      process.send(reply, plugins)
+      actor.continue(state)
     }
 
     Grants(reply) -> {

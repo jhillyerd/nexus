@@ -161,6 +161,9 @@ pub type Msg {
   /// Boot sweep (tui-pairing plan hygiene): delete idle node rows,
   /// replying with the swept names.
   DeleteIdleNodes(days: Int, reply: Subject(Result(List(String), String)))
+  // ---- plugin rows (docs/plans/plugin-config.md, Phase 1) ----
+  ListPlugins(reply: Subject(Result(List(store.StoredPlugin), String)))
+  UpsertPlugin(plugin: store.StoredPlugin, reply: Subject(Result(Nil, String)))
 }
 
 type State {
@@ -443,6 +446,12 @@ pub fn seam(store_actor: Subject(Msg)) -> store.Store {
     delete_idle_nodes: fn(days) {
       actor.call(store_actor, call_timeout_ms, fn(reply) {
         DeleteIdleNodes(days, reply)
+      })
+    },
+    list_plugins: fn() { actor.call(store_actor, call_timeout_ms, ListPlugins) },
+    upsert_plugin: fn(plugin) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        UpsertPlugin(plugin, reply)
       })
     },
   )
@@ -1258,6 +1267,46 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
         Error(error) -> Error(query_error(error))
       }
       process.send(reply, deleted)
+      actor.continue(state)
+    }
+
+    // ---- plugin rows (docs/plans/plugin-config.md, Phase 1) ----
+    ListPlugins(reply) -> {
+      let result =
+        sql.list_plugins(state.db)
+        |> result.map(fn(returned) {
+          returned.rows
+          |> list.map(fn(row) {
+            store.StoredPlugin(
+              name: row.name,
+              enabled: row.enabled,
+              settings_json: row.settings_json,
+              secrets_encrypted: row.secrets_encrypted,
+              key_version: row.key_version,
+              created_at: row.created_s,
+              updated_at: row.updated_s,
+            )
+          })
+        })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    UpsertPlugin(plugin, reply) -> {
+      let result =
+        sql.upsert_plugin(
+          state.db,
+          plugin.name,
+          plugin.enabled,
+          plugin.settings_json,
+          key_param(plugin.secrets_encrypted),
+          plugin.key_version,
+          int.to_float(plugin.created_at),
+        )
+        |> result.map(fn(_) { Nil })
+        |> result.map_error(query_error)
+      process.send(reply, result)
       actor.continue(state)
     }
 
