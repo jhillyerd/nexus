@@ -510,6 +510,7 @@ fn boot_start_enabled(
     cfg,
     factory,
     self,
+    def.name,
     built,
     proc_name,
     claimed_tools,
@@ -725,13 +726,20 @@ fn reconcile_after_persist(
   maybe_built: Option(Plugin),
 ) -> #(State, Result(PluginInfo, RegistryError)) {
   // Always stop any existing actor first so the pre-minted Name is free.
-  case rec.running {
+  let stop_res = case rec.running {
     Some(running) -> stop_actor(running)
-    None -> Nil
+    None -> Ok(Nil)
   }
 
-  case maybe_built {
-    None -> {
+  case stop_res, maybe_built {
+    Error(reason), _ -> {
+      log.error("plugin_registry", "plugin actor failed to stop cleanly", [
+        log.str("plugin", rec.def.name),
+        log.str("error", reason),
+      ])
+      #(state, Error(StartFailed(reason)))
+    }
+    Ok(Nil), None -> {
       let updated_rec =
         PluginRecord(
           ..rec,
@@ -750,13 +758,14 @@ fn reconcile_after_persist(
       #(next_state, Ok(to_info(next_state.key, updated_rec)))
     }
 
-    Some(built) -> {
+    Ok(Nil), Some(built) -> {
       let claimed_by_others = claimed_tool_names_excluding(state, rec.def.name)
       case
         start_actor(
           state.cfg,
           state.factory,
           state.self,
+          rec.def.name,
           built,
           rec.proc_name,
           claimed_by_others,
@@ -816,14 +825,14 @@ fn start_actor(
   cfg: Config,
   factory: Factory,
   self: Subject(Msg),
+  def_name: String,
   built: Plugin,
   proc_name: Name(tool_provider.Msg),
   claimed_tools: List(String),
 ) -> Result(RunningActor, String) {
-  let plugin_name = built.name
   let arg =
     ChildArgument(plugin: built, name: proc_name, on_start: fn(pid, subject) {
-      process.send(self, ActorStarted(plugin_name, pid, subject))
+      process.send(self, ActorStarted(def_name, pid, subject))
     })
   use started <- result.try(
     case rescue.rescue(fn() { factory_supervisor.start_child(factory, arg) }) {
@@ -834,7 +843,7 @@ fn start_actor(
   )
   case tool_provider.list_tools(proc_name, boot_ask_ms) {
     Error(reason) -> {
-      stop_pid_subject(started.pid, started.data)
+      let _ = stop_pid_subject(started.pid, started.data)
       Error(
         "plugin '" <> built.name <> "' did not answer ListTools: " <> reason,
       )
@@ -842,16 +851,16 @@ fn start_actor(
     Ok(defs) ->
       case
         plugin.catalog_entries(
-          cfg.plugin_timeout_ms,
-          cfg.plugin_max_output_chars,
-          built,
-          proc_name,
-          dict.new(),
-          defs,
+          default_timeout_ms: cfg.plugin_timeout_ms,
+          max_output_chars: cfg.plugin_max_output_chars,
+          p: built,
+          name: proc_name,
+          table: dict.new(),
+          defs: defs,
         )
       {
         Error(reason) -> {
-          stop_pid_subject(started.pid, started.data)
+          let _ = stop_pid_subject(started.pid, started.data)
           Error(reason)
         }
         Ok(entries) ->
@@ -861,7 +870,7 @@ fn start_actor(
             })
           {
             Ok(dup) -> {
-              stop_pid_subject(started.pid, started.data)
+              let _ = stop_pid_subject(started.pid, started.data)
               Error(
                 "plugin '"
                 <> built.name
@@ -893,13 +902,20 @@ fn claimed_tool_names_excluding(
   })
 }
 
-fn stop_actor(running: RunningActor) -> Nil {
+fn stop_actor(running: RunningActor) -> Result(Nil, String) {
   stop_pid_subject(running.pid, running.subject)
 }
 
-fn stop_pid_subject(pid: Pid, subject: Subject(plugin.SdkMsg)) -> Nil {
+/// Gracefully stop a running plugin actor via `plugin.stop` (normal exit so
+/// `supervision.Transient` does NOT restart it). Never calls `process.kill`,
+/// which is an abnormal exit that would trigger a `Transient` restart under
+/// the same registered name.
+fn stop_pid_subject(
+  pid: Pid,
+  subject: Subject(plugin.SdkMsg),
+) -> Result(Nil, String) {
   case process.is_alive(pid) {
-    False -> Nil
+    False -> Ok(Nil)
     True -> {
       let mon = process.monitor(pid)
       let _ = rescue.rescue(fn() { plugin.stop(subject) })
@@ -907,11 +923,10 @@ fn stop_pid_subject(pid: Pid, subject: Subject(plugin.SdkMsg)) -> Nil {
         process.new_selector()
         |> process.select_specific_monitor(mon, fn(_) { Nil })
       case process.selector_receive(selector, stop_timeout_ms) {
-        Ok(Nil) -> Nil
+        Ok(Nil) -> Ok(Nil)
         Error(Nil) -> {
-          process.kill(pid)
-          let _ = process.selector_receive(selector, 500)
           process.demonitor_process(mon)
+          Error("plugin actor did not stop within timeout")
         }
       }
     }

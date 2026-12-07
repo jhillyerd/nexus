@@ -939,16 +939,18 @@ fn reject_removed_plugin_env(
     "NEXUS_SEARXNG_BASE_URL",
     "NEXUS_SEARXNG_TOKEN",
   ]
-  case
-    list.find(removed, fn(name) { option.is_some(optional_string(get, name)) })
-  {
-    Ok(name) ->
+  let present =
+    list.filter(removed, fn(name) { option.is_some(optional_string(get, name)) })
+  case present {
+    [] -> Ok(Nil)
+    names -> {
+      let joined = string.join(names, ", ")
       Error(
-        name
-        <> " has been removed: configure plugins in Settings → Plugins and unset "
-        <> name,
+        joined
+        <> " removed: configure plugins in Settings → Plugins and unset "
+        <> joined,
       )
-    Error(Nil) -> Ok(Nil)
+    }
   }
 }
 

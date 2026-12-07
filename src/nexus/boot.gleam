@@ -1,25 +1,14 @@
 //// Boot: load config (loudly), then bring up the supervision tree — one
-//// OneForAll root, started in the order ARCHITECTURE.md §2 maps: the
-//// **store** first (persistence is mandatory — an unreachable database
-//// fails boot), the **provider registry** second (it loads and
-//// decrypt-validates every provider row), the **bot registry** third
-//// (it loads the bot table — the settings entities group), the thread
-//// **factory supervisor** fourth, the **thread registry** fifth (it
-//// hydrates the dormant set from the store before serving), and the
-//// mist server last, so HTTP traffic always finds a live registry.
-////
-//// Beside the root sits ONE separate tree, started before it (plugin-api
-//// plan Phase 1): `plugin_sup`, a OneForOne supervisor over the
-//// configured tool-provider actors, linked to this process — a
-//// crash-looping plugin exhausts its tolerance and takes boot down
-//// with it (the root tree's own fail-loud mechanism, applied to
-//// plugins), while a single crashing plugin restarts alone instead of
-//// restarting every thread actor. It is separate because the boot-built
-//// provider table (each provider's bounded `ListTools` snapshot) must
-//// be ONE value shared by the bot registry's toolset validation and
-//// the thread registry's resolution — root-tree children cannot hand
-//// values to each other. `NEXUS_PLUGINS` unset (the default) starts no
-//// tree and changes nothing.
+//// OneForAll root, started in the order ARCHITECTURE.md §2 maps:
+//// 1. **store** (persistence is mandatory — an unreachable database fails boot),
+//// 2. **plugin factory supervisor** (`Transient` children for enabled plugins),
+//// 3. **plugin registry** (loads plugin rows from Postgres, decrypts/starts
+////    enabled plugins with `Errored` fallback),
+//// 4. **provider registry** (loads and decrypt-validates every provider row),
+//// 5. **bot registry** (loads the bot table),
+//// 6. **thread factory supervisor**,
+//// 7. **thread registry** (hydrates the dormant set from the store),
+//// 8. **mist server** last, so HTTP traffic always finds live registries.
 ////
 //// Thread actors are started dynamically as temporary children of the
 //// factory; the registry replaces them by restarting through the factory
@@ -45,6 +34,7 @@ import nexus/config
 import nexus/llm/provider_registry
 import nexus/store/persist
 import nexus/support/log
+import nexus/support/rescue
 import nexus/thread/thread_registry
 import nexus/tools
 import nexus/tools/mcp_adapter
@@ -235,20 +225,32 @@ pub fn main() -> Nil {
               // validation — a bot save must not depend on a server's
               // mood); the freeze happens per THREAD at create.
               fn(names) {
-                let providers =
-                  plugin_registry.provider_table(process.named_subject(
-                    plugin_registry_name,
-                  ))
-                bot_validate_tools(cfg, providers, foreign)(names)
+                case
+                  rescue.rescue(fn() {
+                    plugin_registry.provider_table(process.named_subject(
+                      plugin_registry_name,
+                    ))
+                  })
+                {
+                  Ok(providers) ->
+                    bot_validate_tools(cfg, providers, foreign)(names)
+                  Error(_) -> Error("plugin registry is unavailable")
+                }
               },
               // The pinnable-catalog enumeration (issue #121): reads live
               // enabled plugin tools from `plugin_registry` alongside
               // compiled-in tools and mounted MCP servers.
               fn() {
-                let providers =
-                  plugin_registry.provider_table(process.named_subject(
-                    plugin_registry_name,
-                  ))
+                let providers = case
+                  rescue.rescue(fn() {
+                    plugin_registry.provider_table(process.named_subject(
+                      plugin_registry_name,
+                    ))
+                  })
+                {
+                  Ok(table) -> table
+                  Error(_) -> dict.new()
+                }
                 let tools.Catalog(catalog_tools, unavailable) =
                   tools.catalog(providers, foreign, tools.freeze_ask_ms + 2000)
                 let defaults = tools.bot_default_names(cfg)

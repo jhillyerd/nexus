@@ -146,7 +146,7 @@ tied to what**.
 | store actor (`nexus/store/persist`) | y | 1 per VM | boot → shutdown | shared by everything; owns the Postgres pool |
 | `plugin_sup` (`nexus/tools/plugin_registry`) | y (factory supervisor) | 1 per VM | boot → shutdown | `Transient` factory inside root after `store`; restarts crashed plugin actors alone while intentional stops stay stopped |
 | `plugin_registry` (`nexus/tools/plugin_registry`) | y | 1 per VM | boot → shutdown | shared; owns DB-backed plugin rows, AES-256-GCM secret encryption, dynamic `plugin_sup` lifecycle, and live `ProviderTable` projection |
-| plugin provider actor (`nexus/tools/plugin` SDK) | y | 1 per enabled plugin | boot → shutdown (supervised) | one plugin's tools; registered under `nexus_plugin_<name>`, addressed by name; restart re-registers |
+| plugin provider actor (`nexus/tools/plugin` SDK) | y | 1 per enabled plugin | enable → disable / shutdown (supervised) | one plugin's tools; registered under `nexus_plugin_<name>`, addressed by name; restart re-registers |
 | plugin tool worker (`nexus/tools/plugin`) | n | 0..N per provider | one tool call | one tool call; **unlinked** + monitored by the provider actor (crash answers `plugin tool crashed`) |
 | `mcp_sup` (`nexus/tools/mcp_adapter`) | y (supervisor) | 0..1 per VM (`NEXUS_MCP_SERVERS_JSON` set) | boot → shutdown | separate `OneForOne` tree **linked to boot main**; adapters never crash — failed servers log loudly, stay mounted for hydration, and fail live asks honestly |
 | MCP adapter actor (`nexus/tools/mcp_adapter`) | y | 1 per configured server | boot → shutdown (supervised) | one stdio server's tools; registered under `nexus_plugin_<name>`, addressed by name; owns the server's BEAM port; `Down` phase on child exit, retry = nexus restart |

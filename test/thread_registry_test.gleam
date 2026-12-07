@@ -1751,8 +1751,8 @@ pub fn unknown_toolset_create_refused_test() {
 }
 
 /// Plugin-api Phase 1, at the registry seam: an explicit create naming
-/// a plugin's qualified tool resolves through the boot-built provider
-/// table (a real `plugin.boot` actor — the full stack), persists the
+/// a plugin's qualified tool resolves through the `plugin_registry` provider
+/// table (real supervised actor — the full stack), persists the
 /// resolved names like any toolset, and a plugin-shaped name the table
 /// does not know refuses with the SAME `UnknownToolset` error as any
 /// other unknown name — one refusal vocabulary, no new semantics.

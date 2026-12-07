@@ -12083,7 +12083,7 @@ pub fn settings_plugins_tab_list_and_schema_dialog_test() {
 
   let model =
     new_model()
-    |> step(ui.PluginsLoaded([sx, broken]))
+    |> step(ui.PluginsLoaded(0, [sx, broken]))
     |> step(ui.SettingsToggled)
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.PluginsTab)))
 
@@ -12101,8 +12101,10 @@ pub fn settings_plugins_tab_list_and_schema_dialog_test() {
   let dialog_model =
     step(model, ui.Settings(ui_settings.PluginEditToggled("searxng")))
   let dialog_html = view_string(dialog_model)
-  should_contain(dialog_html, "id=\"edit-plugin-searxng-dialog\"")
-  should_contain(dialog_html, "open")
+  should_contain(
+    dialog_html,
+    "class=\"settings-dialog\" id=\"edit-plugin-searxng-dialog\" open",
+  )
   // All 5 FieldKinds rendered from schema:
   should_contain(dialog_html, "name=\"setting:base_url\"")
   should_contain(dialog_html, "type=\"url\"")
@@ -12116,8 +12118,7 @@ pub fn settings_plugins_tab_list_and_schema_dialog_test() {
   should_contain(dialog_html, "type=\"text\"")
   should_contain(dialog_html, "name=\"setting:retries\"")
   should_contain(dialog_html, "type=\"number\"")
-  should_contain(dialog_html, "name=\"bool:strict\"")
-  should_contain(dialog_html, "checked")
+  should_contain(dialog_html, "checked id=\"edit-plugin-searxng-field-strict\"")
 
   // Unconfigured secret omits clear checkbox and shows "Not set".
   let broken_dialog =
@@ -12141,7 +12142,7 @@ pub fn settings_plugins_errors_refresh_bot_catalog_and_hostile_text_test() {
 
   let base =
     new_model()
-    |> step(ui.PluginsLoaded([hostile]))
+    |> step(ui.PluginsLoaded(0, [hostile]))
     |> step(ui.SettingsToggled)
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.PluginsTab)))
 
@@ -12206,12 +12207,13 @@ pub fn settings_plugins_errors_refresh_bot_catalog_and_hostile_text_test() {
   after_toggle.bot_tools |> should.equal(ui_settings.ToolCatalogIdle)
   should.be_true(list.contains(signals, ui_settings.PluginsChanged))
 
-  // Load failure renders failed-settled retry row.
+  // Load failure renders failed-settled retry row (matching current gen = 2
+  // after SettingsToggled + TabSelected bumped plugins_gen).
   let load_failed_html =
     new_model()
     |> step(ui.SettingsToggled)
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.PluginsTab)))
-    |> step(ui.PluginsFailed("plugin registry is unavailable"))
+    |> step(ui.PluginsFailed(2, "plugin registry is unavailable"))
     |> view_string
   should_contain(load_failed_html, "Plugins could not be loaded.")
   should_contain(load_failed_html, "id=\"retry-plugins-load\"")

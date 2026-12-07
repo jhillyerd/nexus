@@ -93,8 +93,9 @@ encrypted secrets). Plugin and MCP tools never enter the default toolset;
 attach them via a bot template's explicit toolset.
 
 > Note: `NEXUS_PLUGINS`, `NEXUS_SEARXNG_BASE_URL`, and `NEXUS_SEARXNG_TOKEN`
-> have been removed; if any of them are still set at boot, Nexus exits with a
-> clear error so existing installs cannot silently lose plugin configuration.
+> have been removed; if any of them are still set to a non-empty value at boot,
+> Nexus exits with a clear error so existing installs cannot silently lose
+> plugin configuration.
 
 | Variable | Default | Meaning |
 |---|---|---|

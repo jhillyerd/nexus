@@ -2319,28 +2319,37 @@ pub fn update(
         }
       }
 
-    PluginConfigured(_name, Ok(info)) -> #(
-      State(
-        // Close ONLY this plugin's dialog (the `Created` convention):
-        // unrelated open editors/dialogs/confirms survive the landing.
-        ..state,
-        plugin_edit: None,
-        edit_plugin_gen: bump_if(
-          state.edit_plugin_gen,
-          option.is_some(state.plugin_edit),
+    PluginConfigured(name, Ok(info)) -> {
+      let #(next_bot_tools, catalog_eff) =
+        refresh_bot_tools_after_plugin(state, bots)
+      let closing_this = state.plugin_edit == Some(name)
+      #(
+        State(
+          // Close ONLY when this plugin's own dialog is still open; an
+          // unrelated dialog (another plugin, bot, or provider) survives.
+          ..state,
+          plugin_edit: case closing_this {
+            True -> None
+            False -> state.plugin_edit
+          },
+          edit_plugin_gen: bump_if(state.edit_plugin_gen, closing_this),
+          dialog_dirty: case closing_this {
+            True -> False
+            False -> state.dialog_dirty
+          },
+          discard_pending: case closing_this {
+            True -> None
+            False -> state.discard_pending
+          },
+          plugin_last_error: None,
+          pending_op: None,
+          bot_tools: next_bot_tools,
+          status_notice: Some(named_notice("Plugin", info.title, "saved")),
         ),
-        dialog_dirty: False,
-        discard_pending: None,
-        plugin_last_error: None,
-        pending_op: None,
-        // Reset cached bot tool catalog so newly enabled/disabled plugin tools
-        // appear immediately the next time a Bot dialog opens.
-        bot_tools: ToolCatalogIdle,
-        status_notice: Some(named_notice("Plugin", info.title, "saved")),
-      ),
-      effect.none(),
-      [PluginsChanged, ErrorCleared],
-    )
+        catalog_eff,
+        [PluginsChanged, ErrorCleared],
+      )
+    }
 
     PluginConfigured(_name, Error(reason)) -> #(
       State(
@@ -2358,17 +2367,17 @@ pub fn update(
         True -> "enabled"
         False -> "disabled"
       }
+      let #(next_bot_tools, catalog_eff) =
+        refresh_bot_tools_after_plugin(state, bots)
       #(
         State(
           ..state,
           pending_op: None,
           plugin_last_error: None,
-          // Reset cached bot tool catalog so enabled/disabled plugin tools
-          // reflect immediately in the Bot dialog tool picker.
-          bot_tools: ToolCatalogIdle,
+          bot_tools: next_bot_tools,
           status_notice: Some(named_notice("Plugin", info.title, verb)),
         ),
-        effect.none(),
+        catalog_eff,
         [PluginsChanged, ErrorCleared],
       )
     }
@@ -8039,4 +8048,18 @@ fn toggle_plugin_effect(
     })
     Nil
   })
+}
+
+/// If a Bot dialog is already open when a plugin mutation lands, trigger an
+/// immediate catalog refresh instead of leaving the open picker stuck in
+/// `ToolCatalogIdle`. Otherwise reset to `ToolCatalogIdle` so the next Bot
+/// dialog open fetches the updated plugin tools.
+fn refresh_bot_tools_after_plugin(
+  state: State,
+  bots: Subject(bot_registry.Msg),
+) -> #(ToolCatalogState, Effect(Msg)) {
+  case state.bots_open || option.is_some(state.bot_edit) {
+    True -> #(ToolCatalogLoading, bot_tools_effect(bots))
+    False -> #(ToolCatalogIdle, effect.none())
+  }
 }

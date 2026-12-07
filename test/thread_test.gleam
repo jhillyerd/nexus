@@ -4208,3 +4208,75 @@ pub fn overflow_recovery_refused_after_tool_activity_test() {
   should.be_error(process.receive(sub, 300))
   transcript.compactions(thread.snapshot(sess)) |> should.equal([])
 }
+
+/// Plugin-config Phase 2: `UpdateToolset` arriving mid-turn defers until
+/// `WorkerDone` so the in-flight turn completes under its original runner and
+/// envelope, while the next turn uses the swapped bundle.
+pub fn update_toolset_defers_until_turn_completes_test() {
+  let started_v1 = process.new_subject()
+  let used = process.new_subject()
+  let runner_v1 = fn(
+    _ep,
+    tr,
+    _cancel,
+    _del,
+    _env,
+    emit: fn(loop.LoopEvent) -> Nil,
+  ) {
+    let release = process.new_subject()
+    process.send(started_v1, release)
+    let _ = process.receive(release, 2000)
+    process.send(used, "v1")
+    emit(loop.StreamEvent(openai.TokenDelta("from-v1")))
+    thread.StreamDone(
+      stats(),
+      transcript.append_assistant(tr, "from-v1")
+        |> transcript.stamp(timing.wall_now_s()),
+    )
+  }
+  let runner_v2 = fn(
+    _ep,
+    tr,
+    _cancel,
+    _del,
+    _env,
+    emit: fn(loop.LoopEvent) -> Nil,
+  ) {
+    process.send(used, "v2")
+    emit(loop.StreamEvent(openai.TokenDelta("from-v2")))
+    thread.StreamDone(
+      stats(),
+      transcript.append_assistant(tr, "from-v2")
+        |> transcript.stamp(timing.wall_now_s()),
+    )
+  }
+
+  let sess = start_with(runner_v1)
+  let sub = join(sess)
+  let _ = expect_event(sub)
+
+  // Start Turn 1 under runner_v1 and wait until its worker is in flight.
+  should.equal(thread.send_message(sess, "turn 1"), thread.Sent)
+  let assert Ok(release_v1) = process.receive(started_v1, 2000)
+
+  // Send UpdateToolset mid-turn with runner_v2.
+  let v2_toolset =
+    thread.Toolset(
+      names: [],
+      specs: [],
+      runner: runner_v2,
+      utility_runner: fn(_, _, _, _) { Error("unused") },
+      compaction_runner: fn(_, _, _, _, _, _, _) { Error("unused") },
+    )
+  process.send(sess, thread.UpdateToolset(v2_toolset))
+
+  // Release Turn 1: it finishes with runner_v1.
+  process.send(release_v1, Nil)
+  drain_until_turn_done(sub)
+  process.receive(used, 2000) |> should.equal(Ok("v1"))
+
+  // Turn 2 uses the swapped runner_v2.
+  should.equal(thread.send_message(sess, "turn 2"), thread.Sent)
+  drain_until_turn_done(sub)
+  process.receive(used, 2000) |> should.equal(Ok("v2"))
+}

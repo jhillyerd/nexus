@@ -339,12 +339,12 @@ pub fn validate_plugin(p: Plugin) -> Result(Nil, String) {
 /// before any name enters the catalog, where a bad entry could freeze
 /// into a thread's envelope.
 pub fn catalog_entries(
-  default_timeout_ms: Int,
-  max_output_chars: Int,
-  p: Plugin,
-  name: Name(tool_provider.Msg),
-  table: tools.ProviderTable,
-  defs: List(ToolDef),
+  default_timeout_ms default_timeout_ms: Int,
+  max_output_chars max_output_chars: Int,
+  p p: Plugin,
+  name name: Name(tool_provider.Msg),
+  table table: tools.ProviderTable,
+  defs defs: List(ToolDef),
 ) -> Result(tools.ProviderTable, String) {
   let timeout_ms = option.unwrap(p.timeout_ms, default_timeout_ms)
   list.try_fold(defs, table, fn(table, def) {

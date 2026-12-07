@@ -754,8 +754,8 @@ fn send_frame(state: State, frame: String) -> Result(Nil, String) {
 ///    working from the manifest (the plan's
 ///    hydration-never-contacts-the-server property). A server absent
 ///    from CONFIG is absent from the map — its names refuse as
-///    unknown, the same loud rule as a plugin removed from
-///    `NEXUS_PLUGINS`. The map is ONE value shared by the bot
+///    unknown. Server names that collide with compiled-in plugins are
+///    refused at boot. The map is ONE value shared by the bot
 ///    registry's validation and the thread registry's freeze — the
 ///    same threading rule as the plugin table.
 pub fn boot(

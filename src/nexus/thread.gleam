@@ -1093,6 +1093,11 @@ type State {
     /// built. Validation happens at ENQUEUE (fast refusal), not at
     /// apply.
     pending_roster: List(RosterChange),
+    /// Pending toolset swap queued while a turn is in flight
+    /// (`docs/plans/plugin-config.md`, Phase 2): applied in `WorkerDone` /
+    /// `WorkerDown` after terminal usage accounting so an active turn always
+    /// measures against its own envelope while the next turn uses the new one.
+    pending_toolset: Option(Toolset),
     /// Utility side-call state (utility-titles plan §4.2).
     utility: UtilityState,
     /// A debounce is OWED: `UtilityStart` fired while a turn was in flight
@@ -1128,10 +1133,11 @@ type State {
     /// or channel) refuses human Sends and manual compaction without a
     /// restart. Never a request byte.
     archived: Bool,
-    /// Frozen request options derived once from `toolset.specs` at actor
-    /// start (`loop.frozen_options`). Used to serialize the transcript
-    /// through the single encode path (`transcript.request_body`) for
-    /// bytes-per-token calibration and fallback estimation.
+    /// Active request options derived from `toolset.specs` at actor start and
+    /// refreshed between turns by `UpdateToolset` (`loop.frozen_options`).
+    /// Used to serialize the transcript through the single encode path
+    /// (`transcript.request_body`) for bytes-per-token calibration and
+    /// fallback estimation.
     base_opts: transcript.Options,
     /// Current context usage (display/budget metadata — never enters
     /// request bytes).
@@ -1305,6 +1311,7 @@ fn start_builder(spec: ThreadSpec) {
       roster: roster,
       env_execs: dict.new(),
       pending_roster: [],
+      pending_toolset: None,
       utility_apply: utility_apply,
     ))
     |> actor.returning(self)
@@ -1527,17 +1534,11 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
       actor.continue(State(..state, archived: archived))
     }
 
-    UpdateToolset(toolset) -> {
-      actor.continue(
-        State(
-          ..state,
-          runner: toolset.runner,
-          utility_runner: toolset.utility_runner,
-          compaction_runner: toolset.compaction_runner,
-          base_opts: loop.frozen_options(toolset.specs),
-        ),
-      )
-    }
+    UpdateToolset(toolset) ->
+      case state.turn {
+        Idle -> actor.continue(apply_toolset(state, toolset))
+        _ -> actor.continue(State(..state, pending_toolset: Some(toolset)))
+      }
 
     Stop -> {
       let state = case state.turn {
@@ -1990,18 +1991,26 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           // request is built, and the utility arm reads commit state.
           actor.continue(case overflow_reason {
             Some(_) ->
-              // Queued roster rows drain first (they are committed
-              // transcript state, and the emergency cut-point picker
-              // must see them) — then the recovery worker spawns on the
-              // drained snapshot.
-              arm_overflow_compaction(drain_pending_roster(state))
+              // Queued roster rows and deferred toolset swaps drain first
+              // (after terminal usage accounting above), then the recovery
+              // worker spawns on the drained snapshot.
+              arm_overflow_compaction(
+                state
+                |> drain_pending_toolset
+                |> drain_pending_roster,
+              )
             None ->
               // The auto-compaction trigger (Phase 3): a committed turn
               // over threshold arms the post-turn debounce behind the
               // utility arm (§6.2 serialization — the utility side call
               // wins the slot, the compaction trigger is owed if blocked).
               arm_compaction(
-                arm_utility(drain_pending_roster(state), committed),
+                arm_utility(
+                  state
+                    |> drain_pending_toolset
+                    |> drain_pending_roster,
+                  committed,
+                ),
                 committed,
               )
           })
@@ -2403,11 +2412,9 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
                     ),
                   ),
                 )
-                // Queued roster changes (environments plan Phase 2a) drain
-                // here too: a crashed worker installs NO transcript, so
-                // there is nothing to clobber — the queued attach/detach
-                // apply against the committed transcript exactly as they
-                // would after `WorkerDone` (which is unreachable now).
+                // Queued toolset swaps and roster changes drain here too
+                // (`WorkerDone` is unreachable after a worker crash).
+                |> drain_pending_toolset
                 |> drain_pending_roster
               // A crashed turn committed nothing, but an auto-compaction
               // trigger owed from before the turn (finish_utility delivery)
@@ -2823,6 +2830,24 @@ fn handle_roster_change(
 /// actor-side append must land after install, before the next request).
 /// Each already validated at enqueue against the same preview, so the
 /// fold succeeds; an impossible `Error` is dropped (defensive).
+fn apply_toolset(state: State, toolset: Toolset) -> State {
+  State(
+    ..state,
+    runner: toolset.runner,
+    utility_runner: toolset.utility_runner,
+    compaction_runner: toolset.compaction_runner,
+    base_opts: loop.frozen_options(toolset.specs),
+    pending_toolset: None,
+  )
+}
+
+fn drain_pending_toolset(state: State) -> State {
+  case state.pending_toolset {
+    None -> state
+    Some(toolset) -> apply_toolset(state, toolset)
+  }
+}
+
 fn drain_pending_roster(state: State) -> State {
   list.fold(
     state.pending_roster,

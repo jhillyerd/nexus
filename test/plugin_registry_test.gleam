@@ -372,6 +372,25 @@ pub fn boot_errored_enabled_row_does_not_brick_boot_test() {
       updated_at: 1_700_000_000,
     ))
 
+  // Also verify a DISABLED row with corrupt ciphertext boots cleanly as
+  // Disabled (not decrypted at boot).
+  let disabled_mock = store_mock.start()
+  let disabled_seam = store_mock.seam(disabled_mock)
+  let assert Ok(Nil) =
+    disabled_seam.upsert_plugin(store.StoredPlugin(
+      name: "searxng",
+      enabled: False,
+      settings_json: "{\"base_url\":\"http://localhost:8080\"}",
+      secrets_encrypted: Some(bad_env),
+      key_version: 1,
+      created_at: 1_700_000_000,
+      updated_at: 1_700_000_000,
+    ))
+  let disabled_reg = start_registry(disabled_seam, fn(_) { Nil })
+  let assert Ok(sx_off) = plugin_registry.get_plugin(disabled_reg, "searxng")
+  sx_off.enabled |> should.equal(False)
+  sx_off.status |> should.equal(plugin_registry.Disabled)
+
   // Boot succeeds: searxng is Errored (excluded from ProviderTable), example
   // is Running.
   let reg = start_registry(seam, fn(_) { Nil })
