@@ -8237,7 +8237,7 @@ fn plugin_edit_dialog(
               )
             ]),
             html.footer([attr.class("settings-pop-foot")], [
-              html.div([attr.class("form-actions")], [
+              html.div([attr.class("settings-pop-actions")], [
                 html.button(
                   [
                     attr.type_("button"),
@@ -8857,7 +8857,7 @@ fn mcp_add_dialog(state: State, saving: Bool) -> Element(Msg) {
               }),
             ]),
             html.footer([attr.class("settings-pop-foot")], [
-              html.div([attr.class("form-actions")], [
+              html.div([attr.class("settings-pop-actions")], [
                 html.button(
                   [
                     attr.type_("button"),
@@ -9068,7 +9068,7 @@ fn mcp_edit_dialog(
               }),
             ]),
             html.footer([attr.class("settings-pop-foot")], [
-              html.div([attr.class("form-actions")], [
+              html.div([attr.class("settings-pop-actions")], [
                 html.button(
                   [
                     attr.type_("button"),
