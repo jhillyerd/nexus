@@ -32,6 +32,7 @@ import nexus/thread/loop
 import nexus/thread/thread_registry
 import nexus/thread/transcript
 import nexus/tools
+import nexus/tools/mcp_registry
 import nexus/tools/plugin_registry
 import nexus/tools/tool_provider
 import nexus/ui
@@ -56,6 +57,21 @@ fn stub_plugins() -> process.Subject(plugin_registry.Msg) {
   started.data
 }
 
+fn stub_mcp() -> process.Subject(mcp_registry.Msg) {
+  let assert Ok(started) =
+    actor.new(Nil)
+    |> actor.on_message(fn(state, msg) {
+      case msg {
+        mcp_registry.List(reply) -> process.send(reply, [])
+        mcp_registry.ForeignServers(reply) -> process.send(reply, dict.new())
+        _ -> Nil
+      }
+      actor.continue(state)
+    })
+    |> actor.start
+  started.data
+}
+
 fn new_model() -> ui.Model {
   let #(model, _effect) =
     ui.init(ui.Flags(
@@ -63,6 +79,7 @@ fn new_model() -> ui.Model {
       providers: process.new_subject(),
       bots: process.new_subject(),
       plugins: process.new_subject(),
+      mcp: process.new_subject(),
       models_timeout_ms: 60_000,
       thread: None,
       store: store_mock.seam(store_mock.start()),
@@ -80,6 +97,7 @@ fn new_model_with_thread(id: Option(String)) -> ui.Model {
       providers: process.new_subject(),
       bots: process.new_subject(),
       plugins: process.new_subject(),
+      mcp: process.new_subject(),
       models_timeout_ms: 60_000,
       thread: id,
       store: store_mock.seam(store_mock.start()),
@@ -3379,6 +3397,7 @@ pub fn meta_updated_refreshes_sidebar_test() {
         providers: providers,
         bots: bots,
         plugins: stub_plugins(),
+        mcp: stub_mcp(),
         models_timeout_ms: 60_000,
         thread: None,
         store: seam,
@@ -3530,6 +3549,7 @@ pub fn send_moves_previous_day_row_into_today_immediately_test() {
         providers: providers,
         bots: bots,
         plugins: stub_plugins(),
+        mcp: stub_mcp(),
         models_timeout_ms: 60_000,
         thread: Some("s-old"),
         store: seam,
@@ -3631,6 +3651,7 @@ pub fn connect_with_configured_provider_never_notes_no_provider_test() {
         providers: providers,
         bots: bots,
         plugins: stub_plugins(),
+        mcp: stub_mcp(),
         models_timeout_ms: 60_000,
         thread: None,
         store: seam,
@@ -3803,6 +3824,7 @@ pub fn thread_switch_drops_left_thread_stream_test() {
         providers: providers,
         bots: bots,
         plugins: stub_plugins(),
+        mcp: stub_mcp(),
         models_timeout_ms: 60_000,
         thread: Some(a.id),
         store: seam,
@@ -3896,6 +3918,7 @@ pub fn meta_updated_from_other_thread_refreshes_sidebar_test() {
         providers: providers,
         bots: bots,
         plugins: stub_plugins(),
+        mcp: stub_mcp(),
         models_timeout_ms: 60_000,
         thread: Some(a.id),
         store: seam,
@@ -4015,7 +4038,6 @@ fn test_config() -> config.Config {
     codemode_max_output_chars: 32_768,
     plugin_timeout_ms: 30_000,
     plugin_max_output_chars: 32_768,
-    mcp_servers: [],
     workspace_root: None,
     workspace_sandbox: config.SandboxNone,
     workspace_sandbox_bin: None,
@@ -4696,6 +4718,7 @@ pub fn bot_picker_submit_roundtrip_test() {
         providers: providers,
         bots: bots,
         plugins: stub_plugins(),
+        mcp: stub_mcp(),
         models_timeout_ms: 60_000,
         thread: None,
         store: seam,
@@ -5702,6 +5725,7 @@ fn boot_create_runtime(
         providers: providers,
         bots: bots,
         plugins: stub_plugins(),
+        mcp: stub_mcp(),
         models_timeout_ms: 60_000,
         thread: None,
         store: store_mock.seam(store_mock.start()),
@@ -12206,6 +12230,7 @@ pub fn settings_plugins_errors_refresh_bot_catalog_and_hostile_text_test() {
       process.new_subject(),
       process.new_subject(),
       process.new_subject(),
+      process.new_subject(),
       1000,
     )
   after_toggle.bot_tools |> should.equal(ui_settings.ToolCatalogIdle)
@@ -12221,4 +12246,121 @@ pub fn settings_plugins_errors_refresh_bot_catalog_and_hostile_text_test() {
     |> view_string
   should_contain(load_failed_html, "Plugins could not be loaded.")
   should_contain(load_failed_html, "id=\"retry-plugins-load\"")
+}
+
+/// Settings MCP tab (docs/plans/plugin-config.md, Phase 4):
+/// - Renders MCP servers with status badges, command/args preview, discovered
+///   tools, and masked `configured_env_keys` (never secret values).
+/// - Add dialog, Edit dialog (with per-key Clear checkboxes and blank env
+///   textarea), and two-step Delete confirmation.
+/// - Escapes hostile text (`<script>`) in server names, commands, and errors.
+/// - Resets cached Bot tool picker catalog on MCP mutations.
+pub fn settings_mcp_tab_renders_crud_dialogs_and_hostile_text_test() {
+  let github =
+    mcp_registry.McpServerInfo(
+      name: "github",
+      enabled: True,
+      status: mcp_registry.Running,
+      command: "npx",
+      args: ["-y", "@modelcontextprotocol/server-github"],
+      configured_env_keys: ["GITHUB_TOKEN"],
+      timeout_ms: Some(15_000),
+      tools: [
+        tool_provider.ToolDef(
+          name: "get_issue",
+          title: None,
+          description: "Fetch issue",
+          parameters_json: "{\"type\":\"object\"}",
+        ),
+      ],
+    )
+  let hostile =
+    mcp_registry.McpServerInfo(
+      name: "bad",
+      enabled: True,
+      status: mcp_registry.Errored("<script>alert(1)</script>"),
+      command: "./<script>evil</script>",
+      args: [],
+      configured_env_keys: [],
+      timeout_ms: None,
+      tools: [],
+    )
+
+  // SettingsToggled -> mcp_gen = 1; TabSelected(McpTab) -> mcp_gen = 2.
+  let base =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.McpTab)))
+    |> step(ui.McpLoaded(2, [github, hostile]))
+
+  let html = view_string(base)
+  should_contain(html, "id=\"mcp-panel\"")
+  should_contain(html, "github")
+  should_contain(html, "npx -y @modelcontextprotocol/server-github")
+  should_contain(html, "Tools: github__get_issue")
+  should_contain(html, "Env keys: GITHUB_TOKEN")
+  should_contain(html, "enabled")
+  should_contain(html, "error")
+  // Hostile text must be escaped as text nodes, never raw <script>.
+  should_not_contain(html, "<script>alert(1)</script>")
+  should_not_contain(html, "<script>evil</script>")
+  should_contain(html, "&lt;script&gt;alert(1)&lt;/script&gt;")
+
+  // Opening Add dialog renders the add form.
+  let add_html =
+    base
+    |> step(ui.Settings(ui_settings.McpAddToggled))
+    |> view_string
+  should_contain(add_html, "id=\"add-mcp-dialog\"")
+  should_contain(add_html, "id=\"add-mcp-name\"")
+  should_contain(add_html, "id=\"add-mcp-command\"")
+  should_contain(add_html, "id=\"add-mcp-env\"")
+
+  // Opening Edit dialog renders existing command/args, per-key Clear checkbox,
+  // and blank env textarea (no secret values).
+  let edit_html =
+    base
+    |> step(ui.Settings(ui_settings.McpEditToggled("github")))
+    |> view_string
+  should_contain(edit_html, "id=\"edit-mcp-github-dialog\"")
+  should_contain(edit_html, "name=\"clear_env:GITHUB_TOKEN\"")
+  should_contain(edit_html, "Leave blank to keep existing values")
+
+  // Arming Delete shows two-step confirmation strip.
+  let del_html =
+    base
+    |> step(ui.Settings(ui_settings.McpDeleteArmed("github")))
+    |> view_string
+  should_contain(del_html, "Delete MCP server &quot;github&quot;?")
+
+  // Successful MCP mutation resets cached bot tool catalog and emits McpChanged.
+  let with_cached_tools =
+    ui_settings.State(
+      ..base.settings,
+      bot_tools: ui_settings.ToolCatalogOk(
+        bot_registry.ToolCatalog(tools: [], unavailable: []),
+      ),
+    )
+  let #(after_toggle, _eff, signals) =
+    ui_settings.update(
+      with_cached_tools,
+      ui_settings.McpToggled("github", False, Ok(github)),
+      process.new_subject(),
+      process.new_subject(),
+      process.new_subject(),
+      process.new_subject(),
+      1000,
+    )
+  after_toggle.bot_tools |> should.equal(ui_settings.ToolCatalogIdle)
+  should.be_true(list.contains(signals, ui_settings.McpChanged))
+
+  // Load failure renders failed-settled retry row.
+  let load_failed_html =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.McpTab)))
+    |> step(ui.McpFailed(2, "MCP registry is unavailable"))
+    |> view_string
+  should_contain(load_failed_html, "MCP servers could not be loaded.")
+  should_contain(load_failed_html, "id=\"retry-mcp-load\"")
 }

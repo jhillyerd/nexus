@@ -57,7 +57,6 @@ fn test_config() -> config.Config {
     max_bot_hops: 4,
     plugin_timeout_ms: 2000,
     plugin_max_output_chars: 32_768,
-    mcp_servers: [],
     workspace_root: None,
     workspace_sandbox: config.SandboxNone,
     workspace_sandbox_bin: None,

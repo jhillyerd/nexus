@@ -81,7 +81,7 @@ fn start_fake(tag: String, deadline_ms: Int) -> Fake {
   let probe = process.new_subject()
   let assert Ok(started) =
     mcp_adapter.start_probing(
-      server: config.McpServer(
+      server: mcp.McpServer(
         name: tag,
         command: "./unused",
         args: [],
@@ -808,42 +808,6 @@ pub fn stdio_configured_env_overrides_passthrough_test() {
   }
 }
 
-pub fn boot_collision_with_plugin_name_refuses_test() {
-  // Config-level check, no tree started: a server named like a compiled-in
-  // plugin is refused loudly at boot (deterministic — the loud-refusal rule,
-  // not the degrade rule).
-  let cfg =
-    config.Config(..test_config(), mcp_servers: [
-      config.McpServer(
-        name: "example",
-        command: "./x",
-        args: [],
-        env: [],
-        timeout_ms: None,
-      ),
-    ])
-  let assert Error(reason) = mcp_adapter.boot(cfg)
-  should.be_true(string.contains(reason, "compiled-in plugin"))
-
-  // Also verify "searxng" collides regardless of DB/enabled state.
-  let cfg2 =
-    config.Config(..test_config(), mcp_servers: [
-      config.McpServer(
-        name: "searxng",
-        command: "./x",
-        args: [],
-        env: [],
-        timeout_ms: None,
-      ),
-    ])
-  let assert Error(reason2) = mcp_adapter.boot(cfg2)
-  should.be_true(string.contains(reason2, "compiled-in plugin"))
-}
-
-pub fn boot_empty_config_starts_nothing_test() {
-  let assert Ok([]) = mcp_adapter.boot(test_config())
-}
-
 // ---------------------------------------------------------------------------
 // The registry freeze path (the whole Phase 2 create/hydrate story)
 // ---------------------------------------------------------------------------
@@ -1374,7 +1338,7 @@ pub fn busy_stdin_is_not_diagnosed_as_dead_test() {
   let probe = process.new_subject()
   let assert Ok(_) =
     mcp_adapter.start_probing(
-      server: config.McpServer(
+      server: mcp.McpServer(
         name: "busy",
         command: "./unused",
         args: [],

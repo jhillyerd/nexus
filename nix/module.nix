@@ -56,20 +56,6 @@ let
     ];
   };
 
-  encodeMcpServer =
-    server:
-    {
-      inherit (server)
-        name
-        command
-        args
-        env
-        ;
-    }
-    // lib.optionalAttrs (server.timeoutMs != null) {
-      timeout_ms = server.timeoutMs;
-    };
-
   pgPkg = config.services.postgresql.package;
   pgSuperUser = config.services.postgresql.superUser;
 
@@ -161,9 +147,6 @@ let
     // lib.optionalAttrs (cfg.systemPrompt != null) {
       NEXUS_SYSTEM_PROMPT = cfg.systemPrompt;
     }
-    // lib.optionalAttrs (cfg.mcpServers != [ ]) {
-      NEXUS_MCP_SERVERS_JSON = builtins.toJSON (map encodeMcpServer cfg.mcpServers);
-    }
     // lib.optionalAttrs cfg.workspace.enable {
       NEXUS_WORKSPACE_ROOT = toString cfg.workspace.root;
       NEXUS_WORKSPACE_SANDBOX = cfg.workspace.sandbox;
@@ -188,6 +171,8 @@ in
       "Configure the searxng plugin in the Nexus web UI (Settings -> Plugins).")
     (lib.mkRemovedOptionModule [ "services" "nexus-agent" "plugins" ]
       "Plugins are now enabled and configured in the Nexus web UI (Settings -> Plugins).")
+    (lib.mkRemovedOptionModule [ "services" "nexus-agent" "mcpServers" ]
+      "MCP servers are now configured in the Nexus web UI (Settings -> MCP).")
   ];
 
   options.services.nexus-agent = {
@@ -442,40 +427,6 @@ in
         default = 1500;
         description = "Debounce delay in milliseconds after turn commit (`NEXUS_UTILITY_DELAY_MS`).";
       };
-    };
-
-    mcpServers = lib.mkOption {
-      type = lib.types.listOf (
-        lib.types.submodule {
-          options = {
-            name = lib.mkOption {
-              type = lib.types.str;
-              description = "Provider name prefix for this MCP server (`<name>__<tool>`).";
-            };
-            command = lib.mkOption {
-              type = lib.types.str;
-              description = "Executable path to spawn for this stdio MCP server.";
-            };
-            args = lib.mkOption {
-              type = lib.types.listOf lib.types.str;
-              default = [ ];
-              description = "Command-line arguments passed to the MCP server.";
-            };
-            env = lib.mkOption {
-              type = lib.types.attrsOf lib.types.str;
-              default = { };
-              description = "Non-secret environment variables added/overridden for this MCP server.";
-            };
-            timeoutMs = lib.mkOption {
-              type = lib.types.nullOr (lib.types.ints.between 100 3600000);
-              default = null;
-              description = "Optional per-call timeout override in milliseconds.";
-            };
-          };
-        }
-      );
-      default = [ ];
-      description = "Stdio MCP servers serialized into `NEXUS_MCP_SERVERS_JSON`.";
     };
 
     nodeIdleDays = lib.mkOption {

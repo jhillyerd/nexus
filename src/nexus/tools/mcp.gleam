@@ -47,6 +47,28 @@ import gleam/result
 import gleam/string
 import nexus/tools/tool_provider.{type ToolDef, ToolDef, ToolErr, ToolOk}
 
+/// One configured MCP server (plugin-api plan Phase 2; DB-backed in
+/// plugin-config plan Phase 4): a stdio child process speaking
+/// newline-delimited JSON-RPC on stdin/stdout, adapted into the provider
+/// protocol by `nexus/tools/mcp_adapter`. `name` is the provider half of
+/// the qualified wire name (`<name>__<tool>`) — same rules as a plugin name.
+/// `env` entries override/add to the server child's ALLOWLISTED environment:
+/// the child receives `PATH`, `HOME`, `TMPDIR`, `TZ` and the CA paths from
+/// the host plus these pairs, and NOTHING else the BEAM holds (`DATABASE_URL`,
+/// `NEXUS_ENCRYPTION_KEY`, API keys… are explicitly unset — see
+/// `nexus_mcp_ffi:child_env/1`; a server needing another host variable must
+/// name it here). `timeout_ms` overrides the per-call deadline the same way
+/// a plugin's does (same floor).
+pub type McpServer {
+  McpServer(
+    name: String,
+    command: String,
+    args: List(String),
+    env: List(#(String, String)),
+    timeout_ms: Option(Int),
+  )
+}
+
 /// The protocol version nexus requests. The server replies with the
 /// version it selected (the spec's negotiation: same, or any version
 /// it supports). Nexus is liberal — it proceeds with whatever parses —

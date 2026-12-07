@@ -37,7 +37,7 @@ import nexus/support/log
 import nexus/support/rescue
 import nexus/thread/thread_registry
 import nexus/tools
-import nexus/tools/mcp_adapter
+import nexus/tools/mcp_registry
 import nexus/tools/plugin_registry
 import nexus/tools/tool_provider
 import nexus/tools/web_fetch_cache
@@ -107,20 +107,6 @@ pub fn main() -> Nil {
     Ok(cfg) -> {
       log.set_level(cfg.log_level)
       log.info("boot", "starting", [])
-      // MCP servers (plugin-api plan Phase 2): their adapters
-      // live in their own linked tree, but a server that will not
-      // spawn or answer DEGRADES (external dependency — the loud log
-      // and the honest 400 at create are the contract), never fails
-      // boot. The foreign map is ONE value shared by the bot
-      // registry's validation and the thread registry's freeze. With no
-      // configured servers this is the empty map and no tree.
-      let foreign = case mcp_adapter.boot(cfg) {
-        Ok(mounts) -> dict.from_list(mounts)
-        Error(reason) -> {
-          log.error("boot", "mcp boot error", [log.str("error", reason)])
-          halt(2)
-        }
-      }
       // Web-fetch cache (web-fetch plan): its own unlinked OneForOne
       // supervisor outside the OneForAll root so a cache crash or crash-loop
       // never restarts threads or halts boot. Disabled when
@@ -130,6 +116,8 @@ pub fn main() -> Nil {
       let store_name = process.new_name("nexus_store")
       let plugin_factory_name = process.new_name("nexus_plugin_factory")
       let plugin_registry_name = process.new_name("nexus_plugin_registry")
+      let mcp_factory_name = process.new_name("nexus_mcp_factory")
+      let mcp_registry_name = process.new_name("nexus_mcp_registry")
       let provider_registry_name = process.new_name("nexus_provider_registry")
       let bot_registry_name = process.new_name("nexus_bot_registry")
       let factory_name = process.new_name("nexus_factory")
@@ -185,6 +173,32 @@ pub fn main() -> Nil {
           }),
         )
         |> supervisor.add(
+          // MCP factory supervisor (plugin-config plan Phase 4): dynamic
+          // Transient supervisor for enabled stdio MCP server adapters.
+          supervision.supervisor(fn() {
+            factory_supervisor.start(mcp_registry.factory_builder(
+              mcp_factory_name,
+            ))
+          }),
+        )
+        |> supervisor.add(
+          // MCP registry (plugin-config plan Phase 4): loads mcp_server rows
+          // from Postgres, decrypts/validates/starts enabled adapters (placing
+          // broken rows in Errored rather than bricking boot), and notifies
+          // thread_registry on live mutations.
+          supervision.supervisor(fn() {
+            mcp_registry.start(
+              cfg,
+              factory_supervisor.get_by_name(mcp_factory_name),
+              persist.seam(process.named_subject(store_name)),
+              mcp_registry_name,
+              fn(foreign) {
+                thread_registry.notify_mcp_changed(registry_name, foreign)
+              },
+            )
+          }),
+        )
+        |> supervisor.add(
           // Provider registry second (multi-provider plan §7): after the
           // store (it loads and decrypt-validates every provider row at
           // start — a bad envelope or key fails boot here), before the
@@ -225,26 +239,44 @@ pub fn main() -> Nil {
               // validation — a bot save must not depend on a server's
               // mood); the freeze happens per THREAD at create.
               fn(names) {
-                case
+                let providers_res =
+                  rescue.rescue(fn() {
+                    plugin_registry.provider_table(process.named_subject(
+                      plugin_registry_name,
+                    ))
+                  })
+                let foreign_res =
+                  rescue.rescue(fn() {
+                    mcp_registry.foreign_servers(process.named_subject(
+                      mcp_registry_name,
+                    ))
+                  })
+                case providers_res, foreign_res {
+                  Ok(providers), Ok(foreign) ->
+                    bot_validate_tools(cfg, providers, foreign)(names)
+                  Error(_), _ -> Error("plugin registry is unavailable")
+                  _, Error(_) -> Error("MCP registry is unavailable")
+                }
+              },
+              // The pinnable-catalog enumeration (issue #121): reads live
+              // enabled plugin tools from `plugin_registry` alongside
+              // compiled-in tools and live mounted MCP servers from
+              // `mcp_registry`.
+              fn() {
+                let providers = case
                   rescue.rescue(fn() {
                     plugin_registry.provider_table(process.named_subject(
                       plugin_registry_name,
                     ))
                   })
                 {
-                  Ok(providers) ->
-                    bot_validate_tools(cfg, providers, foreign)(names)
-                  Error(_) -> Error("plugin registry is unavailable")
+                  Ok(table) -> table
+                  Error(_) -> dict.new()
                 }
-              },
-              // The pinnable-catalog enumeration (issue #121): reads live
-              // enabled plugin tools from `plugin_registry` alongside
-              // compiled-in tools and mounted MCP servers.
-              fn() {
-                let providers = case
+                let foreign = case
                   rescue.rescue(fn() {
-                    plugin_registry.provider_table(process.named_subject(
-                      plugin_registry_name,
+                    mcp_registry.foreign_servers(process.named_subject(
+                      mcp_registry_name,
                     ))
                   })
                 {
@@ -299,9 +331,11 @@ pub fn main() -> Nil {
               plugin_registry.provider_table(process.named_subject(
                 plugin_registry_name,
               )),
-              // The mounted MCP servers (plugin-api plan Phase 2): the
-              // freeze seam for create-time schema snapshots.
-              foreign,
+              // The mounted MCP servers (plugin-config plan Phase 4): initial
+              // snapshot from `mcp_registry`, kept live via `McpChanged`.
+              mcp_registry.foreign_servers(process.named_subject(
+                mcp_registry_name,
+              )),
               // Optional in-memory web_fetch cache seam (isolated OneForOne).
               fetch_cache,
             )
@@ -320,6 +354,7 @@ pub fn main() -> Nil {
               provider_registry_name,
               bot_registry_name,
               plugin_registry_name,
+              mcp_registry_name,
               persist.seam(process.named_subject(store_name)),
             ))
             |> mist.bind(cfg.http_bind)

@@ -1,7 +1,7 @@
-//// The MCP client adapter actor + boot mount (plugin-api plan Phase 2).
+//// The MCP client adapter actor (plugin-api plan Phase 2; dynamically
+//// supervised by `mcp_registry` in plugin-config plan Phase 4).
 ////
-//// One actor per configured stdio server (a config option, NOT a
-//// plugin — `NEXUS_MCP_SERVERS_JSON`), speaking the provider protocol
+//// One actor per enabled stdio server, speaking the provider protocol
 //// (`tool_provider.Msg`) on top of an MCP transport (`nexus/tools/mcp`). The
 //// actor registers under `nexus_plugin_<server>` — the SAME name
 //// scheme and subject-ownership rules as a plugin — so the compiled
@@ -42,27 +42,14 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
-import gleam/otp/static_supervisor as supervisor
-import gleam/otp/supervision
-import gleam/result
-import nexus/config.{type Config}
 import nexus/support/log
-import nexus/tools
 import nexus/tools/mcp
-import nexus/tools/plugin
 import nexus/tools/tool_provider.{type ToolDef, type ToolReply}
-
-/// The boot-time `ListTools` budget per server. A bit over the plugin
-/// ask's: a stdio server may be a slow first-run `npx` download, and
-/// this budget is bounded but not hostile to that. Handshakes already
-/// ran concurrently in the initialisers, so total boot wait is the
-/// slowest server, not the sum.
-const boot_ask_ms = 10_000
 
 /// The handshake budget: how long `initialize` may take before the
 /// actor gives up and degrades. Late frames after this are ignored —
-/// a server that finished starting at second 11 is unusable until the
-/// next nexus restart (the documented retry).
+/// a server that finished starting at second 11 is unusable until
+/// restarted from Settings → MCP.
 const handshake_ms = 10_000
 
 /// tools/list pagination cap: pages followed before the ask fails. A
@@ -81,6 +68,7 @@ pub type Internal {
   Event(mcp.TransportEvent)
   BootTimeout
   RequestTimeout(id: Int)
+  Stop
 }
 
 /// Everyone waiting on one `tools/list` round trip. Askers that arrive
@@ -108,7 +96,7 @@ type Phase {
 
 type State {
   State(
-    server: config.McpServer,
+    server: mcp.McpServer,
     transport: Option(mcp.Transport(Msg)),
     feed: mcp.Feed,
     /// The actor's own mailbox — timers (send_after) target it.
@@ -144,11 +132,17 @@ type State {
 /// degrades with a loud log and boot continues, exactly like any other
 /// unreachable external dependency.
 pub fn start(
-  server server: config.McpServer,
+  server server: mcp.McpServer,
   name name: Name(tool_provider.Msg),
   deadline_ms deadline_ms: Int,
 ) -> actor.StartResult(Subject(Msg)) {
   do_start(server, name, deadline_ms, None)
+}
+
+/// Gracefully stop a running MCP adapter actor (normal exit so a `Transient`
+/// factory supervisor does not restart it; BEAM closes the owned stdio port).
+pub fn stop(subject: Subject(Msg)) -> Nil {
+  process.send(subject, Internal(Stop))
 }
 
 /// Test seam (`gated_runner` inversion, plugin-api plan Phase 2): start
@@ -158,7 +152,7 @@ pub fn start(
 /// adapter writes — with no OS process at all. Sending is legal from
 /// anywhere; only the actor ever RECEIVES on the subject.
 pub fn start_probing(
-  server server: config.McpServer,
+  server server: mcp.McpServer,
   name name: Name(tool_provider.Msg),
   deadline_ms deadline_ms: Int,
   transport transport: mcp.Transport(Msg),
@@ -168,7 +162,7 @@ pub fn start_probing(
 }
 
 fn do_start(
-  server: config.McpServer,
+  server: mcp.McpServer,
   name: Name(tool_provider.Msg),
   deadline_ms: Int,
   injected: Option(#(mcp.Transport(Msg), Subject(Subject(mcp.TransportEvent)))),
@@ -278,6 +272,7 @@ fn initial(
 ) -> actor.Initialised(State, Msg, Subject(Msg)) {
   let selector =
     process.new_selector()
+    |> process.select(self)
     |> process.select_map(process.named_subject(name), Provider)
     |> process.select_map(state.internal, Internal)
   actor.initialised(state)
@@ -291,7 +286,13 @@ fn initial(
 // ---------------------------------------------------------------------------
 
 fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
-  actor.continue(step(state, msg))
+  case msg {
+    Internal(Stop) -> {
+      let _ = degrade(state, "server stopped")
+      actor.stop()
+    }
+    _ -> actor.continue(step(state, msg))
+  }
 }
 
 fn step(state: State, msg: Msg) -> State {
@@ -352,6 +353,8 @@ fn step(state: State, msg: Msg) -> State {
       }
 
     Internal(RequestTimeout(id)) -> request_timeout(state, id)
+
+    Internal(Stop) -> state
   }
 }
 
@@ -729,149 +732,6 @@ fn send_frame(state: State, frame: String) -> Result(Nil, String) {
         // busy" (transient backpressure — the server is ALIVE) must
         // not be diagnosed as a dead server.
         Error(reason) -> Error(unavailable(state, reason))
-      }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Boot mount
-// ---------------------------------------------------------------------------
-
-/// Boot the MCP subsystem and build the foreign map (plugin-api plan
-/// Phase 2):
-///
-/// 1. `NEXUS_MCP_SERVERS_JSON` empty (the default) → no tree, empty
-///    map — the pre-MCP boot, byte for byte.
-/// 2. Otherwise start the OneForOne `mcp_sup` (linked to the caller),
-///    then ask every adapter `ListTools` CONCURRENTLY (spawned askers,
-///    one shared reply subject — N unreachable servers cost one
-///    budget, not N) under the bounded per-ask budget. Every
-///    CONFIGURED server is mounted into the foreign map: the actor is
-///    alive and registered even when its probe failed — the boot probe
-///    is operational readiness, not admission. A failed probe logs
-///    loudly; that server's create-time freeze asks LIVE and refuses
-///    with the honest reason, while hydration of frozen threads keeps
-///    working from the manifest (the plan's
-///    hydration-never-contacts-the-server property). A server absent
-///    from CONFIG is absent from the map — its names refuse as
-///    unknown. Server names that collide with compiled-in plugins are
-///    refused at boot. The map is ONE value shared by the bot
-///    registry's validation and the thread registry's freeze — the
-///    same threading rule as the plugin table.
-pub fn boot(
-  cfg: Config,
-) -> Result(List(#(String, tools.ForeignServer)), String) {
-  case cfg.mcp_servers {
-    [] -> Ok([])
-    servers -> {
-      use Nil <- result.try(
-        case
-          list.find(servers, fn(s) { plugin.is_compiled_plugin_name(s.name) })
-        {
-          Ok(s) ->
-            Error(
-              "mcp server '"
-              <> s.name
-              <> "' refused: name collides with compiled-in plugin",
-            )
-          Error(Nil) -> Ok(Nil)
-        },
-      )
-      let entries =
-        list.map(servers, fn(s) { #(s, tool_provider.name(s.name)) })
-      let sup =
-        list.fold(entries, supervisor.new(supervisor.OneForOne), fn(sup, e) {
-          let #(s, name) = e
-          supervisor.add(
-            sup,
-            supervision.worker(fn() {
-              start(
-                server: s,
-                name: name,
-                deadline_ms: option.unwrap(s.timeout_ms, cfg.plugin_timeout_ms),
-              )
-            }),
-          )
-        })
-      use _started <- result.try(
-        supervisor.start(sup)
-        |> result.replace_error("mcp_sup failed to start"),
-      )
-      // Concurrent bounded probes: one spawned asker per server, one
-      // shared reply subject OWNED by this process (sending to it is
-      // legal from anywhere; the receive is local). Each asker
-      // self-bounds at the budget, so all results land by ~budget +
-      // slack; the collection deadline below only guards a wedged
-      // asker.
-      let reply = process.new_subject()
-      list.each(entries, fn(e) {
-        let #(s, name) = e
-        process.spawn_unlinked(fn() {
-          let outcome = tool_provider.list_tools(name, boot_ask_ms)
-          process.send(reply, #(s.name, outcome))
-        })
-      })
-      use outcomes <- result.try(collect_outcomes(
-        reply,
-        list.length(entries),
-        boot_ask_ms + 2000,
-        dict.new(),
-      ))
-      Ok(
-        list.map(entries, fn(e) {
-          let #(s, name) = e
-          case dict.get(outcomes, s.name) {
-            Ok(Ok(_defs)) -> Nil
-            _ ->
-              // Probe failed: LOUD, but the server stays mounted —
-              // hydration of its frozen threads must not depend on it
-              // being reachable at boot; the freeze re-asks live.
-              log.warn("mcp", "catalog probe failed", [
-                log.str("server", s.name),
-                log.str("reason", case dict.get(outcomes, s.name) {
-                  Ok(Error(reason)) -> reason
-                  _ -> "no probe reply within the boot budget"
-                }),
-              ])
-          }
-          #(
-            s.name,
-            tools.ForeignServer(
-              name: name,
-              timeout_ms: option.unwrap(s.timeout_ms, cfg.plugin_timeout_ms),
-            ),
-          )
-        }),
-      )
-    }
-  }
-}
-
-/// Collect up to `remaining` probe results off the shared subject,
-/// within the overall deadline. A result that never arrives maps to
-/// `Error("no probe reply within the boot budget")` for that server —
-/// logged loudly by the caller, never a hang.
-fn collect_outcomes(
-  reply: Subject(#(String, Result(List(ToolDef), String))),
-  remaining: Int,
-  deadline_ms: Int,
-  acc: Dict(String, Result(List(ToolDef), String)),
-) -> Result(Dict(String, Result(List(ToolDef), String)), String) {
-  case remaining {
-    0 -> Ok(acc)
-    _ ->
-      case process.receive(reply, deadline_ms) {
-        Ok(#(server, outcome)) ->
-          collect_outcomes(
-            reply,
-            remaining - 1,
-            deadline_ms,
-            dict.insert(acc, server, outcome),
-          )
-        // Deadline spent: whatever is missing stays missing (its asker
-        // is wedged — bounded above by the per-ask budget, so this is
-        // belt-and-braces).
-        Error(Nil) -> Ok(acc)
       }
   }
 }

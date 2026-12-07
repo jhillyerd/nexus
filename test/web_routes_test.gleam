@@ -73,7 +73,6 @@ fn test_config() -> Config {
     codemode_max_output_chars: 32_768,
     plugin_timeout_ms: 30_000,
     plugin_max_output_chars: 32_768,
-    mcp_servers: [],
     workspace_root: None,
     workspace_sandbox: config.SandboxNone,
     workspace_sandbox_bin: None,
@@ -249,6 +248,7 @@ fn start_server_rig(
       providers_name,
       bots_name,
       process.new_name("nexus_routes_plugins"),
+      process.new_name("nexus_routes_mcp"),
       persistence,
     ))
     |> mist.bind("127.0.0.1")

@@ -264,15 +264,16 @@ Pinned by the e2e browser suite (`docs/plans/completed/m3-verification.md`);
   of pre-bot-only rows still hits).
   `tools` / `tool_choice` stay byte-identical across normal turns
   (preserving KV-cache prefix hits on the hot path); explicit admin
-  plugin toggles in Settings → Plugins may filter disabled compiled-in
-  plugin tools out of hydrated threads and refresh live thread bundles
+  plugin or MCP server toggles in Settings → Plugins / Settings → MCP may
+  filter disabled compiled-in plugin tools and disabled/unmounted MCP
+  server tools out of hydrated threads and refresh live thread bundles
   between turns (paying a one-time re-prefill rather than sending dead
   tool schemas). Divergent heads across DIFFERENT toolsets are fine
   (they simply don't share cache spans); a chat-only (`'{}'`) thread's
   envelope omits both fields, frozen at creation.
-  A snapshot naming a genuinely unknown tool (not a known compiled-in
-  plugin) or an unmounted MCP server still fails hydration loudly — no
-  silent skip.
+  A snapshot naming a genuinely unknown plain tool (not a known
+  compiled-in plugin and not a frozen MCP entry) still fails hydration
+  loudly — no silent skip.
 - **The shadow root stays open** (`open_shadow_root(True)` in
   `src/nexus/ui/runtime.gleam`), pierceable by the browser suite and
   devtools. A closed root broke the whole browser suite once

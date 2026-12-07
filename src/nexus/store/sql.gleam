@@ -473,6 +473,26 @@ returning name
   |> pog.execute(db)
 }
 
+/// Hard delete one MCP server row by name.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn delete_mcp_server(
+  db: pog.Connection,
+  name: String,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Hard delete one MCP server row by name.
+delete from mcp_server where name = $1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(name))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// Hard delete (token revoke): removing the row removes the node's
 /// authority.
 ///
@@ -1771,6 +1791,78 @@ order by deleted_at asc, id asc
   |> pog.execute(db)
 }
 
+/// A row you get from running the `list_mcp_servers` query
+/// defined in `./src/nexus/store/sql/list_mcp_servers.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type ListMcpServersRow {
+  ListMcpServersRow(
+    name: String,
+    enabled: Bool,
+    command: String,
+    args_json: String,
+    env_encrypted: Option(BitArray),
+    timeout_ms: Option(Int),
+    key_version: Int,
+    created_s: Int,
+    updated_s: Int,
+  )
+}
+
+/// All configured MCP server rows (boot load), ordered by name.
+/// Ciphertext rides along untouched: decryption lives in mcp_registry.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn list_mcp_servers(
+  db: pog.Connection,
+) -> Result(pog.Returned(ListMcpServersRow), pog.QueryError) {
+  let decoder = {
+    use name <- decode.field(0, decode.string)
+    use enabled <- decode.field(1, decode.bool)
+    use command <- decode.field(2, decode.string)
+    use args_json <- decode.field(3, decode.string)
+    use env_encrypted <- decode.field(4, decode.optional(decode.bit_array))
+    use timeout_ms <- decode.field(5, decode.optional(decode.int))
+    use key_version <- decode.field(6, decode.int)
+    use created_s <- decode.field(7, decode.int)
+    use updated_s <- decode.field(8, decode.int)
+    decode.success(ListMcpServersRow(
+      name:,
+      enabled:,
+      command:,
+      args_json:,
+      env_encrypted:,
+      timeout_ms:,
+      key_version:,
+      created_s:,
+      updated_s:,
+    ))
+  }
+
+  "-- All configured MCP server rows (boot load), ordered by name.
+-- Ciphertext rides along untouched: decryption lives in mcp_registry.
+select
+  name,
+  enabled,
+  command,
+  args_json,
+  env_encrypted,
+  timeout_ms,
+  key_version,
+  extract(epoch from created_at)::int8 as created_s,
+  extract(epoch from updated_at)::int8 as updated_s
+from mcp_server
+order by name
+"
+  |> pog.query
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `list_node_grants` query
 /// defined in `./src/nexus/store/sql/list_node_grants.sql`.
 ///
@@ -2943,6 +3035,79 @@ where id = $1
   |> pog.parameter(pog.bytea(arg_5))
   |> pog.parameter(pog.int(arg_6))
   |> pog.parameter(pog.bool(arg_7))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Insert or update an MCP server configuration row.
+/// `env_encrypted` uses the '' bytea sentinel to write NULL, and `timeout_ms`
+/// uses the 0 int sentinel to write NULL (squirrel parameters cannot be
+/// nullable — same pattern as upsert_plugin.sql).
+/// `created_at` is set on insert and preserved on conflict; `updated_at` is
+/// server-side now() on update.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn upsert_mcp_server(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: Bool,
+  arg_3: String,
+  arg_4: String,
+  arg_5: BitArray,
+  arg_6: Int,
+  arg_7: Int,
+  arg_8: Float,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Insert or update an MCP server configuration row.
+-- `env_encrypted` uses the '' bytea sentinel to write NULL, and `timeout_ms`
+-- uses the 0 int sentinel to write NULL (squirrel parameters cannot be
+-- nullable — same pattern as upsert_plugin.sql).
+-- `created_at` is set on insert and preserved on conflict; `updated_at` is
+-- server-side now() on update.
+insert into mcp_server (
+  name,
+  enabled,
+  command,
+  args_json,
+  env_encrypted,
+  timeout_ms,
+  key_version,
+  created_at,
+  updated_at
+)
+values (
+  $1,
+  $2,
+  $3,
+  $4,
+  nullif($5, ''::bytea),
+  nullif($6, 0),
+  $7,
+  to_timestamp($8),
+  to_timestamp($8)
+)
+on conflict (name) do update set
+  enabled = excluded.enabled,
+  command = excluded.command,
+  args_json = excluded.args_json,
+  env_encrypted = excluded.env_encrypted,
+  timeout_ms = excluded.timeout_ms,
+  key_version = excluded.key_version,
+  updated_at = now()
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.bool(arg_2))
+  |> pog.parameter(pog.text(arg_3))
+  |> pog.parameter(pog.text(arg_4))
+  |> pog.parameter(pog.bytea(arg_5))
+  |> pog.parameter(pog.int(arg_6))
+  |> pog.parameter(pog.int(arg_7))
+  |> pog.parameter(pog.float(arg_8))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
