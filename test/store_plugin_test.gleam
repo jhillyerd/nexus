@@ -74,15 +74,15 @@ pub fn plugin_store_ciphertext_and_upsert_round_trip_test() {
   crypto.decrypt(key(), "plugin:searxng", stored_env)
   |> should.equal(Ok("{\"token\":\"s3cr3t\"}"))
 
-  // Upsert on conflict preserves created_at, updates fields, and can clear
-  // secrets_encrypted back to None.
+  // Upsert on conflict preserves created_at, updates fields (including
+  // key_version and updated_at), and can clear secrets_encrypted back to None.
   let updated =
     store.StoredPlugin(
       name: "searxng",
       enabled: False,
       settings_json: "{\"base_url\":\"http://searxng.local:8888\"}",
       secrets_encrypted: None,
-      key_version: 1,
+      key_version: 2,
       created_at: 1_700_999_999,
       updated_at: 1_700_999_999,
     )
@@ -93,8 +93,10 @@ pub fn plugin_store_ciphertext_and_upsert_round_trip_test() {
   sx2.settings_json
   |> should.equal("{\"base_url\":\"http://searxng.local:8888\"}")
   sx2.secrets_encrypted |> should.equal(None)
-  // created_at preserved from the original insert.
+  sx2.key_version |> should.equal(2)
+  // created_at preserved from the original insert; updated_at bumped.
   sx2.created_at |> should.equal(1_700_000_000)
+  should.be_true(sx2.updated_at > sx2.created_at)
 
   // Introspection helper + event log record upserts.
   store_mock.plugins(mock)
