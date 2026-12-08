@@ -2543,7 +2543,16 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   width: auto; height: auto; padding: .1rem .4rem; margin: 0; border: none;
   font-size: var(--nexus-text-title); line-height: 1.2; color: var(--pico-muted-color);
   flex-shrink: 0; }
-#app .settings-pop .close:hover, #app .settings-pop .close:focus { color: var(--pico-color); }
+/* dialog_js focuses the ✕ on dialog open (it is the first focusable
+   control), and Pico's plain button:focus rule answered with its blue
+   primary ring — a halo around the close button for every mouse user.
+   Silence it and keep a ring only for :focus-visible (keyboard). Pico
+   applies the focus shadow via the --pico-box-shadow VARIABLE consumed
+   by the base button rule, so both layers must be overridden. */
+#app .settings-pop .close:hover, #app .settings-pop .close:focus { color: var(--pico-color);
+  --pico-box-shadow: none; box-shadow: none; }
+#app .settings-pop .close:focus-visible { color: var(--pico-color);
+  box-shadow: 0 0 0 var(--pico-outline-width) var(--pico-primary-focus); }
 #app .dlg-tablist { display: flex; align-items: center; gap: .15rem; overflow-x: auto;
   scrollbar-width: none; margin-bottom: -1px; }
 #app .dlg-tablist::-webkit-scrollbar { display: none; }
