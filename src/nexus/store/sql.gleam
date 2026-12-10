@@ -684,6 +684,7 @@ pub type GetBotRow {
     model: String,
     system_prompt: Option(String),
     tools: Option(List(String)),
+    mcp_servers: List(String),
     allow_inbound: Bool,
     context_window: Option(Int),
     workspace_mode: String,
@@ -714,13 +715,14 @@ pub fn get_bot(
     use model <- decode.field(4, decode.string)
     use system_prompt <- decode.field(5, decode.optional(decode.string))
     use tools <- decode.field(6, decode.optional(decode.list(decode.string)))
-    use allow_inbound <- decode.field(7, decode.bool)
-    use context_window <- decode.field(8, decode.optional(decode.int))
-    use workspace_mode <- decode.field(9, decode.string)
-    use workspace_net <- decode.field(10, decode.string)
-    use workspace_domains <- decode.field(11, decode.list(decode.string))
-    use created_s <- decode.field(12, decode.int)
-    use updated_s <- decode.field(13, decode.int)
+    use mcp_servers <- decode.field(7, decode.list(decode.string))
+    use allow_inbound <- decode.field(8, decode.bool)
+    use context_window <- decode.field(9, decode.optional(decode.int))
+    use workspace_mode <- decode.field(10, decode.string)
+    use workspace_net <- decode.field(11, decode.string)
+    use workspace_domains <- decode.field(12, decode.list(decode.string))
+    use created_s <- decode.field(13, decode.int)
+    use updated_s <- decode.field(14, decode.int)
     decode.success(GetBotRow(
       id:,
       name:,
@@ -729,6 +731,7 @@ pub fn get_bot(
       model:,
       system_prompt:,
       tools:,
+      mcp_servers:,
       allow_inbound:,
       context_window:,
       workspace_mode:,
@@ -751,6 +754,7 @@ select
   model,
   system_prompt,
   tools,
+  mcp_servers,
   allow_inbound,
   context_window,
   workspace_mode,
@@ -1132,6 +1136,7 @@ where thread_id = $1 and name = $2
 /// inserts NULL (unconfigured).
 /// `workspace_mode` ($12), `workspace_net` ($13), `workspace_domains` ($14):
 /// per-bot workspace sharing and network egress policy.
+/// `mcp_servers` ($15): whole MCP server names enabled for this bot.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -1152,6 +1157,7 @@ pub fn insert_bot(
   arg_12: String,
   arg_13: String,
   arg_14: List(String),
+  arg_15: List(String),
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
@@ -1172,8 +1178,9 @@ pub fn insert_bot(
 -- inserts NULL (unconfigured).
 -- `workspace_mode` ($12), `workspace_net` ($13), `workspace_domains` ($14):
 -- per-bot workspace sharing and network egress policy.
-insert into bot (id, name, description, provider_id, model, system_prompt, tools, allow_inbound, context_window, workspace_mode, workspace_net, workspace_domains, created_at, updated_at)
-values ($1, $2, $3, $4, $5, nullif($6, ''), case when $8::boolean then null else $7::text[] end, $10::boolean, nullif($11::int, 0), $12, $13, $14::text[], to_timestamp($9), to_timestamp($9))
+-- `mcp_servers` ($15): whole MCP server names enabled for this bot.
+insert into bot (id, name, description, provider_id, model, system_prompt, tools, mcp_servers, allow_inbound, context_window, workspace_mode, workspace_net, workspace_domains, created_at, updated_at)
+values ($1, $2, $3, $4, $5, nullif($6, ''), case when $8::boolean then null else $7::text[] end, $15::text[], $10::boolean, nullif($11::int, 0), $12, $13, $14::text[], to_timestamp($9), to_timestamp($9))
 "
   |> pog.query
   |> pog.parameter(pog.text(arg_1))
@@ -1190,6 +1197,7 @@ values ($1, $2, $3, $4, $5, nullif($6, ''), case when $8::boolean then null else
   |> pog.parameter(pog.text(arg_12))
   |> pog.parameter(pog.text(arg_13))
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_14))
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_15))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -1667,6 +1675,7 @@ pub type ListBotsRow {
     model: String,
     system_prompt: Option(String),
     tools: Option(List(String)),
+    mcp_servers: List(String),
     allow_inbound: Bool,
     context_window: Option(Int),
     workspace_mode: String,
@@ -1697,13 +1706,14 @@ pub fn list_bots(
     use model <- decode.field(4, decode.string)
     use system_prompt <- decode.field(5, decode.optional(decode.string))
     use tools <- decode.field(6, decode.optional(decode.list(decode.string)))
-    use allow_inbound <- decode.field(7, decode.bool)
-    use context_window <- decode.field(8, decode.optional(decode.int))
-    use workspace_mode <- decode.field(9, decode.string)
-    use workspace_net <- decode.field(10, decode.string)
-    use workspace_domains <- decode.field(11, decode.list(decode.string))
-    use created_s <- decode.field(12, decode.int)
-    use updated_s <- decode.field(13, decode.int)
+    use mcp_servers <- decode.field(7, decode.list(decode.string))
+    use allow_inbound <- decode.field(8, decode.bool)
+    use context_window <- decode.field(9, decode.optional(decode.int))
+    use workspace_mode <- decode.field(10, decode.string)
+    use workspace_net <- decode.field(11, decode.string)
+    use workspace_domains <- decode.field(12, decode.list(decode.string))
+    use created_s <- decode.field(13, decode.int)
+    use updated_s <- decode.field(14, decode.int)
     decode.success(ListBotsRow(
       id:,
       name:,
@@ -1712,6 +1722,7 @@ pub fn list_bots(
       model:,
       system_prompt:,
       tools:,
+      mcp_servers:,
       allow_inbound:,
       context_window:,
       workspace_mode:,
@@ -1735,6 +1746,7 @@ select
   model,
   system_prompt,
   tools,
+  mcp_servers,
   allow_inbound,
   context_window,
   workspace_mode,
@@ -2917,6 +2929,7 @@ where id in (select id from tree)
 /// clears to NULL.
 /// `workspace_mode` ($11), `workspace_net` ($12), `workspace_domains` ($13):
 /// per-bot workspace sharing and network egress policy.
+/// `mcp_servers` ($14): whole MCP server names enabled for this bot.
 /// `updated_at` is server-side now(), like the provider/thread metadata
 /// writes.
 ///
@@ -2938,6 +2951,7 @@ pub fn update_bot(
   arg_11: String,
   arg_12: String,
   arg_13: List(String),
+  arg_14: List(String),
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
@@ -2951,6 +2965,7 @@ pub fn update_bot(
 -- clears to NULL.
 -- `workspace_mode` ($11), `workspace_net` ($12), `workspace_domains` ($13):
 -- per-bot workspace sharing and network egress policy.
+-- `mcp_servers` ($14): whole MCP server names enabled for this bot.
 -- `updated_at` is server-side now(), like the provider/thread metadata
 -- writes.
 update bot set
@@ -2960,6 +2975,7 @@ update bot set
   model = $5,
   system_prompt = nullif($6, ''),
   tools = case when $8::boolean then null else $7::text[] end,
+  mcp_servers = $14::text[],
   allow_inbound = $9::boolean,
   context_window = nullif($10::int, 0),
   workspace_mode = $11,
@@ -2982,6 +2998,7 @@ where id = $1
   |> pog.parameter(pog.text(arg_11))
   |> pog.parameter(pog.text(arg_12))
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_13))
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_14))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }

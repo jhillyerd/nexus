@@ -545,6 +545,7 @@ pub type BotCreateFields {
     model: String,
     system_prompt: Option(String),
     tools: Option(List(String)),
+    mcp_servers: List(String),
     context_window: Option(Int),
     workspace_mode: bot.WorkspaceMode,
     workspace_net: bot.WorkspaceNet,
@@ -615,6 +616,11 @@ pub fn bot_create_fields_decoder() -> decode.Decoder(BotCreateFields) {
     None,
     decode.optional(decode.list(decode.string)),
   )
+  use mcp_servers <- decode.optional_field(
+    "mcp_servers",
+    [],
+    decode.list(decode.string),
+  )
   use context_window <- decode.optional_field(
     "context_window",
     None,
@@ -642,6 +648,7 @@ pub fn bot_create_fields_decoder() -> decode.Decoder(BotCreateFields) {
     model: model,
     system_prompt: system_prompt,
     tools: tools,
+    mcp_servers: mcp_servers,
     context_window: context_window,
     workspace_mode: workspace_mode,
     workspace_net: workspace_net,
@@ -684,6 +691,8 @@ pub type BotPatchFields {
     model: Option(String),
     system_prompt: Option(String),
     tools: Option(Option(List(String))),
+    /// Enabled MCP server names: absent keeps, array replaces (`[]` = none).
+    mcp_servers: Option(List(String)),
     /// The inbound gate (bots plan P3a): present flips it, absent keeps.
     allow_inbound: Option(Bool),
     /// Context-window budget in tokens: absent keeps, null/blank clears,
@@ -740,6 +749,11 @@ pub fn bot_patch_fields_decoder() -> decode.Decoder(BotPatchFields) {
         }
       }),
   )
+  use mcp_servers <- decode.optional_field(
+    "mcp_servers",
+    None,
+    decode.list(decode.string) |> decode.map(Some),
+  )
   use allow_inbound <- decode.optional_field(
     "allow_inbound",
     None,
@@ -774,6 +788,7 @@ pub fn bot_patch_fields_decoder() -> decode.Decoder(BotPatchFields) {
     model: blank_as_none(model),
     system_prompt: system_prompt,
     tools: tools,
+    mcp_servers: mcp_servers,
     allow_inbound: allow_inbound,
     context_window: context_window,
     workspace_mode: workspace_mode,
@@ -1070,6 +1085,7 @@ fn create_bot_response(
                 model: fields.model,
                 system_prompt: fields.system_prompt,
                 tools: fields.tools,
+                mcp_servers: fields.mcp_servers,
                 context_window: fields.context_window,
                 workspace_mode: fields.workspace_mode,
                 workspace_net: fields.workspace_net,
@@ -1104,6 +1120,7 @@ fn patch_bot_response(
           model: fields.model,
           system_prompt: fields.system_prompt,
           tools: fields.tools,
+          mcp_servers: fields.mcp_servers,
           allow_inbound: fields.allow_inbound,
           context_window: fields.context_window,
           workspace_mode: fields.workspace_mode,
@@ -1213,6 +1230,7 @@ pub fn bot_error_fields(error: bot_registry.RegistryError) -> #(Int, String) {
     bot_registry.ReservedName -> 400
     bot_registry.InvalidModel -> 400
     bot_registry.InvalidTools(_) -> 400
+    bot_registry.InvalidMcpServers(_) -> 400
     bot_registry.InvalidContextWindow -> 400
     bot_registry.InvalidWorkspaceDomains(_) -> 400
     bot_registry.DuplicateName -> 409
@@ -1898,6 +1916,7 @@ pub fn bot_json(b: bot.Bot) -> Json {
       Some(names) -> json.array(names, json.string)
       None -> json.null()
     }),
+    #("mcp_servers", json.array(b.mcp_servers, json.string)),
     // The inbound gate (bots plan P3a): false blocks other bots from
     // delivering into this bot's threads (the P3c guard will enforce it).
     #("allow_inbound", json.bool(b.allow_inbound)),

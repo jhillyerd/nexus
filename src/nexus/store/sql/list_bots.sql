@@ -11,6 +11,7 @@ select
   model,
   system_prompt,
   tools,
+  mcp_servers,
   allow_inbound,
   context_window,
   workspace_mode,

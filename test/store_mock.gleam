@@ -297,6 +297,7 @@ pub fn fixture_bot() -> StoredBot {
     model: "alias-1",
     system_prompt: None,
     tools: None,
+    mcp_servers: [],
     allow_inbound: True,
     context_window: None,
     workspace_mode: bot.WorkspaceThread,

@@ -299,12 +299,13 @@ pub fn default(cfg: Config) -> List(ToolSpec) {
 }
 
 /// Where a pinnable catalog tool originates (issue #162): lets the bot
-/// settings UI group external plugin/MCP tools separately from built-in
+/// settings UI group external plugin tools separately from built-in
 /// tools while keeping canonical wire order sorted by qualified `name`.
+/// MCP servers are configured as whole on/off toggles per bot rather than
+/// individual tool checkboxes, so they do not appear in this tool catalog.
 pub type ToolSource {
   Builtin
   Plugin(provider: String)
-  Mcp(server: String)
 }
 
 /// One tool in the pinnable catalog (issues #121, #162): its wire name,
@@ -322,29 +323,19 @@ pub type CatalogTool {
   )
 }
 
-/// The pinnable catalog (issue #121, #162): every tool a bot save can
-/// accept, for the bot forms' checkbox list. Compiled tools are static;
-/// plugin tools come from the boot-built provider table (both ONE
-/// values shared with the validation closure — the same threading rule);
-/// FOREIGN tools come from ONE bounded live `ListTools` ask per distinct
-/// mounted server — the freeze's shape (a wedged server stalls its own
-/// ask at the freeze budget, never the others) — so a server that has
-/// come and gone since boot still shows truthfully here. A server whose
-/// ask fails DEGRADES: its name lands in `unavailable` and its tools are
-/// simply not listed (the save-side gate still passes any
-/// `<server>__<tool>` while the server is mounted, so this is display
-/// honesty, never a refusal). Entries come back sorted and deduplicated
-/// by `name`; the order is canonical (a picked toolset's envelope order
-/// is the picker's catalog order).
+/// The pinnable catalog (issue #121, #162): every compiled-in and plugin
+/// tool a bot save can accept, for the bot forms' checkbox list. Compiled
+/// tools are static; plugin tools come from the boot-built provider table
+/// (shared with the validation closure). MCP servers are enabled/disabled
+/// as whole servers on each bot, so they do not enumerate individual tools
+/// here. Entries come back sorted and deduplicated by `name`; the order is
+/// canonical (a picked toolset's envelope order is the picker's catalog
+/// order).
 pub type Catalog {
-  Catalog(tools: List(CatalogTool), unavailable: List(String))
+  Catalog(tools: List(CatalogTool))
 }
 
-pub fn catalog(
-  providers: ProviderTable,
-  foreign: Dict(String, ForeignServer),
-  collect_deadline_ms: Int,
-) -> Catalog {
+pub fn catalog(providers: ProviderTable) -> Catalog {
   let compiled = list.map(catalog_names(), compiled_catalog_tool)
   let plugin_tools =
     providers
@@ -363,34 +354,7 @@ pub fn catalog(
         source: Plugin(provider),
       )
     })
-  let plain = list.append(compiled, plugin_tools)
-  // One bounded live ask per DISTINCT mounted server, asked
-  // CONCURRENTLY (the mcp boot probe's shape — one spawned asker per
-  // server, one shared reply subject owned by the CALLING process, so
-  // the receive is legal): the caller blocks once for the whole
-  // collection instead of once per server, so the bot forms' picker
-  // stays fast no matter how many servers are mounted. Boot passes
-  // freeze_ask_ms + slack (every asker self-bounds inside the freeze
-  // budget; the deadline is defensive). A failed or silent server
-  // DEGRADES: its name lands in `unavailable`, its tools are
-  // display-omitted — the save-side gate still passes any
-  // `<server>__<tool>` while the server is mounted, so this is display
-  // honesty, never a refusal.
-  let reply = process.new_subject()
-  dict.each(foreign, fn(server, mount) {
-    process.spawn_unlinked(fn() {
-      process.send(reply, #(
-        server,
-        tool_provider.list_tools(mount.name, freeze_ask_ms),
-      ))
-    })
-  })
-  let #(foreign_tools, unavailable) =
-    collect_catalog(reply, dict.keys(foreign), collect_deadline_ms, [], [])
-  Catalog(
-    tools: sort_and_dedup_catalog(list.append(plain, foreign_tools)),
-    unavailable: list.sort(list.unique(unavailable), string.compare),
-  )
+  Catalog(tools: sort_and_dedup_catalog(list.append(compiled, plugin_tools)))
 }
 
 fn sort_and_dedup_catalog(items: List(CatalogTool)) -> List(CatalogTool) {
@@ -448,56 +412,6 @@ fn compiled_catalog_tool(name: String) -> CatalogTool {
     description: desc,
     source: Builtin,
   )
-}
-
-/// Collect the spawned per-server ask results off the shared subject,
-/// within the deadline (the mcp boot probe's collection rule). The
-/// PENDING server names are tracked, not a count: a result that never
-/// lands within the budget joins `unavailable` with its NAME — the
-/// picker omits its tools AND says so, never silently. (Each asker
-/// self-bounds inside the freeze budget, so the deadline is defensive;
-/// this path keeps it honest.) Public for the timeout-path test — pass
-/// a tiny deadline instead of sleeping for the real one.
-pub fn collect_catalog(
-  reply: Subject(#(String, Result(List(tool_provider.ToolDef), String))),
-  pending: List(String),
-  deadline_ms: Int,
-  collected: List(CatalogTool),
-  unavailable: List(String),
-) -> #(List(CatalogTool), List(String)) {
-  case pending {
-    [] -> #(collected, unavailable)
-    _ ->
-      case process.receive(reply, deadline_ms) {
-        Error(Nil) -> #(collected, list.append(unavailable, pending))
-        Ok(#(server, Ok(defs))) ->
-          collect_catalog(
-            reply,
-            list.filter(pending, fn(p) { p != server }),
-            deadline_ms,
-            list.append(
-              collected,
-              list.map(defs, fn(def) {
-                CatalogTool(
-                  name: tool_provider.qualified(server, def.name),
-                  title: tool_provider.resolve_title(def.title, def.description),
-                  description: def.description,
-                  source: Mcp(server),
-                )
-              }),
-            ),
-            unavailable,
-          )
-        Ok(#(server, Error(_))) ->
-          collect_catalog(
-            reply,
-            list.filter(pending, fn(p) { p != server }),
-            deadline_ms,
-            collected,
-            [server, ..unavailable],
-          )
-      }
-  }
 }
 
 /// The full ENTRY resolution (plugin-api plan Phase 2): compiled ∪

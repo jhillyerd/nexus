@@ -407,6 +407,7 @@ fn new_thread(provider_id: String, model: String) -> thread_registry.NewThread {
     model: model,
     system_prompt: None,
     toolset: None,
+    mcp_servers: [],
     bot_id: "b-fixture",
     parent_thread_id: None,
     title: "",
@@ -484,6 +485,7 @@ pub fn channel_parent_link_round_trips_test() {
         model: "alpha",
         system_prompt: None,
         tools: None,
+        mcp_servers: [],
         allow_inbound: True,
         created_at: 1_700_000_000,
         updated_at: 1_700_000_000,
@@ -1443,9 +1445,13 @@ pub fn context_window_freezes_and_last_context_tokens_hydrates_test() {
     factory_supervisor.start(thread_registry.factory_builder(factory_name))
   let bots_name = process.new_name("nexus_ctx_bots")
   let assert Ok(started_bots) =
-    bot_registry.start(seam, bots_name, fn(names) { Ok(names) }, fn() {
-      bot_registry.ToolCatalog([], [])
-    })
+    bot_registry.start(
+      seam,
+      bots_name,
+      fn(names) { Ok(names) },
+      fn(servers) { Ok(servers) },
+      fn() { bot_registry.ToolCatalog([]) },
+    )
   let assert Ok(started) =
     thread_registry.start_with_toolset(
       cfg_with_default,
@@ -1470,6 +1476,7 @@ pub fn context_window_freezes_and_last_context_tokens_hydrates_test() {
         model: "alias-1",
         system_prompt: None,
         toolset: None,
+        mcp_servers: [],
         bot_id: store_mock.fixture_bot_id,
         parent_thread_id: None,
         title: "",
@@ -1493,6 +1500,7 @@ pub fn context_window_freezes_and_last_context_tokens_hydrates_test() {
         model: "alias-1",
         system_prompt: None,
         toolset: None,
+        mcp_servers: [],
         bot_id: store_mock.fixture_bot_id,
         parent_thread_id: None,
         title: "",
@@ -1551,9 +1559,13 @@ pub fn compaction_persists_atomically_and_rehydrates_byte_identically_test() {
     factory_supervisor.start(thread_registry.factory_builder(factory_name))
   let bots_name = process.new_name("nexus_cp_bots")
   let assert Ok(started_bots) =
-    bot_registry.start(seam, bots_name, fn(names) { Ok(names) }, fn() {
-      bot_registry.ToolCatalog([], [])
-    })
+    bot_registry.start(
+      seam,
+      bots_name,
+      fn(names) { Ok(names) },
+      fn(servers) { Ok(servers) },
+      fn() { bot_registry.ToolCatalog([]) },
+    )
   let specs = tools.default(cfg)
   let cp_bundle =
     thread.Toolset(
@@ -1588,6 +1600,7 @@ pub fn compaction_persists_atomically_and_rehydrates_byte_identically_test() {
         model: "alias-1",
         system_prompt: Some("Frozen sys"),
         toolset: None,
+        mcp_servers: [],
         bot_id: store_mock.fixture_bot_id,
         parent_thread_id: None,
         title: "",

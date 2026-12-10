@@ -108,6 +108,10 @@ pub type NewThread {
     /// their server LIVE and persist the frozen (description, schema)
     /// into `thread_toolset`.
     toolset: Option(List(String)),
+    /// Whole MCP server names enabled for the creating bot (`[]` = none).
+    /// At creation every tool exposed by each enabled server is frozen into
+    /// `thread_toolset` in deterministic sorted order.
+    mcp_servers: List(String),
     /// The parent link (bot-channels plan, #123): `Some` ONLY on bot
     /// channels — the DM thread a `bot_message` delivery hangs off the
     /// originating thread. `None` ("" never appears here) on every
@@ -819,7 +823,13 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           // (plugin-api plan Phase 2) turns names → manifest entries,
           // asking mounted MCP servers LIVE — then the entries resolve
           // through the bundle cache.
-          case freeze_entries(state, effective_toolset(state, requested)) {
+          case
+            freeze_entries(
+              state,
+              effective_toolset(state, requested),
+              requested.mcp_servers,
+            )
+          {
             Error(reason) -> {
               process.send(reply, Error(UnknownToolset(reason)))
               actor.continue(state)
@@ -907,133 +917,86 @@ pub fn plain_entries(names: List(String)) -> List(tools.ToolsetEntry) {
   })
 }
 
-/// The CREATE-time freeze (plugin-api plan Phase 2): requested NAMES →
-/// manifest ENTRIES. Plain names (compiled ∪ provider table) pass
-/// through as bare entries; FOREIGN names (`<server>__<tool>` whose
-/// server half is mounted) are grouped BY SERVER and answered with ONE
-/// live `ListTools` ask per distinct server — the registry actor
-/// blocks on these, so a ten-tool toolset on one server must cost one
-/// round trip, not ten — under the bounded freeze budget. Each def is
-/// validated and frozen (canonical schema text + description). This is
-/// the ONE place a server's current catalog is captured; hydration
-/// replays the result without ever contacting the server. Unknown
-/// names and unavailable servers fail loudly (the honest 400 at
+/// The CREATE-time freeze (plugin-api plan Phase 2; amended for per-bot MCP
+/// toggles): plain requested NAMES (compiled ∪ provider table) pass through as
+/// bare entries, and each enabled MCP SERVER in `mcp_servers` is asked ONCE
+/// (`ListTools` under `freeze_ask_ms`) and ALL of its tools are validated and
+/// frozen (canonical schema text + description) in deterministic sorted order.
+/// Hydration replays the persisted manifest without ever contacting the server.
+/// Unknown names and unavailable servers fail loudly (the honest 400 at
 /// create).
 fn freeze_entries(
   state: State,
   names: List(String),
+  mcp_servers: List(String),
 ) -> Result(List(tools.ToolsetEntry), String) {
   let names = list.unique(names)
-  // One bounded live ask per DISTINCT server (a wedged server stalls
-  // this create — bounded at `freeze_ask_ms` — but never N budgets for
-  // N tools).
-  use catalogs <- result.try(
-    names
-    |> list.filter_map(fn(name) {
+  use plain <- result.try(
+    list.try_map(names, fn(name) {
       case tools.is_compiled_name(name) || dict.has_key(state.providers, name) {
-        True -> Error(Nil)
-        False ->
-          // Only MOUNTED servers get an ask — an unmounted server's
-          // names refuse in the build pass below ("not available").
-          case tool_provider.split(name) {
-            Ok(#(server, _tool)) ->
-              case dict.has_key(state.foreign, server) {
-                True -> Ok(server)
-                False -> Error(Nil)
-              }
-            Error(Nil) -> Error(Nil)
+        True ->
+          // Environments plan Phase 1: the create-time gate — an env thread
+          // cannot exist without a root to FREEZE. Hydration is gate-free
+          // because the frozen root rides the thread row.
+          case workspace.is_env_name(name), state.cfg.workspace_root {
+            True, None ->
+              Error(
+                name
+                <> ": workspace tools require NEXUS_WORKSPACE_ROOT to be"
+                <> " set",
+              )
+            _, _ ->
+              Ok(tools.ToolsetEntry(
+                name: name,
+                description: "",
+                schema_json: None,
+              ))
           }
-      }
-    })
-    |> list.unique
-    |> list.try_fold(dict.new(), fn(acc, server) {
-      let assert Ok(mount) = dict.get(state.foreign, server)
-      case tool_provider.list_tools(mount.name, tools.freeze_ask_ms) {
-        Error(reason) ->
-          Error("mcp server '" <> server <> "' is unavailable: " <> reason)
-        Ok(defs) -> Ok(dict.insert(acc, server, defs))
+        False -> Error("unknown tool name: " <> name)
       }
     }),
   )
-  list.try_map(names, fn(name) {
-    case tools.is_compiled_name(name) || dict.has_key(state.providers, name) {
-      True -> {
-        // Environments plan Phase 1: the create-time gate (the
-        // SearxNG pattern, but refusing outright — unlike web_search,
-        // an env thread cannot exist without a root to FREEZE; a
-        // snapshot pinning past a removed config would have nowhere
-        // to run). The frozen root rides the thread row, so HYDRATION
-        // is gate-free (the freeze overrides the gate there, exactly
-        // like every other compiled name).
-        case workspace.is_env_name(name), state.cfg.workspace_root {
-          True, None ->
-            Error(
-              name
-              <> ": workspace tools require NEXUS_WORKSPACE_ROOT to be"
-              <> " set",
-            )
-          _, _ ->
-            Ok(tools.ToolsetEntry(
-              name: name,
-              description: "",
-              schema_json: None,
-            ))
-        }
-      }
-      False ->
-        case tool_provider.split(name) {
-          Error(Nil) -> Error("unknown tool name: " <> name)
-          Ok(#(server, tool)) ->
-            case dict.get(state.foreign, server) {
-              Error(Nil) ->
-                Error("mcp server '" <> server <> "' is not available")
-              Ok(_mount) ->
-                case dict.get(catalogs, server) {
-                  // The catalog above was fetched for every mounted
-                  // server (an ask failure already refused); this arm
-                  // keeps the lookup total.
-                  Error(Nil) ->
-                    Error("mcp server '" <> server <> "' is not available")
-                  Ok(defs) ->
-                    case list.find(defs, fn(def) { def.name == tool }) {
-                      Error(Nil) ->
-                        Error(
-                          "mcp server '"
-                          <> server
-                          <> "' does not expose tool '"
-                          <> tool
-                          <> "'",
-                        )
-                      Ok(def) ->
-                        case
-                          tool_provider.valid_name(def.name)
-                          && tool_provider.valid_parameters(def.parameters_json)
-                        {
-                          // Belt-and-braces at the boundary (the
-                          // adapter already validated; a racing
-                          // catalog change between the ask and the
-                          // freeze must not smuggle garbage in).
-                          True ->
-                            Ok(tools.ToolsetEntry(
-                              name: name,
-                              description: def.description,
-                              schema_json: Some(def.parameters_json),
-                            ))
-                          False ->
-                            Error(
-                              "mcp server '"
-                              <> server
-                              <> "' refused: tool '"
-                              <> tool
-                              <> "' failed boundary validation",
-                            )
-                        }
-                    }
+  let servers =
+    mcp_servers
+    |> list.unique
+    |> list.sort(string.compare)
+  use foreign_groups <- result.try(
+    list.try_map(servers, fn(server) {
+      case dict.get(state.foreign, server) {
+        Error(Nil) -> Error("mcp server '" <> server <> "' is not available")
+        Ok(mount) ->
+          case tool_provider.list_tools(mount.name, tools.freeze_ask_ms) {
+            Error(reason) ->
+              Error("mcp server '" <> server <> "' is unavailable: " <> reason)
+            Ok(defs) ->
+              defs
+              |> list.sort(fn(a, b) { string.compare(a.name, b.name) })
+              |> list.try_map(fn(def) {
+                case
+                  tool_provider.valid_name(def.name)
+                  && tool_provider.valid_parameters(def.parameters_json)
+                {
+                  True ->
+                    Ok(tools.ToolsetEntry(
+                      name: tool_provider.qualified(server, def.name),
+                      description: def.description,
+                      schema_json: Some(def.parameters_json),
+                    ))
+                  False ->
+                    Error(
+                      "mcp server '"
+                      <> server
+                      <> "' refused: tool '"
+                      <> def.name
+                      <> "' failed boundary validation",
+                    )
                 }
-            }
-        }
-    }
-  })
+              })
+          }
+      }
+    }),
+  )
+  Ok(list.append(plain, list.flatten(foreign_groups)))
 }
 
 /// Resolve manifest ENTRIES into the cached bundle, building and
@@ -3647,6 +3610,7 @@ fn create_dm(
       // gets: `None` (the live-template sentinel) resolves to the
       // default set plus `bot_message`.
       toolset: bot.tools,
+      mcp_servers: bot.mcp_servers,
       bot_id: bot.id,
       // The channel identity (bot-channels plan, #123): hangs off the
       // ORIGINATING thread — the routing key this whole plan re-derives
@@ -3663,7 +3627,13 @@ fn create_dm(
       workspace_net: bot.workspace_net,
       workspace_domains: bot.workspace_domains,
     )
-  case freeze_entries(state, effective_toolset(state, requested)) {
+  case
+    freeze_entries(
+      state,
+      effective_toolset(state, requested),
+      requested.mcp_servers,
+    )
+  {
     Error(reason) -> #(
       state,
       Error("target bot toolset unavailable: " <> reason),

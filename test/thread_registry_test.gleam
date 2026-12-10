@@ -226,6 +226,7 @@ fn new_thread(provider_id: String, model: String) -> thread_registry.NewThread {
     model: model,
     system_prompt: None,
     toolset: None,
+    mcp_servers: [],
     bot_id: "b-fixture",
     parent_thread_id: None,
     title: "",
@@ -1447,6 +1448,7 @@ fn seed_bot_with_tools(
       model: "alpha",
       system_prompt: prompt,
       tools: tools,
+      mcp_servers: [],
       allow_inbound: True,
       created_at: 1_700_000_000,
       updated_at: 1_700_000_000,
@@ -1557,6 +1559,7 @@ pub fn create_from_bot_freezes_columns_and_provenance_test() {
         model: "alpha",
         system_prompt: Some("be terse"),
         toolset: None,
+        mcp_servers: [],
         bot_id: "b1",
         parent_thread_id: None,
         title: "",
@@ -1604,6 +1607,7 @@ pub fn create_from_null_prompt_bot_freezes_config_default_test() {
         model: "alpha",
         system_prompt: None,
         toolset: None,
+        mcp_servers: [],
         bot_id: "b2",
         parent_thread_id: None,
         title: "",
@@ -1641,6 +1645,7 @@ pub fn toolset_snapshot_persisted_at_creation_test() {
         model: "alpha",
         system_prompt: None,
         toolset: Some(["http_fetch"]),
+        mcp_servers: [],
         bot_id: "b-fixture",
         parent_thread_id: None,
         title: "",
@@ -1684,6 +1689,7 @@ pub fn chat_only_toolset_create_test() {
         model: "alpha",
         system_prompt: None,
         toolset: Some([]),
+        mcp_servers: [],
         bot_id: "b-fixture",
         parent_thread_id: None,
         title: "",
@@ -1706,6 +1712,7 @@ pub fn chat_only_toolset_create_test() {
         model: "alpha",
         system_prompt: None,
         toolset: Some([]),
+        mcp_servers: [],
         bot_id: "b-fixture",
         parent_thread_id: None,
         title: "",
@@ -1732,6 +1739,7 @@ pub fn unknown_toolset_create_refused_test() {
       model: "alpha",
       system_prompt: None,
       toolset: Some(["nope"]),
+      mcp_servers: [],
       bot_id: "b-fixture",
       parent_thread_id: None,
       title: "",
@@ -1805,6 +1813,7 @@ pub fn plugin_toolset_create_resolves_through_provider_table_test() {
         model: "alpha",
         system_prompt: None,
         toolset: Some(["http_fetch", "example__echo"]),
+        mcp_servers: [],
         bot_id: "b-fixture",
         parent_thread_id: None,
         title: "",
@@ -1828,6 +1837,7 @@ pub fn plugin_toolset_create_resolves_through_provider_table_test() {
       model: "alpha",
       system_prompt: None,
       toolset: Some(["nosuch__thing"]),
+      mcp_servers: [],
       bot_id: "b-fixture",
       parent_thread_id: None,
       title: "",
@@ -1837,12 +1847,12 @@ pub fn plugin_toolset_create_resolves_through_provider_table_test() {
       workspace_domains: [],
     ),
   )
-  // Plugin-api Phase 2: a QUALIFIED name whose server half is not a
-  // mounted MCP server degrades to the honest per-server refusal (the
-  // unmounted server IS the reason) — the old catalog-miss wording
-  // survives only for names that never carried the reserved separator.
+  // Per-bot MCP server toggles: a QUALIFIED name is no longer live-resolved
+  // against its server half — if it is not in the provider table it is
+  // refused as an unknown plain name, regardless of the server's mount
+  // state. Per-server refusals now come only through `mcp_servers`.
   |> should.equal(
-    Error(thread_registry.UnknownToolset("mcp server 'nosuch' is not available")),
+    Error(thread_registry.UnknownToolset("unknown tool name: nosuch__thing")),
   )
 }
 
@@ -1863,6 +1873,7 @@ pub fn create_from_bot_toolset_snapshot_test() {
         model: "alpha",
         system_prompt: None,
         toolset: Some(["http_fetch"]),
+        mcp_servers: [],
         bot_id: "b-tools",
         parent_thread_id: None,
         title: "",
@@ -1891,6 +1902,7 @@ pub fn create_from_bot_toolset_snapshot_test() {
         model: "alpha",
         system_prompt: None,
         toolset: None,
+        mcp_servers: [],
         bot_id: "b-default",
         parent_thread_id: None,
         title: "",
@@ -1921,6 +1933,7 @@ pub fn create_from_bot_toolset_snapshot_test() {
       model: "alpha",
       system_prompt: None,
       toolset: None,
+      mcp_servers: [],
       bot_id: "  ",
       parent_thread_id: None,
       title: "",
@@ -1950,7 +1963,8 @@ pub fn create_from_bot_orchestration_carries_bot_toolset_test() {
       seam,
       process.new_name("nexus_orch_bots"),
       fn(names) { tools.by_names(cfg, names) |> result.replace(names) },
-      fn() { bot_registry.ToolCatalog([], []) },
+      fn(servers) { Ok(servers) },
+      fn() { bot_registry.ToolCatalog([]) },
     )
   let bots = started_bots.data
   // The provider registry's live model list, fixed — inert now (creates
@@ -1994,6 +2008,7 @@ pub fn create_from_bot_orchestration_carries_bot_toolset_test() {
         model: "alpha",
         system_prompt: None,
         tools: Some(["http_fetch"]),
+        mcp_servers: [],
         context_window: None,
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
@@ -2017,6 +2032,7 @@ pub fn create_from_bot_orchestration_carries_bot_toolset_test() {
         model: "alpha",
         system_prompt: None,
         tools: Some([]),
+        mcp_servers: [],
         context_window: None,
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
@@ -2367,6 +2383,7 @@ pub fn bot_delete_scrubs_cached_provenance_test() {
         model: "alpha",
         system_prompt: Some("p"),
         toolset: None,
+        mcp_servers: [],
         bot_id: "b1",
         parent_thread_id: None,
         title: "",
@@ -2436,6 +2453,7 @@ pub fn unpersisted_create_carries_no_provenance_test() {
         model: "alpha",
         system_prompt: Some("p"),
         toolset: None,
+        mcp_servers: [],
         bot_id: "b1",
         parent_thread_id: None,
         title: "",

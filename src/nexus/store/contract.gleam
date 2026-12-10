@@ -127,6 +127,7 @@ fn make_bot(id: String, name: String, provider_id: String) -> store.StoredBot {
     model: "alias-1",
     system_prompt: Some("prompt for " <> name),
     tools: None,
+    mcp_servers: [],
     allow_inbound: True,
     context_window: None,
     workspace_mode: bot.WorkspaceThread,
@@ -1418,6 +1419,7 @@ fn case_providers_and_bots(s: Store) -> Result(Nil, String) {
       ..make_bot("b1", "Researcher", "p1"),
       system_prompt: None,
       tools: Some([]),
+      mcp_servers: ["github"],
       allow_inbound: False,
       workspace_mode: bot.WorkspaceBot,
       workspace_net: bot.NetProxy,
@@ -1439,6 +1441,9 @@ fn case_providers_and_bots(s: Store) -> Result(Nil, String) {
     None,
   ))
   use _ <- result.try(expect_eq("b1 tools Some([])", got_b1.tools, Some([])))
+  use _ <- result.try(
+    expect_eq("b1 mcp_servers", got_b1.mcp_servers, ["github"]),
+  )
   use _ <- result.try(expect_eq(
     "b1 allow_inbound False",
     got_b1.allow_inbound,
@@ -1470,6 +1475,7 @@ fn case_providers_and_bots(s: Store) -> Result(Nil, String) {
         name: "Analyst",
         system_prompt: Some("Custom sys"),
         tools: Some(["web_search", "http_fetch"]),
+        mcp_servers: ["github", "linear"],
         allow_inbound: True,
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetHost,
@@ -1491,6 +1497,12 @@ fn case_providers_and_bots(s: Store) -> Result(Nil, String) {
     got_b1_u.tools,
     Some(["web_search", "http_fetch"]),
   ))
+  use _ <- result.try(
+    expect_eq("b1 mcp_servers updated", got_b1_u.mcp_servers, [
+      "github",
+      "linear",
+    ]),
+  )
   use _ <- result.try(expect_eq(
     "b1 allow_inbound True",
     got_b1_u.allow_inbound,

@@ -106,11 +106,15 @@ pub type Bot {
     /// The toolset new threads snapshot (bots plan P2, the live template
     /// half): `None` = the CURRENT default set, resolved at thread
     /// creation so the bot stays a live template; `Some([])` =
-    /// deliberately empty (a chat-only bot); `Some(names)` = an explicit
-    /// list, validated against the compiled-in catalog at save time
-    /// and re-resolved (catalog-only, offline) at thread create. Order
+    /// deliberately empty (a chat-only bot, unless MCP servers are enabled);
+    /// `Some(names)` = an explicit list of compiled-in / plugin tools,
+    /// validated at save time and re-resolved at thread create. Order
     /// here is the wire order of the resolved schemas.
     tools: Option(List(String)),
+    /// Whole MCP server names enabled for this bot (`[]` = none). At thread
+    /// creation every tool exposed by each enabled server is frozen into the
+    /// thread's manifest in deterministic sorted order.
+    mcp_servers: List(String),
     /// The inbound gate (bots plan P3a, issue #95): `False` blocks other
     /// bots from delivering messages into this bot's threads. Nothing
     /// ENFORCES it until P3c's delivery guard reads it — via a STORE
@@ -158,8 +162,11 @@ pub type BotParams {
     model: String,
     system_prompt: Option(String),
     /// Same three-state semantics as `Bot.tools`; normalized by
-    /// `validate_tools` (trimmed, blank entries dropped, deduplicated).
+    /// `normalize_tools` (trimmed, blank entries dropped, deduplicated).
     tools: Option(List(String)),
+    /// Whole MCP server names enabled for this bot; normalized by
+    /// `normalize_mcp_servers` (trimmed, deduplicated, sorted).
+    mcp_servers: List(String),
     /// Optional context window in tokens (`>= 4096`).
     context_window: Option(Int),
     /// Workspace directory sharing mode (`thread` or `bot`).
@@ -200,6 +207,9 @@ pub type BotUpdate {
     /// `Some(None)` clears back to the default; `Some(Some(names))`
     /// replaces with an explicit list (validated like a create).
     tools: Option(Option(List(String))),
+    /// Present replaces the enabled MCP server list (`[]` = none); absent
+    /// keeps the stored list.
+    mcp_servers: Option(List(String)),
     /// Present flips the inbound gate (bots plan P3a); absent keeps.
     allow_inbound: Option(Bool),
     /// Three-state (same pattern as `tools`): `None` keeps the stored
@@ -232,6 +242,8 @@ pub type BotError {
   /// refused by the registry's catalog check, not here: this module has
   /// no catalog access (it stays pure domain).
   InvalidTools
+  /// A submitted MCP server list whose entries are all blank.
+  InvalidMcpServers
   /// A submitted context window outside `min_context_window..max_context_window`.
   InvalidContextWindow
   /// One or more submitted proxy domain allowlist entries were malformed.
@@ -252,6 +264,8 @@ pub fn describe(error: BotError) -> String {
       "Bot model can't be blank (must be non-empty after trimming)"
     InvalidTools ->
       "bot tools must contain at least one non-blank name when set"
+    InvalidMcpServers ->
+      "bot MCP servers must contain at least one non-blank name when set"
     InvalidContextWindow ->
       "context window must be between "
       <> int.to_string(min_context_window)
@@ -327,6 +341,25 @@ pub fn normalize_tools(
   }
 }
 
+/// Normalize a submitted MCP server list: each entry trimmed, blanks dropped,
+/// deduplicated, and sorted for deterministic thread creation order. An input
+/// that held entries but normalizes to nothing (`[""]`) is a structural
+/// refusal; `[]` is valid (no MCP servers enabled).
+pub fn normalize_mcp_servers(
+  servers: List(String),
+) -> Result(List(String), BotError) {
+  let cleaned =
+    servers
+    |> list.map(string.trim)
+    |> list.filter(fn(name) { name != "" })
+    |> list.unique
+    |> list.sort(string.compare)
+  case cleaned, servers {
+    [], [_, ..] -> Error(InvalidMcpServers)
+    _, _ -> Ok(cleaned)
+  }
+}
+
 /// Validate an optional context window budget: `None` passes through;
 /// `Some(n)` must lie in `min_context_window..max_context_window`.
 pub fn validate_context_window(
@@ -365,6 +398,7 @@ pub fn to_row(
     model: model,
     system_prompt: normalize_prompt(params.system_prompt),
     tools: params.tools,
+    mcp_servers: params.mcp_servers,
     // The gate starts open (the column's DEFAULT true; there is no
     // create-time override — PATCH is the only way to close it).
     allow_inbound: True,
@@ -403,6 +437,10 @@ pub fn apply_update(row: Bot, update: BotUpdate, now: Int) -> Bot {
     tools: case update.tools {
       Some(tools) -> tools
       None -> row.tools
+    },
+    mcp_servers: case update.mcp_servers {
+      Some(servers) -> servers
+      None -> row.mcp_servers
     },
     allow_inbound: case update.allow_inbound {
       Some(allow) -> allow
@@ -450,6 +488,7 @@ pub fn empty_update(update: BotUpdate) -> Bool {
   && option.is_none(update.model)
   && option.is_none(update.system_prompt)
   && option.is_none(update.tools)
+  && option.is_none(update.mcp_servers)
   && option.is_none(update.allow_inbound)
   && option.is_none(update.context_window)
   && option.is_none(update.workspace_mode)

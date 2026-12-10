@@ -125,7 +125,8 @@ fn boot() -> Booted {
       fn(names) {
         tools.by_names(test_config(), names) |> result.replace(names)
       },
-      fn() { bot_registry.ToolCatalog([], []) },
+      fn(servers) { Ok(servers) },
+      fn() { bot_registry.ToolCatalog([]) },
     )
   let factory_name = process.new_name("nexus_delivery_factory")
   let assert Ok(_factory) =
@@ -160,6 +161,7 @@ fn create_bot(
         model: "alpha",
         system_prompt: None,
         tools: None,
+        mcp_servers: [],
         context_window: None,
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
@@ -182,6 +184,7 @@ fn create_bot(
             model: None,
             system_prompt: None,
             tools: None,
+            mcp_servers: None,
             allow_inbound: Some(False),
             context_window: None,
             workspace_mode: None,
@@ -235,6 +238,7 @@ fn create_bot_thread(
         model: "alpha",
         system_prompt: None,
         toolset: None,
+        mcp_servers: [],
         bot_id: bot_id,
         parent_thread_id: None,
         title: "",
@@ -340,6 +344,7 @@ fn create_parent_thread(
         model: "alpha",
         system_prompt: None,
         toolset: None,
+        mcp_servers: [],
         bot_id: bot_id,
         parent_thread_id: None,
         title: "",
@@ -726,6 +731,7 @@ pub fn deliver_hint_only_when_tool_present_test() {
         model: "alpha",
         system_prompt: None,
         toolset: None,
+        mcp_servers: [],
         bot_id: quiet.id,
         parent_thread_id: None,
         title: "",
@@ -880,6 +886,7 @@ pub fn deliver_by_thread_id_direct_test() {
         model: "alpha",
         system_prompt: None,
         toolset: None,
+        mcp_servers: [],
         bot_id: target_bot.id,
         parent_thread_id: None,
         title: "",

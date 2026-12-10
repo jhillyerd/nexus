@@ -86,6 +86,7 @@ fn params(name: String) -> bot.BotParams {
     model: "alias-1",
     system_prompt: None,
     tools: None,
+    mcp_servers: [],
     context_window: None,
     workspace_mode: bot.WorkspaceThread,
     workspace_net: bot.NetNone,
@@ -105,7 +106,7 @@ fn start_registry_with_validator(
   validate_tools: bot_registry.ValidateTools,
 ) -> process.Subject(bot_registry.Msg) {
   start_registry_with_catalog(seam, validate_tools, fn() {
-    bot_registry.ToolCatalog([], [])
+    bot_registry.ToolCatalog([])
   })
 }
 
@@ -120,6 +121,7 @@ fn start_registry_with_catalog(
       seam,
       process.new_name("nexus_bot_registry_test"),
       validate_tools,
+      fn(servers) { Ok(servers) },
       tool_catalog,
     )
   started.data
@@ -130,18 +132,15 @@ fn start_registry_with_catalog(
 pub fn tool_catalog_ask_answers_the_closure_test() {
   let mock = store_mock.start()
   let expected =
-    bot_registry.ToolCatalog(
-      [
-        bot_registry.CatalogTool(
-          name: "http_fetch",
-          title: "Make raw HTTP requests",
-          description: "Fetch a public URL",
-          source: bot_registry.Builtin,
-          is_default: False,
-        ),
-      ],
-      ["mcpsrv"],
-    )
+    bot_registry.ToolCatalog([
+      bot_registry.CatalogTool(
+        name: "http_fetch",
+        title: "Make raw HTTP requests",
+        description: "Fetch a public URL",
+        source: bot_registry.Builtin,
+        is_default: False,
+      ),
+    ])
   let registry =
     start_registry_with_catalog(
       store_mock.seam(mock),
@@ -168,6 +167,7 @@ pub fn boot_loads_and_mints_past_stored_ids_test() {
         model: "alias-1",
         system_prompt: None,
         tools: None,
+        mcp_servers: [],
         allow_inbound: True,
         created_at: 1_700_000_000,
         updated_at: 1_700_000_000,
@@ -211,6 +211,7 @@ pub fn mint_reseeds_past_rows_minted_elsewhere_test() {
         model: "alias-1",
         system_prompt: None,
         tools: None,
+        mcp_servers: [],
         allow_inbound: True,
         created_at: 1_700_000_000,
         updated_at: 1_700_000_000,
@@ -254,6 +255,7 @@ pub fn crud_round_trip_test() {
         model: " alias-2 ",
         system_prompt: Some("  "),
         tools: None,
+        mcp_servers: [],
         context_window: None,
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
@@ -286,6 +288,7 @@ pub fn crud_round_trip_test() {
         model: Some("alias-3"),
         system_prompt: Some("be terse"),
         tools: None,
+        mcp_servers: None,
         allow_inbound: None,
         context_window: None,
         workspace_mode: None,
@@ -309,6 +312,7 @@ pub fn crud_round_trip_test() {
         model: None,
         system_prompt: Some(""),
         tools: None,
+        mcp_servers: None,
         allow_inbound: None,
         context_window: None,
         workspace_mode: None,
@@ -355,6 +359,7 @@ pub fn allow_inbound_patch_round_trip_test() {
         model: None,
         system_prompt: None,
         tools: None,
+        mcp_servers: None,
         allow_inbound: Some(False),
         context_window: None,
         workspace_mode: None,
@@ -381,6 +386,7 @@ pub fn allow_inbound_patch_round_trip_test() {
         model: None,
         system_prompt: None,
         tools: None,
+        mcp_servers: None,
         allow_inbound: None,
         context_window: None,
         workspace_mode: None,
@@ -405,6 +411,7 @@ pub fn allow_inbound_patch_round_trip_test() {
         model: None,
         system_prompt: None,
         tools: None,
+        mcp_servers: None,
         allow_inbound: Some(True),
         context_window: None,
         workspace_mode: None,
@@ -445,6 +452,7 @@ pub fn duplicate_name_pre_check_test() {
       model: None,
       system_prompt: None,
       tools: None,
+      mcp_servers: None,
       allow_inbound: None,
       context_window: None,
       workspace_mode: None,
@@ -463,6 +471,7 @@ pub fn duplicate_name_pre_check_test() {
       model: None,
       system_prompt: None,
       tools: None,
+      mcp_servers: None,
       allow_inbound: None,
       context_window: None,
       workspace_mode: None,
@@ -485,6 +494,7 @@ pub fn duplicate_name_pre_check_test() {
         model: None,
         system_prompt: None,
         tools: None,
+        mcp_servers: None,
         allow_inbound: None,
         context_window: None,
         workspace_mode: None,
@@ -509,6 +519,7 @@ pub fn unknown_id_update_delete_refused_test() {
       model: None,
       system_prompt: None,
       tools: None,
+      mcp_servers: None,
       allow_inbound: None,
       context_window: None,
       workspace_mode: None,
@@ -567,6 +578,7 @@ pub fn invalid_name_and_model_refused_test() {
         model: None,
         system_prompt: None,
         tools: None,
+        mcp_servers: None,
         allow_inbound: None,
         context_window: None,
         workspace_mode: None,
@@ -750,6 +762,7 @@ pub fn unknown_tool_name_refused_test() {
       model: None,
       system_prompt: None,
       tools: Some(Some(["web_search", "ghost"])),
+      mcp_servers: None,
       allow_inbound: None,
       context_window: None,
       workspace_mode: None,
@@ -827,6 +840,7 @@ pub fn toolset_normalization_test() {
         model: None,
         system_prompt: None,
         tools: Some(Some(["web_search"])),
+        mcp_servers: None,
         allow_inbound: None,
         context_window: None,
         workspace_mode: None,
@@ -847,6 +861,7 @@ pub fn toolset_normalization_test() {
         model: None,
         system_prompt: None,
         tools: Some(None),
+        mcp_servers: None,
         allow_inbound: None,
         context_window: None,
         workspace_mode: None,
@@ -867,6 +882,7 @@ pub fn toolset_normalization_test() {
         model: None,
         system_prompt: None,
         tools: None,
+        mcp_servers: None,
         allow_inbound: None,
         context_window: None,
         workspace_mode: None,
@@ -898,20 +914,28 @@ pub fn boot_tool_validation_env_gate_test() {
     })
   let with_root = config.Config(..no_root, workspace_root: Some("/srv/nx"))
   // Refused without a root, naming the honest reason.
-  boot.bot_validate_tools(no_root, dict.new(), dict.new())(["bash"])
+  boot.bot_validate_tools(no_root, dict.new())(["bash"])
   |> should.equal(Error(
     "workspace tools require NEXUS_WORKSPACE_ROOT to be set",
   ))
   // Accepted with one (the catalog resolves env names config-
   // independently — the freeze overrides the gate past creation).
-  boot.bot_validate_tools(with_root, dict.new(), dict.new())([
+  boot.bot_validate_tools(with_root, dict.new())([
     "bash",
     "read_file",
   ])
   |> should.equal(Ok(["bash", "read_file"]))
   // Plain names keep the loud unknown refusal either way.
-  boot.bot_validate_tools(with_root, dict.new(), dict.new())(["nope"])
+  boot.bot_validate_tools(with_root, dict.new())(["nope"])
   |> should.equal(Error("unknown tool name: nope"))
+  // Per-tool MCP names are no longer accepted in bot.tools.
+  boot.bot_validate_tools(with_root, dict.new())(["github__get_issue"])
+  |> should.equal(Error("unknown tool name: github__get_issue"))
+  // Whole MCP server names are validated via bot_validate_mcp_servers.
+  boot.bot_validate_mcp_servers(["github", "linear"])(["github"])
+  |> should.equal(Ok(["github"]))
+  boot.bot_validate_mcp_servers(["github"])(["nope"])
+  |> should.equal(Error("unknown MCP server: nope"))
 }
 
 // ---------------------------------------------------------------------------
@@ -969,6 +993,7 @@ pub fn context_window_create_update_clear_and_reject_test() {
         model: None,
         system_prompt: None,
         tools: None,
+        mcp_servers: None,
         allow_inbound: None,
         context_window: None,
         workspace_mode: None,
@@ -989,6 +1014,7 @@ pub fn context_window_create_update_clear_and_reject_test() {
       model: None,
       system_prompt: None,
       tools: None,
+      mcp_servers: None,
       allow_inbound: None,
       context_window: Some(Some(1024)),
       workspace_mode: None,
@@ -1012,6 +1038,7 @@ pub fn context_window_create_update_clear_and_reject_test() {
         model: None,
         system_prompt: None,
         tools: None,
+        mcp_servers: None,
         allow_inbound: None,
         context_window: Some(Some(131_072)),
         workspace_mode: None,
@@ -1032,6 +1059,7 @@ pub fn context_window_create_update_clear_and_reject_test() {
         model: None,
         system_prompt: None,
         tools: None,
+        mcp_servers: None,
         allow_inbound: None,
         context_window: Some(None),
         workspace_mode: None,
@@ -1095,6 +1123,7 @@ pub fn workspace_policy_create_update_and_domain_validation_test() {
         model: None,
         system_prompt: None,
         tools: None,
+        mcp_servers: None,
         allow_inbound: None,
         context_window: None,
         workspace_mode: None,
@@ -1117,6 +1146,7 @@ pub fn workspace_policy_create_update_and_domain_validation_test() {
         model: None,
         system_prompt: None,
         tools: None,
+        mcp_servers: None,
         allow_inbound: None,
         context_window: None,
         workspace_mode: None,
@@ -1137,6 +1167,7 @@ pub fn workspace_policy_create_update_and_domain_validation_test() {
         model: None,
         system_prompt: None,
         tools: None,
+        mcp_servers: None,
         allow_inbound: None,
         context_window: None,
         workspace_mode: Some(bot.WorkspaceThread),
@@ -1170,4 +1201,90 @@ pub fn workspace_policy_create_update_and_domain_validation_test() {
     )
   inert_kept.workspace_net |> should.equal(bot.NetNone)
   inert_kept.workspace_domains |> should.equal(["api.github.com"])
+}
+
+pub fn mcp_servers_create_update_normalize_and_validate_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  store_mock.ensure_fixture_provider(seam)
+  let assert Ok(started) =
+    bot_registry.start(
+      seam,
+      process.new_name("nexus_bot_mcp_test"),
+      fn(names) { Ok(names) },
+      boot.bot_validate_mcp_servers(["github", "linear"]),
+      fn() { bot_registry.ToolCatalog([]) },
+    )
+  let registry = started.data
+
+  // Blank-only list rejected structurally.
+  let assert Error(bot_registry.InvalidMcpServers(_)) =
+    bot_registry.create_bot(
+      registry,
+      bot.BotParams(..params("blank-mcp"), mcp_servers: ["   "]),
+    )
+
+  // Unknown server rejected by validator.
+  let assert Error(bot_registry.InvalidMcpServers(reason)) =
+    bot_registry.create_bot(
+      registry,
+      bot.BotParams(..params("unknown-mcp"), mcp_servers: ["nope"]),
+    )
+  should.equal(reason, "unknown MCP server: nope")
+
+  // Valid servers are trimmed, deduplicated, and sorted.
+  let assert Ok(created) =
+    bot_registry.create_bot(
+      registry,
+      bot.BotParams(..params("with-mcp"), mcp_servers: [
+        " linear ",
+        "github",
+        "linear",
+      ]),
+    )
+  created.mcp_servers |> should.equal(["github", "linear"])
+
+  // PATCH with mcp_servers: None preserves existing list.
+  let assert Ok(kept) =
+    bot_registry.update_bot(
+      registry,
+      created.id,
+      bot.BotUpdate(
+        name: None,
+        description: Some("keep mcp"),
+        provider_id: None,
+        model: None,
+        system_prompt: None,
+        tools: None,
+        mcp_servers: None,
+        allow_inbound: None,
+        context_window: None,
+        workspace_mode: None,
+        workspace_net: None,
+        workspace_domains: None,
+      ),
+    )
+  kept.mcp_servers |> should.equal(["github", "linear"])
+
+  // PATCH with mcp_servers: Some([]) clears all MCP servers.
+  let assert Ok(cleared) =
+    bot_registry.update_bot(
+      registry,
+      created.id,
+      bot.BotUpdate(
+        name: None,
+        description: None,
+        provider_id: None,
+        model: None,
+        system_prompt: None,
+        tools: None,
+        mcp_servers: Some([]),
+        allow_inbound: None,
+        context_window: None,
+        workspace_mode: None,
+        workspace_net: None,
+        workspace_domains: None,
+      ),
+    )
+  cleared.mcp_servers |> should.equal([])
 }

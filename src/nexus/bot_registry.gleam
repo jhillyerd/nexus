@@ -50,14 +50,17 @@ import nexus/workspace/gc as workspace_gc
 pub type ValidateTools =
   fn(List(String)) -> Result(List(String), String)
 
+/// The MCP-server validation seam: a submitted list of whole MCP server names
+/// → the validated list, or a reason string when any server is unknown.
+pub type ValidateMcpServers =
+  fn(List(String)) -> Result(List(String), String)
+
 /// Where a catalog tool originates (issue #162): mirrors
 /// `tools.ToolSource` so the bot registry stays decoupled from the tool
-/// modules while the settings UI can group built-ins, plugins, and MCP
-/// servers cleanly.
+/// modules while the settings UI can group built-ins and plugins cleanly.
 pub type ToolSource {
   Builtin
   Plugin(provider: String)
-  Mcp(server: String)
 }
 
 /// One tool in the pinnable catalog (issues #121, #162): wire name,
@@ -74,15 +77,10 @@ pub type CatalogTool {
   )
 }
 
-/// The pinnable tool catalog (issues #121, #162): every tool a submitted
-/// toolset may contain, for the bot forms' checkbox list, plus the MCP
-/// servers whose live listing failed (their tools are display-omitted,
-/// never refused). A plain structural value on purpose — this actor
-/// stays decoupled from the tool modules, so boot's injected closure
-/// (see `CatalogFn`) builds it from the same ONE provider/foreign
-/// values the validate seam checks against.
+/// The pinnable tool catalog (issues #121, #162): every compiled-in and plugin
+/// tool a submitted toolset may contain, for the bot forms' checkbox list.
 pub type ToolCatalog {
-  ToolCatalog(tools: List(CatalogTool), unavailable: List(String))
+  ToolCatalog(tools: List(CatalogTool))
 }
 
 /// The catalog enumeration seam: boot wires
@@ -112,6 +110,9 @@ pub type RegistryError {
   /// reason is the structural text or the catalog checker's ("unknown
   /// tool name: …").
   InvalidTools(reason: String)
+  /// A submitted MCP server list was structurally malformed (all-blank) or
+  /// named an unknown MCP server.
+  InvalidMcpServers(reason: String)
   /// A submitted context window was below `bot.min_context_window` (4096).
   InvalidContextWindow
   /// One or more submitted proxy domain allowlist entries were malformed.
@@ -129,6 +130,7 @@ pub fn describe(error: RegistryError) -> String {
     InvalidModel -> bot.describe(bot.InvalidModel)
     DuplicateName -> "bot name already exists (names are case-insensitive)"
     InvalidTools(reason) -> reason
+    InvalidMcpServers(reason) -> reason
     InvalidContextWindow -> bot.describe(bot.InvalidContextWindow)
     InvalidWorkspaceDomains(reason) -> reason
     StoreFailed(reason) -> reason
@@ -185,6 +187,8 @@ type State {
     /// The catalog check every submitted toolset passes through (see
     /// `ValidateTools`).
     validate_tools: ValidateTools,
+    /// The MCP server check every submitted `mcp_servers` list passes through.
+    validate_mcp_servers: ValidateMcpServers,
     /// The pinnable-catalog enumeration (see `CatalogFn`, issue #121).
     tool_catalog: CatalogFn,
     /// The actor's own subject — the catalog worker routes its result
@@ -204,6 +208,7 @@ pub fn start(
   persistence: Store,
   name: process.Name(Msg),
   validate_tools: ValidateTools,
+  validate_mcp_servers: ValidateMcpServers,
   tool_catalog: CatalogFn,
 ) -> actor.StartResult(Subject(Msg)) {
   let builder =
@@ -216,6 +221,7 @@ pub fn start(
             counter: max_bot_counter(rows),
             store: persistence,
             validate_tools: validate_tools,
+            validate_mcp_servers: validate_mcp_servers,
             tool_catalog: tool_catalog,
             self: self,
           ))
@@ -428,6 +434,7 @@ fn create_row(
     bot.validate_model(params.model) |> result.replace_error(InvalidModel),
   )
   use tools <- result.try(validate_tools(state, params.tools))
+  use mcp_servers <- result.try(validate_mcp_servers(state, params.mcp_servers))
   use context_window <- result.try(
     bot.validate_context_window(params.context_window)
     |> result.replace_error(InvalidContextWindow),
@@ -440,6 +447,7 @@ fn create_row(
     bot.BotParams(
       ..params,
       tools: tools,
+      mcp_servers: mcp_servers,
       context_window: context_window,
       workspace_domains: workspace_domains,
     )
@@ -465,6 +473,13 @@ fn update_row(
     Some(tools) -> {
       use tools <- result.try(validate_tools(state, tools))
       Ok(bot.BotUpdate(..patch, tools: Some(tools)))
+    }
+    None -> Ok(patch)
+  })
+  use patch <- result.try(case patch.mcp_servers {
+    Some(servers) -> {
+      use servers <- result.try(validate_mcp_servers(state, servers))
+      Ok(bot.BotUpdate(..patch, mcp_servers: Some(servers)))
     }
     None -> Ok(patch)
   })
@@ -542,6 +557,21 @@ fn validate_tools(
       case state.validate_tools(names) {
         Ok(names) -> Ok(Some(names))
         Error(reason) -> Error(InvalidTools(reason))
+      }
+  }
+}
+
+fn validate_mcp_servers(
+  state: State,
+  servers: List(String),
+) -> Result(List(String), RegistryError) {
+  case bot.normalize_mcp_servers(servers) {
+    Error(bot_error) -> Error(InvalidMcpServers(bot.describe(bot_error)))
+    Ok([]) -> Ok([])
+    Ok(names) ->
+      case state.validate_mcp_servers(names) {
+        Ok(names) -> Ok(names)
+        Error(reason) -> Error(InvalidMcpServers(reason))
       }
   }
 }
