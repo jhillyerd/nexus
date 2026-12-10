@@ -1,5 +1,9 @@
-%% Erlang FFI helpers shared by the live sandbox escape probe runner
-%% (`src/nexus/workspace/verify.gleam`) and `test/env_test.gleam`.
+%% Erlang FFI helpers for the live sandbox escape probe suite: the env
+%% accessors are used by `test/env_test.gleam` and `test/mcp_test.gleam`
+%% (mutating the BEAM's own environment for secret-scrub canaries), and
+%% `listen_loopback` / `close_socket` / `with_cleanup` by both
+%% `test/env_test.gleam` and the live probe runner
+%% `src/nexus/workspace/verify.gleam` (which reads env vars through envoy).
 %%
 %% Kept out of `nexus_env_ffi.erl` so test/verification-only helpers (mutating
 %% the BEAM's own environment for secret-scrub canaries, binding a loopback

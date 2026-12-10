@@ -38,9 +38,6 @@ import nexus/support/crypto
 import nexus/support/timing
 import pog
 
-@external(erlang, "nexus_store_ffi", "database_url")
-fn database_url() -> Result(String, Nil)
-
 // Run main's seed work under with_pool_settled: from pog.start onward the
 // VM must neither halt nor panic while the pool's boot is still in flight
 // (intermittent pgo_pool_sup shutdown_error report at teardown); see
@@ -52,7 +49,7 @@ fn with_pool_settled(run: fn() -> Nil, queue: process.Pid) -> Nil
 
 pub fn main() -> Nil {
   let started =
-    database_url()
+    envoy.get("DATABASE_URL")
     |> or_panic("DATABASE_URL is not set")
     |> fn(url) { pog.url_config(process.new_name("nexus_dev_seed_pool"), url) }
     |> or_panic("invalid DATABASE_URL")

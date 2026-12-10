@@ -25,6 +25,7 @@
 ////   7. Resource cap enforcement (tight memory cap trips cleanly as a normal
 ////      tool result without harming the BEAM VM; subsequent command succeeds)
 
+import envoy
 import filepath
 import gleam/erlang/process
 import gleam/int
@@ -40,15 +41,6 @@ import simplifile
 
 type Socket
 
-@external(erlang, "nexus_env_verify_ffi", "put_env")
-fn put_env(name: String, value: String) -> Nil
-
-@external(erlang, "nexus_env_verify_ffi", "unset_env")
-fn unset_env(name: String) -> Nil
-
-@external(erlang, "nexus_env_verify_ffi", "get_env")
-fn get_env(name: String) -> Result(String, Nil)
-
 @external(erlang, "nexus_env_verify_ffi", "listen_loopback")
 fn listen_loopback() -> Result(#(Socket, Int), Nil)
 
@@ -63,7 +55,7 @@ fn resolve_bin(name: String) -> Result(String, Nil)
 
 pub fn main() -> Nil {
   let mode =
-    get_env("NEXUS_VERIFY_SANDBOX")
+    envoy.get("NEXUS_VERIFY_SANDBOX")
     |> result.unwrap("auto")
     |> string.trim
     |> string.lowercase
@@ -89,13 +81,13 @@ fn select_backends(mode: String) -> List(workspace.SandboxBackend) {
   case mode {
     "" | "auto" -> {
       let bwrap = case
-        get_env("NEXUS_TEST_BWRAP_BIN") |> result.or(resolve_bin("bwrap"))
+        envoy.get("NEXUS_TEST_BWRAP_BIN") |> result.or(resolve_bin("bwrap"))
       {
         Ok(_) -> [workspace.SandboxBwrap]
         Error(_) -> []
       }
       let nono = case
-        get_env("NEXUS_TEST_NONO_BIN") |> result.or(resolve_bin("nono"))
+        envoy.get("NEXUS_TEST_NONO_BIN") |> result.or(resolve_bin("nono"))
       {
         Ok(_) -> [workspace.SandboxNono]
         Error(_) -> []
@@ -268,10 +260,10 @@ fn prepare_dirs(
     workspace.SandboxNono -> {
       // nono treats /tmp and /var/tmp as protected state roots; place its
       // workspace and state directories under HOME (or NEXUS_TEST_NONO_ROOT).
-      let base = case get_env("NEXUS_TEST_NONO_ROOT") {
+      let base = case envoy.get("NEXUS_TEST_NONO_ROOT") {
         Ok(dir) -> dir
         Error(Nil) ->
-          case get_env("HOME") {
+          case envoy.get("HOME") {
             Ok(home) -> filepath.join(home, ".cache/nexus-nono-verify")
             Error(Nil) ->
               panic as "env/verify: nono requires HOME or NEXUS_TEST_NONO_ROOT outside /tmp"
@@ -295,15 +287,15 @@ fn build_config(
 ) -> workspace.SandboxConfig {
   let sandbox_bin = case backend {
     workspace.SandboxBwrap ->
-      get_env("NEXUS_TEST_BWRAP_BIN") |> option.from_result
+      envoy.get("NEXUS_TEST_BWRAP_BIN") |> option.from_result
     workspace.SandboxNono ->
-      get_env("NEXUS_TEST_NONO_BIN") |> option.from_result
+      envoy.get("NEXUS_TEST_NONO_BIN") |> option.from_result
     workspace.SandboxNone -> None
   }
   workspace.SandboxConfig(
     backend: backend,
     sandbox_bin: sandbox_bin,
-    toolchain: get_env("NEXUS_TEST_TOOLCHAIN") |> option.from_result,
+    toolchain: envoy.get("NEXUS_TEST_TOOLCHAIN") |> option.from_result,
     state_dir: state_dir,
     max_memory_mb: max_memory_mb,
     max_pids: max_pids,
@@ -401,18 +393,18 @@ fn probe_env_scrub(
     #("NEXUS_ENCRYPTION_KEY", "enc-key-secret-" <> uniq),
     #("NEXUS_VERIFY_CANARY", "canary-val-" <> uniq),
   ]
-  let originals = list.map(canaries, fn(pair) { #(pair.0, get_env(pair.0)) })
+  let originals = list.map(canaries, fn(pair) { #(pair.0, envoy.get(pair.0)) })
   let out =
     with_cleanup(
       fn() {
-        list.each(canaries, fn(pair) { put_env(pair.0, pair.1) })
+        list.each(canaries, fn(pair) { envoy.set(pair.0, pair.1) })
         run_cmd(handle, sandbox, process.new_subject(), 10_000, "env")
       },
       fn() {
         list.each(originals, fn(entry) {
           case entry.1 {
-            Ok(val) -> put_env(entry.0, val)
-            Error(Nil) -> unset_env(entry.0)
+            Ok(val) -> envoy.set(entry.0, val)
+            Error(Nil) -> envoy.unset(entry.0)
           }
         })
       },

@@ -1,6 +1,6 @@
 -module(nexus_store_ffi).
 
--export([database_url/0, with_pool_settled/2, with_checked_out/2, stop_verify_actor/2, with_cleanup/2]).
+-export([with_pool_settled/2, with_checked_out/2, stop_verify_actor/2, with_cleanup/2]).
 
 %% Run Fun and always invoke Cleanup. On normal return, Cleanup runs without
 %% swallowing exceptions and both results are returned as `{FunVal, CleanupVal}`.
@@ -48,12 +48,6 @@ stop_verify_actor(ActorPid, PoolName) ->
         erlang:demonitor(MRef, [flush])
     end,
     nil.
-
-database_url() ->
-    case os:getenv("DATABASE_URL") of
-        false -> {error, nil};
-        Value -> {ok, unicode:characters_to_binary(Value)}
-    end.
 
 %% Check out a connection from PoolName with `{timeout, infinity}` so long
 %% migration transactions are not killed by pgo's 5-second default checkout

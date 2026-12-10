@@ -17,6 +17,7 @@
 //// drops the schema on exit — so running locally against a dev database
 //// never touches rows in `public`.
 
+import envoy
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
@@ -37,9 +38,6 @@ import nexus/thread/transcript
 import nexus/tools
 import pog
 
-@external(erlang, "nexus_store_ffi", "database_url")
-fn database_url() -> Result(String, Nil)
-
 @external(erlang, "nexus_store_ffi", "with_pool_settled")
 fn with_pool_settled(run: fn() -> Nil, queue: process.Pid) -> Nil
 
@@ -53,7 +51,7 @@ fn stop_verify_actor(
 fn with_cleanup(run: fn() -> a, cleanup: fn() -> b) -> #(a, b)
 
 pub fn main() -> Nil {
-  let url = or_panic(database_url(), "DATABASE_URL is not set")
+  let url = or_panic(envoy.get("DATABASE_URL"), "DATABASE_URL is not set")
   let schema =
     "nexus_verify_" <> int.to_string(int.absolute_value(timing.now_us()))
 
