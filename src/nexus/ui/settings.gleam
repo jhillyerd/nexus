@@ -604,7 +604,7 @@ pub type Msg {
   BotToolsCustomToggled
   /// One picker checkbox flipped.
   BotToolToggled(name: String)
-  /// One MCP server switch flipped on the open Bot Add/Edit dialog.
+  /// One MCP server checkbox flipped on the open Bot Add/Edit dialog.
   BotMcpToggled(name: String)
   /// The picker's Defaults/All/None toggles: Defaults ticks this deployment's
   /// default tools (`F3`), All ticks every catalog name, None clears the
@@ -5566,7 +5566,6 @@ fn bot_mcp_picker(
             html.label([attr.class("checkbox-field tool-option")], [
               html.input([
                 attr.type_("checkbox"),
-                attr.attribute("role", "switch"),
                 attr.checked(checked),
                 attr.aria("label", "Enable MCP server " <> s.name),
                 event.on_click(BotMcpToggled(s.name)),
@@ -5593,7 +5592,6 @@ fn bot_mcp_picker(
             html.label([attr.class("checkbox-field tool-option")], [
               html.input([
                 attr.type_("checkbox"),
-                attr.attribute("role", "switch"),
                 attr.checked(True),
                 attr.aria("label", "Enable MCP server " <> name),
                 event.on_click(BotMcpToggled(name)),

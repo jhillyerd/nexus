@@ -1938,3 +1938,20 @@ pub fn m3_wave6_settings_dialog_safety_page_test() {
   // Hostile-text discipline is untouched: still no innerHTML anywhere.
   should.be_false(string.contains(html, "innerHTML"))
 }
+
+/// Regression test: the bot dialog's Tools tab hosts both `.tool-picker`
+/// and `.mcp-picker` inside `.settings-pop-body`. Neither `.tool-picker-list`
+/// may introduce a nested scroll container, and `.dlg-tabpanel` must not
+/// shrink inside the flex scroll body, so both sections scroll together as
+/// one continuous body.
+pub fn bot_tools_and_mcp_picker_scroll_with_dialog_body_test() {
+  let html = nexus_page.html(None)
+  should.be_true(string.contains(
+    html,
+    "#app .dlg-tabpanel { display: flex; flex-direction: column; gap: .7rem; flex-shrink: 0; }",
+  ))
+  should.be_true(string.contains(
+    html,
+    ".tool-picker-list { display: flex; flex-direction: column; gap: .35rem; }",
+  ))
+}

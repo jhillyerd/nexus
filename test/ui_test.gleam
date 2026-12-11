@@ -12526,6 +12526,13 @@ pub fn settings_bot_mcp_server_toggles_test() {
     html,
     "aria-label=\"Enable MCP server &quot;&gt;&lt;b&gt;bad&lt;/b&gt;\"",
   )
+  // MCP server options use plain checkboxes (matching built-in/plugin tools),
+  // not role="switch".
+  should_not_contain(
+    html,
+    "role=\"switch\" checked aria-label=\"Enable MCP server ",
+  )
+  should_not_contain(html, "role=\"switch\" aria-label=\"Enable MCP server ")
   should_not_contain(html, "\"><b>bad</b>")
   // Individual MCP tools are NOT rendered as checkboxes in the bot form
   // (they only appear in the hidden Settings → MCP tab's server summary).
