@@ -2586,7 +2586,7 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
    tab folds to a hint plus a collapsed preview, so a 22rem floor left a
    dead well; the data-tab attribute on the dialog card scopes it. */
 #app .bot-pop[data-tab='general'] .settings-pop-body { min-height: 22rem; }
-#app .dlg-tabpanel { display: flex; flex-direction: column; gap: .7rem; }
+#app .dlg-tabpanel { display: flex; flex-direction: column; gap: .7rem; flex-shrink: 0; }
 #app .dlg-tabpanel[hidden] { display: none; }
 #app .form-field { display: flex; flex-direction: column; gap: .25rem; }
 #app .form-field > label,
@@ -2660,13 +2660,11 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 /* Wave 5 (F26): the old compact button override is gone — these divs
    sit on the dialog foot, so `#app .settings-pop-foot button` (sm = the
    12px floor, roomier padding) is the one typography owner. */
-/* The bot forms' tool picker (issues #121, #162): a Pico fieldset holding
-   a controls row (All/None + an optional unavailable note) over a stacked
-   scrollable list of tool options — each showing its checkbox, monospace
-   wire name, and concise human title underneath, with optional source
-   group headers when plugins or MCP servers are mounted. Checkboxes,
-   borders, and focus rings are Pico's; only the layout is patched, plus
-   the height cap so a plugin-heavy catalog cannot stretch the form card. */
+/* The bot forms' tool and MCP server pickers (issues #121, #162, #248):
+   Pico fieldsets inside the bot dialog's scrollable `.settings-pop-body`.
+   Checkboxes, switches, borders, and focus rings are Pico's; only the
+   layout is patched. Lists flow at full height without nested scrollbars
+   so the tools and MCP server toggles scroll together in `.settings-pop-body`. */
 .tool-picker { display: flex; flex-direction: column; gap: .35rem; margin: 0;
   padding: .45rem .55rem; border-radius: 10px; }
 #app .tool-picker[aria-invalid='true'] { border: 1px solid var(--pico-form-element-invalid-border-color); }
@@ -2692,8 +2690,7 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   cursor: pointer; user-select: none; }
 #app .tool-defaults-preview[open] > summary { margin-bottom: .45rem; }
 #app .tool-defaults-preview .info-tools { margin-top: .1rem; }
-.tool-picker-list { display: flex; flex-direction: column; gap: .35rem;
-  max-height: 15rem; overflow-y: auto; }
+.tool-picker-list { display: flex; flex-direction: column; gap: .35rem; }
 .tool-picker-group-label { font-size: var(--nexus-text-label); font-weight: 600; text-transform: uppercase;
   letter-spacing: .06em; color: var(--pico-muted-color); margin-top: .35rem; }
 .tool-picker-group-label:first-child { margin-top: 0; }
