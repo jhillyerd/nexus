@@ -2877,6 +2877,7 @@ pub fn view(
         mcp_list,
         providers_seen,
         bots_seen,
+        mcp_seen,
       ),
       providers_section(state, provider_list, bot_list, providers_seen),
       plugins_section(state, plugin_list, plugins_seen),
@@ -3355,6 +3356,7 @@ fn bots_section(
   mcp_list: List(McpServerInfo),
   providers_seen: LoadSeen,
   bots_seen: LoadSeen,
+  mcp_seen: LoadSeen,
 ) -> Element(Msg) {
   let no_providers = provider_list == []
   html.section(
@@ -3481,7 +3483,10 @@ fn bots_section(
               "div",
               [attr.class("bot-list")],
               list.map(bots, fn(bot) {
-                #(bot.id, bot_row(state, bot, provider_list, mcp_list))
+                #(
+                  bot.id,
+                  bot_row(state, bot, provider_list, mcp_list, mcp_seen),
+                )
               }),
             ),
             ..case bots_seen {
@@ -3496,7 +3501,7 @@ fn bots_section(
       // above says so): the add dialog stays unrendered until a provider exists.
       case provider_list {
         [] -> element.none()
-        _ -> add_bot_form(state, provider_list, mcp_list)
+        _ -> add_bot_form(state, provider_list, mcp_list, mcp_seen)
       },
     ],
   )
@@ -3511,6 +3516,7 @@ fn bot_row(
   b: Bot,
   provider_list: List(Provider),
   mcp_list: List(McpServerInfo),
+  mcp_seen: LoadSeen,
 ) -> Element(Msg) {
   let id = b.id
   let is_edit = state.bot_edit == Some(id)
@@ -3619,7 +3625,7 @@ fn bot_row(
     // Inline editor: prefilled name/model/prompt; the provider select
     // offers every provider (a bot's provider can be disabled — it only
     // blocks NEW threads, and re-aiming the bot is the cure).
-    bot_edit_form(state, b, provider_list, mcp_list),
+    bot_edit_form(state, b, provider_list, mcp_list, mcp_seen),
     // Two-step delete: no guard behind it — a bot's threads keep their
     // frozen columns (bot_id SET NULL), which the copy makes explicit.
     {
@@ -3705,10 +3711,13 @@ fn bot_meta_lines(
         html.text("default tools"),
       ])
     // Chat-only is an explicit override, not a default: full weight so
-    // the choice stands out.
+    // the choice stands out. Qualify when MCP servers are still enabled.
     Some([]) ->
       html.span([attr.class("provider-sub")], [
-        html.text("chat-only (no tools)"),
+        html.text(case mcp_servers {
+          [] -> "chat-only (no tools)"
+          _ -> "no built-in/plugin tools"
+        }),
       ])
     Some(names) ->
       html.div(
@@ -3772,6 +3781,7 @@ fn bot_edit_form(
   b: Bot,
   provider_list: List(Provider),
   mcp_list: List(McpServerInfo),
+  mcp_seen: LoadSeen,
 ) -> Element(Msg) {
   let id = b.id
   let is_open = state.bot_edit == Some(id)
@@ -4195,7 +4205,7 @@ fn bot_edit_form(
                       "bot-tools-raw-" <> id,
                       "bot-" <> id <> "-tools-err",
                     ),
-                    bot_mcp_picker(state, mcp_list),
+                    bot_mcp_picker(state, mcp_list, mcp_seen),
                     field_error("bot-" <> id <> "-tools-err", tools_err),
                   ],
                 ),
@@ -4293,6 +4303,7 @@ fn add_bot_form(
   state: State,
   provider_list: List(Provider),
   mcp_list: List(McpServerInfo),
+  mcp_seen: LoadSeen,
 ) -> Element(Msg) {
   let gen = int.to_string(state.add_bot_form_gen)
   let is_open = state.bots_open
@@ -4704,7 +4715,7 @@ fn add_bot_form(
                       "add-bot-tools-raw",
                       "add-bot-tools-err",
                     ),
-                    bot_mcp_picker(state, mcp_list),
+                    bot_mcp_picker(state, mcp_list, mcp_seen),
                     field_error("add-bot-tools-err", tools_err),
                   ],
                 ),
@@ -4816,9 +4827,10 @@ fn bot_dialog_header(
   let base_tools_badge = case state.bot_tools_custom {
     False -> "default"
     True ->
-      case list.length(state.bot_tools_picked) {
-        0 -> "chat-only"
-        n -> int.to_string(n)
+      case list.length(state.bot_tools_picked), state.bot_mcp_picked {
+        0, [] -> "chat-only"
+        0, _ -> "0 tools"
+        n, _ -> int.to_string(n)
       }
   }
   let tools_badge = case list.length(state.bot_mcp_picked) {
@@ -4968,10 +4980,11 @@ fn bot_dialog_summary(
   let base_tool_part = case state.bot_tools_custom {
     False -> "default tools"
     True ->
-      case list.length(state.bot_tools_picked) {
-        0 -> "chat-only"
-        1 -> "1 custom tool"
-        n -> int.to_string(n) <> " custom tools"
+      case list.length(state.bot_tools_picked), state.bot_mcp_picked {
+        0, [] -> "chat-only"
+        0, _ -> "no built-in/plugin tools"
+        1, _ -> "1 custom tool"
+        n, _ -> int.to_string(n) <> " custom tools"
       }
   }
   let tool_part = case list.length(state.bot_mcp_picked) {
@@ -5253,7 +5266,11 @@ fn bot_tools_picker(
                   html.div(
                     [attr.class("tool-picker-warn"), attr.role("status")],
                     [
-                      html.text("0 selected — saves as chat-only (no tools)"),
+                      html.text(case state.bot_mcp_picked {
+                        [] -> "0 selected — saves as chat-only (no tools)"
+                        _ ->
+                          "0 built-in/plugin tools selected (enabled MCP servers still apply)"
+                      }),
                     ],
                   )
                 False -> element.none()
@@ -5279,9 +5296,12 @@ fn bot_tools_picker(
                   html.button(
                     [
                       attr.type_("button"),
-                      attr.title(
-                        "Deselect all — saving with nothing selected sends no tools at all",
-                      ),
+                      attr.title(case state.bot_mcp_picked {
+                        [] ->
+                          "Deselect all — saving with nothing selected sends no tools at all"
+                        _ ->
+                          "Deselect all built-in/plugin tools (enabled MCP servers still apply)"
+                      }),
                       event.on_click(BotToolsNone),
                     ],
                     [html.text("None")],
@@ -5494,20 +5514,33 @@ fn render_catalog_tools(
 
 /// Per-bot MCP server toggles: each configured MCP server is on or off as a
 /// whole server for this bot, exposing all of its tools at thread creation.
-fn bot_mcp_picker(state: State, mcp_list: List(McpServerInfo)) -> Element(Msg) {
+fn bot_mcp_picker(
+  state: State,
+  mcp_list: List(McpServerInfo),
+  mcp_seen: LoadSeen,
+) -> Element(Msg) {
   let known_names = list.map(mcp_list, fn(s) { s.name })
   let unknown_picked =
     list.filter(state.bot_mcp_picked, fn(name) {
       !list.contains(known_names, name)
     })
+  let list_settled = mcp_seen == Loaded
   html.fieldset([attr.class("tool-picker mcp-picker")], [
     html.legend([], [html.text("MCP servers")]),
-    case mcp_list, unknown_picked {
-      [], [] ->
+    case mcp_list, unknown_picked, mcp_seen {
+      [], [], Loaded ->
         html.span([attr.class("muted")], [
           html.text("No MCP servers configured. Add servers in Settings → MCP."),
         ])
-      _, _ -> {
+      [], [], Loading | [], [], Retrying ->
+        html.span([attr.class("muted")], [
+          html.text("Loading MCP servers…"),
+        ])
+      [], [], LoadFailed ->
+        html.span([attr.class("muted")], [
+          html.text("MCP servers could not be loaded."),
+        ])
+      _, _, _ -> {
         let server_rows =
           list.map(mcp_list, fn(s) {
             let checked = list.contains(state.bot_mcp_picked, s.name)
@@ -5570,15 +5603,34 @@ fn bot_mcp_picker(state: State, mcp_list: List(McpServerInfo)) -> Element(Msg) {
                   html.span([attr.class("tool-option-name")], [
                     html.text(name),
                   ]),
-                  span_badge("off", "not configured"),
+                  case list_settled {
+                    True -> span_badge("off", "not configured")
+                    False -> element.none()
+                  },
                 ]),
               ]),
             ])
           })
-        html.div(
-          [attr.class("tool-picker-list")],
-          list.append(server_rows, unknown_rows),
-        )
+        let status_note = case mcp_list, mcp_seen {
+          [], Loading | [], Retrying -> [
+            html.span([attr.class("muted")], [
+              html.text("Loading MCP servers…"),
+            ]),
+          ]
+          [], LoadFailed -> [
+            html.span([attr.class("muted")], [
+              html.text("MCP servers could not be loaded."),
+            ]),
+          ]
+          _, _ -> []
+        }
+        element.fragment([
+          html.div(
+            [attr.class("tool-picker-list")],
+            list.append(server_rows, unknown_rows),
+          ),
+          ..status_note
+        ])
       }
     },
   ])

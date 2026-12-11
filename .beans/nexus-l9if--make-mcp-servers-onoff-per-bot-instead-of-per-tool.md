@@ -20,7 +20,7 @@ MCP servers can expose dozens of tools each, and exposing only a subset can brea
 
 ## Summary of Changes
 
-- **Schema & SQL**: Added [0008_bot_mcp_servers.sql](sql/migrations/0008_bot_mcp_servers.sql) adding `bot.mcp_servers text[] not null default '{}'` and backfilling any existing per-tool MCP entries from `bot.tools` into `bot.mcp_servers`. Updated `insert_bot`, `update_bot`, `list_bots`, and `get_bot` queries and regenerated `src/nexus/store/sql.gleam`.
+- **Schema & SQL**: Added [0008_bot_mcp_servers.sql](../sql/migrations/0008_bot_mcp_servers.sql) adding `bot.mcp_servers text[] not null default '{}'` and backfilling any existing per-tool MCP entries from `bot.tools` into `bot.mcp_servers`. Updated `insert_bot`, `update_bot`, `list_bots`, and `get_bot` queries and regenerated `src/nexus/store/sql.gleam`.
 - **Bot domain & validation**: Added `mcp_servers: List(String)` to `bot.Bot`, `bot.BotParams`, and `bot.BotUpdate` with `normalize_mcp_servers`. Updated `bot_registry` and `boot` to validate `bot.tools` strictly against compiled + plugin tools and `bot.mcp_servers` against configured MCP servers. Simplified `tools.catalog` to enumerate compiled + plugin tools synchronously without live MCP `ListTools` calls.
 - **Thread creation**: Forwarded `bot.mcp_servers` through `thread_create.create_thread_from_bot` and `thread_registry.create_dm`, updating `freeze_entries` to fetch and freeze all tools of each enabled MCP server in deterministic sorted order into `thread_toolset` (works orthogonally with default, custom, or chat-only `bot.tools`).
 - **HTTP API**: Exposed `mcp_servers` on `GET /bots`, `POST /bots`, and `PATCH /bots/<id>` in `src/nexus/web.gleam`.

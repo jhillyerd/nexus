@@ -12542,4 +12542,63 @@ pub fn settings_bot_mcp_server_toggles_test() {
   should_contain(toggled_html, "default tools · 1 MCP")
   let after_sync = toggled |> step(ui.BotsLoaded([bot_with_mcp]))
   after_sync.settings.bot_mcp_picked |> should.equal(["github"])
+
+  // Empty plain tools alongside an enabled MCP server says "no built-in/plugin tools"
+  // rather than "chat-only (no tools)".
+  let mcp_only_bot =
+    bot.Bot(..bot_row("b2", "McpOnly", "", None), tools: Some([]), mcp_servers: [
+      "github",
+    ])
+  let mcp_only_html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([mcp_only_bot]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.McpLoaded(1, [github]))
+    |> step(
+      ui.Settings(
+        ui_settings.BotEditToggled("b2", "p1", "smart", Some([]), ["github"]),
+      ),
+    )
+    |> view_string
+  should_contain(mcp_only_html, "no built-in/plugin tools")
+  should_contain(
+    mcp_only_html,
+    "0 built-in/plugin tools selected (enabled MCP servers still apply)",
+  )
+  should_contain(mcp_only_html, "0 tools + 1 MCP")
+  should_not_contain(mcp_only_html, "chat-only (no tools)")
+
+  // Pending / failed MCP loads do not falsely report "No MCP servers configured"
+  // or tag existing selections as "not configured".
+  let loading_html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_with_mcp]))
+    |> step(ui.SettingsToggled)
+    |> step(
+      ui.Settings(
+        ui_settings.BotEditToggled("b1", "p1", "smart", None, ["github"]),
+      ),
+    )
+    |> view_string
+  should_contain(loading_html, "Loading MCP servers…")
+  should_not_contain(loading_html, "No MCP servers configured")
+  should_not_contain(loading_html, "not configured")
+
+  let failed_html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_with_mcp]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.McpFailed(1, "MCP registry is unavailable"))
+    |> step(
+      ui.Settings(
+        ui_settings.BotEditToggled("b1", "p1", "smart", None, ["github"]),
+      ),
+    )
+    |> view_string
+  should_contain(failed_html, "MCP servers could not be loaded.")
+  should_not_contain(failed_html, "No MCP servers configured")
+  should_not_contain(failed_html, "not configured")
 }

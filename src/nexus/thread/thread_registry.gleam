@@ -960,43 +960,108 @@ fn freeze_entries(
     mcp_servers
     |> list.unique
     |> list.sort(string.compare)
-  use foreign_groups <- result.try(
+  // Resolve every enabled server's mount BEFORE spawning asks so an unmounted
+  // server fails fast without kicking off unnecessary RPCs.
+  use mounts <- result.try(
     list.try_map(servers, fn(server) {
       case dict.get(state.foreign, server) {
         Error(Nil) -> Error("mcp server '" <> server <> "' is not available")
-        Ok(mount) ->
-          case tool_provider.list_tools(mount.name, tools.freeze_ask_ms) {
-            Error(reason) ->
-              Error("mcp server '" <> server <> "' is unavailable: " <> reason)
-            Ok(defs) ->
-              defs
-              |> list.sort(fn(a, b) { string.compare(a.name, b.name) })
-              |> list.try_map(fn(def) {
-                case
-                  tool_provider.valid_name(def.name)
-                  && tool_provider.valid_parameters(def.parameters_json)
-                {
-                  True ->
-                    Ok(tools.ToolsetEntry(
-                      name: tool_provider.qualified(server, def.name),
-                      description: def.description,
-                      schema_json: Some(def.parameters_json),
-                    ))
-                  False ->
-                    Error(
-                      "mcp server '"
-                      <> server
-                      <> "' refused: tool '"
-                      <> def.name
-                      <> "' failed boundary validation",
-                    )
-                }
-              })
-          }
+        Ok(mount) -> Ok(#(server, mount))
       }
     }),
   )
+  // Query all enabled MCP servers concurrently under ONE shared total deadline
+  // (`tools.freeze_ask_ms`, strictly below the 5 s create/deliver caller
+  // budgets) so N slow servers can never sum past the caller's timeout.
+  use catalogs <- result.try(fetch_mcp_catalogs(mounts, tools.freeze_ask_ms))
+  use foreign_groups <- result.try(
+    list.try_map(servers, fn(server) {
+      let assert Ok(defs) = dict.get(catalogs, server)
+      defs
+      |> list.sort(fn(a, b) { string.compare(a.name, b.name) })
+      |> list.try_map(fn(def) {
+        case
+          tool_provider.valid_name(def.name)
+          && tool_provider.valid_parameters(def.parameters_json)
+        {
+          True ->
+            Ok(tools.ToolsetEntry(
+              name: tool_provider.qualified(server, def.name),
+              description: def.description,
+              schema_json: Some(def.parameters_json),
+            ))
+          False ->
+            Error(
+              "mcp server '"
+              <> server
+              <> "' refused: tool '"
+              <> def.name
+              <> "' failed boundary validation",
+            )
+        }
+      })
+    }),
+  )
   Ok(list.append(plain, list.flatten(foreign_groups)))
+}
+
+/// Ask every mounted MCP server for its tool list concurrently and collect all
+/// replies under a single shared `budget_ms` deadline.
+fn fetch_mcp_catalogs(
+  mounts: List(#(String, tools.ForeignServer)),
+  budget_ms: Int,
+) -> Result(Dict(String, List(tool_provider.ToolDef)), String) {
+  case mounts {
+    [] -> Ok(dict.new())
+    _ -> {
+      let reply = process.new_subject()
+      let start_us = timing.now_us()
+      list.each(mounts, fn(entry) {
+        let #(server, mount) = entry
+        process.spawn_unlinked(fn() {
+          process.send(reply, #(
+            server,
+            tool_provider.list_tools(mount.name, budget_ms),
+          ))
+        })
+      })
+      let pending = list.map(mounts, fn(entry) { entry.0 })
+      collect_mcp_catalogs(reply, pending, start_us, budget_ms, dict.new())
+    }
+  }
+}
+
+fn collect_mcp_catalogs(
+  reply: Subject(#(String, Result(List(tool_provider.ToolDef), String))),
+  pending: List(String),
+  start_us: Int,
+  budget_ms: Int,
+  acc: Dict(String, List(tool_provider.ToolDef)),
+) -> Result(Dict(String, List(tool_provider.ToolDef)), String) {
+  case pending {
+    [] -> Ok(acc)
+    [first, ..] -> {
+      let remaining = budget_ms - timing.elapsed_ms(start_us, timing.now_us())
+      case remaining <= 0 {
+        True -> Error("mcp server '" <> first <> "' is unavailable: timed out")
+        False ->
+          case process.receive(reply, remaining) {
+            Error(Nil) ->
+              Error("mcp server '" <> first <> "' is unavailable: timed out")
+            Ok(#(server, Error(reason))) ->
+              Error("mcp server '" <> server <> "' is unavailable: " <> reason)
+            Ok(#(server, Ok(defs))) ->
+              collect_mcp_catalogs(
+                reply,
+                list.filter(pending, fn(p) { p != server }),
+                start_us,
+                budget_ms,
+                dict.insert(acc, server, defs),
+              )
+          }
+      }
+    }
+  }
 }
 
 /// Resolve manifest ENTRIES into the cached bundle, building and
