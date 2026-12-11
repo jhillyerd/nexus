@@ -371,6 +371,7 @@ fn new_thread(provider_id: String, model: String) -> thread_registry.NewThread {
     model: model,
     system_prompt: None,
     toolset: None,
+    mcp_servers: [],
     bot_id: "b-fixture",
     parent_thread_id: None,
     title: "",

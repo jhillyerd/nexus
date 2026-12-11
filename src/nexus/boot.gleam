@@ -39,7 +39,6 @@ import nexus/thread/thread_registry
 import nexus/tools
 import nexus/tools/mcp_registry
 import nexus/tools/plugin_registry
-import nexus/tools/tool_provider
 import nexus/tools/web_fetch_cache
 import nexus/web
 import nexus/workspace
@@ -48,48 +47,44 @@ import nexus/workspace
 fn halt(code: Int) -> a
 
 /// The bot registry's tool-validation closure (bots plan P2, wired at
-/// boot): the compiled ∪ plugin catalog check, plus the two plan gates —
-/// a foreign name passes only while its server is mounted (no live ask:
-/// a bot save must not depend on a server's mood), and an env name only
-/// while a workspace root exists to freeze (environments plan Phase 1 —
-/// the same refusal a create gets, at the surface where the operator
-/// still has the form open). Extracted so the gates are offline-
-/// testable without booting the tree.
+/// boot): the compiled ∪ plugin catalog check, plus the workspace-root gate
+/// (environments plan Phase 1 — an env name passes only while a workspace
+/// root exists to freeze). MCP servers are toggled as whole servers on
+/// `bot.mcp_servers` (validated by `bot_validate_mcp_servers`), never as
+/// individual `<server>__<tool>` names in `bot.tools`.
 pub fn bot_validate_tools(
   cfg: config.Config,
   providers: tools.ProviderTable,
-  foreign: dict.Dict(String, tools.ForeignServer),
 ) -> fn(List(String)) -> Result(List(String), String) {
   fn(names) {
-    let #(foreign_names, plain_names) =
-      list.fold(names, #([], []), fn(acc, name) {
-        let #(foreign_names, plain_names) = acc
-        let is_foreign = case tool_provider.split(name) {
-          Ok(#(server, _)) -> dict.has_key(foreign, server)
-          Error(Nil) -> False
-        }
-        case is_foreign {
-          True -> #([name, ..foreign_names], plain_names)
-          False -> #(foreign_names, [name, ..plain_names])
-        }
-      })
     // Environments plan Phase 1: a bot template may pin env tools only
     // while a workspace root exists to freeze.
     case list.any(names, workspace.is_env_name), cfg.workspace_root {
       True, option.None ->
         Error("workspace tools require NEXUS_WORKSPACE_ROOT to be set")
       _, _ ->
-        // Plain names resolve through the compiled ∪ plugin catalog
-        // (the loud refusal unchanged); a foreign name passed
-        // classification above, which already proved its server is
-        // mounted.
-        case tools.by_names_with(cfg, providers, list.reverse(plain_names)) {
+        case tools.by_names_with(cfg, providers, names) {
           Error(reason) -> Error(reason)
-          Ok(_) -> {
-            let _ = foreign_names
-            Ok(names)
-          }
+          Ok(_) -> Ok(names)
         }
+    }
+  }
+}
+
+/// The bot registry's MCP-server validation closure: every named MCP server
+/// must be a configured server in `known_servers`. Allowing disabled
+/// configured servers keeps editing other fields of a bot working while an
+/// MCP server is temporarily disabled; thread creation still refuses
+/// disabled/unmounted servers loudly.
+pub fn bot_validate_mcp_servers(
+  known_servers: List(String),
+) -> fn(List(String)) -> Result(List(String), String) {
+  fn(servers) {
+    case
+      list.find(servers, fn(server) { !list.contains(known_servers, server) })
+    {
+      Ok(unknown) -> Error("unknown MCP server: " <> unknown)
+      Error(Nil) -> Ok(servers)
     }
   }
 }
@@ -228,40 +223,39 @@ pub fn main() -> Nil {
               persist.seam(process.named_subject(store_name)),
               bot_registry_name,
               // The catalog check (bots plan P2): submitted toolsets are
-              // validated against the SAME registry that builds the wire
-              // schemas — injected as a fn so this actor stays decoupled
-              // from the config and the tool modules. The specs are
-              // built and discarded; only the verdict crosses the seam.
-              // Plugin-api Phase 1: the check resolves through the
-              // provider table too, so a bot may pin plugin tools.
-              // Plugin-api Phase 2: a name whose server half is a
-              // mounted MCP server passes here (no LIVE ask at bot
-              // validation — a bot save must not depend on a server's
-              // mood); the freeze happens per THREAD at create.
+              // validated against the compiled ∪ plugin catalog.
               fn(names) {
-                let providers_res =
+                case
                   rescue.rescue(fn() {
                     plugin_registry.provider_table(process.named_subject(
                       plugin_registry_name,
                     ))
                   })
-                let foreign_res =
+                {
+                  Ok(providers) -> bot_validate_tools(cfg, providers)(names)
+                  Error(_) -> Error("plugin registry is unavailable")
+                }
+              },
+              // The MCP-server check: submitted `mcp_servers` are validated
+              // against the live list of configured MCP servers.
+              fn(servers) {
+                case
                   rescue.rescue(fn() {
-                    mcp_registry.foreign_servers(process.named_subject(
+                    mcp_registry.list_servers(process.named_subject(
                       mcp_registry_name,
                     ))
                   })
-                case providers_res, foreign_res {
-                  Ok(providers), Ok(foreign) ->
-                    bot_validate_tools(cfg, providers, foreign)(names)
-                  Error(_), _ -> Error("plugin registry is unavailable")
-                  _, Error(_) -> Error("MCP registry is unavailable")
+                {
+                  Ok(infos) ->
+                    bot_validate_mcp_servers(list.map(infos, fn(s) { s.name }))(
+                      servers,
+                    )
+                  Error(_) -> Error("MCP registry is unavailable")
                 }
               },
               // The pinnable-catalog enumeration (issue #121): reads live
               // enabled plugin tools from `plugin_registry` alongside
-              // compiled-in tools and live mounted MCP servers from
-              // `mcp_registry`.
+              // compiled-in tools.
               fn() {
                 let providers = case
                   rescue.rescue(fn() {
@@ -273,18 +267,7 @@ pub fn main() -> Nil {
                   Ok(table) -> table
                   Error(_) -> dict.new()
                 }
-                let foreign = case
-                  rescue.rescue(fn() {
-                    mcp_registry.foreign_servers(process.named_subject(
-                      mcp_registry_name,
-                    ))
-                  })
-                {
-                  Ok(table) -> table
-                  Error(_) -> dict.new()
-                }
-                let tools.Catalog(catalog_tools, unavailable) =
-                  tools.catalog(providers, foreign, tools.freeze_ask_ms + 2000)
+                let tools.Catalog(catalog_tools) = tools.catalog(providers)
                 let defaults = tools.bot_default_names(cfg)
                 bot_registry.ToolCatalog(
                   tools: list.map(catalog_tools, fn(t) {
@@ -295,12 +278,10 @@ pub fn main() -> Nil {
                       source: case t.source {
                         tools.Builtin -> bot_registry.Builtin
                         tools.Plugin(p) -> bot_registry.Plugin(p)
-                        tools.Mcp(s) -> bot_registry.Mcp(s)
                       },
                       is_default: list.contains(defaults, t.name),
                     )
                   }),
-                  unavailable: unavailable,
                 )
               },
             )

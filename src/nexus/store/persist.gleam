@@ -1011,6 +1011,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
               row.model,
               row.system_prompt,
               row.tools,
+              row.mcp_servers,
               row.allow_inbound,
               row.context_window,
               row.workspace_mode,
@@ -1043,6 +1044,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
                 row.model,
                 row.system_prompt,
                 row.tools,
+                row.mcp_servers,
                 row.allow_inbound,
                 row.context_window,
                 row.workspace_mode,
@@ -1085,6 +1087,8 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           bot.workspace_mode_to_string(bot.workspace_mode),
           bot.workspace_net_to_string(bot.workspace_net),
           bot.workspace_domains,
+          // Enabled MCP servers ($15).
+          bot.mcp_servers,
         )
         |> result.map(fn(_) { Nil })
         |> result.map_error(query_error)
@@ -1115,6 +1119,8 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           bot.workspace_mode_to_string(bot.workspace_mode),
           bot.workspace_net_to_string(bot.workspace_net),
           bot.workspace_domains,
+          // Enabled MCP servers ($14).
+          bot.mcp_servers,
         )
         |> result.map(fn(_) { Nil })
         |> result.map_error(query_error)
@@ -1812,6 +1818,7 @@ fn bot_from_row(
   model: String,
   system_prompt: option.Option(String),
   tools: option.Option(List(String)),
+  mcp_servers: List(String),
   allow_inbound: Bool,
   context_window: option.Option(Int),
   workspace_mode: String,
@@ -1830,6 +1837,7 @@ fn bot_from_row(
     // NULL = the current default at thread-create time (P2's live
     // template half); '{}' decodes as Some([]).
     tools: tools,
+    mcp_servers: mcp_servers,
     // The inbound gate (bots plan P3a).
     allow_inbound: allow_inbound,
     context_window: context_window,

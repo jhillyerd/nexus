@@ -152,7 +152,8 @@ fn boot_over(seam: store.Store, endpoint: openai.Endpoint) -> Booted {
       fn(names) {
         tools.by_names(test_config(), names) |> result.replace(names)
       },
-      fn() { bot_registry.ToolCatalog([], []) },
+      fn(servers) { Ok(servers) },
+      fn() { bot_registry.ToolCatalog([]) },
     )
   let factory_name = process.new_name("nexus_channels_factory")
   let assert Ok(_factory) =
@@ -187,6 +188,7 @@ fn create_bot(booted: Booted, name: String) -> bot.Bot {
         model: "alpha",
         system_prompt: None,
         tools: None,
+        mcp_servers: [],
         context_window: None,
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
@@ -209,6 +211,7 @@ fn create_parent_thread(booted: Booted, bot_id: String) -> String {
         model: "alpha",
         system_prompt: None,
         toolset: None,
+        mcp_servers: [],
         bot_id: bot_id,
         parent_thread_id: None,
         title: "",
@@ -816,6 +819,7 @@ pub fn archive_no_cancel_of_parent_turn_test() {
         model: "alpha",
         system_prompt: None,
         toolset: None,
+        mcp_servers: [],
         bot_id: alpha.id,
         parent_thread_id: None,
         title: "",

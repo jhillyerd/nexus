@@ -498,6 +498,7 @@ pub fn hydration_filters_disabled_compiled_plugin_and_live_refresh_toggles_test(
         model: "alpha",
         system_prompt: None,
         toolset: Some(["web_fetch", "example__echo"]),
+        mcp_servers: [],
         bot_id: store_mock.fixture_bot_id,
         parent_thread_id: None,
         title: "",

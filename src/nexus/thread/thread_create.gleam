@@ -127,6 +127,7 @@ pub fn create_thread_from_bot(
               // stale past an upgrade) refuses the create
               // (`UnknownToolset`), never silently narrowed.
               toolset: bot.tools,
+              mcp_servers: bot.mcp_servers,
               bot_id: bot.id,
               // A user-facing create-from-bot is an ORDINARY thread
               // (never a channel): no parent, open auto-title path

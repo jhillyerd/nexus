@@ -9,7 +9,6 @@ import gleam/erlang/process
 import gleam/json
 import gleam/list
 import gleam/option
-import gleam/otp/actor
 import gleam/string
 import gleeunit/should
 import nexus/config
@@ -187,29 +186,10 @@ pub fn catalog_names_match_is_compiled_name_test() {
 }
 
 /// tools.catalog (issues #121, #162): compiled + plugin tools enumerate
-/// without any ask, carrying resolved human titles, full descriptions,
-/// and source tags; a mounted server contributes its QUALIFIED tools
-/// through the live ListTools ask (using explicit `title` or falling
-/// back to a truncated `description`); a dead server degrades into
-/// `unavailable` (display honesty — its names still pass the save-side
-/// gate while mounted).
-pub fn catalog_enumerates_compiled_plugin_and_foreign_test() {
-  let long_desc =
-    "Query a remote service and return a structured JSON payload with"
-    <> " pagination cursors, retry metadata, and full diagnostic headers"
-    <> " for every item."
-  let server =
-    start_fake_mcp([
-      tool_provider.ToolDef(
-        "echo",
-        option.Some("Echo back text"),
-        "echoes",
-        "{}",
-      ),
-      tool_provider.ToolDef("ping", option.None, long_desc, "{}"),
-      tool_provider.ToolDef("silent", option.None, "", "{}"),
-    ])
-  let dead = process.new_name("nexus_tools_test_dead")
+/// synchronously without any live ask, carrying resolved human titles, full
+/// descriptions, and source tags. MCP servers are toggled as whole servers per
+/// bot rather than enumerated as individual tools here.
+pub fn catalog_enumerates_compiled_and_plugin_tools_test() {
   let assert Ok([spec, ..]) = tools.by_names(plain(), ["http_fetch"])
   let catalog =
     tools.catalog(
@@ -223,13 +203,6 @@ pub fn catalog_enumerates_compiled_plugin_and_foreign_test() {
           tools.ProviderTool(title: option.None, spec: spec),
         ),
       ]),
-      dict.from_list([
-        #("mcpsrv", tools.ForeignServer(name: server, timeout_ms: 1000)),
-        #("dead", tools.ForeignServer(name: dead, timeout_ms: 1000)),
-      ]),
-      // Standard collect budget: every asker self-bounds inside the
-      // freeze budget, so the real deadline only guards a wedged asker.
-      tools.freeze_ask_ms + 2000,
     )
   list.map(catalog.tools, fn(t) { t.name })
   |> should.equal([
@@ -239,16 +212,12 @@ pub fn catalog_enumerates_compiled_plugin_and_foreign_test() {
     "http_fetch",
     "list_bots",
     "list_dir",
-    "mcpsrv__echo",
-    "mcpsrv__ping",
-    "mcpsrv__silent",
     "nexus_example__echo",
     "nexus_example__raw",
     "read_file",
     "web_fetch",
     "write_file",
   ])
-  catalog.unavailable |> should.equal(["dead"])
 
   // Every compiled tool has a concise non-empty title AND a full LLM
   // description, tagged Builtin.
@@ -276,82 +245,6 @@ pub fn catalog_enumerates_compiled_plugin_and_foreign_test() {
     string.length(pr.title) <= tool_provider.fallback_title_max_chars,
   )
   should.equal(pr.source, tools.Plugin("nexus_example"))
-
-  // MCP tools: explicit title preserved, missing title falls back to
-  // truncated description with ellipsis, empty description yields "".
-  let assert Ok(me) =
-    list.find(catalog.tools, fn(t) { t.name == "mcpsrv__echo" })
-  should.equal(me.title, "Echo back text")
-  should.equal(me.description, "echoes")
-  should.equal(me.source, tools.Mcp("mcpsrv"))
-  let assert Ok(mp) =
-    list.find(catalog.tools, fn(t) { t.name == "mcpsrv__ping" })
-  should.be_true(string.ends_with(mp.title, "…"))
-  should.be_true(
-    string.length(mp.title) <= tool_provider.fallback_title_max_chars,
-  )
-  should.equal(mp.description, long_desc)
-  should.equal(mp.source, tools.Mcp("mcpsrv"))
-  let assert Ok(ms) =
-    list.find(catalog.tools, fn(t) { t.name == "mcpsrv__silent" })
-  should.equal(ms.title, "")
-  should.equal(ms.description, "")
-  should.equal(ms.source, tools.Mcp("mcpsrv"))
-}
-
-/// The deadline-expiry path: a server whose asker never replies in
-/// time joins `unavailable` BY NAME — the picker omits its tools AND
-/// says so. A tiny collect deadline keeps the test fast; the asker's
-/// eventual reply lands on the (caller-owned, undrained) subject and
-/// is dropped.
-pub fn catalog_deadline_reports_silent_server_test() {
-  let silent = start_silent_mcp()
-  let catalog =
-    tools.catalog(
-      dict.new(),
-      dict.from_list([
-        #("slow", tools.ForeignServer(name: silent, timeout_ms: 1000)),
-      ]),
-      50,
-    )
-  list.map(catalog.tools, fn(t) { t.name })
-  |> should.equal(tools.catalog_names())
-  catalog.unavailable |> should.equal(["slow"])
-}
-
-/// A minimal MCP-shaped fake: a named actor answering ListTools with a
-/// fixed catalog (tool_provider_test's fake, reduced to the arm the
-/// catalog enumeration exercises).
-/// Same shape, but answers NOTHING — the ListTools ask runs out its
-/// own clock inside the asker (which the real deadline outpaces here).
-fn start_silent_mcp() -> process.Name(tool_provider.Msg) {
-  let name = process.new_name("nexus_tools_test_silent")
-  let assert Ok(_started) =
-    actor.new(Nil)
-    |> actor.on_message(fn(state, _msg) { actor.continue(state) })
-    |> actor.named(name)
-    |> actor.start
-  name
-}
-
-fn start_fake_mcp(
-  defs: List(tool_provider.ToolDef),
-) -> process.Name(tool_provider.Msg) {
-  let name = process.new_name("nexus_tools_test_mcp")
-  let assert Ok(_started) =
-    actor.new(defs)
-    |> actor.on_message(fn(defs, msg) {
-      case msg {
-        tool_provider.ListTools(reply) -> {
-          process.send(reply, Ok(defs))
-          actor.continue(defs)
-        }
-        _ -> actor.continue(defs)
-      }
-    })
-    |> actor.named(name)
-    |> actor.start
-  name
 }
 
 // ---- codemode's host list is the TOOLSET, not the global default ------

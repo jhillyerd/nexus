@@ -871,7 +871,8 @@ pub fn create_freezes_live_schema_into_manifest_test() {
         provider_id: store_mock.fixture_provider_id,
         model: "alpha",
         system_prompt: None,
-        toolset: Some(["fakesrv__get_issue"]),
+        toolset: Some([]),
+        mcp_servers: ["fakesrv"],
         bot_id: "b-fixture",
         parent_thread_id: None,
         title: "",
@@ -885,12 +886,14 @@ pub fn create_freezes_live_schema_into_manifest_test() {
   )
   serve_tools_list(
     fake,
-    "[{\"name\":\"get_issue\",\"description\":\"Fetch an issue\","
+    "[{\"name\":\"z_tool\",\"description\":\"Last alphabetically\","
+      <> "\"inputSchema\":{\"type\":\"object\"}},"
+      <> "{\"name\":\"get_issue\",\"description\":\"Fetch an issue\","
       <> "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"n\":{\"type\":\"string\"}}}}]",
   )
   let assert Ok(Ok(summary)) = process.receive(reply, 5000)
-  // The manifest carries the FROZEN entry — canonical schema, frozen
-  // description.
+  // Enabling the whole MCP server freezes ALL of its tools in deterministic
+  // sorted order (canonical schema + frozen description).
   let assert Ok(stored) = persistence.get_thread(summary.id)
   should.equal(stored.summary.toolset, [
     tools.ToolsetEntry(
@@ -899,6 +902,11 @@ pub fn create_freezes_live_schema_into_manifest_test() {
       schema_json: Some(
         "{\"properties\":{\"n\":{\"type\":\"string\"}},\"type\":\"object\"}",
       ),
+    ),
+    tools.ToolsetEntry(
+      name: "fakesrv__z_tool",
+      description: "Last alphabetically",
+      schema_json: Some("{\"type\":\"object\"}"),
     ),
   ])
 }
@@ -930,7 +938,8 @@ pub fn unmounted_server_create_is_honest_400_test() {
         provider_id: store_mock.fixture_provider_id,
         model: "alpha",
         system_prompt: None,
-        toolset: Some(["ghost__tool"]),
+        toolset: Some([]),
+        mcp_servers: ["ghost"],
         bot_id: "b-fixture",
         parent_thread_id: None,
         title: "",
@@ -982,7 +991,8 @@ pub fn hydration_replays_frozen_schema_without_server_contact_test() {
         provider_id: store_mock.fixture_provider_id,
         model: "alpha",
         system_prompt: None,
-        toolset: Some(["fakesrv__t"]),
+        toolset: Some([]),
+        mcp_servers: ["fakesrv"],
         bot_id: "b-fixture",
         parent_thread_id: None,
         title: "",
@@ -1232,6 +1242,7 @@ pub fn corrupt_row_ids_are_not_reminted_test() {
         model: "alpha",
         system_prompt: None,
         toolset: None,
+        mcp_servers: [],
         bot_id: "b-fixture",
         parent_thread_id: None,
         title: "",

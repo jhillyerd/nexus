@@ -2471,7 +2471,7 @@ pub fn settings_tab_switch_stands_forms_down_test() {
   let with_bot_edit =
     step(
       base,
-      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)),
+      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
     )
   with_bot_edit.settings.bot_edit |> should.equal(Some("b1"))
   assert_settings_transients_down(step(with_bot_edit, providers))
@@ -2918,7 +2918,9 @@ pub fn bot_edit_model_combobox_scopes_to_bot_provider_test() {
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
     |> step(ui.BotsLoaded([bot_row("b1", "Writer", "", None)]))
     |> step(ui.SettingsToggled)
-    |> step(ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)))
+    |> step(
+      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+    )
   model.settings.bot_alias_provider |> should.equal(option.Some("p1"))
 
   let html =
@@ -3350,9 +3352,13 @@ pub fn meta_updated_refreshes_sidebar_test() {
     )
   let bots_name = process.new_name("nexus_ui_bots")
   let assert Ok(started_bots) =
-    bot_registry.start(seam, bots_name, fn(names) { Ok(names) }, fn() {
-      bot_registry.ToolCatalog([], [])
-    })
+    bot_registry.start(
+      seam,
+      bots_name,
+      fn(names) { Ok(names) },
+      fn(servers) { Ok(servers) },
+      fn() { bot_registry.ToolCatalog([]) },
+    )
   let bots = started_bots.data
   let providers = started_providers.data
   let factory_name = process.new_name("nexus_ui_factory")
@@ -3503,9 +3509,13 @@ pub fn send_moves_previous_day_row_into_today_immediately_test() {
     )
   let bots_name = process.new_name("nexus_ui_bots")
   let assert Ok(started_bots) =
-    bot_registry.start(seam, bots_name, fn(names) { Ok(names) }, fn() {
-      bot_registry.ToolCatalog([], [])
-    })
+    bot_registry.start(
+      seam,
+      bots_name,
+      fn(names) { Ok(names) },
+      fn(servers) { Ok(servers) },
+      fn() { bot_registry.ToolCatalog([]) },
+    )
   let bots = started_bots.data
   let providers = started_providers.data
   let factory_name = process.new_name("nexus_ui_factory_row")
@@ -3612,9 +3622,13 @@ pub fn connect_with_configured_provider_never_notes_no_provider_test() {
     )
   let bots_name = process.new_name("nexus_ui_bots")
   let assert Ok(started_bots) =
-    bot_registry.start(seam, bots_name, fn(names) { Ok(names) }, fn() {
-      bot_registry.ToolCatalog([], [])
-    })
+    bot_registry.start(
+      seam,
+      bots_name,
+      fn(names) { Ok(names) },
+      fn(servers) { Ok(servers) },
+      fn() { bot_registry.ToolCatalog([]) },
+    )
   let bots = started_bots.data
   let providers = started_providers.data
   let factory_name = process.new_name("nexus_ui_factory")
@@ -3777,9 +3791,13 @@ pub fn thread_switch_drops_left_thread_stream_test() {
     )
   let bots_name = process.new_name("nexus_ui_bots")
   let assert Ok(started_bots) =
-    bot_registry.start(seam, bots_name, fn(names) { Ok(names) }, fn() {
-      bot_registry.ToolCatalog([], [])
-    })
+    bot_registry.start(
+      seam,
+      bots_name,
+      fn(names) { Ok(names) },
+      fn(servers) { Ok(servers) },
+      fn() { bot_registry.ToolCatalog([]) },
+    )
   let bots = started_bots.data
   let providers = started_providers.data
   let factory_name = process.new_name("nexus_ui_factory_leak")
@@ -3878,9 +3896,13 @@ pub fn meta_updated_from_other_thread_refreshes_sidebar_test() {
     )
   let bots_name = process.new_name("nexus_ui_bots")
   let assert Ok(started_bots) =
-    bot_registry.start(seam, bots_name, fn(names) { Ok(names) }, fn() {
-      bot_registry.ToolCatalog([], [])
-    })
+    bot_registry.start(
+      seam,
+      bots_name,
+      fn(names) { Ok(names) },
+      fn(servers) { Ok(servers) },
+      fn() { bot_registry.ToolCatalog([]) },
+    )
   let bots = started_bots.data
   let providers = started_providers.data
   let factory_name = process.new_name("nexus_ui_factory_meta")
@@ -3977,6 +3999,7 @@ fn new_thread(provider_id: String, model: String) -> thread_registry.NewThread {
     model: model,
     system_prompt: None,
     toolset: None,
+    mcp_servers: [],
     bot_id: "b-fixture",
     parent_thread_id: None,
     title: "",
@@ -4133,6 +4156,7 @@ fn bot_row(
     model: "smart",
     system_prompt: prompt,
     tools: None,
+    mcp_servers: [],
     allow_inbound: True,
     created_at: 0,
     updated_at: 0,
@@ -4202,7 +4226,9 @@ pub fn view_settings_bots_section_test() {
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
     |> step(ui.BotsLoaded([bot_row("b1", "Writer", "", Some("be terse"))]))
     |> step(ui.SettingsToggled)
-    |> step(ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)))
+    |> step(
+      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+    )
     |> view_string
   should.be_true(string.contains(editing, ">Edit bot<"))
   should.be_true(string.contains(editing, "value=\"Writer\""))
@@ -4304,12 +4330,15 @@ pub fn view_settings_bots_tools_display_test() {
     )
     |> step(ui.SettingsToggled)
     |> step(
-      ui.Settings(ui_settings.BotEditToggled(
-        "b3",
-        "p1",
-        "smart",
-        Some(["http_fetch"]),
-      )),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          "b3",
+          "p1",
+          "smart",
+          Some(["http_fetch"]),
+          [],
+        ),
+      ),
     )
     |> view_string
   // The picker seeds the stored toolset: http_fetch renders as a
@@ -4329,7 +4358,7 @@ pub fn view_settings_bots_tools_display_test() {
     )
     |> step(ui.SettingsToggled)
     |> step(
-      ui.Settings(ui_settings.BotEditToggled("b2", "p1", "smart", Some([]))),
+      ui.Settings(ui_settings.BotEditToggled("b2", "p1", "smart", Some([]), [])),
     )
     |> view_string
   should.be_true(string.contains(editing_chat_only, ">Custom tools<"))
@@ -4345,39 +4374,36 @@ pub fn view_settings_bots_tools_display_test() {
 /// free-text field.
 pub fn view_settings_bots_tool_picker_test() {
   let catalog =
-    bot_registry.ToolCatalog(
-      [
-        bot_registry.CatalogTool(
-          name: "bot_message",
-          title: "Send an async message to another bot",
-          description: "Full bot_message LLM prompt",
-          source: bot_registry.Builtin,
-          is_default: True,
-        ),
-        bot_registry.CatalogTool(
-          name: "codemode",
-          title: "Run sandboxed Lua scripts",
-          description: "Full codemode LLM prompt",
-          source: bot_registry.Builtin,
-          is_default: False,
-        ),
-        bot_registry.CatalogTool(
-          name: "http_fetch",
-          title: "Make raw HTTP requests",
-          description: "Full http_fetch LLM prompt",
-          source: bot_registry.Builtin,
-          is_default: False,
-        ),
-        bot_registry.CatalogTool(
-          name: "web_search",
-          title: "Search the web via SearxNG",
-          description: "Full web_search LLM prompt",
-          source: bot_registry.Builtin,
-          is_default: True,
-        ),
-      ],
-      [],
-    )
+    bot_registry.ToolCatalog([
+      bot_registry.CatalogTool(
+        name: "bot_message",
+        title: "Send an async message to another bot",
+        description: "Full bot_message LLM prompt",
+        source: bot_registry.Builtin,
+        is_default: True,
+      ),
+      bot_registry.CatalogTool(
+        name: "codemode",
+        title: "Run sandboxed Lua scripts",
+        description: "Full codemode LLM prompt",
+        source: bot_registry.Builtin,
+        is_default: False,
+      ),
+      bot_registry.CatalogTool(
+        name: "http_fetch",
+        title: "Make raw HTTP requests",
+        description: "Full http_fetch LLM prompt",
+        source: bot_registry.Builtin,
+        is_default: False,
+      ),
+      bot_registry.CatalogTool(
+        name: "web_search",
+        title: "Search the web via SearxNG",
+        description: "Full web_search LLM prompt",
+        source: bot_registry.Builtin,
+        is_default: True,
+      ),
+    ])
   let base =
     new_model()
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
@@ -4395,12 +4421,9 @@ pub fn view_settings_bots_tool_picker_test() {
     )
     |> step(ui.SettingsToggled)
   let open_b1 =
-    ui.Settings(ui_settings.BotEditToggled(
-      "b1",
-      "p1",
-      "smart",
-      Some(["http_fetch"]),
-    ))
+    ui.Settings(
+      ui_settings.BotEditToggled("b1", "p1", "smart", Some(["http_fetch"]), []),
+    )
 
   // The settled picker: four catalog boxes, the Custom switch (ON —
   // the edit seeded an explicit set), All/None controls, the seeded
@@ -4455,12 +4478,15 @@ pub fn view_settings_bots_tool_picker_test() {
   let stale =
     base
     |> step(
-      ui.Settings(ui_settings.BotEditToggled(
-        "b2",
-        "p1",
-        "smart",
-        Some(["http_fetch", "<script>alert(2)</script>"]),
-      )),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          "b2",
+          "p1",
+          "smart",
+          Some(["http_fetch", "<script>alert(2)</script>"]),
+          [],
+        ),
+      ),
     )
     |> step(ui.Settings(ui_settings.BotToolsLoaded(catalog)))
     |> view_string
@@ -4518,46 +4544,43 @@ pub fn view_settings_bots_tool_picker_test() {
 pub fn view_settings_bots_tool_picker_groups_and_escapes_test() {
   let huge_desc = string.repeat("z", 400)
   let catalog =
-    bot_registry.ToolCatalog(
-      [
-        bot_registry.CatalogTool(
-          name: "example__echo",
-          title: "Echo text back",
-          description: huge_desc,
-          source: bot_registry.Plugin("example"),
-          is_default: False,
-        ),
-        bot_registry.CatalogTool(
-          name: "github__create_issue",
-          title: "<script>alert('title')</script>",
-          description: "\"><img onerror=alert(1)>",
-          source: bot_registry.Mcp("github"),
-          is_default: False,
-        ),
-        bot_registry.CatalogTool(
-          name: "github__silent",
-          title: "",
-          description: "",
-          source: bot_registry.Mcp("github"),
-          is_default: False,
-        ),
-        bot_registry.CatalogTool(
-          name: "hostile__probe",
-          title: "Probe",
-          description: "",
-          source: bot_registry.Mcp("</div><script>alert(3)</script>"),
-          is_default: False,
-        ),
-        bot_registry.CatalogTool(
-          name: "web_fetch",
-          title: "Fetch a web page",
-          description: "Full web_fetch description",
-          source: bot_registry.Builtin,
-          is_default: True,
-        ),
-      ],
-      ["offline_mcp"],
-    )
+    bot_registry.ToolCatalog([
+      bot_registry.CatalogTool(
+        name: "example__echo",
+        title: "Echo text back",
+        description: huge_desc,
+        source: bot_registry.Plugin("example"),
+        is_default: False,
+      ),
+      bot_registry.CatalogTool(
+        name: "example__xss",
+        title: "<script>alert('title')</script>",
+        description: "\"><img onerror=alert(1)>",
+        source: bot_registry.Plugin("example"),
+        is_default: False,
+      ),
+      bot_registry.CatalogTool(
+        name: "example__silent",
+        title: "",
+        description: "",
+        source: bot_registry.Plugin("example"),
+        is_default: False,
+      ),
+      bot_registry.CatalogTool(
+        name: "hostile__probe",
+        title: "Probe",
+        description: "",
+        source: bot_registry.Plugin("</div><script>alert(3)</script>"),
+        is_default: False,
+      ),
+      bot_registry.CatalogTool(
+        name: "web_fetch",
+        title: "Fetch a web page",
+        description: "Full web_fetch description",
+        source: bot_registry.Builtin,
+        is_default: True,
+      ),
+    ])
   let rendered =
     new_model()
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
@@ -4574,29 +4597,27 @@ pub fn view_settings_bots_tool_picker_groups_and_escapes_test() {
     )
     |> step(ui.SettingsToggled)
     |> step(
-      ui.Settings(ui_settings.BotEditToggled(
-        "b1",
-        "p1",
-        "smart",
-        Some(["web_fetch", "removed__tool"]),
-      )),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          "b1",
+          "p1",
+          "smart",
+          Some(["web_fetch", "removed__tool"]),
+          [],
+        ),
+      ),
     )
     |> step(ui.Settings(ui_settings.BotToolsLoaded(catalog)))
     |> view_string
 
   should.be_true(string.contains(rendered, ">Built-in<"))
   should.be_true(string.contains(rendered, ">Plugin: example<"))
-  should.be_true(string.contains(rendered, ">MCP: github<"))
   should.be_true(string.contains(rendered, ">Not in catalog<"))
   should.be_true(string.contains(rendered, ">removed__tool<"))
   should.be_true(string.contains(rendered, ">Echo text back<"))
-  should.be_true(string.contains(rendered, ">github__silent</span></span>"))
-  should.be_true(string.contains(
-    rendered,
-    "Unavailable (not listed): offline_mcp",
-  ))
+  should.be_true(string.contains(rendered, ">example__silent</span></span>"))
   // Hostile title, description (including double-quote attribute breakout),
-  // and server name are inert escaped text/attributes.
+  // and provider name are inert escaped text/attributes.
   should.be_true(string.contains(
     rendered,
     "&lt;script&gt;alert(&#39;title&#39;)&lt;/script&gt;",
@@ -4607,7 +4628,7 @@ pub fn view_settings_bots_tool_picker_groups_and_escapes_test() {
   ))
   should.be_true(string.contains(
     rendered,
-    ">MCP: &lt;/div&gt;&lt;script&gt;alert(3)&lt;/script&gt;<",
+    ">Plugin: &lt;/div&gt;&lt;script&gt;alert(3)&lt;/script&gt;<",
   ))
   should_not_contain(rendered, "<script>alert('title')</script>")
   should_not_contain(rendered, "\"><img onerror=alert(1)>")
@@ -4655,9 +4676,13 @@ pub fn bot_picker_submit_roundtrip_test() {
     )
   let bots_name = process.new_name("nexus_ui_bots")
   let assert Ok(started_bots) =
-    bot_registry.start(seam, bots_name, fn(names) { Ok(names) }, fn() {
-      bot_registry.ToolCatalog(
-        [
+    bot_registry.start(
+      seam,
+      bots_name,
+      fn(names) { Ok(names) },
+      fn(servers) { Ok(servers) },
+      fn() {
+        bot_registry.ToolCatalog([
           bot_registry.CatalogTool(
             "bot_message",
             "Send an async message",
@@ -4686,10 +4711,9 @@ pub fn bot_picker_submit_roundtrip_test() {
             bot_registry.Builtin,
             False,
           ),
-        ],
-        [],
-      )
-    })
+        ])
+      },
+    )
   let bots = started_bots.data
   let providers = started_providers.data
   let factory_name = process.new_name("nexus_ui_factory")
@@ -4866,6 +4890,7 @@ pub fn settings_inbound_toggle_runtime_round_trip_test() {
             model: "alias-1",
             system_prompt: None,
             tools: None,
+            mcp_servers: [],
             allow_inbound: True,
             created_at: 0,
             updated_at: 0,
@@ -5668,9 +5693,13 @@ fn start_offline_registries_with_resolver(
     )
   let bots_name = process.new_name("nexus_ui_create_bots")
   let assert Ok(started_bots) =
-    bot_registry.start(seam, bots_name, fn(names) { Ok(names) }, fn() {
-      bot_registry.ToolCatalog([], [])
-    })
+    bot_registry.start(
+      seam,
+      bots_name,
+      fn(names) { Ok(names) },
+      fn(servers) { Ok(servers) },
+      fn() { bot_registry.ToolCatalog([]) },
+    )
   let factory_name = process.new_name("nexus_ui_create_factory")
   let assert Ok(_factory) =
     factory_supervisor.start(thread_registry.factory_builder(factory_name))
@@ -5785,6 +5814,7 @@ pub fn create_worker_lands_off_list_alias_and_runtime_stays_live_test() {
             model: "alias-gone",
             system_prompt: None,
             tools: None,
+            mcp_servers: [],
             allow_inbound: True,
             created_at: 0,
             updated_at: 0,
@@ -5852,6 +5882,7 @@ pub fn create_from_bot_worker_lands_provenance_test() {
             model: "alias-1",
             system_prompt: Some("be terse"),
             tools: None,
+            mcp_servers: [],
             allow_inbound: True,
             created_at: 0,
             updated_at: 0,
@@ -5908,6 +5939,7 @@ pub fn create_worker_crash_releases_guard_test() {
             model: "alias-1",
             system_prompt: None,
             tools: None,
+            mcp_servers: [],
             allow_inbound: True,
             created_at: 0,
             updated_at: 0,
@@ -7093,6 +7125,7 @@ pub fn settings_enter_and_tab_switch_sync_other_session_changes_test() {
         model: "smart",
         system_prompt: None,
         tools: None,
+        mcp_servers: [],
         context_window: None,
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
@@ -7126,9 +7159,13 @@ pub fn first_run_settings_exit_syncs_other_session_chat_test() {
     )
   let bots_name = process.new_name("nexus_ui_first_prov_bots")
   let assert Ok(started_bots) =
-    bot_registry.start(seam, bots_name, fn(names) { Ok(names) }, fn() {
-      bot_registry.ToolCatalog([], [])
-    })
+    bot_registry.start(
+      seam,
+      bots_name,
+      fn(names) { Ok(names) },
+      fn(servers) { Ok(servers) },
+      fn() { bot_registry.ToolCatalog([]) },
+    )
   let factory_name = process.new_name("nexus_ui_first_prov_factory")
   let assert Ok(_factory) =
     factory_supervisor.start(thread_registry.factory_builder(factory_name))
@@ -7178,6 +7215,7 @@ pub fn first_run_settings_exit_syncs_other_session_chat_test() {
         model: "smart",
         system_prompt: None,
         tools: None,
+        mcp_servers: [],
         context_window: None,
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
@@ -7193,6 +7231,7 @@ pub fn first_run_settings_exit_syncs_other_session_chat_test() {
         system_prompt: None,
         bot_id: other_bot.id,
         toolset: None,
+        mcp_servers: [],
         parent_thread_id: None,
         title: "created while away",
         context_window: None,
@@ -7284,6 +7323,7 @@ pub fn bot_edit_toggle_refreshes_bots_from_other_session_test() {
         model: Some("fast-updated"),
         system_prompt: None,
         tools: Some(Some(["codemode"])),
+        mcp_servers: None,
         allow_inbound: None,
         context_window: None,
         workspace_mode: None,
@@ -7298,12 +7338,15 @@ pub fn bot_edit_toggle_refreshes_bots_from_other_session_test() {
   lustre.send(
     to: session_a,
     message: lustre.dispatch(
-      ui.Settings(ui_settings.BotEditToggled(
-        store_mock.fixture_bot_id,
-        store_mock.fixture_provider_id,
-        "alias-1",
-        None,
-      )),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          store_mock.fixture_bot_id,
+          store_mock.fixture_provider_id,
+          "alias-1",
+          None,
+          [],
+        ),
+      ),
     ),
   )
   let seen = collect_until_quiet(client_a, 20, 10, "")
@@ -7350,6 +7393,7 @@ pub fn bot_edit_sync_respects_local_edits_and_remote_delete_test() {
       model: "smart",
       system_prompt: None,
       tools: Some(["codemode"]),
+      mcp_servers: [],
       allow_inbound: True,
       created_at: 0,
       updated_at: 0,
@@ -7362,7 +7406,9 @@ pub fn bot_edit_sync_respects_local_edits_and_remote_delete_test() {
   // before `BotsLoaded` arrives -> local choice must win.
   let edited =
     new_model()
-    |> step(ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)))
+    |> step(
+      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+    )
     |> step(ui.Settings(ui_settings.BotToolsCustomToggled))
     |> step(ui.Settings(ui_settings.BotToolToggled("http_fetch")))
     |> step(ui.BotsLoaded([remote_bot]))
@@ -7373,7 +7419,9 @@ pub fn bot_edit_sync_respects_local_edits_and_remote_delete_test() {
   // the editor cleanly.
   let vanished =
     new_model()
-    |> step(ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)))
+    |> step(
+      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+    )
     |> step(ui.BotsLoaded([]))
   vanished.settings.bot_edit |> should.equal(None)
   vanished.settings.bot_alias_provider |> should.equal(None)
@@ -8165,7 +8213,7 @@ pub fn bot_forms_stay_open_and_highlight_invalid_field_test() {
   let editing =
     step(
       model,
-      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)),
+      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
     )
     |> step(
       ui.Settings(ui_settings.BotEditSubmitted(
@@ -9681,7 +9729,9 @@ pub fn settings_wave1_bot_tabbed_dialog_and_workspace_fields_test() {
     |> step(ui.BotsLoaded([bot_row("b1", "Helper", "daily", None)]))
     |> step(ui.SettingsToggled)
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
-    |> step(ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)))
+    |> step(
+      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+    )
   let edit_html = view_string(edit_open)
   should_contain(
     edit_html,
@@ -9889,7 +9939,9 @@ pub fn settings_wave2_generation_keys_reset_on_cancel_save_and_tab_switch_test()
   // gen to 2; tab-switch while open bumps gen to 3 and drops draft.
   let b_open =
     p_tabbed
-    |> step(ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)))
+    |> step(
+      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+    )
     |> step(ui.Settings(ui_settings.BotModelChanged("draft-model")))
   b_open.settings.edit_bot_gen |> should.equal(0)
   dict.get(b_open.settings.bot_edit_model_drafts, "b1")
@@ -9932,7 +9984,9 @@ pub fn settings_wave2_generation_keys_reset_on_cancel_save_and_tab_switch_test()
 
   let b_saved =
     b_cancelled
-    |> step(ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)))
+    |> step(
+      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+    )
     |> step(
       ui.Settings(ui_settings.BotEditSubmitted(
         "b1",
@@ -9953,7 +10007,9 @@ pub fn settings_wave2_generation_keys_reset_on_cancel_save_and_tab_switch_test()
 
   let b_tabbed =
     b_saved
-    |> step(ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)))
+    |> step(
+      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+    )
     |> step(ui.Settings(ui_settings.BotModelChanged("abandoned")))
     // Dirty dialog: the switch arms the discard confirm (Wave 6 F1);
     // Discard completes it — same stand-down, same gen bump, same
@@ -9987,7 +10043,9 @@ pub fn settings_wave2_generation_keys_reset_on_cancel_save_and_tab_switch_test()
   // standing down via another dialog/confirm (e.g. DeleteRequested).
   let stood_down =
     p_tabbed
-    |> step(ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)))
+    |> step(
+      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+    )
     |> step(
       ui.Settings(ui_settings.BotDialogTabSelected(ui_settings.BotWorkspaceTab)),
     )
@@ -10231,39 +10289,36 @@ pub fn settings_wave2_inflow_offline_banner_and_confirm_delete_test() {
 /// `Defaults` button without disturbing saved chat-only bots on open.
 pub fn settings_wave3_custom_tools_safety_test() {
   let catalog =
-    bot_registry.ToolCatalog(
-      [
-        bot_registry.CatalogTool(
-          name: "bot_message",
-          title: "Send an async message",
-          description: "",
-          source: bot_registry.Builtin,
-          is_default: True,
-        ),
-        bot_registry.CatalogTool(
-          name: "codemode",
-          title: "Run Lua scripts",
-          description: "",
-          source: bot_registry.Builtin,
-          is_default: False,
-        ),
-        bot_registry.CatalogTool(
-          name: "http_fetch",
-          title: "Raw HTTP requests",
-          description: "",
-          source: bot_registry.Builtin,
-          is_default: False,
-        ),
-        bot_registry.CatalogTool(
-          name: "web_fetch",
-          title: "Fetch web pages",
-          description: "",
-          source: bot_registry.Builtin,
-          is_default: True,
-        ),
-      ],
-      [],
-    )
+    bot_registry.ToolCatalog([
+      bot_registry.CatalogTool(
+        name: "bot_message",
+        title: "Send an async message",
+        description: "",
+        source: bot_registry.Builtin,
+        is_default: True,
+      ),
+      bot_registry.CatalogTool(
+        name: "codemode",
+        title: "Run Lua scripts",
+        description: "",
+        source: bot_registry.Builtin,
+        is_default: False,
+      ),
+      bot_registry.CatalogTool(
+        name: "http_fetch",
+        title: "Raw HTTP requests",
+        description: "",
+        source: bot_registry.Builtin,
+        is_default: False,
+      ),
+      bot_registry.CatalogTool(
+        name: "web_fetch",
+        title: "Fetch web pages",
+        description: "",
+        source: bot_registry.Builtin,
+        is_default: True,
+      ),
+    ])
   let base =
     new_model()
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
@@ -10362,7 +10417,9 @@ pub fn settings_wave3_custom_tools_safety_test() {
   let edit_chat_only =
     base
     |> step(
-      ui.Settings(ui_settings.BotEditToggled("b-chat", "p1", "smart", Some([]))),
+      ui.Settings(
+        ui_settings.BotEditToggled("b-chat", "p1", "smart", Some([]), []),
+      ),
     )
     |> step(ui.Settings(ui_settings.BotToolsLoaded(catalog)))
   edit_chat_only.settings.bot_tools_custom |> should.be_true
@@ -10375,12 +10432,15 @@ pub fn settings_wave3_custom_tools_safety_test() {
   let edit_unknown =
     base
     |> step(
-      ui.Settings(ui_settings.BotEditToggled(
-        "b-unk",
-        "p1",
-        "smart",
-        Some(["web_fetch", "retired_tool"]),
-      )),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          "b-unk",
+          "p1",
+          "smart",
+          Some(["web_fetch", "retired_tool"]),
+          [],
+        ),
+      ),
     )
     |> step(ui.Settings(ui_settings.BotToolsLoaded(catalog)))
   edit_unknown
@@ -10402,7 +10462,7 @@ pub fn settings_wave3_visible_labels_for_all_inputs_test() {
     |> step(ui.SettingsToggled)
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
     |> step(
-      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", Some([]))),
+      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", Some([]), [])),
     )
     |> step(ui.Settings(ui_settings.BotToolsFetchFailed))
     |> view_string
@@ -10780,7 +10840,9 @@ pub fn settings_wave3_copy_clarity_use_context_window_and_workspace_gc_test() {
   let edit_applied =
     base
     |> step(
-      ui.Settings(ui_settings.BotEditToggled("b-iso", "p1", "qwen-32b", None)),
+      ui.Settings(
+        ui_settings.BotEditToggled("b-iso", "p1", "qwen-32b", None, []),
+      ),
     )
     |> step(ui.Settings(ui_settings.BotContextWindowApplied(131_072)))
   edit_applied.settings.bot_edit_sync_pending |> should.be_true
@@ -10898,7 +10960,9 @@ pub fn settings_wave4_combobox_aria_and_live_regions_test() {
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
     |> step(ui.BotsLoaded([bot_row("b1", "Writer", "", None)]))
     |> step(ui.SettingsToggled)
-    |> step(ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)))
+    |> step(
+      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+    )
     |> step(
       ui.Settings(
         ui_settings.BotAliasesLoaded("p1", [
@@ -11294,13 +11358,15 @@ pub fn settings_wave6_bot_edit_discard_replay_test() {
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
     |> step(ui.BotsLoaded([bot_row("b1", "Helper", "", None)]))
     |> step(ui.SettingsToggled)
-    |> step(ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)))
+    |> step(
+      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+    )
     |> step(ui.Settings(ui_settings.DialogTouched))
 
   let armed =
     step(
       base,
-      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)),
+      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
     )
   armed.settings.bot_edit |> should.equal(Some("b1"))
   let replayed = step(armed, ui.Settings(ui_settings.DiscardConfirmed))
@@ -11327,10 +11393,10 @@ pub fn settings_wave6_bot_edit_discard_replay_test() {
         )
         |> step(ui.SettingsToggled)
         |> step(
-          ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)),
+          ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
         )
         |> step(ui.Settings(ui_settings.DialogTouched)),
-      ui.Settings(ui_settings.BotEditToggled("b2", "p2", "fast", None)),
+      ui.Settings(ui_settings.BotEditToggled("b2", "p2", "fast", None, [])),
     )
   armed2.settings.bot_edit |> should.equal(Some("b2"))
   armed2.settings.discard_pending |> should.be_none
@@ -11520,9 +11586,13 @@ pub fn provider_references_ask_matches_delete_guard_test() {
   // Bot-only pin: same rule from the bot half (the thread is gone).
   let bots_name = process.new_name("nexus_wave6_refs_bots")
   let assert Ok(started_bots) =
-    bot_registry.start(seam, bots_name, fn(names) { Ok(names) }, fn() {
-      bot_registry.ToolCatalog([], [])
-    })
+    bot_registry.start(
+      seam,
+      bots_name,
+      fn(names) { Ok(names) },
+      fn(servers) { Ok(servers) },
+      fn() { bot_registry.ToolCatalog([]) },
+    )
   let bots = started_bots.data
   let assert Ok(_) =
     bot_registry.create_bot(
@@ -11534,6 +11604,7 @@ pub fn provider_references_ask_matches_delete_guard_test() {
         model: "alias-1",
         system_prompt: None,
         tools: None,
+        mcp_servers: [],
         context_window: None,
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
@@ -11616,7 +11687,9 @@ pub fn settings_wave7_workspace_tab_badge_test() {
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
     |> step(ui.BotsLoaded([bot_row("b1", "Helper", "", None)]))
     |> step(ui.SettingsToggled)
-    |> step(ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)))
+    |> step(
+      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+    )
     |> step(ui.Settings(ui_settings.BotWorkspaceNetPicked(bot.NetHost)))
     |> view_string
   should_contain(host_html, "class=\"dlg-tab-count warn\">host</span>")
@@ -11684,7 +11757,9 @@ pub fn settings_wave7_provider_dialog_summary_test() {
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
     |> step(ui.BotsLoaded([bot_row("b1", "Helper", "", None)]))
     |> step(ui.SettingsToggled)
-    |> step(ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)))
+    |> step(
+      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+    )
     |> view_string
   should_contain(
     bot_summary_html,
@@ -11700,7 +11775,9 @@ pub fn settings_wave7_dialog_tab_data_attribute_test() {
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
     |> step(ui.BotsLoaded([bot_row("b1", "Helper", "", None)]))
     |> step(ui.SettingsToggled)
-    |> step(ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None)))
+    |> step(
+      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+    )
   view_string(open_edit)
   |> should_contain("data-tab=\"general\"")
   let tools_active =
@@ -11777,32 +11854,29 @@ pub fn settings_wave7_edit_enabled_on_unrelated_rows_test() {
 /// queries in the empty state, and Clear rotates `bot_tools_filter_gen`.
 pub fn settings_recritique_r4_tool_picker_filter_test() {
   let catalog =
-    bot_registry.ToolCatalog(
-      tools: [
-        bot_registry.CatalogTool(
-          name: "web_search",
-          title: "Search the web",
-          description: "Query SearxNG",
-          source: bot_registry.Builtin,
-          is_default: True,
-        ),
-        bot_registry.CatalogTool(
-          name: "gh_issues",
-          title: "List GitHub issues",
-          description: "Fetch repo issues",
-          source: bot_registry.Plugin("github"),
-          is_default: False,
-        ),
-        bot_registry.CatalogTool(
-          name: "linear_list",
-          title: "List Linear tickets",
-          description: "Browse sprint tasks",
-          source: bot_registry.Mcp("linear"),
-          is_default: False,
-        ),
-      ],
-      unavailable: [],
-    )
+    bot_registry.ToolCatalog(tools: [
+      bot_registry.CatalogTool(
+        name: "web_search",
+        title: "Search the web",
+        description: "Query SearxNG",
+        source: bot_registry.Builtin,
+        is_default: True,
+      ),
+      bot_registry.CatalogTool(
+        name: "gh_issues",
+        title: "List GitHub issues",
+        description: "Fetch repo issues",
+        source: bot_registry.Plugin("github"),
+        is_default: False,
+      ),
+      bot_registry.CatalogTool(
+        name: "linear_list",
+        title: "List Linear tickets",
+        description: "Browse sprint tasks",
+        source: bot_registry.Plugin("linear"),
+        is_default: False,
+      ),
+    ])
   let base =
     new_model()
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
@@ -11823,16 +11897,16 @@ pub fn settings_recritique_r4_tool_picker_filter_test() {
   should_not_contain(open_html, "class=\"filter-clear\"")
   should_contain(open_html, "Built-in")
   should_contain(open_html, "Plugin: github")
-  should_contain(open_html, "MCP: linear")
+  should_contain(open_html, "Plugin: linear")
 
-  // Filtering by MCP source/name hides unrelated groups and preserves picks.
+  // Filtering by plugin source/name hides unrelated groups and preserves picks.
   let filtered =
     step(clean, ui.Settings(ui_settings.BotToolsFilterChanged("linear")))
   filtered.settings.dialog_dirty |> should.be_false
   filtered.settings.bot_tools_picked |> should.equal(["web_search"])
   let filtered_html = view_string(filtered)
   should_contain(filtered_html, "class=\"filter-clear\"")
-  should_contain(filtered_html, "MCP: linear")
+  should_contain(filtered_html, "Plugin: linear")
   should_contain(filtered_html, "linear_list")
   should_not_contain(filtered_html, "Built-in")
   should_not_contain(filtered_html, "Plugin: github")
@@ -11861,7 +11935,7 @@ pub fn settings_recritique_r4_tool_picker_filter_test() {
   should_not_contain(cleared_html, "class=\"filter-clear\"")
   should_contain(cleared_html, "Built-in")
   should_contain(cleared_html, "Plugin: github")
-  should_contain(cleared_html, "MCP: linear")
+  should_contain(cleared_html, "Plugin: linear")
 
   // Closing the dialog clears any active filter and bumps its gen.
   let closed =
@@ -12219,9 +12293,7 @@ pub fn settings_plugins_errors_refresh_bot_catalog_and_hostile_text_test() {
   let with_cached_tools =
     ui_settings.State(
       ..base.settings,
-      bot_tools: ui_settings.ToolCatalogOk(
-        bot_registry.ToolCatalog(tools: [], unavailable: []),
-      ),
+      bot_tools: ui_settings.ToolCatalogOk(bot_registry.ToolCatalog(tools: [])),
     )
   let #(after_toggle, _eff, signals) =
     ui_settings.update(
@@ -12337,9 +12409,7 @@ pub fn settings_mcp_tab_renders_crud_dialogs_and_hostile_text_test() {
   let with_cached_tools =
     ui_settings.State(
       ..base.settings,
-      bot_tools: ui_settings.ToolCatalogOk(
-        bot_registry.ToolCatalog(tools: [], unavailable: []),
-      ),
+      bot_tools: ui_settings.ToolCatalogOk(bot_registry.ToolCatalog(tools: [])),
     )
   let #(after_toggle, _eff, signals) =
     ui_settings.update(
@@ -12363,4 +12433,172 @@ pub fn settings_mcp_tab_renders_crud_dialogs_and_hostile_text_test() {
     |> view_string
   should_contain(load_failed_html, "MCP servers could not be loaded.")
   should_contain(load_failed_html, "id=\"retry-mcp-load\"")
+}
+
+/// Per-bot MCP server toggles in Settings → Bots:
+/// - Empty MCP list shows guidance note pointing to Settings → MCP.
+/// - Configured servers render as whole-server on/off switches with tool-count
+///   or status badges (no per-tool checkboxes).
+/// - Flipping a switch updates `bot_mcp_picked`, `dialog_dirty`, tab badge,
+///   and footer summary, and escapes hostile server names.
+/// - Bot cards display enabled MCP servers as `mcp: <name>` chips.
+pub fn settings_bot_mcp_server_toggles_test() {
+  let empty_html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_row("b1", "Helper", "", None)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.McpLoaded(1, []))
+    |> step(ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
+    |> view_string
+  should_contain(
+    empty_html,
+    "No MCP servers configured. Add servers in Settings → MCP.",
+  )
+
+  let github =
+    mcp_registry.McpServerInfo(
+      name: "github",
+      enabled: True,
+      status: mcp_registry.Running,
+      command: "npx",
+      args: [],
+      configured_env_keys: [],
+      timeout_ms: None,
+      tools: [
+        tool_provider.ToolDef(
+          name: "create_issue",
+          title: None,
+          description: "Create an issue",
+          parameters_json: "{}",
+        ),
+        tool_provider.ToolDef(
+          name: "list_prs",
+          title: None,
+          description: "List PRs",
+          parameters_json: "{}",
+        ),
+      ],
+    )
+  let hostile =
+    mcp_registry.McpServerInfo(
+      name: "\"><b>bad</b>",
+      enabled: False,
+      status: mcp_registry.Disabled,
+      command: "/bin/false",
+      args: [],
+      configured_env_keys: [],
+      timeout_ms: None,
+      tools: [],
+    )
+  let bot_with_mcp =
+    bot.Bot(..bot_row("b1", "Helper", "", None), mcp_servers: [
+      "github",
+      "removed-srv",
+    ])
+  let model =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_with_mcp]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.McpLoaded(1, [github, hostile]))
+    |> step(
+      ui.Settings(
+        ui_settings.BotEditToggled("b1", "p1", "smart", None, [
+          "github",
+          "removed-srv",
+        ]),
+      ),
+    )
+  let html = view_string(model)
+  should_contain(html, ">MCP servers</legend>")
+  should_contain(html, ">mcp: github</span>")
+  should_contain(html, "2 tools")
+  // Plural badge & summary agree for 2 servers; stale server renders
+  // "not configured" so the user can uncheck it.
+  should_contain(html, "default + 2 MCPs")
+  should_contain(html, "default tools · 2 MCPs")
+  should_contain(html, "removed-srv")
+  should_contain(html, "not configured")
+  // Hostile quote-bearing server name is escaped in text AND aria-label.
+  should_contain(html, "&quot;&gt;&lt;b&gt;bad&lt;/b&gt;")
+  should_contain(
+    html,
+    "aria-label=\"Enable MCP server &quot;&gt;&lt;b&gt;bad&lt;/b&gt;\"",
+  )
+  should_not_contain(html, "\"><b>bad</b>")
+  // Individual MCP tools are NOT rendered as checkboxes in the bot form
+  // (they only appear in the hidden Settings → MCP tab's server summary).
+  should_not_contain(html, ">github__create_issue<")
+
+  // Toggling off updates bot_mcp_picked, switches badge/summary to singular,
+  // marks dialog dirty, and survives a concurrent BotsLoaded refresh.
+  let toggled =
+    model |> step(ui.Settings(ui_settings.BotMcpToggled("removed-srv")))
+  toggled.settings.bot_mcp_picked |> should.equal(["github"])
+  toggled.settings.dialog_dirty |> should.be_true
+  let toggled_html = view_string(toggled)
+  should_contain(toggled_html, "default + 1 MCP")
+  should_contain(toggled_html, "default tools · 1 MCP")
+  let after_sync = toggled |> step(ui.BotsLoaded([bot_with_mcp]))
+  after_sync.settings.bot_mcp_picked |> should.equal(["github"])
+
+  // Empty plain tools alongside an enabled MCP server says "no built-in/plugin tools"
+  // rather than "chat-only (no tools)".
+  let mcp_only_bot =
+    bot.Bot(..bot_row("b2", "McpOnly", "", None), tools: Some([]), mcp_servers: [
+      "github",
+    ])
+  let mcp_only_html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([mcp_only_bot]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.McpLoaded(1, [github]))
+    |> step(
+      ui.Settings(
+        ui_settings.BotEditToggled("b2", "p1", "smart", Some([]), ["github"]),
+      ),
+    )
+    |> view_string
+  should_contain(mcp_only_html, "no built-in/plugin tools")
+  should_contain(
+    mcp_only_html,
+    "0 built-in/plugin tools selected (enabled MCP servers still apply)",
+  )
+  should_contain(mcp_only_html, "0 tools + 1 MCP")
+  should_not_contain(mcp_only_html, "chat-only (no tools)")
+
+  // Pending / failed MCP loads do not falsely report "No MCP servers configured"
+  // or tag existing selections as "not configured".
+  let loading_html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_with_mcp]))
+    |> step(ui.SettingsToggled)
+    |> step(
+      ui.Settings(
+        ui_settings.BotEditToggled("b1", "p1", "smart", None, ["github"]),
+      ),
+    )
+    |> view_string
+  should_contain(loading_html, "Loading MCP servers…")
+  should_not_contain(loading_html, "No MCP servers configured")
+  should_not_contain(loading_html, "not configured")
+
+  let failed_html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_with_mcp]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.McpFailed(1, "MCP registry is unavailable"))
+    |> step(
+      ui.Settings(
+        ui_settings.BotEditToggled("b1", "p1", "smart", None, ["github"]),
+      ),
+    )
+    |> view_string
+  should_contain(failed_html, "MCP servers could not be loaded.")
+  should_not_contain(failed_html, "No MCP servers configured")
+  should_not_contain(failed_html, "not configured")
 }

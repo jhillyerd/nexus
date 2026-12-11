@@ -8,6 +8,7 @@
 -- clears to NULL.
 -- `workspace_mode` ($11), `workspace_net` ($12), `workspace_domains` ($13):
 -- per-bot workspace sharing and network egress policy.
+-- `mcp_servers` ($14): whole MCP server names enabled for this bot.
 -- `updated_at` is server-side now(), like the provider/thread metadata
 -- writes.
 update bot set
@@ -17,6 +18,7 @@ update bot set
   model = $5,
   system_prompt = nullif($6, ''),
   tools = case when $8::boolean then null else $7::text[] end,
+  mcp_servers = $14::text[],
   allow_inbound = $9::boolean,
   context_window = nullif($10::int, 0),
   workspace_mode = $11,

@@ -333,6 +333,8 @@ pub type State {
     bot_tools: ToolCatalogState,
     bot_tools_picked: List(String),
     bot_tools_custom: Bool,
+    /// Enabled MCP server names in the currently open Bot Add/Edit dialog.
+    bot_mcp_picked: List(String),
     /// Client-side filter query for the open bot dialog's tool picker
     /// (wave7-recritique R4): hides non-matching checkboxes without
     /// altering `bot_tools_picked` or bumping `dialog_dirty`. `gen`
@@ -535,6 +537,7 @@ pub type Msg {
     provider_id: String,
     model: String,
     tools: Option(List(String)),
+    mcp_servers: List(String),
   )
   /// The edit form submitted: blank REQUIRED fields (name, model) are
   /// REFUSED locally — the editor stays open with the field's fixed
@@ -601,6 +604,8 @@ pub type Msg {
   BotToolsCustomToggled
   /// One picker checkbox flipped.
   BotToolToggled(name: String)
+  /// One MCP server switch flipped on the open Bot Add/Edit dialog.
+  BotMcpToggled(name: String)
   /// The picker's Defaults/All/None toggles: Defaults ticks this deployment's
   /// default tools (`F3`), All ticks every catalog name, None clears the
   /// picks — which, saved with the switch ON, is chat-only (no tools at all).
@@ -732,6 +737,7 @@ pub fn init() -> State {
     bot_tools: ToolCatalogIdle,
     bot_tools_picked: [],
     bot_tools_custom: False,
+    bot_mcp_picked: [],
     bot_tools_filter: "",
     bot_tools_filter_gen: 0,
     bot_tools_seed_defaults: False,
@@ -832,6 +838,7 @@ fn stand_down_forms(state: State) -> State {
     bot_edit: None,
     bot_edit_sync_pending: False,
     bot_tools_seed_defaults: False,
+    bot_mcp_picked: [],
     bot_tools_filter: "",
     bot_tools_filter_gen: bump_if(
       state.bot_tools_filter_gen,
@@ -992,6 +999,7 @@ pub fn sync_edited_bot(
               ..state,
               bot_tools_picked: option.unwrap(b.tools, []),
               bot_tools_custom: option.is_some(b.tools),
+              bot_mcp_picked: b.mcp_servers,
               bot_tools_seed_defaults: False,
               bot_edit_sync_pending: False,
             )
@@ -1647,6 +1655,7 @@ pub fn update(
                   model,
                   system_prompt,
                   tools,
+                  state.bot_mcp_picked,
                   context_window,
                   workspace_mode,
                   workspace_net,
@@ -1670,6 +1679,7 @@ pub fn update(
         bot_workspace_net_draft: None,
         bot_cw_draft: None,
         bot_tools_seed_defaults: False,
+        bot_mcp_picked: [],
         bot_tools_filter: "",
         bot_tools_filter_gen: bump_if(
           state.bot_tools_filter_gen,
@@ -1686,7 +1696,7 @@ pub fn update(
       [BotsChanged],
     )
 
-    BotEditToggled(id, provider_id, model, tools) ->
+    BotEditToggled(id, provider_id, model, tools, mcp_servers) ->
       case state.pending_op {
         Some(EditingBot(pending_id)) if pending_id == id -> #(
           state,
@@ -1702,7 +1712,13 @@ pub fn update(
             True ->
               guard_close(
                 state,
-                DiscardClose(BotEditToggled(id, provider_id, model, tools)),
+                DiscardClose(BotEditToggled(
+                  id,
+                  provider_id,
+                  model,
+                  tools,
+                  mcp_servers,
+                )),
                 fn(state) { #(stand_down_forms(state), effect.none(), []) },
               )
             False ->
@@ -1711,6 +1727,7 @@ pub fn update(
                 id,
                 provider_id,
                 tools,
+                mcp_servers,
                 providers,
                 bots,
                 models_timeout_ms,
@@ -1791,6 +1808,7 @@ pub fn update(
                       model,
                       system_prompt,
                       tools,
+                      state.bot_mcp_picked,
                       context_window,
                       workspace_mode,
                       workspace_net,
@@ -2123,6 +2141,32 @@ pub fn update(
         )
       }
 
+    BotMcpToggled(name) ->
+      case list.contains(state.bot_mcp_picked, name) {
+        True -> #(
+          State(
+            ..state,
+            bot_mcp_picked: list.filter(state.bot_mcp_picked, fn(picked) {
+              picked != name
+            }),
+            bot_edit_sync_pending: False,
+            dialog_dirty: True,
+          ),
+          effect.none(),
+          [],
+        )
+        False -> #(
+          State(
+            ..state,
+            bot_mcp_picked: list.append(state.bot_mcp_picked, [name]),
+            bot_edit_sync_pending: False,
+            dialog_dirty: True,
+          ),
+          effect.none(),
+          [],
+        )
+      }
+
     BotToolsDefaults ->
       case state.bot_tools {
         ToolCatalogOk(catalog) -> #(
@@ -2144,7 +2188,7 @@ pub fn update(
       // nothing to tick (the buttons render only over the settled
       // list anyway).
       case state.bot_tools {
-        ToolCatalogOk(bot_registry.ToolCatalog(tools, _)) -> #(
+        ToolCatalogOk(bot_registry.ToolCatalog(tools)) -> #(
           State(
             ..state,
             bot_tools_picked: list.map(tools, fn(t) { t.name }),
@@ -2826,7 +2870,15 @@ pub fn view(
         shell_error,
       ),
       settings_status_banner(state),
-      bots_section(state, provider_list, bot_list, providers_seen, bots_seen),
+      bots_section(
+        state,
+        provider_list,
+        bot_list,
+        mcp_list,
+        providers_seen,
+        bots_seen,
+        mcp_seen,
+      ),
       providers_section(state, provider_list, bot_list, providers_seen),
       plugins_section(state, plugin_list, plugins_seen),
       mcp_section(state, mcp_list, mcp_seen),
@@ -3301,8 +3353,10 @@ fn bots_section(
   state: State,
   provider_list: List(Provider),
   bot_list: List(Bot),
+  mcp_list: List(McpServerInfo),
   providers_seen: LoadSeen,
   bots_seen: LoadSeen,
+  mcp_seen: LoadSeen,
 ) -> Element(Msg) {
   let no_providers = provider_list == []
   html.section(
@@ -3429,7 +3483,10 @@ fn bots_section(
               "div",
               [attr.class("bot-list")],
               list.map(bots, fn(bot) {
-                #(bot.id, bot_row(state, bot, provider_list))
+                #(
+                  bot.id,
+                  bot_row(state, bot, provider_list, mcp_list, mcp_seen),
+                )
               }),
             ),
             ..case bots_seen {
@@ -3444,7 +3501,7 @@ fn bots_section(
       // above says so): the add dialog stays unrendered until a provider exists.
       case provider_list {
         [] -> element.none()
-        _ -> add_bot_form(state, provider_list)
+        _ -> add_bot_form(state, provider_list, mcp_list, mcp_seen)
       },
     ],
   )
@@ -3458,6 +3515,8 @@ fn bot_row(
   state: State,
   b: Bot,
   provider_list: List(Provider),
+  mcp_list: List(McpServerInfo),
+  mcp_seen: LoadSeen,
 ) -> Element(Msg) {
   let id = b.id
   let is_edit = state.bot_edit == Some(id)
@@ -3500,7 +3559,7 @@ fn bot_row(
         // overrides — a prompt excerpt, an explicit toolset — render at
         // full weight, so a customized bot visually differs from a stock
         // one at a glance.
-        bot_meta_lines(b.system_prompt, b.tools),
+        bot_meta_lines(b.system_prompt, b.tools, b.mcp_servers),
         [
           case b.context_window {
             Some(window) ->
@@ -3549,7 +3608,7 @@ fn bot_row(
         // unrelated rows' ops leave Edit usable.
         pending_targets_bot(state.pending_op, id),
         False,
-        BotEditToggled(id, b.provider_id, b.model, b.tools),
+        BotEditToggled(id, b.provider_id, b.model, b.tools, b.mcp_servers),
         edit_disclosure(is_edit, "edit-bot-" <> id <> "-dialog"),
       ),
       // The row Delete's chrome steps down to ink until hover/focus
@@ -3566,7 +3625,7 @@ fn bot_row(
     // Inline editor: prefilled name/model/prompt; the provider select
     // offers every provider (a bot's provider can be disabled — it only
     // blocks NEW threads, and re-aiming the bot is the cure).
-    bot_edit_form(state, b, provider_list),
+    bot_edit_form(state, b, provider_list, mcp_list, mcp_seen),
     // Two-step delete: no guard behind it — a bot's threads keep their
     // frozen columns (bot_id SET NULL), which the copy makes explicit.
     {
@@ -3626,6 +3685,7 @@ fn bot_row(
 fn bot_meta_lines(
   prompt: Option(String),
   tools: Option(List(String)),
+  mcp_servers: List(String),
 ) -> List(Element(Msg)) {
   let prompt_line = case prompt {
     // The override's excerpt reads at full weight — the same truncated
@@ -3651,10 +3711,13 @@ fn bot_meta_lines(
         html.text("default tools"),
       ])
     // Chat-only is an explicit override, not a default: full weight so
-    // the choice stands out.
+    // the choice stands out. Qualify when MCP servers are still enabled.
     Some([]) ->
       html.span([attr.class("provider-sub")], [
-        html.text("chat-only (no tools)"),
+        html.text(case mcp_servers {
+          [] -> "chat-only (no tools)"
+          _ -> "no built-in/plugin tools"
+        }),
       ])
     Some(names) ->
       html.div(
@@ -3664,13 +3727,24 @@ fn bot_meta_lines(
         }),
       )
   }
-  case prompt, tools {
-    None, None -> [
+  let mcp_lines = case mcp_servers {
+    [] -> []
+    servers -> [
+      html.div(
+        [attr.class("info-tools")],
+        list.map(servers, fn(server) {
+          html.span([attr.class("tool-chip")], [html.text("mcp: " <> server)])
+        }),
+      ),
+    ]
+  }
+  case prompt, tools, mcp_servers {
+    None, None, [] -> [
       html.span([attr.class("provider-sub muted")], [
         html.text("default prompt · default tools"),
       ]),
     ]
-    _, _ -> [prompt_line, tools_line]
+    _, _, _ -> list.append([prompt_line, tools_line], mcp_lines)
   }
 }
 
@@ -3706,10 +3780,13 @@ fn bot_edit_form(
   state: State,
   b: Bot,
   provider_list: List(Provider),
+  mcp_list: List(McpServerInfo),
+  mcp_seen: LoadSeen,
 ) -> Element(Msg) {
   let id = b.id
   let is_open = state.bot_edit == Some(id)
-  let close_msg = BotEditToggled(id, b.provider_id, b.model, b.tools)
+  let close_msg =
+    BotEditToggled(id, b.provider_id, b.model, b.tools, b.mcp_servers)
   let active_tab = case is_open {
     True -> state.bot_dialog_tab
     False -> BotGeneralTab
@@ -4128,6 +4205,7 @@ fn bot_edit_form(
                       "bot-tools-raw-" <> id,
                       "bot-" <> id <> "-tools-err",
                     ),
+                    bot_mcp_picker(state, mcp_list, mcp_seen),
                     field_error("bot-" <> id <> "-tools-err", tools_err),
                   ],
                 ),
@@ -4221,7 +4299,12 @@ fn bot_edit_form(
 /// with blank defaults and the provider select defaulting to the first
 /// provider. Inputs are keyed on `add_bot_form_gen` so failed submits
 /// preserve user input while successful `BotCreated` resets cleanly.
-fn add_bot_form(state: State, provider_list: List(Provider)) -> Element(Msg) {
+fn add_bot_form(
+  state: State,
+  provider_list: List(Provider),
+  mcp_list: List(McpServerInfo),
+  mcp_seen: LoadSeen,
+) -> Element(Msg) {
   let gen = int.to_string(state.add_bot_form_gen)
   let is_open = state.bots_open
   let close_msg = BotAddToggled(None)
@@ -4632,6 +4715,7 @@ fn add_bot_form(state: State, provider_list: List(Provider)) -> Element(Msg) {
                       "add-bot-tools-raw",
                       "add-bot-tools-err",
                     ),
+                    bot_mcp_picker(state, mcp_list, mcp_seen),
                     field_error("add-bot-tools-err", tools_err),
                   ],
                 ),
@@ -4740,13 +4824,19 @@ fn bot_dialog_header(
     True, Some(field) -> Some(bot_field_tab(field))
     _, _ -> None
   }
-  let tools_badge = case state.bot_tools_custom {
+  let base_tools_badge = case state.bot_tools_custom {
     False -> "default"
     True ->
-      case list.length(state.bot_tools_picked) {
-        0 -> "chat-only"
-        n -> int.to_string(n)
+      case list.length(state.bot_tools_picked), state.bot_mcp_picked {
+        0, [] -> "chat-only"
+        0, _ -> "0 tools"
+        n, _ -> int.to_string(n)
       }
+  }
+  let tools_badge = case list.length(state.bot_mcp_picked) {
+    0 -> base_tools_badge
+    1 -> base_tools_badge <> " + 1 MCP"
+    m -> base_tools_badge <> " + " <> int.to_string(m) <> " MCPs"
   }
   html.header([attr.class("settings-pop-head has-tabs")], [
     html.div([attr.class("settings-pop-title-row")], [
@@ -4887,14 +4977,20 @@ fn bot_dialog_summary(
   mode: bot.WorkspaceMode,
   net: bot.WorkspaceNet,
 ) -> String {
-  let tool_part = case state.bot_tools_custom {
+  let base_tool_part = case state.bot_tools_custom {
     False -> "default tools"
     True ->
-      case list.length(state.bot_tools_picked) {
-        0 -> "chat-only"
-        1 -> "1 custom tool"
-        n -> int.to_string(n) <> " custom tools"
+      case list.length(state.bot_tools_picked), state.bot_mcp_picked {
+        0, [] -> "chat-only"
+        0, _ -> "no built-in/plugin tools"
+        1, _ -> "1 custom tool"
+        n, _ -> int.to_string(n) <> " custom tools"
       }
+  }
+  let tool_part = case list.length(state.bot_mcp_picked) {
+    0 -> base_tool_part
+    1 -> base_tool_part <> " · 1 MCP"
+    m -> base_tool_part <> " · " <> int.to_string(m) <> " MCPs"
   }
   let mode_part = case mode {
     bot.WorkspaceThread -> "isolated"
@@ -5105,7 +5201,7 @@ fn bot_tools_picker(
             catalog -> {
               let picked_count = list.length(state.bot_tools_picked)
               let #(boxes, unknown_count, total_count) = case catalog {
-                ToolCatalogOk(bot_registry.ToolCatalog(tools, _unavailable)) -> {
+                ToolCatalogOk(bot_registry.ToolCatalog(tools)) -> {
                   let known_names = list.map(tools, fn(t) { t.name })
                   let unknown =
                     list.filter(state.bot_tools_picked, fn(name) {
@@ -5170,55 +5266,48 @@ fn bot_tools_picker(
                   html.div(
                     [attr.class("tool-picker-warn"), attr.role("status")],
                     [
-                      html.text("0 selected — saves as chat-only (no tools)"),
+                      html.text(case state.bot_mcp_picked {
+                        [] -> "0 selected — saves as chat-only (no tools)"
+                        _ ->
+                          "0 built-in/plugin tools selected (enabled MCP servers still apply)"
+                      }),
                     ],
                   )
                 False -> element.none()
               }
               let controls = case catalog {
-                ToolCatalogOk(bot_registry.ToolCatalog(_, unavailable)) ->
-                  list.append(
+                ToolCatalogOk(_) -> [
+                  html.button(
                     [
-                      html.button(
-                        [
-                          attr.type_("button"),
-                          attr.title("Select this deployment's default tools"),
-                          event.on_click(BotToolsDefaults),
-                        ],
-                        [html.text("Defaults")],
-                      ),
-                      html.button(
-                        [
-                          attr.type_("button"),
-                          attr.title("Select every listed tool"),
-                          event.on_click(BotToolsAll),
-                        ],
-                        [html.text("All")],
-                      ),
-                      html.button(
-                        [
-                          attr.type_("button"),
-                          attr.title(
-                            "Deselect all — saving with nothing selected sends no tools at all",
-                          ),
-                          event.on_click(BotToolsNone),
-                        ],
-                        [html.text("None")],
-                      ),
-                      selection_summary,
+                      attr.type_("button"),
+                      attr.title("Select this deployment's default tools"),
+                      event.on_click(BotToolsDefaults),
                     ],
-                    case unavailable {
-                      [] -> []
-                      _ -> [
-                        html.span([attr.class("muted")], [
-                          html.text(
-                            "Unavailable (not listed): "
-                            <> string.join(unavailable, ", "),
-                          ),
-                        ]),
-                      ]
-                    },
-                  )
+                    [html.text("Defaults")],
+                  ),
+                  html.button(
+                    [
+                      attr.type_("button"),
+                      attr.title("Select every listed tool"),
+                      event.on_click(BotToolsAll),
+                    ],
+                    [html.text("All")],
+                  ),
+                  html.button(
+                    [
+                      attr.type_("button"),
+                      attr.title(case state.bot_mcp_picked {
+                        [] ->
+                          "Deselect all — saving with nothing selected sends no tools at all"
+                        _ ->
+                          "Deselect all built-in/plugin tools (enabled MCP servers still apply)"
+                      }),
+                      event.on_click(BotToolsNone),
+                    ],
+                    [html.text("None")],
+                  ),
+                  selection_summary,
+                ]
                 _ -> [selection_summary]
               }
               let filter_row = case catalog {
@@ -5297,7 +5386,6 @@ fn tool_source_label(source: bot_registry.ToolSource) -> String {
   case source {
     bot_registry.Builtin -> "built-in"
     bot_registry.Plugin(p) -> "plugin: " <> p
-    bot_registry.Mcp(s) -> "mcp: " <> s
   }
 }
 
@@ -5368,20 +5456,16 @@ fn render_catalog_tools(
           )
         True -> {
           // Single pass: bucket visible tools by source in reverse order,
-          // then reverse each bucket when emitting Built-in → Plugin → MCP
+          // then reverse each bucket when emitting Built-in → Plugin
           // sections (empty groups are omitted automatically).
-          let #(builtins_rev, plugin_map, mcp_map) =
-            list.fold(visible_tools, #([], dict.new(), dict.new()), fn(acc, t) {
-              let #(builtins, plugins, mcps) = acc
+          let #(builtins_rev, plugin_map) =
+            list.fold(visible_tools, #([], dict.new()), fn(acc, t) {
+              let #(builtins, plugins) = acc
               case t.source {
-                bot_registry.Builtin -> #([t, ..builtins], plugins, mcps)
+                bot_registry.Builtin -> #([t, ..builtins], plugins)
                 bot_registry.Plugin(p) -> {
                   let existing = result.unwrap(dict.get(plugins, p), [])
-                  #(builtins, dict.insert(plugins, p, [t, ..existing]), mcps)
-                }
-                bot_registry.Mcp(s) -> {
-                  let existing = result.unwrap(dict.get(mcps, s), [])
-                  #(builtins, plugins, dict.insert(mcps, s, [t, ..existing]))
+                  #(builtins, dict.insert(plugins, p, [t, ..existing]))
                 }
               }
             })
@@ -5413,14 +5497,6 @@ fn render_catalog_tools(
                 ..render_bucket(items_rev)
               ]
             })
-          let mcp_sections =
-            mcp_map
-            |> dict.keys
-            |> list.sort(string.compare)
-            |> list.flat_map(fn(server) {
-              let items_rev = result.unwrap(dict.get(mcp_map, server), [])
-              [group_heading("MCP: " <> server), ..render_bucket(items_rev)]
-            })
           let unknown_section = case unknown_boxes {
             [] -> []
             _ -> [group_heading("Not in catalog"), ..unknown_boxes]
@@ -5428,13 +5504,136 @@ fn render_catalog_tools(
           list.flatten([
             builtin_section,
             plugin_sections,
-            mcp_sections,
             unknown_section,
           ])
         }
       }
     }
   }
+}
+
+/// Per-bot MCP server toggles: each configured MCP server is on or off as a
+/// whole server for this bot, exposing all of its tools at thread creation.
+fn bot_mcp_picker(
+  state: State,
+  mcp_list: List(McpServerInfo),
+  mcp_seen: LoadSeen,
+) -> Element(Msg) {
+  let known_names = list.map(mcp_list, fn(s) { s.name })
+  let unknown_picked =
+    list.filter(state.bot_mcp_picked, fn(name) {
+      !list.contains(known_names, name)
+    })
+  let list_settled = mcp_seen == Loaded
+  html.fieldset([attr.class("tool-picker mcp-picker")], [
+    html.legend([], [html.text("MCP servers")]),
+    case mcp_list, unknown_picked, mcp_seen {
+      [], [], Loaded ->
+        html.span([attr.class("muted")], [
+          html.text("No MCP servers configured. Add servers in Settings → MCP."),
+        ])
+      [], [], Loading | [], [], Retrying ->
+        html.span([attr.class("muted")], [
+          html.text("Loading MCP servers…"),
+        ])
+      [], [], LoadFailed ->
+        html.span([attr.class("muted")], [
+          html.text("MCP servers could not be loaded."),
+        ])
+      _, _, _ -> {
+        let server_rows =
+          list.map(mcp_list, fn(s) {
+            let checked = list.contains(state.bot_mcp_picked, s.name)
+            let badge = case s.status {
+              mcp_registry.Running ->
+                case list.length(s.tools) {
+                  1 ->
+                    html.span([attr.class("badge tool-default-badge")], [
+                      html.text("1 tool"),
+                    ])
+                  n ->
+                    html.span([attr.class("badge tool-default-badge")], [
+                      html.text(int.to_string(n) <> " tools"),
+                    ])
+                }
+              mcp_registry.Disabled -> span_badge("off", "disabled")
+              mcp_registry.Errored(_) -> span_badge("off", "error")
+            }
+            let detail = case s.status {
+              mcp_registry.Errored(reason) -> truncate_preview(reason, 120)
+              _ -> s.command
+            }
+            html.label([attr.class("checkbox-field tool-option")], [
+              html.input([
+                attr.type_("checkbox"),
+                attr.attribute("role", "switch"),
+                attr.checked(checked),
+                attr.aria("label", "Enable MCP server " <> s.name),
+                event.on_click(BotMcpToggled(s.name)),
+              ]),
+              html.span([attr.class("tool-option-body")], [
+                html.span([attr.class("tool-option-head")], [
+                  html.span([attr.class("tool-option-name")], [
+                    html.text(s.name),
+                  ]),
+                  badge,
+                ]),
+                case detail {
+                  "" -> element.none()
+                  text ->
+                    html.span([attr.class("muted tool-option-title")], [
+                      html.text(text),
+                    ])
+                },
+              ]),
+            ])
+          })
+        let unknown_rows =
+          list.map(unknown_picked, fn(name) {
+            html.label([attr.class("checkbox-field tool-option")], [
+              html.input([
+                attr.type_("checkbox"),
+                attr.attribute("role", "switch"),
+                attr.checked(True),
+                attr.aria("label", "Enable MCP server " <> name),
+                event.on_click(BotMcpToggled(name)),
+              ]),
+              html.span([attr.class("tool-option-body")], [
+                html.span([attr.class("tool-option-head")], [
+                  html.span([attr.class("tool-option-name")], [
+                    html.text(name),
+                  ]),
+                  case list_settled {
+                    True -> span_badge("off", "not configured")
+                    False -> element.none()
+                  },
+                ]),
+              ]),
+            ])
+          })
+        let status_note = case mcp_list, mcp_seen {
+          [], Loading | [], Retrying -> [
+            html.span([attr.class("muted")], [
+              html.text("Loading MCP servers…"),
+            ]),
+          ]
+          [], LoadFailed -> [
+            html.span([attr.class("muted")], [
+              html.text("MCP servers could not be loaded."),
+            ]),
+          ]
+          _, _ -> []
+        }
+        element.fragment([
+          html.div(
+            [attr.class("tool-picker-list")],
+            list.append(server_rows, unknown_rows),
+          ),
+          ..status_note
+        ])
+      }
+    },
+  ])
 }
 
 fn group_heading(label: String) -> Element(Msg) {
@@ -6739,13 +6938,18 @@ fn bot_add_toggle(
   let #(state, tools_fetch) = case opening {
     True ->
       ensure_tool_catalog(
-        State(..state, bot_tools_picked: [], bot_tools_custom: False),
+        State(
+          ..state,
+          bot_tools_picked: [],
+          bot_tools_custom: False,
+          bot_mcp_picked: [],
+        ),
         bots,
       )
     False -> #(state, effect.none())
   }
   let signals = case opening {
-    True -> [ProvidersChanged, BotsChanged]
+    True -> [ProvidersChanged, BotsChanged, McpChanged]
     False -> []
   }
   #(state, effect.batch([fetch, tools_fetch]), signals)
@@ -6763,6 +6967,7 @@ fn bot_edit_toggle(
   id: String,
   provider_id: String,
   tools: Option(List(String)),
+  mcp_servers: List(String),
   providers: Subject(provider_registry.Msg),
   bots: Subject(bot_registry.Msg),
   models_timeout_ms: Int,
@@ -6789,13 +6994,14 @@ fn bot_edit_toggle(
           ..state,
           bot_tools_picked: option.unwrap(tools, []),
           bot_tools_custom: option.is_some(tools),
+          bot_mcp_picked: mcp_servers,
         ),
         bots,
       )
     False -> #(state, effect.none())
   }
   let signals = case opening {
-    True -> [ProvidersChanged, BotsChanged]
+    True -> [ProvidersChanged, BotsChanged, McpChanged]
     False -> []
   }
   #(state, effect.batch([fetch, tools_fetch]), signals)
@@ -6920,6 +7126,7 @@ fn create_bot_effect(
   model: String,
   system_prompt: String,
   tools: Option(List(String)),
+  mcp_servers: List(String),
   context_window: Option(Int),
   workspace_mode: bot.WorkspaceMode,
   workspace_net: bot.WorkspaceNet,
@@ -6936,6 +7143,7 @@ fn create_bot_effect(
         prompt -> Some(prompt)
       },
       tools: tools,
+      mcp_servers: mcp_servers,
       context_window: context_window,
       workspace_mode: workspace_mode,
       workspace_net: workspace_net,
@@ -6969,6 +7177,7 @@ fn update_bot_effect(
   model: String,
   system_prompt: String,
   tools: Option(List(String)),
+  mcp_servers: List(String),
   context_window: Option(Int),
   workspace_mode: bot.WorkspaceMode,
   workspace_net: bot.WorkspaceNet,
@@ -6986,6 +7195,7 @@ fn update_bot_effect(
       // list verbatim, because the picker seeds its ticks from the
       // stored set on open (bots plan P2, issue #121).
       tools: Some(tools),
+      mcp_servers: Some(mcp_servers),
       // The gate has no form field (bots plan P3a): the row's toggle
       // patches it on its own.
       allow_inbound: None,
@@ -7026,6 +7236,7 @@ fn set_bot_inbound_effect(
       model: None,
       system_prompt: None,
       tools: None,
+      mcp_servers: None,
       allow_inbound: Some(allow),
       context_window: None,
       workspace_mode: None,
@@ -7080,7 +7291,8 @@ fn bot_error_field(error: bot_registry.RegistryError) -> Option(BotField) {
     | bot_registry.ReservedName
     | bot_registry.DuplicateName -> Some(BotNameField)
     bot_registry.InvalidModel -> Some(BotModelField)
-    bot_registry.InvalidTools(_) -> Some(BotToolsField)
+    bot_registry.InvalidTools(_) | bot_registry.InvalidMcpServers(_) ->
+      Some(BotToolsField)
     bot_registry.InvalidContextWindow -> Some(BotContextWindowField)
     bot_registry.InvalidWorkspaceDomains(_) -> Some(BotWorkspaceDomainsField)
     bot_registry.Unknown | bot_registry.StoreFailed(_) -> None
@@ -7389,7 +7601,7 @@ fn order_toolset(
   catalog: ToolCatalogState,
 ) -> List(String) {
   let known = case catalog {
-    ToolCatalogOk(bot_registry.ToolCatalog(tools, _)) ->
+    ToolCatalogOk(bot_registry.ToolCatalog(tools)) ->
       list.map(tools, fn(t) { t.name })
     _ -> []
   }

@@ -217,7 +217,8 @@ fn start_server_rig(
       persistence,
       bots_name,
       fn(names) { tools.by_names(cfg, names) |> result.replace(names) },
-      fn() { bot_registry.ToolCatalog([], []) },
+      fn(servers) { Ok(servers) },
+      fn() { bot_registry.ToolCatalog([]) },
     )
   let assert Ok(started) =
     thread_registry.start(
@@ -369,6 +370,7 @@ fn create(
         model: model,
         system_prompt: None,
         toolset: None,
+        mcp_servers: [],
         bot_id: "b-fixture",
         parent_thread_id: None,
         title: "",
@@ -1867,4 +1869,59 @@ pub fn bot_workspace_policy_routes_and_validation_test() {
     inert_ok_body,
     "\"workspace_domains\":[\"docs.rs\"]",
   ))
+}
+
+pub fn bots_mcp_servers_route_round_trip_test() {
+  let #(_registry, port) = start_server()
+
+  // Create without mcp_servers defaults to [].
+  let #(def_status, def_body) =
+    send_authorized(req(
+      port,
+      Post,
+      "/bots",
+      "{\"name\":\"PlainBot\",\"provider\":\"p-test\",\"model\":\"alias-a\"}",
+    ))
+  should.equal(def_status, 201)
+  should.be_true(string.contains(def_body, "\"mcp_servers\":[]"))
+
+  // Create with explicit mcp_servers normalizes and echoes back.
+  let #(created_status, created_body) =
+    send_authorized(req(
+      port,
+      Post,
+      "/bots",
+      "{\"name\":\"McpBot\",\"provider\":\"p-test\",\"model\":\"alias-a\",\"mcp_servers\":[\"linear\",\"github\",\"linear\"]}",
+    ))
+  should.equal(created_status, 201)
+  should.be_true(string.contains(
+    created_body,
+    "\"mcp_servers\":[\"github\",\"linear\"]",
+  ))
+  let bot_id = first_id(created_body)
+
+  // PATCH without mcp_servers keeps the stored list.
+  let #(kept_status, kept_body) =
+    send_authorized(req(
+      port,
+      Patch,
+      "/bots/" <> bot_id,
+      "{\"description\":\"untouched mcp\"}",
+    ))
+  should.equal(kept_status, 200)
+  should.be_true(string.contains(
+    kept_body,
+    "\"mcp_servers\":[\"github\",\"linear\"]",
+  ))
+
+  // PATCH with mcp_servers: [] clears all MCP servers.
+  let #(cleared_status, cleared_body) =
+    send_authorized(req(port, Patch, "/bots/" <> bot_id, "{\"mcp_servers\":[]}"))
+  should.equal(cleared_status, 200)
+  should.be_true(string.contains(cleared_body, "\"mcp_servers\":[]"))
+
+  // GET /bots reflects the cleared list.
+  let #(list_status, list_body) = send_authorized(req(port, Get, "/bots", ""))
+  should.equal(list_status, 200)
+  should.be_true(string.contains(list_body, "\"mcp_servers\":[]"))
 }

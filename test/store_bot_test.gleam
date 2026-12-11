@@ -21,6 +21,7 @@ fn row(id: String, name: String) -> store.StoredBot {
     model: "alias-1",
     system_prompt: None,
     tools: None,
+    mcp_servers: [],
     allow_inbound: True,
     created_at: 1_700_000_000,
     updated_at: 1_700_000_000,
