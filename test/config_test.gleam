@@ -63,6 +63,9 @@ fn set_all(pairs: List(#(String, String))) -> Nil {
   envoy.unset("NEXUS_COMPACTION_ENABLED")
   envoy.unset("NEXUS_COMPACTION_THRESHOLD_PCT")
   envoy.unset("NEXUS_COMPACTION_DELAY_MS")
+  envoy.unset("NEXUS_SESSION_TTL_DAYS")
+  envoy.unset("NEXUS_SECURE_COOKIES")
+  envoy.unset("NEXUS_PUBLIC_URL")
   list.each(pairs, fn(pair) { envoy.set(pair.0, pair.1) })
 }
 

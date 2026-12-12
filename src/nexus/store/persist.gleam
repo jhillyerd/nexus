@@ -39,6 +39,7 @@ import nexus/node
 import nexus/store
 import nexus/store/sql
 import nexus/support/log
+import nexus/support/timing
 import nexus/thread
 import nexus/thread/transcript.{type Transcript}
 import nexus/workspace/gc as workspace_gc
@@ -2504,6 +2505,15 @@ pub fn boot_sweeps(cfg: Config, db: store.Store) -> Nil {
     Error(error) ->
       log.error("store", "boot sweep failed", [
         log.str("sweep", "expired_node_grants"),
+        log.str("error", error),
+      ])
+  }
+  case db.delete_expired_account_sessions(timing.wall_now_s()) {
+    Ok(_) ->
+      log.info("store", "boot sweep deleted expired account sessions", [])
+    Error(error) ->
+      log.error("store", "boot sweep failed", [
+        log.str("sweep", "expired_account_sessions"),
         log.str("error", error),
       ])
   }

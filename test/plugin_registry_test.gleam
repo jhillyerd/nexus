@@ -74,6 +74,9 @@ fn test_config() -> config.Config {
     compaction_enabled: False,
     compaction_threshold_pct: 80,
     compaction_delay_ms: 1500,
+    session_ttl_days: 30,
+    secure_cookies: False,
+    public_url: None,
   )
 }
 

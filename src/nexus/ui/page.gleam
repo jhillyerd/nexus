@@ -16,56 +16,42 @@
 //// shareable RESTful URL, and walks back/forward through the thread
 //// history on `popstate` — see its doc comment.
 
-import gleam/option.{type Option, None, Some}
 import gleam/string
-import gleam/uri
 
-/// `route` attribute for the component element. The token rides the query
-/// string (the WebSocket handshake cannot set headers), exactly like M2.
-pub fn ws_route(token: Option(String)) -> String {
-  case token {
-    None -> "/ws"
-    Some(t) -> "/ws?token=" <> uri.percent_encode(t)
-  }
+/// `route` attribute for the component element. Browser auth rides the
+/// `HttpOnly` session cookie (docs/plans/auth.md §1.4), never a URL token.
+pub fn ws_route() -> String {
+  "/ws"
 }
 
-/// `src` for the Lustre client runtime. A plain `<script>` cannot send an
-/// Authorization header, so (like the ws route) the token rides the query
-/// string — otherwise the asset 401s and the whole UI dies under auth.
-pub fn runtime_src(token: Option(String)) -> String {
-  case token {
-    None -> "/lustre/runtime.mjs"
-    Some(t) -> "/lustre/runtime.mjs?token=" <> uri.percent_encode(t)
-  }
+/// `src` for the Lustre client runtime.
+pub fn runtime_src() -> String {
+  "/lustre/runtime.mjs"
 }
 
-/// `href` for the vendored Pico stylesheet. Like the runtime asset, a plain
-/// `<link>` cannot send an Authorization header, so the token rides the
-/// query string. The stylesheet sits before the inline `<style>` in the
-/// head: the client runtime adopts document stylesheets in document order
-/// into the shadow root, so Pico is the baseline and `css()` overrides it.
-pub fn pico_href(token: Option(String)) -> String {
-  case token {
-    None -> "/css/pico.min.css"
-    Some(t) -> "/css/pico.min.css?token=" <> uri.percent_encode(t)
-  }
+/// `href` for the vendored Pico stylesheet. The stylesheet sits before the
+/// inline `<style>` in the head: the client runtime adopts document
+/// stylesheets in document order into the shadow root, so Pico is the
+/// baseline and `css()` overrides it.
+pub fn pico_href() -> String {
+  "/css/pico.min.css"
 }
 
-pub fn html(token: Option(String)) -> String {
+pub fn html() -> String {
   string.concat([
     "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
       <> "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
       <> "<title>nexus</title>\n"
       <> "<link rel=\"stylesheet\" href=\""
-      <> pico_href(token),
+      <> pico_href(),
     "\">\n<style>\n",
     css(),
     "</style>\n<script type=\"module\" src=\"",
-    runtime_src(token),
+    runtime_src(),
     "\"></script>\n"
       <> "</head>\n<body>\n"
       <> "<lustre-server-component route=\"",
-    ws_route(token),
+    ws_route(),
     "\"></lustre-server-component>\n<script>\n",
     indicator_js(),
     "\n",

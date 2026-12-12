@@ -20,38 +20,42 @@ import nexus/ui/page as nexus_page
 import nexus/ui/runtime as ui_runtime
 import nexus/web
 
-fn req_with_token_query() -> request.Request(String) {
-  // The WS handshake (and the runtime script tag) authenticate with the
-  // token query parameter: a plain <script src> cannot set headers.
-  let assert Ok(req) = request.to("http://127.0.0.1:8080/ws?token=sekrit")
-  req
-}
-
-pub fn auth_disabled_when_token_unset_test() {
-  let req = request.new()
-  web.authorized(req, None) |> should.be_true
-}
-
 pub fn auth_via_bearer_header_test() {
   let req =
     request.new()
     |> request.set_header("authorization", "Bearer sekrit")
-  web.authorized(req, Some("sekrit")) |> should.be_true
-  web.authorized(req, Some("wrong")) |> should.be_false
+  web.bearer_authorized(req, Some("sekrit")) |> should.be_true
+  web.bearer_authorized(req, Some("wrong")) |> should.be_false
+  web.bearer_authorized(req, None) |> should.be_false
 }
 
-pub fn auth_via_query_param_test() {
-  // The WebSocket handshake and the runtime asset URL carry ?token=,
-  // since a plain <script src> cannot set headers.
-  web.authorized(req_with_token_query(), Some("sekrit")) |> should.be_true
-  web.authorized(req_with_token_query(), Some("wrong")) |> should.be_false
+pub fn auth_rejects_query_param_token_test() {
+  // Phase 1 auth removes ?token= query-string auth from browser and API routes.
+  let assert Ok(req) = request.to("http://127.0.0.1:8080/ws?token=sekrit")
+  web.bearer_authorized(req, Some("sekrit")) |> should.be_false
 }
 
 pub fn auth_missing_is_rejected_test() {
-  web.authorized(request.new(), Some("sekrit")) |> should.be_false
-  // A wrong header alone is not rescued by an absent query param.
+  web.bearer_authorized(request.new(), Some("sekrit")) |> should.be_false
   let req = request.new() |> request.set_header("authorization", "Bearer wrong")
-  web.authorized(req, Some("sekrit")) |> should.be_false
+  web.bearer_authorized(req, Some("sekrit")) |> should.be_false
+}
+
+pub fn cookie_parsing_prefers_host_prefix_test() {
+  let req =
+    request.new()
+    |> request.set_header(
+      "cookie",
+      "other=1; nexus_session=plain_tok; __Host-nexus_session=host_tok",
+    )
+  web.session_cookie_token(req) |> should.equal(Some("host_tok"))
+
+  let req_plain =
+    request.new()
+    |> request.set_header("cookie", "nexus_session=plain_tok; foo=bar")
+  web.session_cookie_token(req_plain) |> should.equal(Some("plain_tok"))
+
+  web.session_cookie_token(request.new()) |> should.equal(None)
 }
 
 pub fn models_json_test() {
@@ -583,14 +587,10 @@ pub fn protected_route_matrix_test() {
     #(Patch, ["providers", "p-1"]),
     #(Delete, ["providers", "p-1"]),
     // M3: the Lustre client runtime asset and the WebSocket transport sit
-    // behind the same token gate as the page itself.
+    // behind the same auth gate as the page itself.
     #(Get, ["lustre", "runtime.mjs"]),
     #(Get, ["ws"]),
-    // Pico: the vendored stylesheet is served by us (never a CDN) and sits
-    // behind the same token gate as the rest of the UI's assets.
-    #(Get, ["css", "pico.min.css"]),
-    // Node pairing rows (environments 2b-3): UI-token-guarded admin
-    // surface, like providers and bots.
+    // Node pairing rows (environments 2b-3): member/admin surface.
     #(Get, ["nodes"]),
     #(Post, ["nodes"]),
     #(Delete, ["nodes", "n-1"]),
@@ -600,6 +600,13 @@ pub fn protected_route_matrix_test() {
     web.requires_auth(method, segments) |> should.be_true
   })
   web.requires_auth(Get, ["healthz"]) |> should.be_false
+  // Public auth routes and vendored Pico stylesheet (needed by /setup & /login).
+  web.requires_auth(Get, ["css", "pico.min.css"]) |> should.be_false
+  web.requires_auth(Get, ["setup"]) |> should.be_false
+  web.requires_auth(Post, ["setup"]) |> should.be_false
+  web.requires_auth(Get, ["login"]) |> should.be_false
+  web.requires_auth(Post, ["login"]) |> should.be_false
+  web.requires_auth(Post, ["logout"]) |> should.be_false
   web.requires_auth(Get, ["nope"]) |> should.be_false
   // GET /models was removed at the P3 hard cut (no default provider);
   // an unknown path stays unprotected-but-404 like before.
@@ -615,7 +622,7 @@ pub fn protected_route_matrix_test() {
 }
 
 pub fn m3_page_hosts_server_component_test() {
-  let html = nexus_page.html(None)
+  let html = nexus_page.html()
   should.be_false(string.contains(html, "innerHTML"))
   should.be_true(string.contains(html, "<lustre-server-component"))
   should.be_true(string.contains(html, "route=\"/ws\""))
@@ -638,7 +645,7 @@ pub fn m3_page_hosts_server_component_test() {
 /// deliver the "off" render, so the page mirrors the client runtime's own
 /// `lustre:close` / `lustre:connect` events onto the dot.
 pub fn m3_page_indicator_script_test() {
-  let html = nexus_page.html(None)
+  let html = nexus_page.html()
   should.be_true(string.contains(html, "lustre:close"))
   should.be_true(string.contains(html, "lustre:connect"))
   // It toggles the dot classes the server-rendered stylesheet knows.
@@ -654,7 +661,7 @@ pub fn m3_page_indicator_script_test() {
 }
 
 pub fn m3_page_autoscroll_script_test() {
-  let html = nexus_page.html(None)
+  let html = nexus_page.html()
   should.be_true(string.contains(html, "getElementById('log')"))
   should.be_true(string.contains(html, "getElementById('jump-latest')"))
   // Streaming grows text nodes in place, so the observer must watch
@@ -731,35 +738,20 @@ pub fn m3_page_autoscroll_script_test() {
   should.be_false(string.contains(html, "if (e.deltaY < 0) unpin();"))
 }
 
-/// Under auth, a plain `<script src>` cannot send an Authorization header,
-/// so the runtime asset URL must carry the token like the ws route does.
-pub fn m3_page_tokenizes_runtime_src_test() {
-  let html = nexus_page.html(Some("s3cret token"))
-  should.be_true(string.contains(
-    html,
-    "/lustre/runtime.mjs?token=s3cret%20token",
-  ))
-  should.be_true(string.contains(html, "route=\"/ws?token=s3cret%20token\""))
-  // The vendored stylesheet link carries the token like the runtime src.
-  should.be_true(string.contains(html, "/css/pico.min.css?token=s3cret%20token"))
-  // The inline indicator script is static: the token never enters it.
+/// Phase 1 auth removes `?token=` from browser URLs: `page.html()` emits clean
+/// asset and WebSocket URLs and never embeds bearer tokens.
+pub fn m3_page_uses_clean_cookie_urls_test() {
+  let html = nexus_page.html()
+  should.be_true(string.contains(html, "/lustre/runtime.mjs\""))
+  should.be_true(string.contains(html, "route=\"/ws\""))
+  should.be_true(string.contains(html, "/css/pico.min.css\""))
+  should.be_false(string.contains(html, "?token="))
   should.be_false(string.contains(html, "Bearer"))
 }
 
-pub fn m3_page_route_carries_token_test() {
-  let html = nexus_page.html(Some("sekrit"))
-  should.be_true(string.contains(html, "route=\"/ws?token=sekrit\""))
-  // Exactly three token occurrences (runtime src + ws route + stylesheet
-  // link): never a fourth hiding in the inline indicator script.
-  string.split(html, "sekrit")
-  |> list.length
-  |> should.equal(4)
-}
-
-pub fn ws_route_token_encoding_test() {
-  nexus_page.ws_route(None) |> should.equal("/ws")
-  nexus_page.ws_route(Some("a b&c"))
-  |> should.equal("/ws?token=a%20b%26c")
+pub fn ws_route_clean_url_test() {
+  nexus_page.ws_route() |> should.equal("/ws")
+  nexus_page.runtime_src() |> should.equal("/lustre/runtime.mjs")
 }
 
 /// thread_js mirrors the selection into the address bar so a thread has
@@ -775,7 +767,7 @@ pub fn ws_route_token_encoding_test() {
 /// runtime forwards synthetic clicks), un-hiding a row the tag filter or
 /// the archived toggle hides first; a deselection never rewrites the url.
 pub fn m3_page_thread_url_script_test() {
-  let html = nexus_page.html(None)
+  let html = nexus_page.html()
   // Boot: the page url names the thread — the /threads/<id> path first,
   // a legacy ?thread= query as fallback — and outranks (and lands in)
   // storage.
@@ -869,10 +861,8 @@ pub fn m3_page_thread_url_script_test() {
   should.be_false(string.contains(html, "innerHTML"))
 }
 
-pub fn pico_href_token_encoding_test() {
-  nexus_page.pico_href(None) |> should.equal("/css/pico.min.css")
-  nexus_page.pico_href(Some("a b&c"))
-  |> should.equal("/css/pico.min.css?token=a%20b%26c")
+pub fn pico_href_clean_url_test() {
+  nexus_page.pico_href() |> should.equal("/css/pico.min.css")
 }
 
 /// The vendored Pico stylesheet must actually resolve from this package's
@@ -894,7 +884,7 @@ pub fn pico_asset_served_from_priv_test() {
 /// `.row-active` — scoped to `.thread-row` so Settings rows keep their
 /// controls visible at all times.
 pub fn m3_thread_row_controls_reveal_css_test() {
-  let css = nexus_page.html(None)
+  let css = nexus_page.html()
   should.be_true(string.contains(
     css,
     ".thread-row .row-controls { display: none; }\n"
@@ -925,7 +915,7 @@ pub fn m3_thread_row_controls_reveal_css_test() {
 /// targets (F8), overflow menu & archive Undo banner styling (F16/F17),
 /// inline editor auto-focus script, and compact live-aging timestamps (F28).
 pub fn m3_wave3_sidebar_cards_focus_and_live_ages_test() {
-  let html = nexus_page.html(None)
+  let html = nexus_page.html()
   // F30: borderless .thread-main inside unified .thread-row; dead .thread-item gone
   should.be_true(string.contains(
     html,
@@ -1008,7 +998,7 @@ pub fn m3_wave3_sidebar_cards_focus_and_live_ages_test() {
 /// what makes the drift fail: a cap hoisted into the desktop sheet keeps
 /// the fragment green while becoming a desktop-wide sidebar height limit.
 pub fn m3_layout_column_and_mobile_cap_css_test() {
-  let css = nexus_page.html(None)
+  let css = nexus_page.html()
   // F6: one centered inner column inside #log, so per-child `align-self`
   // on the turns reads as left/right inside a narrow lane instead of
   // pinning bubbles to opposite edges of a wide pane.
@@ -1072,7 +1062,7 @@ pub fn m3_layout_column_and_mobile_cap_css_test() {
 /// forms as bordered cards. Pure CSS in `page.gleam`'s `css()`, pinned
 /// with the contiguous-fragment convention the F2/F3 tests above use.
 pub fn m3_settings_page_restyle_css_test() {
-  let css = nexus_page.html(None)
+  let css = nexus_page.html()
   // The 46rem section is the column, centered like the chat lane (F6):
   // without `margin-inline: auto` the header row's Add floats mid-page
   // on the left-pinned column — the exact F7 screenshot.
@@ -1128,7 +1118,7 @@ pub fn m3_settings_page_restyle_css_test() {
 /// chevron onto the text baseline) with `time.ts` inline beside the
 /// sender name.
 pub fn m3_bot_chip_css_test() {
-  let css = nexus_page.html(None)
+  let css = nexus_page.html()
   should.be_true(string.contains(
     css,
     "details.turn.bot { margin: 0; align-self: flex-start; max-width: min(46rem, 100%); padding: .1rem .5rem; border-radius: 10px;",
@@ -1161,7 +1151,7 @@ pub fn m3_bot_chip_css_test() {
 /// script (F22), vertically centered empty state + inline Open Settings button
 /// (F27), and bottom-aligned composer CTA (F31).
 pub fn m3_wave4_transcript_markdown_and_composer_test() {
-  let html = nexus_page.html(None)
+  let html = nexus_page.html()
   // F2: status glyph colors & error text styling
   should.be_true(string.contains(
     html,
@@ -1224,7 +1214,7 @@ pub fn m3_wave4_transcript_markdown_and_composer_test() {
 /// telemetry, Revoke 2-step styling, channel running pills, and env_loading
 /// shell contract.
 pub fn m3_wave5_dialogs_telemetry_revoke_and_copy_test() {
-  let html = nexus_page.html(None)
+  let html = nexus_page.html()
   // F1: static dialog_js helper handles Escape, Tab focus trap, and focus restore
   should.be_true(string.contains(html, "root.querySelectorAll('dialog[open]')"))
   should.be_true(string.contains(html, "e.key === 'Escape'"))
@@ -1255,7 +1245,7 @@ pub fn m3_wave5_dialogs_telemetry_revoke_and_copy_test() {
 /// on #app and delegates reload, shortcuts_js loads after dialog_js without
 /// double-handling Escape or hijacking inputs, and Wave 6 CSS rules stay intact.
 pub fn m3_wave6_offline_alerts_shortcuts_page_test() {
-  let html = nexus_page.html(None)
+  let html = nexus_page.html()
   // F11: indicator_js toggles data-offline="true" on #app and delegates reload
   should.be_true(string.contains(
     html,
@@ -1354,7 +1344,7 @@ pub fn m3_wave6_offline_alerts_shortcuts_page_test() {
 /// carry hover feedback without clobbering specialized borders, and
 /// coarse-pointer devices receive 44px minimum touch targets.
 pub fn m3_wave1_tokens_contrast_and_touch_css_test() {
-  let css = nexus_page.html(None)
+  let css = nexus_page.html()
   // Light & dark primary + muted + status tokens
   should.be_true(string.contains(css, "--pico-primary: #2563eb;"))
   should.be_true(string.contains(css, "--pico-primary: #60a5fa;"))
@@ -1404,8 +1394,8 @@ pub fn m3_wave1_tokens_contrast_and_touch_css_test() {
 /// pico.min.css). One sweep covers src=, href=, and CSS url() positions;
 /// both shell variants (plain and tokenized) are scanned.
 pub fn m3_page_no_cdn_urls_test() {
-  assert_no_external_urls(nexus_page.html(None))
-  assert_no_external_urls(nexus_page.html(Some("s3cret token")))
+  assert_no_external_urls(nexus_page.html())
+  assert_no_external_urls(nexus_page.html())
 }
 
 fn assert_no_external_urls(html: String) {
@@ -1489,7 +1479,7 @@ pub fn bot_context_window_body_decoders_test() {
 /// - `#composer-bot` carries bottom padding above `#composer`'s top divider.
 /// - `composer_placeholder_js` swaps desktop key hints on narrow/touch screens.
 pub fn m3_android_chrome_ws_scheme_and_mobile_polish_test() {
-  let html = nexus_page.html(None)
+  let html = nexus_page.html()
   // Explicit ws:/wss: scheme normalization before Lustre runtime upgrade + on syncRoute
   should.be_true(string.contains(
     html,
@@ -1544,7 +1534,7 @@ pub fn m3_android_chrome_ws_scheme_and_mobile_polish_test() {
 /// - `thread_js` guards `popstate`, retry expiry, and `persist` while in
 ///   `SettingsView` (`settings-mode`).
 pub fn m3_settings_wave2_page_shell_test() {
-  let html = nexus_page.html(None)
+  let html = nexus_page.html()
   // F7: offline submit guard covers Settings forms + disables Settings buttons
   should.be_true(string.contains(
     html,
@@ -1630,7 +1620,7 @@ pub fn m3_settings_wave2_page_shell_test() {
 /// 1-click context-window hint row, tool-picker 0-selected warning & default
 /// badge, and collapsible Provider Test `<details>` list.
 pub fn m3_settings_wave3_page_shell_test() {
-  let html = nexus_page.html(None)
+  let html = nexus_page.html()
   should.be_true(string.contains(html, "#app .form-field {"))
   should.be_true(string.contains(html, "#app .form-field > label,"))
   should.be_true(string.contains(
@@ -1651,7 +1641,7 @@ pub fn m3_settings_wave3_page_shell_test() {
 /// combobox ARIA sync in `combobox_js`, and `settings_tabs_js` arrow-key
 /// navigation for the section rail.
 pub fn settings_wave4_focus_contrast_targets_and_tabs_js_test() {
-  let html = nexus_page.html(None)
+  let html = nexus_page.html()
 
   // F25: dark themes carry the primary border at #60a5fa (7.5:1 on the
   // dark background, was 1.7:1) — exactly the two dark token blocks;
@@ -1784,7 +1774,7 @@ fn count_substrings(haystack: String, needle: String) -> Int {
 /// scoped composer textarea, and the mobile segmented nav — the offline
 /// pins for the CSS half of the wave.
 pub fn settings_wave5_typography_layout_and_meta_css_test() {
-  let html = nexus_page.html(None)
+  let html = nexus_page.html()
 
   // F26: the settings surface lifts the small-text floor to 12px and
   // anchors rail + body in one centered ~58rem lane.
@@ -1900,7 +1890,7 @@ pub fn settings_wave5_typography_layout_and_meta_css_test() {
 /// the referenced-provider confirm's Disable-instead primary (F5) ship
 /// their CSS.
 pub fn m3_wave6_settings_dialog_safety_page_test() {
-  let html = nexus_page.html(None)
+  let html = nexus_page.html()
   // F4: the aria-invalid watcher — attribute-filtered (settled errors
   // never re-fire it across re-renders), dialog-scoped, and a no-op
   // when focus is already inside the offending field.
@@ -1945,7 +1935,7 @@ pub fn m3_wave6_settings_dialog_safety_page_test() {
 /// shrink inside the flex scroll body, so both sections scroll together as
 /// one continuous body.
 pub fn bot_tools_and_mcp_picker_scroll_with_dialog_body_test() {
-  let html = nexus_page.html(None)
+  let html = nexus_page.html()
   should.be_true(string.contains(
     html,
     "#app .dlg-tabpanel { display: flex; flex-direction: column; gap: .7rem; flex-shrink: 0; }",

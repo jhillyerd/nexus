@@ -5,6 +5,8 @@ import gleam/option.{None, Some}
 import gleam/string
 import gleeunit/should
 import nexus/auth
+import nexus/auth/rate_limit
+import nexus/ui/auth_page
 import store_mock
 
 // ---------------------------------------------------------------------------
@@ -297,4 +299,45 @@ pub fn store_sessions_and_revocation_test() {
   db.get_account_session_by_token_hash(s3.token_hash) |> should.equal(Ok(None))
   let assert Ok(Some(_)) =
     db.get_account_session_by_token_hash(auth.hash_token(tok4))
+}
+
+// ---------------------------------------------------------------------------
+// Rate limiter & auth page rendering
+// ---------------------------------------------------------------------------
+
+pub fn rate_limiter_window_and_reset_test() {
+  let lim = rate_limit.new(2, 60)
+  let #(ok1, lim) = rate_limit.check_and_record(lim, "1.2.3.4:alice", 100)
+  let #(ok2, lim) = rate_limit.check_and_record(lim, "1.2.3.4:alice", 110)
+  let #(ok3, lim) = rate_limit.check_and_record(lim, "1.2.3.4:alice", 120)
+  ok1 |> should.be_true
+  ok2 |> should.be_true
+  ok3 |> should.be_false
+
+  // Different key is unaffected.
+  let #(ok_bob, lim) = rate_limit.check_and_record(lim, "1.2.3.4:bob", 120)
+  ok_bob |> should.be_true
+
+  // After window elapses past the first attempt (100 + 60 = 160), allowed again.
+  let #(ok4, lim) = rate_limit.check_and_record(lim, "1.2.3.4:alice", 160)
+  ok4 |> should.be_true
+
+  // Reset clears the bucket immediately.
+  let lim = rate_limit.reset(lim, "1.2.3.4:alice")
+  let #(ok5, _lim) = rate_limit.check_and_record(lim, "1.2.3.4:alice", 161)
+  ok5 |> should.be_true
+}
+
+pub fn auth_pages_escape_html_and_have_no_cdns_test() {
+  let setup = auth_page.setup_html("<script>x</script>", Some("bad \"err\""))
+  string.contains(setup, "/css/pico.min.css") |> should.be_true
+  string.contains(setup, "&lt;script&gt;x&lt;/script&gt;") |> should.be_true
+  string.contains(setup, "bad &quot;err&quot;") |> should.be_true
+  string.contains(setup, "<script>") |> should.be_false
+  string.contains(setup, "https://") |> should.be_false
+
+  let login = auth_page.login_html("alice", "/threads/t-1", None)
+  string.contains(login, "/css/pico.min.css") |> should.be_true
+  string.contains(login, "value=\"/threads/t-1\"") |> should.be_true
+  string.contains(login, "https://") |> should.be_false
 }

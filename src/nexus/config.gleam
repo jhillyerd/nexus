@@ -195,6 +195,16 @@ pub type Config {
     /// invalidated by fire-time re-checks (dropped, or owed and re-armed
     /// after the turn), and a running worker is cancelled outright.
     compaction_delay_ms: Int,
+    /// Browser cookie session lifetime in days (`NEXUS_SESSION_TTL_DAYS`,
+    /// `1..365`, default `30`; docs/plans/auth.md §1.1).
+    session_ttl_days: Int,
+    /// Force `Secure` attribute on session cookies (`NEXUS_SECURE_COOKIES`,
+    /// default `False`; `X-Forwarded-Proto: https` also sets `Secure`).
+    secure_cookies: Bool,
+    /// Optional public origin URL (`NEXUS_PUBLIC_URL`, e.g.
+    /// `https://nexus.example.com`) accepted by `Origin` checks behind a
+    /// reverse proxy.
+    public_url: Option(String),
   )
 }
 
@@ -591,6 +601,19 @@ fn parse_env(
     "NEXUS_COMPACTION_DELAY_MS",
     1500,
   ))
+  use session_ttl_days <- result.try(optional_int_range(
+    get,
+    "NEXUS_SESSION_TTL_DAYS",
+    30,
+    min: 1,
+    max: 365,
+  ))
+  use secure_cookies <- result.try(optional_bool(
+    get,
+    "NEXUS_SECURE_COOKIES",
+    False,
+  ))
+  let public_url = optional_string(get, "NEXUS_PUBLIC_URL")
   // The ASCII note rides the DEFAULT prompt only, and only while
   // codemode is enabled: an explicitly set NEXUS_SYSTEM_PROMPT is the
   // operator's own text and is never amended (enable codemode with a
@@ -652,6 +675,9 @@ fn parse_env(
     compaction_enabled: compaction_enabled,
     compaction_threshold_pct: compaction_threshold_pct,
     compaction_delay_ms: compaction_delay_ms,
+    session_ttl_days: session_ttl_days,
+    secure_cookies: secure_cookies,
+    public_url: public_url,
   ))
 }
 

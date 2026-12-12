@@ -4080,6 +4080,9 @@ fn test_config() -> config.Config {
     compaction_enabled: False,
     compaction_threshold_pct: 80,
     compaction_delay_ms: 1500,
+    session_ttl_days: 30,
+    secure_cookies: False,
+    public_url: None,
   )
 }
 
@@ -11949,7 +11952,7 @@ pub fn settings_recritique_r4_tool_picker_filter_test() {
 /// at rest for touch devices, `.filter-box .filter-clear` rides coarse/fine
 /// pointer target rules, and Enter inside `.tool-picker-filter` does not submit.
 pub fn settings_recritique_r5_touch_danger_quiet_and_filter_css_test() {
-  let doc = page.html(Some("tok"))
+  let doc = page.html()
   should_contain(
     doc,
     "@media (hover: none) {\n  #app .ctl.danger-quiet {\n    color: var(--nexus-status-err);",
