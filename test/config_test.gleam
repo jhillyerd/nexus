@@ -1026,3 +1026,64 @@ pub fn compaction_auto_knobs_reject_garbage_literals_test() {
   ])
   should.be_error(config.load())
 }
+
+pub fn session_auth_knobs_defaults_overrides_and_bounds_test() {
+  set_all([#("NEXUS_ENCRYPTION_KEY", key_b64)])
+  let assert Ok(defaults) = config.load()
+  defaults.session_ttl_days |> should.equal(30)
+  defaults.secure_cookies |> should.be_false
+  defaults.public_url |> should.equal(None)
+
+  set_all([
+    #("NEXUS_ENCRYPTION_KEY", key_b64),
+    #("NEXUS_SESSION_TTL_DAYS", "365"),
+    #("NEXUS_SECURE_COOKIES", "true"),
+    #("NEXUS_PUBLIC_URL", "https://nexus.example.com"),
+  ])
+  let assert Ok(hardened) = config.load()
+  hardened.session_ttl_days |> should.equal(365)
+  hardened.secure_cookies |> should.be_true
+  hardened.public_url |> should.equal(Some("https://nexus.example.com"))
+
+  set_all([
+    #("NEXUS_ENCRYPTION_KEY", key_b64),
+    #("NEXUS_SESSION_TTL_DAYS", "1"),
+    #("NEXUS_PUBLIC_URL", "   "),
+  ])
+  let assert Ok(min_ttl) = config.load()
+  min_ttl.session_ttl_days |> should.equal(1)
+  min_ttl.public_url |> should.equal(None)
+
+  set_all([
+    #("NEXUS_ENCRYPTION_KEY", key_b64),
+    #("NEXUS_SESSION_TTL_DAYS", "0"),
+  ])
+  should.be_error(config.load())
+
+  set_all([
+    #("NEXUS_ENCRYPTION_KEY", key_b64),
+    #("NEXUS_SESSION_TTL_DAYS", "366"),
+  ])
+  let assert Error(ttl_high) = config.load()
+  should.be_true(string.contains(ttl_high.message, "NEXUS_SESSION_TTL_DAYS"))
+
+  set_all([
+    #("NEXUS_ENCRYPTION_KEY", key_b64),
+    #("NEXUS_SECURE_COOKIES", "flase"),
+  ])
+  let assert Error(bool_bad) = config.load()
+  should.be_true(string.contains(bool_bad.message, "NEXUS_SECURE_COOKIES"))
+
+  set_all([
+    #("NEXUS_ENCRYPTION_KEY", key_b64),
+    #("NEXUS_PUBLIC_URL", "nexus.example.com"),
+  ])
+  let assert Error(url_bad) = config.load()
+  should.be_true(string.contains(url_bad.message, "NEXUS_PUBLIC_URL"))
+
+  set_all([
+    #("NEXUS_ENCRYPTION_KEY", key_b64),
+    #("NEXUS_PUBLIC_URL", "https://nexus.example.com/subpath"),
+  ])
+  should.be_error(config.load())
+}

@@ -1391,10 +1391,8 @@ pub fn m3_wave1_tokens_contrast_and_touch_css_test() {
 /// No-CDN guard: the UI must render fully offline, so the shell may not
 /// reference any absolute or protocol-relative external URL — every asset
 /// it loads is vendored in-repo and served by nexus itself (runtime.mjs,
-/// pico.min.css). One sweep covers src=, href=, and CSS url() positions;
-/// both shell variants (plain and tokenized) are scanned.
+/// pico.min.css). One sweep covers src=, href=, and CSS url() positions.
 pub fn m3_page_no_cdn_urls_test() {
-  assert_no_external_urls(nexus_page.html())
   assert_no_external_urls(nexus_page.html())
 }
 

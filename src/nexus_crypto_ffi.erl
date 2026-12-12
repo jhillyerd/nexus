@@ -47,6 +47,9 @@ aead_decrypt(Key, Iv, Aad, CipherText, Tag) ->
     end.
 
 %% PBKDF2-HMAC-SHA256 password derivation (docs/plans/auth.md §1.2).
+%% Requires OTP >= 24.2 (crypto:pbkdf2_hmac/5). On older runtimes this
+%% returns {error, nil} for every call, which surfaces as "password hashing
+%% failed" on /setup and silent login rejections.
 pbkdf2_hmac_sha256(Password, Salt, Iterations, KeyLen) ->
     try
         {ok, crypto:pbkdf2_hmac(sha256, Password, Salt, Iterations, KeyLen)}

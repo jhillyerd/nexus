@@ -41,8 +41,11 @@ const max_pbkdf2_iterations = 5_000_000
 
 /// Fixed dummy password hash used on unknown-username logins so timing matches
 /// real verification (`default_pbkdf2_iterations` iterations of PBKDF2-SHA256).
-const dummy_password_hash =
-  "pbkdf2-sha256$600000$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+fn dummy_password_hash() -> String {
+  "pbkdf2-sha256$"
+  <> int.to_string(default_pbkdf2_iterations)
+  <> "$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+}
 
 /// User role governing access across HTTP routes and the Lustre UI.
 pub type Role {
@@ -323,7 +326,7 @@ pub fn verify_password(password: String, stored_hash: String) -> Bool {
 /// Run a full-cost PBKDF2 verification against a dummy hash so unknown-username
 /// login attempts consume the same CPU time as known accounts.
 pub fn dummy_verify(password: String) -> Nil {
-  let _ = verify_password(password, dummy_password_hash)
+  let _ = verify_password(password, dummy_password_hash())
   Nil
 }
 

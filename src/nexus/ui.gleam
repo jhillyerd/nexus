@@ -1043,37 +1043,76 @@ fn events_effect() -> Effect(Msg) {
 }
 
 pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
-  // Defense in depth (docs/plans/auth.md §1.5): reject thread/node mutations
-  // for `readonly` principals even if somehow dispatched over the wire.
+  // Defense in depth (docs/plans/auth.md §1.5): deny-by-default gate for
+  // `readonly` principals — only pure display, navigation, server-event, and
+  // Settings-delegated messages (which apply their own Account-only gate) pass;
+  // any unclassified or future mutation message fails closed.
   case
-    !auth.can_mutate_threads(model.principal.role)
-    && is_thread_mutation_msg(msg)
+    auth.can_mutate_threads(model.principal.role)
+    || is_readonly_allowed_msg(msg)
   {
-    True -> #(model, effect.none())
-    False -> update_authorized(model, msg)
+    False -> #(model, effect.none())
+    True -> update_authorized(model, msg)
   }
 }
 
-fn is_thread_mutation_msg(msg: Msg) -> Bool {
+fn is_readonly_allowed_msg(msg: Msg) -> Bool {
   case msg {
-    NewThreadToggled
-    | SendRequested(_)
-    | StopRequested
-    | PaneCompactRequested
-    | RenameToggled(_)
-    | RenameRequested(_, _)
-    | TagsToggled(_)
-    | TagsEdited(_, _)
-    | PinToggled(_)
-    | Archived(_, _)
-    | ArchiveUndoRequested(_)
-    | DeleteRequested(_)
-    | DeleteConfirmed(_)
-    | GrantMintRequested
-    | NodeRevokeArmed(_)
-    | NodeRevokeRequested(_)
-    | GrantRevokeArmed(_)
-    | GrantRevokeRequested(_) -> True
+    Ignored
+    | GotEvents(_)
+    | ThreadScoped(_, _, _)
+    | ProvidersLoaded(_)
+    | ProvidersFailed(_)
+    | BotsLoaded(_)
+    | BotsFailed(_)
+    | PluginsLoaded(_, _)
+    | PluginsFailed(_, _)
+    | McpLoaded(_, _)
+    | McpFailed(_, _)
+    | AccountsLoaded(_, _)
+    | AccountsFailed(_, _)
+    | SettingsToggled
+    | OpenSettings(_)
+    | RetryLoadProviders
+    | RetryLoadBots
+    | RetryLoadThreads
+    | Settings(_)
+    | ThreadsLoaded(_)
+    | ThreadsRefreshed(_, _)
+    | ThreadsFailed(_)
+    | Select(_)
+    | JoinReadOnly(_, _, _)
+    | Hello(_, _)
+    | UserEcho(_, _, _)
+    | AssistantFull(_, _)
+    | ReasoningFull(_)
+    | Token(_)
+    | Reasoning(_)
+    | TurnDone(_)
+    | TurnStopped(_)
+    | TurnFailed(_, _)
+    | MetaUpdated(_, _)
+    | UsageUpdated(_)
+    | CompactionStarted(_)
+    | Compacted(_, _)
+    | CompactionFinished(_, _)
+    | ToolCallDelta(_, _, _, _)
+    | ToolCallAssembled(_, _, _, _)
+    | ToolResult(_, _, _, _)
+    | LoopStatus(_, _, _)
+    | ToolViewOpened(_)
+    | ToolViewClosed
+    | TagFilterChanged(_)
+    | TagFilterSet(_)
+    | ArchivedToggled
+    | PaneToggled
+    | DrawerToggled
+    | DrawerClosed
+    | ChannelRowSelected(_)
+    | ChannelsLoaded(_, _)
+    | ChannelResolved(_, _)
+    | EnvLoaded(_, _, _, _)
+    | EnvFailed(_, _, _) -> True
     _ -> False
   }
 }
@@ -6429,27 +6468,31 @@ fn thread_row(model: Model, summary: thread.ThreadSummary) -> Element(Msg) {
     },
     // Secondary row actions (Wave 3 F16): keeps primary `.row-controls` at
     // <=4 visible buttons and separates destructive Delete (`.ctl.danger`).
-    html.div(
-      [
-        attr.id(menu_id),
-        attr.class("row-menu"),
-        attr.hidden(!menu_is_open),
-      ],
-      [
-        ui_settings.control_labeled(
-          "Tags",
-          "Edit tags for this thread",
-          "Edit tags for " <> title,
-          TagsToggled(id),
-        ),
-        ui_settings.danger_control_labeled(
-          "Delete",
-          "Delete this thread forever",
-          "Delete " <> title,
-          DeleteRequested(id),
-        ),
-      ],
-    ),
+    case auth.can_mutate_threads(model.principal.role) {
+      False -> element.none()
+      True ->
+        html.div(
+          [
+            attr.id(menu_id),
+            attr.class("row-menu"),
+            attr.hidden(!menu_is_open),
+          ],
+          [
+            ui_settings.control_labeled(
+              "Tags",
+              "Edit tags for this thread",
+              "Edit tags for " <> title,
+              TagsToggled(id),
+            ),
+            ui_settings.danger_control_labeled(
+              "Delete",
+              "Delete this thread forever",
+              "Delete " <> title,
+              DeleteRequested(id),
+            ),
+          ],
+        )
+    },
     // Inline rename editor (hidden until opened; the input is
     // uncontrolled-with-value — patches only fire when the stored title
     // itself changes, so typing is never clobbered mid-edit).

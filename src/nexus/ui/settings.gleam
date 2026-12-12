@@ -2983,45 +2983,60 @@ fn update_authorized(
               let eff =
                 effect.from(fn(dispatch) {
                   process.spawn_unlinked(fn() {
-                    let outcome = case store.get_account(account_id) {
-                      Error(err) -> Error("Could not load account: " <> err)
-                      Ok(None) -> Error("Account not found.")
-                      Ok(Some(acct)) ->
-                        case auth.verify_password(current, acct.password_hash) {
-                          False -> Error("Current password is incorrect.")
-                          True ->
-                            case auth.hash_password(next_pw) {
-                              Error(err) -> Error(err)
-                              Ok(new_hash) -> {
-                                let now_s = timing.wall_now_s()
-                                case
-                                  store.update_account_password(
-                                    account_id,
-                                    new_hash,
-                                    now_s,
-                                  )
-                                {
-                                  Error(err) ->
-                                    Error("Could not update password: " <> err)
-                                  Ok(False) -> Error("Account not found.")
-                                  Ok(True) -> {
-                                    case keep_session {
-                                      Some(sid) -> {
-                                        let _ =
-                                          store.delete_other_account_sessions(
-                                            account_id,
-                                            sid,
-                                          )
-                                        Nil
-                                      }
-                                      None -> Nil
+                    let outcome = case
+                      rescue.rescue(fn() {
+                        case store.get_account(account_id) {
+                          Error(err) -> Error("Could not load account: " <> err)
+                          Ok(None) -> Error("Account not found.")
+                          Ok(Some(acct)) ->
+                            case
+                              auth.verify_password(current, acct.password_hash)
+                            {
+                              False -> Error("Current password is incorrect.")
+                              True ->
+                                case auth.hash_password(next_pw) {
+                                  Error(err) -> Error(err)
+                                  Ok(new_hash) -> {
+                                    let now_s = timing.wall_now_s()
+                                    case
+                                      store.update_account_password(
+                                        account_id,
+                                        new_hash,
+                                        now_s,
+                                      )
+                                    {
+                                      Error(err) ->
+                                        Error(
+                                          "Could not update password: " <> err,
+                                        )
+                                      Ok(False) -> Error("Account not found.")
+                                      Ok(True) ->
+                                        case keep_session {
+                                          Some(sid) ->
+                                            case
+                                              store.delete_other_account_sessions(
+                                                account_id,
+                                                sid,
+                                              )
+                                            {
+                                              Ok(Nil) -> Ok(Nil)
+                                              Error(err) ->
+                                                Error(
+                                                  "Password updated, but could not sign out other sessions: "
+                                                  <> err,
+                                                )
+                                            }
+                                          None -> Ok(Nil)
+                                        }
                                     }
-                                    Ok(Nil)
                                   }
                                 }
-                              }
                             }
                         }
+                      })
+                    {
+                      Ok(res) -> res
+                      Error(_) -> Error("Store is unavailable.")
                     }
                     dispatch(AccountPasswordChanged(outcome))
                   })
@@ -3061,7 +3076,14 @@ fn update_authorized(
           let eff =
             effect.from(fn(dispatch) {
               process.spawn_unlinked(fn() {
-                let res = store.delete_other_account_sessions(account_id, sid)
+                let res = case
+                  rescue.rescue(fn() {
+                    store.delete_other_account_sessions(account_id, sid)
+                  })
+                {
+                  Ok(r) -> r
+                  Error(_) -> Error("store is unavailable")
+                }
                 dispatch(AccountOtherSessionsCleared(res))
               })
               Nil
@@ -3123,22 +3145,29 @@ fn update_authorized(
           let eff =
             effect.from(fn(dispatch) {
               process.spawn_unlinked(fn() {
-                let outcome = case auth.hash_password(password) {
-                  Error(err) -> Error(err)
-                  Ok(pw_hash) -> {
-                    let now_s = timing.wall_now_s()
-                    let account =
-                      auth.Account(
-                        id: auth.mint_account_id(),
-                        username: username,
-                        password_hash: pw_hash,
-                        role: role,
-                        disabled_at: None,
-                        created_at: now_s,
-                        updated_at: now_s,
-                      )
-                    store.insert_account(account)
-                  }
+                let outcome = case
+                  rescue.rescue(fn() {
+                    case auth.hash_password(password) {
+                      Error(err) -> Error(err)
+                      Ok(pw_hash) -> {
+                        let now_s = timing.wall_now_s()
+                        let account =
+                          auth.Account(
+                            id: auth.mint_account_id(),
+                            username: username,
+                            password_hash: pw_hash,
+                            role: role,
+                            disabled_at: None,
+                            created_at: now_s,
+                            updated_at: now_s,
+                          )
+                        store.insert_account(account)
+                      }
+                    }
+                  })
+                {
+                  Ok(r) -> r
+                  Error(_) -> Error("store is unavailable")
                 }
                 dispatch(UserCreated(username, outcome))
               })
@@ -3177,8 +3206,14 @@ fn update_authorized(
           let eff =
             effect.from(fn(dispatch) {
               process.spawn_unlinked(fn() {
-                let res =
-                  store.update_account_role(id, role, timing.wall_now_s())
+                let res = case
+                  rescue.rescue(fn() {
+                    store.update_account_role(id, role, timing.wall_now_s())
+                  })
+                {
+                  Ok(r) -> r
+                  Error(_) -> Error("store is unavailable")
+                }
                 dispatch(UserRoleUpdated(id, res))
               })
               Nil
@@ -3217,10 +3252,17 @@ fn update_authorized(
       let eff =
         effect.from(fn(dispatch) {
           process.spawn_unlinked(fn() {
-            let now_s = timing.wall_now_s()
-            let res = case disable {
-              True -> store.disable_account(id, now_s)
-              False -> store.enable_account(id, now_s)
+            let res = case
+              rescue.rescue(fn() {
+                let now_s = timing.wall_now_s()
+                case disable {
+                  True -> store.disable_account(id, now_s)
+                  False -> store.enable_account(id, now_s)
+                }
+              })
+            {
+              Ok(r) -> r
+              Error(_) -> Error("store is unavailable")
             }
             dispatch(UserDisableUpdated(id, disable, res))
           })
@@ -3283,23 +3325,35 @@ fn update_authorized(
           let eff =
             effect.from(fn(dispatch) {
               process.spawn_unlinked(fn() {
-                let res = case auth.hash_password(password) {
-                  Error(err) -> Error(err)
-                  Ok(pw_hash) ->
-                    case
-                      store.update_account_password(
-                        id,
-                        pw_hash,
-                        timing.wall_now_s(),
-                      )
-                    {
+                let res = case
+                  rescue.rescue(fn() {
+                    case auth.hash_password(password) {
                       Error(err) -> Error(err)
-                      Ok(False) -> Ok(False)
-                      Ok(True) -> {
-                        let _ = store.delete_account_sessions_for_account(id)
-                        Ok(True)
-                      }
+                      Ok(pw_hash) ->
+                        case
+                          store.update_account_password(
+                            id,
+                            pw_hash,
+                            timing.wall_now_s(),
+                          )
+                        {
+                          Error(err) -> Error(err)
+                          Ok(False) -> Ok(False)
+                          Ok(True) ->
+                            case store.delete_account_sessions_for_account(id) {
+                              Ok(Nil) -> Ok(True)
+                              Error(err) ->
+                                Error(
+                                  "Password reset, but could not revoke sessions: "
+                                  <> err,
+                                )
+                            }
+                        }
                     }
+                  })
+                {
+                  Ok(r) -> r
+                  Error(_) -> Error("store is unavailable")
                 }
                 dispatch(UserPasswordReset(id, res))
               })
@@ -3353,7 +3407,10 @@ fn update_authorized(
       let eff =
         effect.from(fn(dispatch) {
           process.spawn_unlinked(fn() {
-            let res = store.delete_account(id)
+            let res = case rescue.rescue(fn() { store.delete_account(id) }) {
+              Ok(r) -> r
+              Error(_) -> Error("store is unavailable")
+            }
             dispatch(UserDeleted(id, res))
           })
           Nil

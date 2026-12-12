@@ -103,9 +103,13 @@ pub fn start(max_attempts: Int, window_s: Int) -> Subject(Msg) {
   started.data
 }
 
+/// Call timeout for limiter round-trips. On timeout `actor.call` exits and
+/// the login request fails closed (500) — intentional for a login limiter.
+const call_timeout_ms = 2000
+
 /// Check and record an attempt through the actor.
 pub fn allow(subject: Subject(Msg), key: String, now_s: Int) -> Bool {
-  actor.call(subject, 2000, fn(reply) { Check(key, now_s, reply) })
+  actor.call(subject, call_timeout_ms, fn(reply) { Check(key, now_s, reply) })
 }
 
 /// Clear a key's bucket through the actor (fire-and-forget).

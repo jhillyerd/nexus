@@ -2091,6 +2091,7 @@ pub fn auth_setup_login_logout_flow_test() {
 
 pub fn auth_role_matrix_and_origin_enforcement_test() {
   let #(_registry, port, db) = start_server_with_store()
+  let same_origin = "http://127.0.0.1:" <> int.to_string(port)
 
   let admin_cookie =
     seed_account_and_cookie(db, "acct_admin", "admin_u", auth.Admin)
@@ -2118,7 +2119,8 @@ pub fn auth_role_matrix_and_origin_enforcement_test() {
   let assert Ok(ro_create_thread) =
     hackney.send(
       req(port, Post, "/threads", "{\"bot\":\"b-fixture\"}")
-      |> request.set_header("cookie", readonly_cookie),
+      |> request.set_header("cookie", readonly_cookie)
+      |> request.set_header("origin", same_origin),
     )
   ro_create_thread.status |> should.equal(403)
 
@@ -2137,7 +2139,8 @@ pub fn auth_role_matrix_and_origin_enforcement_test() {
         "/bots",
         "{\"name\":\"RoBot\",\"provider\":\"p-test\",\"model\":\"alias-a\"}",
       )
-      |> request.set_header("cookie", readonly_cookie),
+      |> request.set_header("cookie", readonly_cookie)
+      |> request.set_header("origin", same_origin),
     )
   ro_create_bot.status |> should.equal(403)
 
@@ -2145,7 +2148,8 @@ pub fn auth_role_matrix_and_origin_enforcement_test() {
   let assert Ok(mem_create_thread) =
     hackney.send(
       req(port, Post, "/threads", "{\"bot\":\"b-fixture\"}")
-      |> request.set_header("cookie", member_cookie),
+      |> request.set_header("cookie", member_cookie)
+      |> request.set_header("origin", same_origin),
     )
   mem_create_thread.status |> should.equal(201)
 
@@ -2164,7 +2168,8 @@ pub fn auth_role_matrix_and_origin_enforcement_test() {
         "/bots",
         "{\"name\":\"MemBot\",\"provider\":\"p-test\",\"model\":\"alias-a\"}",
       )
-      |> request.set_header("cookie", member_cookie),
+      |> request.set_header("cookie", member_cookie)
+      |> request.set_header("origin", same_origin),
     )
   mem_create_bot.status |> should.equal(403)
 
@@ -2176,7 +2181,8 @@ pub fn auth_role_matrix_and_origin_enforcement_test() {
         "/providers",
         "{\"name\":\"MemProv\",\"base_url\":\"http://127.0.0.1:9999/v1\"}",
       )
-      |> request.set_header("cookie", member_cookie),
+      |> request.set_header("cookie", member_cookie)
+      |> request.set_header("origin", same_origin),
     )
   mem_create_prov.status |> should.equal(403)
 
@@ -2189,7 +2195,8 @@ pub fn auth_role_matrix_and_origin_enforcement_test() {
         "/bots",
         "{\"name\":\"AdmBot\",\"provider\":\"p-test\",\"model\":\"alias-a\"}",
       )
-      |> request.set_header("cookie", admin_cookie),
+      |> request.set_header("cookie", admin_cookie)
+      |> request.set_header("origin", same_origin),
     )
   adm_create_bot.status |> should.equal(201)
 
@@ -2209,7 +2216,14 @@ pub fn auth_role_matrix_and_origin_enforcement_test() {
     )
   ws_bad_origin.status |> should.equal(403)
 
-  // Cookie-authed mutation with foreign Origin -> 403.
+  // Cookie-authed mutation without Origin or with foreign Origin -> 403.
+  let assert Ok(csrf_missing_origin) =
+    hackney.send(
+      req(port, Post, "/threads", "{\"bot\":\"b-fixture\"}")
+      |> request.set_header("cookie", member_cookie),
+    )
+  csrf_missing_origin.status |> should.equal(403)
+
   let assert Ok(csrf_post) =
     hackney.send(
       req(port, Post, "/threads", "{\"bot\":\"b-fixture\"}")

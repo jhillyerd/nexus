@@ -10,6 +10,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import gleam/uri
 import nexus/support/crypto
 import nexus/support/log
 
@@ -613,7 +614,7 @@ fn parse_env(
     "NEXUS_SECURE_COOKIES",
     False,
   ))
-  let public_url = optional_string(get, "NEXUS_PUBLIC_URL")
+  use public_url <- result.try(optional_public_url(get, "NEXUS_PUBLIC_URL"))
   // The ASCII note rides the DEFAULT prompt only, and only while
   // codemode is enabled: an explicitly set NEXUS_SYSTEM_PROMPT is the
   // operator's own text and is never amended (enable codemode with a
@@ -1069,4 +1070,47 @@ fn validate_abs_path(name: String, path: String) -> Result(String, String) {
 /// filesystem I/O / symlink resolution).
 fn paths_overlap(a: String, b: String) -> Bool {
   a == b || string.starts_with(a, b <> "/") || string.starts_with(b, a <> "/")
+}
+
+fn optional_public_url(
+  get: fn(String) -> Result(String, Nil),
+  name: String,
+) -> Result(Option(String), String) {
+  case optional_string(get, name) {
+    None -> Ok(None)
+    Some(raw) ->
+      case uri.parse(raw) {
+        Ok(u) ->
+          case u.scheme, u.host, u.query, u.fragment {
+            Some(scheme), Some(host), None, None if host != "" -> {
+              let s = string.lowercase(scheme)
+              let path_ok = u.path == "" || u.path == "/"
+              case { s == "http" || s == "https" } && path_ok {
+                True -> Ok(Some(raw))
+                False ->
+                  Error(
+                    "environment variable "
+                    <> name
+                    <> " must be an absolute http(s) origin URL (e.g. https://nexus.example.com): "
+                    <> raw,
+                  )
+              }
+            }
+            _, _, _, _ ->
+              Error(
+                "environment variable "
+                <> name
+                <> " must be an absolute http(s) origin URL (e.g. https://nexus.example.com): "
+                <> raw,
+              )
+          }
+        Error(Nil) ->
+          Error(
+            "environment variable "
+            <> name
+            <> " must be an absolute http(s) origin URL (e.g. https://nexus.example.com): "
+            <> raw,
+          )
+      }
+  }
 }

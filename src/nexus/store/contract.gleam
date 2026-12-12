@@ -15,6 +15,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import nexus/auth
 import nexus/bot
 import nexus/node
 import nexus/store.{type Store}
@@ -49,6 +50,7 @@ pub fn cases() -> List(Case) {
       "compaction_atomic_persistence_and_cascade",
       case_compaction_atomic_persistence_and_cascade,
     ),
+    Case("accounts_and_sessions", case_accounts_and_sessions),
   ]
 }
 
@@ -2011,4 +2013,148 @@ fn case_compaction_atomic_persistence_and_cascade(
     s.load_compactions("tc1"),
   ))
   expect_eq("compactions cascaded", loaded_deleted, [])
+}
+
+fn case_accounts_and_sessions(s: Store) -> Result(Nil, String) {
+  use c0 <- result.try(expect_ok("count_accounts empty", s.count_accounts()))
+  use _ <- result.try(expect_eq("initial count 0", c0, 0))
+
+  let now = timing.wall_now_s()
+  let admin1 =
+    auth.Account(
+      id: "acct_c1",
+      username: "AdminOne",
+      password_hash: "pbkdf2-sha256$1000$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      role: auth.Admin,
+      disabled_at: None,
+      created_at: now,
+      updated_at: now,
+    )
+  let admin2 =
+    auth.Account(
+      id: "acct_c2",
+      username: "admin_two",
+      password_hash: admin1.password_hash,
+      role: auth.Admin,
+      disabled_at: None,
+      created_at: now + 1,
+      updated_at: now + 1,
+    )
+
+  // Atomic initial admin: first succeeds, second returns Ok(False).
+  use ins1 <- result.try(expect_ok(
+    "insert_initial_admin #1",
+    s.insert_initial_admin(admin1),
+  ))
+  use _ <- result.try(expect_eq("initial admin inserted", ins1, True))
+  use ins2 <- result.try(expect_ok(
+    "insert_initial_admin #2",
+    s.insert_initial_admin(admin2),
+  ))
+  use _ <- result.try(expect_eq("second initial admin skipped", ins2, False))
+
+  // Case-insensitive lookup and unique username constraint.
+  use by_name <- result.try(expect_ok(
+    "get_account_by_username lower",
+    s.get_account_by_username("adminone"),
+  ))
+  use _ <- result.try(case by_name {
+    Some(acct) -> expect_eq("matched admin1 id", acct.id, "acct_c1")
+    None -> Error("expected admin1 by lowercase username")
+  })
+  use _ <- result.try(expect_err(
+    "duplicate case-insensitive username",
+    s.insert_account(auth.Account(..admin2, username: "ADMINONE")),
+  ))
+
+  // Last-active-admin guard blocks demote, disable, and delete.
+  use demote1 <- result.try(expect_ok(
+    "demote sole admin",
+    s.update_account_role("acct_c1", auth.Member, now + 10),
+  ))
+  use _ <- result.try(expect_eq("sole admin demote refused", demote1, False))
+  use dis1 <- result.try(expect_ok(
+    "disable sole admin",
+    s.disable_account("acct_c1", now + 10),
+  ))
+  use _ <- result.try(expect_eq("sole admin disable refused", dis1, False))
+  use del1 <- result.try(expect_ok(
+    "delete sole admin",
+    s.delete_account("acct_c1"),
+  ))
+  use _ <- result.try(expect_eq("sole admin delete refused", del1, False))
+
+  // Adding a second active admin unlocks modifying the first.
+  use _ <- result.try(expect_ok("insert admin2", s.insert_account(admin2)))
+  use demote_ok <- result.try(expect_ok(
+    "demote admin1 with admin2 present",
+    s.update_account_role("acct_c1", auth.Member, now + 20),
+  ))
+  use _ <- result.try(expect_eq("admin1 demoted", demote_ok, True))
+
+  // Sessions: insert, lookup, delete_other, disable cascades sessions, expiry sweep.
+  let #(_tok1, sess1) = auth.mint_session("acct_c1", now, 100)
+  let #(_tok2, sess2) = auth.mint_session("acct_c1", now, 500)
+  use _ <- result.try(expect_ok("insert sess1", s.insert_account_session(sess1)))
+  use _ <- result.try(expect_ok("insert sess2", s.insert_account_session(sess2)))
+  use resolved1 <- result.try(expect_ok(
+    "lookup sess1",
+    s.get_account_session_by_token_hash(sess1.token_hash),
+  ))
+  use _ <- result.try(case resolved1 {
+    Some(r) ->
+      expect_eq("sess1 account username", r.account.username, "AdminOne")
+    None -> Error("expected sess1 resolved")
+  })
+
+  use _ <- result.try(expect_ok(
+    "delete_other_account_sessions",
+    s.delete_other_account_sessions("acct_c1", sess2.id),
+  ))
+  use after_other1 <- result.try(expect_ok(
+    "sess1 gone after delete_other",
+    s.get_account_session_by_token_hash(sess1.token_hash),
+  ))
+  use _ <- result.try(expect_eq("sess1 deleted", after_other1, None))
+
+  // Disabling acct_c1 immediately revokes sess2.
+  use dis_member <- result.try(expect_ok(
+    "disable member",
+    s.disable_account("acct_c1", now + 30),
+  ))
+  use _ <- result.try(expect_eq("member disabled", dis_member, True))
+  use after_dis <- result.try(expect_ok(
+    "sess2 gone after disable",
+    s.get_account_session_by_token_hash(sess2.token_hash),
+  ))
+  use _ <- result.try(expect_eq("sess2 revoked on disable", after_dis, None))
+
+  // Expired session sweep removes expired rows while keeping live ones.
+  let #(_tok3, sess_exp) = auth.mint_session("acct_c2", now - 200, 100)
+  let #(_tok4, sess_live) = auth.mint_session("acct_c2", now, 3600)
+  use _ <- result.try(expect_ok(
+    "insert expired session",
+    s.insert_account_session(sess_exp),
+  ))
+  use _ <- result.try(expect_ok(
+    "insert live session",
+    s.insert_account_session(sess_live),
+  ))
+  use _ <- result.try(expect_ok(
+    "delete_expired_account_sessions",
+    s.delete_expired_account_sessions(now),
+  ))
+  use exp_after <- result.try(expect_ok(
+    "expired session swept",
+    s.get_account_session_by_token_hash(sess_exp.token_hash),
+  ))
+  use _ <- result.try(expect_eq("expired gone", exp_after, None))
+  use live_after <- result.try(expect_ok(
+    "live session kept",
+    s.get_account_session_by_token_hash(sess_live.token_hash),
+  ))
+  case live_after {
+    Some(_) -> Ok(Nil)
+    None -> Error("expected live session to survive expiry sweep")
+  }
 }

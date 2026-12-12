@@ -76,6 +76,7 @@ pub fn handler(
       rate_limit.default_max_attempts,
       rate_limit.default_window_s,
     )
+  let ip_limiter = rate_limit.start(30, rate_limit.default_window_s)
   fn(req: Request(mist.Connection)) -> Response(mist.ResponseData) {
     case req.method, request.path_segments(req) {
       // Public auth & health & stylesheet routes (docs/plans/auth.md §1.3–1.4).
@@ -85,7 +86,8 @@ pub fn handler(
       Get, ["setup"] -> setup_get_response(store)
       Post, ["setup"] -> setup_post_response(cfg, req, store)
       Get, ["login"] -> login_get_response(cfg, req, store)
-      Post, ["login"] -> login_post_response(cfg, req, store, limiter)
+      Post, ["login"] ->
+        login_post_response(cfg, req, store, limiter, ip_limiter)
       Post, ["logout"] -> logout_post_response(cfg, req, store)
 
       // Browser HTML routes: 303 redirect to /setup or /login when unauthenticated.
@@ -102,9 +104,12 @@ pub fn handler(
         })
       Get, ["ws"] ->
         protected_ws(cfg, store, req, fn(principal) {
+          let token_hash =
+            session_cookie_token(req) |> option.map(auth.hash_token)
           ui_runtime.websocket(
             req,
             principal,
+            token_hash,
             registry,
             providers,
             bots,
@@ -2089,7 +2094,10 @@ fn csrf_origin_ok(
     ->
       case request.get_header(req, "origin") {
         Ok(origin) -> origin_header_matches(cfg, req, origin)
-        Error(_) -> True
+        // Browsers always attach Origin to POST/PATCH/DELETE, and non-browser
+        // automation uses Authorization: Bearer (StaticToken), so a missing
+        // Origin on a cookie-authenticated mutation is rejected like /ws.
+        Error(_) -> False
       }
     _, _ -> True
   }
@@ -2149,18 +2157,12 @@ fn form_field(fields: List(#(String, String)), key: String) -> String {
   }
 }
 
-fn client_ip_key(req: Request(a)) -> String {
-  case request.get_header(req, "x-forwarded-for") {
-    Ok(xff) ->
-      case string.split(xff, ",") {
-        [first, ..] ->
-          case string.trim(first) {
-            "" -> "direct"
-            ip -> ip
-          }
-        [] -> "direct"
-      }
-    Error(_) -> "direct"
+fn client_ip_key(req: Request(mist.Connection)) -> String {
+  // Always use the server-observed peer address from mist rather than trusting
+  // client-spoofable X-Forwarded-For headers.
+  case mist.get_connection_info(req.body) {
+    Ok(info) -> mist.ip_address_to_string(info.ip_address)
+    Error(Nil) -> "direct"
   }
 }
 
@@ -2298,6 +2300,7 @@ fn login_post_response(
   req: Request(mist.Connection),
   store: store.Store,
   limiter: process.Subject(rate_limit.Msg),
+  ip_limiter: process.Subject(rate_limit.Msg),
 ) -> Response(mist.ResponseData) {
   case form_origin_ok(cfg, req) {
     False -> forbidden()
@@ -2322,9 +2325,15 @@ fn login_post_response(
                 }
                 |> auth.sanitize_next_path
               let now_s = timing.wall_now_s()
-              let rate_key =
-                client_ip_key(req) <> ":" <> string.lowercase(raw_username)
-              case rate_limit.allow(limiter, rate_key, now_s) {
+              let ip = client_ip_key(req)
+              let lower_user = string.lowercase(raw_username)
+              let ip_key = "ip:" <> ip
+              let pair_key = ip <> ":" <> lower_user
+              let user_key = "u:" <> lower_user
+              let ip_ok = rate_limit.allow(ip_limiter, ip_key, now_s)
+              let pair_ok = rate_limit.allow(limiter, pair_key, now_s)
+              let user_ok = rate_limit.allow(limiter, user_key, now_s)
+              case ip_ok && pair_ok && user_ok {
                 False ->
                   html_response(
                     429,
@@ -2337,25 +2346,18 @@ fn login_post_response(
                     ),
                   )
                 True -> {
-                  let auth_ok = case
-                    store.get_account_by_username(raw_username)
-                  {
-                    Ok(Some(account)) -> {
-                      let pw_ok =
-                        auth.verify_password(password, account.password_hash)
-                      case pw_ok && auth.account_active(account) {
-                        True -> Ok(account)
-                        False -> Error(Nil)
-                      }
-                    }
+                  case store.get_account_by_username(raw_username) {
+                    Error(_) ->
+                      html_response(
+                        503,
+                        auth_page.login_html(
+                          raw_username,
+                          next,
+                          Some("Store unavailable; please retry."),
+                        ),
+                      )
                     Ok(None) -> {
                       auth.dummy_verify(password)
-                      Error(Nil)
-                    }
-                    Error(_) -> Error(Nil)
-                  }
-                  case auth_ok {
-                    Error(Nil) ->
                       html_response(
                         401,
                         auth_page.login_html(
@@ -2364,28 +2366,50 @@ fn login_post_response(
                           Some("Invalid username or password."),
                         ),
                       )
-                    Ok(account) -> {
-                      rate_limit.clear(limiter, rate_key)
-                      let _ = store.delete_expired_account_sessions(now_s)
-                      let ttl_s = cfg.session_ttl_days * 86_400
-                      let #(token, session) =
-                        auth.mint_session(account.id, now_s, ttl_s)
-                      case store.insert_account_session(session) {
-                        Error(_) ->
+                    }
+                    Ok(Some(account)) -> {
+                      let pw_ok =
+                        auth.verify_password(password, account.password_hash)
+                      case pw_ok && auth.account_active(account) {
+                        False ->
                           html_response(
-                            503,
+                            401,
                             auth_page.login_html(
                               raw_username,
                               next,
-                              Some("Failed to start session; please retry."),
+                              Some("Invalid username or password."),
                             ),
                           )
-                        Ok(Nil) ->
-                          redirect_303(next)
-                          |> response.set_header(
-                            "set-cookie",
-                            set_session_cookie_header(cfg, req, token, ttl_s),
-                          )
+                        True -> {
+                          rate_limit.clear(limiter, pair_key)
+                          rate_limit.clear(limiter, user_key)
+                          let _ = store.delete_expired_account_sessions(now_s)
+                          let ttl_s = cfg.session_ttl_days * 86_400
+                          let #(token, session) =
+                            auth.mint_session(account.id, now_s, ttl_s)
+                          case store.insert_account_session(session) {
+                            Error(_) ->
+                              html_response(
+                                503,
+                                auth_page.login_html(
+                                  raw_username,
+                                  next,
+                                  Some("Failed to start session; please retry."),
+                                ),
+                              )
+                            Ok(Nil) ->
+                              redirect_303(next)
+                              |> response.set_header(
+                                "set-cookie",
+                                set_session_cookie_header(
+                                  cfg,
+                                  req,
+                                  token,
+                                  ttl_s,
+                                ),
+                              )
+                          }
+                        }
                       }
                     }
                   }
