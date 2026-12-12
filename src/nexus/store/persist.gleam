@@ -32,6 +32,7 @@ import gleam/option.{None, Some}
 import gleam/otp/actor
 import gleam/result
 import gleam/string
+import nexus/auth
 import nexus/bot
 import nexus/config.{type Config}
 import nexus/node
@@ -171,6 +172,76 @@ pub type Msg {
     reply: Subject(Result(Nil, String)),
   )
   DeleteMcpServer(name: String, reply: Subject(Result(Nil, String)))
+  // ---- account & session rows (docs/plans/auth.md, Phase 1) ----
+  CountAccounts(reply: Subject(Result(Int, String)))
+  ListAccounts(reply: Subject(Result(List(store.StoredAccount), String)))
+  GetAccount(
+    id: String,
+    reply: Subject(Result(option.Option(store.StoredAccount), String)),
+  )
+  GetAccountByUsername(
+    username: String,
+    reply: Subject(Result(option.Option(store.StoredAccount), String)),
+  )
+  InsertInitialAdmin(
+    account: store.StoredAccount,
+    reply: Subject(Result(Bool, String)),
+  )
+  InsertAccount(
+    account: store.StoredAccount,
+    reply: Subject(Result(Nil, String)),
+  )
+  UpdateAccountRole(
+    id: String,
+    role: auth.Role,
+    updated_at: Int,
+    reply: Subject(Result(Bool, String)),
+  )
+  DisableAccount(
+    id: String,
+    disabled_at: Int,
+    reply: Subject(Result(Bool, String)),
+  )
+  EnableAccount(
+    id: String,
+    updated_at: Int,
+    reply: Subject(Result(Bool, String)),
+  )
+  UpdateAccountPassword(
+    id: String,
+    password_hash: String,
+    updated_at: Int,
+    reply: Subject(Result(Bool, String)),
+  )
+  DeleteAccount(id: String, reply: Subject(Result(Bool, String)))
+  InsertAccountSession(
+    session: store.StoredAccountSession,
+    reply: Subject(Result(Nil, String)),
+  )
+  GetAccountSessionByTokenHash(
+    token_hash: String,
+    reply: Subject(Result(option.Option(store.StoredResolvedSession), String)),
+  )
+  TouchAccountSession(
+    id: String,
+    last_seen_at: Int,
+    reply: Subject(Result(Nil, String)),
+  )
+  DeleteAccountSession(id: String, reply: Subject(Result(Nil, String)))
+  DeleteAccountSessionByTokenHash(
+    token_hash: String,
+    reply: Subject(Result(Nil, String)),
+  )
+  DeleteAccountSessionsForAccount(
+    account_id: String,
+    reply: Subject(Result(Nil, String)),
+  )
+  DeleteOtherAccountSessions(
+    account_id: String,
+    keep_session_id: String,
+    reply: Subject(Result(Nil, String)),
+  )
+  DeleteExpiredAccountSessions(now_s: Int, reply: Subject(Result(Nil, String)))
 }
 
 type State {
@@ -472,6 +543,97 @@ pub fn seam(store_actor: Subject(Msg)) -> store.Store {
     delete_mcp_server: fn(name) {
       actor.call(store_actor, call_timeout_ms, fn(reply) {
         DeleteMcpServer(name, reply)
+      })
+    },
+    count_accounts: fn() {
+      actor.call(store_actor, call_timeout_ms, CountAccounts)
+    },
+    list_accounts: fn() {
+      actor.call(store_actor, call_timeout_ms, ListAccounts)
+    },
+    get_account: fn(id) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        GetAccount(id, reply)
+      })
+    },
+    get_account_by_username: fn(username) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        GetAccountByUsername(username, reply)
+      })
+    },
+    insert_initial_admin: fn(account) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        InsertInitialAdmin(account, reply)
+      })
+    },
+    insert_account: fn(account) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        InsertAccount(account, reply)
+      })
+    },
+    update_account_role: fn(id, role, updated_at) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        UpdateAccountRole(id, role, updated_at, reply)
+      })
+    },
+    disable_account: fn(id, disabled_at) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        DisableAccount(id, disabled_at, reply)
+      })
+    },
+    enable_account: fn(id, updated_at) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        EnableAccount(id, updated_at, reply)
+      })
+    },
+    update_account_password: fn(id, password_hash, updated_at) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        UpdateAccountPassword(id, password_hash, updated_at, reply)
+      })
+    },
+    delete_account: fn(id) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        DeleteAccount(id, reply)
+      })
+    },
+    insert_account_session: fn(session) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        InsertAccountSession(session, reply)
+      })
+    },
+    get_account_session_by_token_hash: fn(token_hash) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        GetAccountSessionByTokenHash(token_hash, reply)
+      })
+    },
+    touch_account_session: fn(id, last_seen_at) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        TouchAccountSession(id, last_seen_at, reply)
+      })
+    },
+    delete_account_session: fn(id) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        DeleteAccountSession(id, reply)
+      })
+    },
+    delete_account_session_by_token_hash: fn(token_hash) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        DeleteAccountSessionByTokenHash(token_hash, reply)
+      })
+    },
+    delete_account_sessions_for_account: fn(account_id) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        DeleteAccountSessionsForAccount(account_id, reply)
+      })
+    },
+    delete_other_account_sessions: fn(account_id, keep_session_id) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        DeleteOtherAccountSessions(account_id, keep_session_id, reply)
+      })
+    },
+    delete_expired_account_sessions: fn(now_s) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        DeleteExpiredAccountSessions(now_s, reply)
       })
     },
   )
@@ -1389,6 +1551,276 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
       actor.continue(state)
     }
 
+    // ---- account & session rows (docs/plans/auth.md, Phase 1) ----
+    CountAccounts(reply) -> {
+      let result =
+        sql.count_accounts(state.db)
+        |> result.map(fn(returned) {
+          case returned.rows {
+            [row] -> row.account_count
+            _ -> 0
+          }
+        })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    ListAccounts(reply) -> {
+      let result =
+        sql.list_accounts(state.db)
+        |> result.map_error(query_error)
+        |> result.try(fn(returned) {
+          list.try_map(returned.rows, fn(row) {
+            account_from_row(
+              row.id,
+              row.username,
+              row.password_hash,
+              row.role,
+              row.disabled_s,
+              row.created_s,
+              row.updated_s,
+            )
+          })
+        })
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    GetAccount(id, reply) -> {
+      let result = case sql.get_account(state.db, id) {
+        Error(error) -> Error(query_error(error))
+        Ok(pog.Returned(_, [row])) ->
+          account_from_row(
+            row.id,
+            row.username,
+            row.password_hash,
+            row.role,
+            row.disabled_s,
+            row.created_s,
+            row.updated_s,
+          )
+          |> result.map(Some)
+        Ok(_) -> Ok(None)
+      }
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    GetAccountByUsername(username, reply) -> {
+      let result = case sql.get_account_by_username(state.db, username) {
+        Error(error) -> Error(query_error(error))
+        Ok(pog.Returned(_, [row])) ->
+          account_from_row(
+            row.id,
+            row.username,
+            row.password_hash,
+            row.role,
+            row.disabled_s,
+            row.created_s,
+            row.updated_s,
+          )
+          |> result.map(Some)
+        Ok(_) -> Ok(None)
+      }
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    InsertInitialAdmin(account, reply) -> {
+      let result =
+        sql.insert_initial_admin(
+          state.db,
+          account.id,
+          account.username,
+          account.password_hash,
+          int.to_float(account.created_at),
+        )
+        |> result.map(fn(returned) { !list.is_empty(returned.rows) })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    InsertAccount(account, reply) -> {
+      let result =
+        sql.insert_account(
+          state.db,
+          account.id,
+          account.username,
+          account.password_hash,
+          auth.role_to_string(account.role),
+          int.to_float(account.created_at),
+          int.to_float(account.updated_at),
+        )
+        |> result.map(fn(_) { Nil })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    UpdateAccountRole(id, role, updated_at, reply) -> {
+      let result =
+        sql.update_account_role(
+          state.db,
+          id,
+          auth.role_to_string(role),
+          int.to_float(updated_at),
+        )
+        |> result.map(fn(returned) { !list.is_empty(returned.rows) })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    DisableAccount(id, disabled_at, reply) -> {
+      let result =
+        sql.disable_account(state.db, id, int.to_float(disabled_at))
+        |> result.map(fn(returned) { !list.is_empty(returned.rows) })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    EnableAccount(id, updated_at, reply) -> {
+      let result =
+        sql.enable_account(state.db, id, int.to_float(updated_at))
+        |> result.map(fn(returned) { !list.is_empty(returned.rows) })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    UpdateAccountPassword(id, password_hash, updated_at, reply) -> {
+      let result =
+        sql.update_account_password(
+          state.db,
+          id,
+          password_hash,
+          int.to_float(updated_at),
+        )
+        |> result.map(fn(returned) { !list.is_empty(returned.rows) })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    DeleteAccount(id, reply) -> {
+      let result =
+        sql.delete_account(state.db, id)
+        |> result.map(fn(returned) { !list.is_empty(returned.rows) })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    InsertAccountSession(session, reply) -> {
+      let result =
+        sql.insert_account_session(
+          state.db,
+          session.id,
+          session.account_id,
+          session.token_hash,
+          int.to_float(session.created_at),
+          int.to_float(session.expires_at),
+          int.to_float(session.last_seen_at),
+        )
+        |> result.map(fn(_) { Nil })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    GetAccountSessionByTokenHash(token_hash, reply) -> {
+      let result = case
+        sql.get_account_session_by_token_hash(state.db, token_hash)
+      {
+        Error(error) -> Error(query_error(error))
+        Ok(pog.Returned(_, [row])) ->
+          account_from_row(
+            row.account_id,
+            row.username,
+            row.password_hash,
+            row.role,
+            row.account_disabled_s,
+            row.account_created_s,
+            row.account_updated_s,
+          )
+          |> result.map(fn(account) {
+            Some(auth.ResolvedSession(
+              session: auth.AccountSession(
+                id: row.session_id,
+                account_id: row.account_id,
+                token_hash: row.token_hash,
+                created_at: row.session_created_s,
+                expires_at: row.session_expires_s,
+                last_seen_at: row.session_last_seen_s,
+              ),
+              account: account,
+            ))
+          })
+        Ok(_) -> Ok(None)
+      }
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    TouchAccountSession(id, last_seen_at, reply) -> {
+      process.send(
+        reply,
+        update(sql.touch_account_session(
+          state.db,
+          id,
+          int.to_float(last_seen_at),
+        )),
+      )
+      actor.continue(state)
+    }
+
+    DeleteAccountSession(id, reply) -> {
+      process.send(reply, update(sql.delete_account_session(state.db, id)))
+      actor.continue(state)
+    }
+
+    DeleteAccountSessionByTokenHash(token_hash, reply) -> {
+      process.send(
+        reply,
+        update(sql.delete_account_session_by_token_hash(state.db, token_hash)),
+      )
+      actor.continue(state)
+    }
+
+    DeleteAccountSessionsForAccount(account_id, reply) -> {
+      process.send(
+        reply,
+        update(sql.delete_account_sessions_for_account(state.db, account_id)),
+      )
+      actor.continue(state)
+    }
+
+    DeleteOtherAccountSessions(account_id, keep_session_id, reply) -> {
+      process.send(
+        reply,
+        update(sql.delete_other_account_sessions(
+          state.db,
+          account_id,
+          keep_session_id,
+        )),
+      )
+      actor.continue(state)
+    }
+
+    DeleteExpiredAccountSessions(now_s, reply) -> {
+      process.send(
+        reply,
+        update(sql.delete_expired_account_sessions(
+          state.db,
+          int.to_float(now_s),
+        )),
+      )
+      actor.continue(state)
+    }
+
     ListDeletedWorkspaces(reply) -> {
       let result = case sql.list_deleted_workspaces(state.db) {
         Ok(returned) ->
@@ -2101,4 +2533,29 @@ pub fn boot_sweeps(cfg: Config, db: store.Store) -> Nil {
       }
   }
   workspace_gc.sweep(db)
+}
+
+fn account_from_row(
+  id: String,
+  username: String,
+  password_hash: String,
+  role_raw: String,
+  disabled_s: Int,
+  created_s: Int,
+  updated_s: Int,
+) -> Result(store.StoredAccount, String) {
+  use role <- result.try(auth.role_from_string(role_raw))
+  let disabled_at = case disabled_s {
+    0 -> None
+    n -> Some(n)
+  }
+  Ok(auth.Account(
+    id: id,
+    username: username,
+    password_hash: password_hash,
+    role: role,
+    disabled_at: disabled_at,
+    created_at: created_s,
+    updated_at: updated_s,
+  ))
 }

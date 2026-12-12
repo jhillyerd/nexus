@@ -15,6 +15,7 @@ import gleam/option.{None, Some}
 import gleam/order
 import gleam/otp/actor
 import gleam/string
+import nexus/auth
 import nexus/bot
 import nexus/node
 import nexus/store.{
@@ -57,6 +58,14 @@ pub type Event {
   EvUpsertPlugin(name: String)
   EvUpsertMcpServer(name: String)
   EvDeleteMcpServer(name: String)
+  EvInsertAccount(id: String)
+  EvUpdateAccountRole(id: String, role: auth.Role)
+  EvDisableAccount(id: String)
+  EvEnableAccount(id: String)
+  EvUpdateAccountPassword(id: String)
+  EvDeleteAccount(id: String)
+  EvInsertAccountSession(id: String)
+  EvDeleteAccountSession(id: String)
 }
 
 pub type MockMsg {
@@ -183,6 +192,76 @@ pub type MockMsg {
     reply: Subject(Result(Nil, String)),
   )
   DeleteMcpServer(name: String, reply: Subject(Result(Nil, String)))
+  // ---- account & session rows (docs/plans/auth.md, Phase 1) ----
+  CountAccounts(reply: Subject(Result(Int, String)))
+  ListAccounts(reply: Subject(Result(List(store.StoredAccount), String)))
+  GetAccount(
+    id: String,
+    reply: Subject(Result(option.Option(store.StoredAccount), String)),
+  )
+  GetAccountByUsername(
+    username: String,
+    reply: Subject(Result(option.Option(store.StoredAccount), String)),
+  )
+  InsertInitialAdmin(
+    account: store.StoredAccount,
+    reply: Subject(Result(Bool, String)),
+  )
+  InsertAccount(
+    account: store.StoredAccount,
+    reply: Subject(Result(Nil, String)),
+  )
+  UpdateAccountRole(
+    id: String,
+    role: auth.Role,
+    updated_at: Int,
+    reply: Subject(Result(Bool, String)),
+  )
+  DisableAccount(
+    id: String,
+    disabled_at: Int,
+    reply: Subject(Result(Bool, String)),
+  )
+  EnableAccount(
+    id: String,
+    updated_at: Int,
+    reply: Subject(Result(Bool, String)),
+  )
+  UpdateAccountPassword(
+    id: String,
+    password_hash: String,
+    updated_at: Int,
+    reply: Subject(Result(Bool, String)),
+  )
+  DeleteAccount(id: String, reply: Subject(Result(Bool, String)))
+  InsertAccountSession(
+    session: store.StoredAccountSession,
+    reply: Subject(Result(Nil, String)),
+  )
+  GetAccountSessionByTokenHash(
+    token_hash: String,
+    reply: Subject(Result(option.Option(store.StoredResolvedSession), String)),
+  )
+  TouchAccountSession(
+    id: String,
+    last_seen_at: Int,
+    reply: Subject(Result(Nil, String)),
+  )
+  DeleteAccountSession(id: String, reply: Subject(Result(Nil, String)))
+  DeleteAccountSessionByTokenHash(
+    token_hash: String,
+    reply: Subject(Result(Nil, String)),
+  )
+  DeleteAccountSessionsForAccount(
+    account_id: String,
+    reply: Subject(Result(Nil, String)),
+  )
+  DeleteOtherAccountSessions(
+    account_id: String,
+    keep_session_id: String,
+    reply: Subject(Result(Nil, String)),
+  )
+  DeleteExpiredAccountSessions(now_s: Int, reply: Subject(Result(Nil, String)))
   // ---- test-only introspection ----
   Events(reply: Subject(List(Event)))
   Rows(reply: Subject(List(#(String, List(store.MessageRow)))))
@@ -201,6 +280,10 @@ pub type MockMsg {
   Plugins(reply: Subject(List(store.StoredPlugin)))
   /// Every stored MCP server, name-sorted — for direct row assertions.
   McpServers(reply: Subject(List(store.StoredMcpServer)))
+  /// Every stored account, created_at/id-sorted — for direct row assertions.
+  Accounts(reply: Subject(List(store.StoredAccount)))
+  /// Every stored session, id-sorted — for direct row assertions.
+  AccountSessions(reply: Subject(List(store.StoredAccountSession)))
   /// Test-only: truncate a thread's stored rows back to `keep_rows` and
   /// its persisted message count to `messages` to model a crash between
   /// commits — the next Commit re-emits the delta, which is exactly the
@@ -239,6 +322,8 @@ type State {
     workspaces: Dict(String, store.StoredWorkspace),
     plugins: Dict(String, store.StoredPlugin),
     mcp_servers: Dict(String, store.StoredMcpServer),
+    accounts: Dict(String, store.StoredAccount),
+    sessions: Dict(String, store.StoredAccountSession),
     events: List(Event),
   )
 }
@@ -336,6 +421,8 @@ pub fn start() -> Subject(MockMsg) {
           workspaces: dict.new(),
           plugins: dict.new(),
           mcp_servers: dict.new(),
+          accounts: dict.new(),
+          sessions: dict.new(),
           events: [],
         ),
       )
@@ -452,6 +539,59 @@ pub fn seam(mock: Subject(MockMsg)) -> Store {
     delete_mcp_server: fn(name) {
       call(mock, 5000, fn(r) { DeleteMcpServer(name, r) })
     },
+    count_accounts: fn() { call(mock, 5000, CountAccounts) },
+    list_accounts: fn() { call(mock, 5000, ListAccounts) },
+    get_account: fn(id) { call(mock, 5000, fn(r) { GetAccount(id, r) }) },
+    get_account_by_username: fn(username) {
+      call(mock, 5000, fn(r) { GetAccountByUsername(username, r) })
+    },
+    insert_initial_admin: fn(account) {
+      call(mock, 5000, fn(r) { InsertInitialAdmin(account, r) })
+    },
+    insert_account: fn(account) {
+      call(mock, 5000, fn(r) { InsertAccount(account, r) })
+    },
+    update_account_role: fn(id, role, updated_at) {
+      call(mock, 5000, fn(r) { UpdateAccountRole(id, role, updated_at, r) })
+    },
+    disable_account: fn(id, disabled_at) {
+      call(mock, 5000, fn(r) { DisableAccount(id, disabled_at, r) })
+    },
+    enable_account: fn(id, updated_at) {
+      call(mock, 5000, fn(r) { EnableAccount(id, updated_at, r) })
+    },
+    update_account_password: fn(id, password_hash, updated_at) {
+      call(mock, 5000, fn(r) {
+        UpdateAccountPassword(id, password_hash, updated_at, r)
+      })
+    },
+    delete_account: fn(id) { call(mock, 5000, fn(r) { DeleteAccount(id, r) }) },
+    insert_account_session: fn(session) {
+      call(mock, 5000, fn(r) { InsertAccountSession(session, r) })
+    },
+    get_account_session_by_token_hash: fn(token_hash) {
+      call(mock, 5000, fn(r) { GetAccountSessionByTokenHash(token_hash, r) })
+    },
+    touch_account_session: fn(id, last_seen_at) {
+      call(mock, 5000, fn(r) { TouchAccountSession(id, last_seen_at, r) })
+    },
+    delete_account_session: fn(id) {
+      call(mock, 5000, fn(r) { DeleteAccountSession(id, r) })
+    },
+    delete_account_session_by_token_hash: fn(token_hash) {
+      call(mock, 5000, fn(r) { DeleteAccountSessionByTokenHash(token_hash, r) })
+    },
+    delete_account_sessions_for_account: fn(account_id) {
+      call(mock, 5000, fn(r) { DeleteAccountSessionsForAccount(account_id, r) })
+    },
+    delete_other_account_sessions: fn(account_id, keep_session_id) {
+      call(mock, 5000, fn(r) {
+        DeleteOtherAccountSessions(account_id, keep_session_id, r)
+      })
+    },
+    delete_expired_account_sessions: fn(now_s) {
+      call(mock, 5000, fn(r) { DeleteExpiredAccountSessions(now_s, r) })
+    },
   )
 }
 
@@ -506,6 +646,18 @@ pub fn plugins(mock: Subject(MockMsg)) -> List(store.StoredPlugin) {
 /// (envelopes included: the mock holds ciphertext, like the real store).
 pub fn mcp_servers(mock: Subject(MockMsg)) -> List(store.StoredMcpServer) {
   call(mock, 5000, McpServers)
+}
+
+/// Every stored account, ordered by created_at then id.
+pub fn accounts(mock: Subject(MockMsg)) -> List(store.StoredAccount) {
+  call(mock, 5000, Accounts)
+}
+
+/// Every stored account session, id-sorted.
+pub fn account_sessions(
+  mock: Subject(MockMsg),
+) -> List(store.StoredAccountSession) {
+  call(mock, 5000, AccountSessions)
 }
 
 /// Truncate a thread's stored rows (models a crash between commits so
@@ -2207,6 +2359,372 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
       actor.continue(state)
     }
 
+    // ---- account & session rows (docs/plans/auth.md, Phase 1) ----
+    CountAccounts(reply) -> {
+      process.send(reply, Ok(dict.size(state.accounts)))
+      actor.continue(state)
+    }
+
+    ListAccounts(reply) -> {
+      process.send(reply, Ok(sorted_accounts(state.accounts)))
+      actor.continue(state)
+    }
+
+    GetAccount(id, reply) -> {
+      let found = case dict.get(state.accounts, id) {
+        Ok(acct) -> Some(acct)
+        Error(_) -> None
+      }
+      process.send(reply, Ok(found))
+      actor.continue(state)
+    }
+
+    GetAccountByUsername(username, reply) -> {
+      let target = string.lowercase(username)
+      let found =
+        state.accounts
+        |> dict.values
+        |> list.find(fn(acct) { string.lowercase(acct.username) == target })
+      case found {
+        Ok(acct) -> process.send(reply, Ok(Some(acct)))
+        Error(_) -> process.send(reply, Ok(None))
+      }
+      actor.continue(state)
+    }
+
+    InsertInitialAdmin(account, reply) ->
+      case dict.size(state.accounts) == 0 {
+        False -> {
+          process.send(reply, Ok(False))
+          actor.continue(state)
+        }
+        True -> {
+          let stored =
+            auth.Account(
+              ..account,
+              role: auth.Admin,
+              disabled_at: None,
+              updated_at: account.created_at,
+            )
+          process.send(reply, Ok(True))
+          actor.continue(
+            State(
+              ..state,
+              accounts: dict.insert(state.accounts, stored.id, stored),
+              events: [EvInsertAccount(stored.id), ..state.events],
+            ),
+          )
+        }
+      }
+
+    InsertAccount(account, reply) -> {
+      let lower_name = string.lowercase(account.username)
+      let dup_name =
+        state.accounts
+        |> dict.values
+        |> list.any(fn(existing) {
+          string.lowercase(existing.username) == lower_name
+        })
+      case dict.has_key(state.accounts, account.id), dup_name {
+        True, _ -> {
+          process.send(reply, Error("duplicate account id " <> account.id))
+          actor.continue(state)
+        }
+        _, True -> {
+          process.send(
+            reply,
+            Error("username " <> account.username <> " already exists"),
+          )
+          actor.continue(state)
+        }
+        False, False -> {
+          let stored = auth.Account(..account, updated_at: account.created_at)
+          process.send(reply, Ok(Nil))
+          actor.continue(
+            State(
+              ..state,
+              accounts: dict.insert(state.accounts, stored.id, stored),
+              events: [EvInsertAccount(stored.id), ..state.events],
+            ),
+          )
+        }
+      }
+    }
+
+    UpdateAccountRole(id, role, updated_at, reply) ->
+      case dict.get(state.accounts, id) {
+        Error(_) -> {
+          process.send(reply, Ok(False))
+          actor.continue(state)
+        }
+        Ok(acct) -> {
+          let allowed =
+            role == auth.Admin
+            || acct.role != auth.Admin
+            || acct.disabled_at != None
+            || has_other_active_admin(state.accounts, id)
+          case allowed {
+            False -> {
+              process.send(reply, Ok(False))
+              actor.continue(state)
+            }
+            True -> {
+              let updated =
+                auth.Account(..acct, role: role, updated_at: updated_at)
+              process.send(reply, Ok(True))
+              actor.continue(
+                State(
+                  ..state,
+                  accounts: dict.insert(state.accounts, id, updated),
+                  events: [EvUpdateAccountRole(id, role), ..state.events],
+                ),
+              )
+            }
+          }
+        }
+      }
+
+    DisableAccount(id, disabled_at, reply) ->
+      case dict.get(state.accounts, id) {
+        Error(_) -> {
+          process.send(reply, Ok(False))
+          actor.continue(state)
+        }
+        Ok(acct) -> {
+          let allowed =
+            acct.role != auth.Admin
+            || acct.disabled_at != None
+            || has_other_active_admin(state.accounts, id)
+          case allowed {
+            False -> {
+              process.send(reply, Ok(False))
+              actor.continue(state)
+            }
+            True -> {
+              let updated =
+                auth.Account(
+                  ..acct,
+                  disabled_at: Some(disabled_at),
+                  updated_at: disabled_at,
+                )
+              let sessions =
+                dict.filter(state.sessions, fn(_k, s) { s.account_id != id })
+              process.send(reply, Ok(True))
+              actor.continue(
+                State(
+                  ..state,
+                  accounts: dict.insert(state.accounts, id, updated),
+                  sessions: sessions,
+                  events: [EvDisableAccount(id), ..state.events],
+                ),
+              )
+            }
+          }
+        }
+      }
+
+    EnableAccount(id, updated_at, reply) ->
+      case dict.get(state.accounts, id) {
+        Error(_) -> {
+          process.send(reply, Ok(False))
+          actor.continue(state)
+        }
+        Ok(acct) -> {
+          let updated =
+            auth.Account(..acct, disabled_at: None, updated_at: updated_at)
+          process.send(reply, Ok(True))
+          actor.continue(
+            State(
+              ..state,
+              accounts: dict.insert(state.accounts, id, updated),
+              events: [EvEnableAccount(id), ..state.events],
+            ),
+          )
+        }
+      }
+
+    UpdateAccountPassword(id, password_hash, updated_at, reply) ->
+      case dict.get(state.accounts, id) {
+        Error(_) -> {
+          process.send(reply, Ok(False))
+          actor.continue(state)
+        }
+        Ok(acct) -> {
+          let updated =
+            auth.Account(
+              ..acct,
+              password_hash: password_hash,
+              updated_at: updated_at,
+            )
+          process.send(reply, Ok(True))
+          actor.continue(
+            State(
+              ..state,
+              accounts: dict.insert(state.accounts, id, updated),
+              events: [EvUpdateAccountPassword(id), ..state.events],
+            ),
+          )
+        }
+      }
+
+    DeleteAccount(id, reply) ->
+      case dict.get(state.accounts, id) {
+        Error(_) -> {
+          process.send(reply, Ok(False))
+          actor.continue(state)
+        }
+        Ok(acct) -> {
+          let allowed =
+            acct.role != auth.Admin
+            || acct.disabled_at != None
+            || has_other_active_admin(state.accounts, id)
+          case allowed {
+            False -> {
+              process.send(reply, Ok(False))
+              actor.continue(state)
+            }
+            True -> {
+              let sessions =
+                dict.filter(state.sessions, fn(_k, s) { s.account_id != id })
+              process.send(reply, Ok(True))
+              actor.continue(
+                State(
+                  ..state,
+                  accounts: dict.delete(state.accounts, id),
+                  sessions: sessions,
+                  events: [EvDeleteAccount(id), ..state.events],
+                ),
+              )
+            }
+          }
+        }
+      }
+
+    InsertAccountSession(session, reply) -> {
+      let dup_token =
+        state.sessions
+        |> dict.values
+        |> list.any(fn(s) { s.token_hash == session.token_hash })
+      case
+        dict.has_key(state.sessions, session.id),
+        dup_token,
+        dict.has_key(state.accounts, session.account_id)
+      {
+        True, _, _ -> {
+          process.send(reply, Error("duplicate session id " <> session.id))
+          actor.continue(state)
+        }
+        _, True, _ -> {
+          process.send(reply, Error("duplicate session token_hash"))
+          actor.continue(state)
+        }
+        _, _, False -> {
+          process.send(reply, Error("unknown account " <> session.account_id))
+          actor.continue(state)
+        }
+        False, False, True -> {
+          process.send(reply, Ok(Nil))
+          actor.continue(
+            State(
+              ..state,
+              sessions: dict.insert(state.sessions, session.id, session),
+              events: [EvInsertAccountSession(session.id), ..state.events],
+            ),
+          )
+        }
+      }
+    }
+
+    GetAccountSessionByTokenHash(token_hash, reply) -> {
+      let found =
+        state.sessions
+        |> dict.values
+        |> list.find(fn(s) { s.token_hash == token_hash })
+      case found {
+        Error(_) -> process.send(reply, Ok(None))
+        Ok(session) ->
+          case dict.get(state.accounts, session.account_id) {
+            Ok(account) ->
+              process.send(
+                reply,
+                Ok(
+                  Some(auth.ResolvedSession(session: session, account: account)),
+                ),
+              )
+            Error(_) -> process.send(reply, Ok(None))
+          }
+      }
+      actor.continue(state)
+    }
+
+    TouchAccountSession(id, last_seen_at, reply) -> {
+      let sessions = case dict.get(state.sessions, id) {
+        Ok(s) ->
+          dict.insert(
+            state.sessions,
+            id,
+            auth.AccountSession(..s, last_seen_at: last_seen_at),
+          )
+        Error(_) -> state.sessions
+      }
+      process.send(reply, Ok(Nil))
+      actor.continue(State(..state, sessions: sessions))
+    }
+
+    DeleteAccountSession(id, reply) -> {
+      process.send(reply, Ok(Nil))
+      actor.continue(
+        State(..state, sessions: dict.delete(state.sessions, id), events: [
+          EvDeleteAccountSession(id),
+          ..state.events
+        ]),
+      )
+    }
+
+    DeleteAccountSessionByTokenHash(token_hash, reply) -> {
+      let sessions =
+        dict.filter(state.sessions, fn(_k, s) { s.token_hash != token_hash })
+      process.send(reply, Ok(Nil))
+      actor.continue(State(..state, sessions: sessions))
+    }
+
+    DeleteAccountSessionsForAccount(account_id, reply) -> {
+      let sessions =
+        dict.filter(state.sessions, fn(_k, s) { s.account_id != account_id })
+      process.send(reply, Ok(Nil))
+      actor.continue(State(..state, sessions: sessions))
+    }
+
+    DeleteOtherAccountSessions(account_id, keep_session_id, reply) -> {
+      let sessions =
+        dict.filter(state.sessions, fn(_k, s) {
+          s.account_id != account_id || s.id == keep_session_id
+        })
+      process.send(reply, Ok(Nil))
+      actor.continue(State(..state, sessions: sessions))
+    }
+
+    DeleteExpiredAccountSessions(now_s, reply) -> {
+      let sessions =
+        dict.filter(state.sessions, fn(_k, s) { s.expires_at > now_s })
+      process.send(reply, Ok(Nil))
+      actor.continue(State(..state, sessions: sessions))
+    }
+
+    Accounts(reply) -> {
+      process.send(reply, sorted_accounts(state.accounts))
+      actor.continue(state)
+    }
+
+    AccountSessions(reply) -> {
+      let sessions =
+        state.sessions
+        |> dict.values
+        |> list.sort(fn(a, b) { string.compare(a.id, b.id) })
+      process.send(reply, sessions)
+      actor.continue(state)
+    }
+
     Grants(reply) -> {
       let grants =
         state.grants
@@ -2463,4 +2981,28 @@ fn tombstone_for_threads(
     })
   let sorted = list.sort(tombstoned, fn(a, b) { string.compare(a.id, b.id) })
   #(updated, sorted)
+}
+
+fn sorted_accounts(
+  accounts: Dict(String, store.StoredAccount),
+) -> List(store.StoredAccount) {
+  accounts
+  |> dict.values
+  |> list.sort(fn(a, b) {
+    case int.compare(a.created_at, b.created_at) {
+      order.Eq -> string.compare(a.id, b.id)
+      other -> other
+    }
+  })
+}
+
+fn has_other_active_admin(
+  accounts: Dict(String, store.StoredAccount),
+  exclude_id: String,
+) -> Bool {
+  accounts
+  |> dict.values
+  |> list.any(fn(a) {
+    a.id != exclude_id && a.role == auth.Admin && a.disabled_at == None
+  })
 }
