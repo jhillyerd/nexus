@@ -3045,6 +3045,13 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
 #app .ch-archived-chip { font-size: var(--nexus-text-label); border: 1px solid
   color-mix(in srgb, currentColor 25%, transparent); border-radius: 999px;
   padding: .1rem .5rem; color: var(--pico-muted-color); flex-shrink: 0; }
+/* Inline banner shown above the disabled composer when a thread failed
+   lazy_start and is displayed in read-only mode. */
+#read-only-bar { display: flex; align-items: center; gap: .75rem;
+  padding: .5rem .85rem; font-size: var(--nexus-text-sm);
+  border-top: 1px solid color-mix(in srgb, var(--pico-del-color) 40%, transparent);
+  background: color-mix(in srgb, var(--pico-del-color) 10%, transparent);
+  color: var(--pico-del-color); overflow-wrap: anywhere; }
 /* Inline restore bar shown above the disabled composer when viewing an
    archived thread or channel. */
 #archived-bar { display: flex; align-items: center; justify-content: space-between;

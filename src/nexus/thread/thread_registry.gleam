@@ -207,6 +207,16 @@ pub type UpgradeOutcome {
   UpgradeRefused
 }
 
+/// Outcome of `join_thread`: either the subscriber joined a live thread actor,
+/// the thread failed to start (e.g. an unknown tool name or disabled provider)
+/// and its persisted history was replayed read-only onto the subscriber, or
+/// the thread id does not exist.
+pub type JoinResult {
+  Joined
+  ReadOnly(reason: String)
+  NotFound
+}
+
 pub type Msg {
   /// Start a new thread from `NewThread` (provider pin + model + optional
   /// explicit system prompt + optional explicit toolset) — the toolset
@@ -229,6 +239,19 @@ pub type Msg {
   /// (Phase 2: which lazily starts a hydrated actor). `Error(Nil)` for
   /// unknown ids or for threads whose restart failed.
   Get(id: String, reply: Subject(Result(Subject(thread.Msg), Nil)))
+  /// Join a thread as an event subscriber. When a dormant thread fails
+  /// `lazy_start`, replays persisted history read-only onto `sub` when
+  /// readable and replies `ReadOnly(reason)` so the UI can display the
+  /// conversation and failure reason instead of a blank pane.
+  Join(
+    id: String,
+    sub: Subject(thread.ThreadEvent),
+    visit: Int,
+    reply: Subject(JoinResult),
+  )
+  /// Detach an event subscriber from an already-live thread actor without
+  /// triggering `lazy_start` on dormant threads.
+  Leave(id: String, sub: Subject(thread.ThreadEvent))
   /// Does the thread's frozen toolset include environment tools?
   /// (environments plan Phase 2b-3): the node route's join-authorization
   /// check — an environment-role join is refused on threads with no
@@ -485,11 +508,24 @@ type State {
   )
 }
 
-/// The outcome of resolving a Get: either a subject to reply with, or a
-/// state transition the caller must install (lazy start / retry).
+/// How `Join` should replay history when `resolve_for_get` returns `Failed`.
+type ReadOnlyReplay {
+  /// History itself could not be read; skip replay and reply immediately.
+  NoReplay
+  /// Load and replay persisted history from the store on a one-shot process.
+  LoadFromStore
+  /// Reuse the transcript already rebuilt before actor startup failed.
+  Rebuilt(transcript: Transcript, last_context_tokens: Option(Int))
+}
+
+/// The outcome of resolving a Get/Join: either a live subject, a state
+/// transition the caller must install (lazy start / retry), a start failure
+/// with a human-readable reason (so `Join` can fall back to read-only replay),
+/// or truly missing.
 type Resolved {
   Subject(subject: Subject(thread.Msg))
   Missing
+  Failed(reason: String, context_window: Option(Int), replay: ReadOnlyReplay)
   Started(next: State)
 }
 
@@ -1657,46 +1693,12 @@ fn handle_rest(state: State, msg: Msg) -> actor.Next(State, Msg) {
       actor.continue(state)
     }
     Get(id, reply) -> {
-      let resolved = case dict.get(state.threads, id) {
-        Ok(record) ->
-          case record.start_error {
-            Some(_) ->
-              // A persisted thread whose rehydrating restart failed:
-              // retry now rather than staying unavailable (the store may
-              // have come back). Unpersisted ones stay Phase 1.
-              case record.persisted {
-                True -> retry_rehydrate(state, record)
-                False -> Missing
-              }
-            None ->
-              // A dead actor with its DOWN still queued passes the same
-              // retry: a subject to a dead process is useless to every
-              // caller (the routes ask it and would crash), and the
-              // restart is exactly the failed-start machinery. The stale
-              // Down for the OLD pid arrives later and misses the
-              // replaced record (find_by_pid) — ignored.
-              case process.is_alive(record.pid) {
-                True -> Subject(record.subject)
-                False ->
-                  case record.persisted {
-                    True -> retry_rehydrate(state, record)
-                    False -> Missing
-                  }
-              }
-          }
-        Error(_) ->
-          // Phase 2: a stored-but-not-live id lazily starts hydrated.
-          case dict.get(state.dormant, id) {
-            Ok(summary) -> lazy_start(state, summary)
-            Error(_) -> Missing
-          }
-      }
-      case resolved {
+      case resolve_for_get(state, id) {
         Subject(subject) -> {
           process.send(reply, Ok(subject))
           actor.continue(state)
         }
-        Missing -> {
+        Missing | Failed(..) -> {
           process.send(reply, Error(Nil))
           actor.continue(state)
         }
@@ -1708,6 +1710,70 @@ fn handle_rest(state: State, msg: Msg) -> actor.Next(State, Msg) {
           actor.continue(next)
         }
       }
+    }
+
+    Join(id, sub, visit, reply) -> {
+      case resolve_for_get(state, id) {
+        Subject(subject) -> {
+          process.send(subject, thread.Join(sub, visit))
+          process.send(reply, Joined)
+          actor.continue(state)
+        }
+        Started(next) -> {
+          case dict.get(next.threads, id) {
+            Ok(record) -> {
+              process.send(record.subject, thread.Join(sub, visit))
+              process.send(reply, Joined)
+            }
+            Error(_) -> process.send(reply, NotFound)
+          }
+          actor.continue(next)
+        }
+        Failed(reason, context_window, replay) -> {
+          case replay {
+            NoReplay -> process.send(reply, ReadOnly(reason))
+            LoadFromStore | Rebuilt(..) -> {
+              // Run store reads, usage estimation, and message replay on an
+              // unlinked one-shot process so the registry actor stays
+              // responsive to concurrent Get/Create/List calls. The reply
+              // subject is callable from any process and fires after replay
+              // completes.
+              let store = state.store
+              let _ =
+                process.spawn_unlinked(fn() {
+                  replay_read_only(
+                    store,
+                    id,
+                    visit,
+                    sub,
+                    reply,
+                    reason,
+                    context_window,
+                    replay,
+                  )
+                })
+              Nil
+            }
+          }
+          actor.continue(state)
+        }
+        Missing -> {
+          process.send(reply, NotFound)
+          actor.continue(state)
+        }
+      }
+    }
+
+    Leave(id, sub) -> {
+      case dict.get(state.threads, id) {
+        Ok(record) ->
+          case record.start_error, process.is_alive(record.pid) {
+            None, True -> process.send(record.subject, thread.Leave(sub))
+            _, _ -> Nil
+          }
+        Error(_) -> Nil
+      }
+      actor.continue(state)
     }
 
     List(reply) -> {
@@ -2549,9 +2615,16 @@ fn rebuild_transcript(
   state: State,
   id: String,
 ) -> Result(#(Transcript, List(String), Option(Int)), String) {
-  use stored <- result.try(state.store.get_thread(id))
-  use rows <- result.try(state.store.load_messages(id))
-  use compactions <- result.try(state.store.load_compactions(id))
+  rebuild_transcript_from_store(state.store, id)
+}
+
+fn rebuild_transcript_from_store(
+  store_seam: store.Store,
+  id: String,
+) -> Result(#(Transcript, List(String), Option(Int)), String) {
+  use stored <- result.try(store_seam.get_thread(id))
+  use rows <- result.try(store_seam.load_messages(id))
+  use compactions <- result.try(store_seam.load_compactions(id))
   let base_transcript =
     store.transcript_from_rows(stored.summary.model, stored.system_prompt, rows)
   let total = transcript.length(base_transcript)
@@ -2622,6 +2695,95 @@ fn roster_from_rows(rows: List(store.MessageRow)) -> Option(List(String)) {
   })
 }
 
+fn replay_read_only(
+  store_seam: store.Store,
+  id: String,
+  visit: Int,
+  sub: Subject(thread.ThreadEvent),
+  reply: Subject(JoinResult),
+  reason: String,
+  context_window: Option(Int),
+  replay: ReadOnlyReplay,
+) -> Nil {
+  let loaded = case replay {
+    Rebuilt(tr, last_context_tokens) -> Ok(#(tr, last_context_tokens))
+    LoadFromStore ->
+      case rebuild_transcript_from_store(store_seam, id) {
+        Ok(#(tr, _roster, last_context_tokens)) ->
+          Ok(#(tr, last_context_tokens))
+        Error(error) -> {
+          log_store_error("read_only_replay " <> id, error)
+          Error(Nil)
+        }
+      }
+    NoReplay -> Error(Nil)
+  }
+  case loaded {
+    Ok(#(tr, last_context_tokens)) -> {
+      // Display-only estimate: tool resolution may be why lazy_start failed,
+      // so `default_options()` (`tools: []`) is used when `last_context_tokens`
+      // is absent, which slightly undercounts relative to a live tool envelope.
+      let usage =
+        thread.initial_usage(
+          tr,
+          transcript.default_options(),
+          context_window,
+          last_context_tokens,
+          True,
+        )
+      thread.replay_transcript(
+        id,
+        visit,
+        sub,
+        transcript.model(tr),
+        transcript.length(tr),
+        [],
+        usage,
+        tr,
+      )
+    }
+    Error(Nil) -> Nil
+  }
+  process.send(reply, ReadOnly(reason))
+}
+
+fn resolve_for_get(state: State, id: String) -> Resolved {
+  case dict.get(state.threads, id) {
+    Ok(record) ->
+      case record.start_error {
+        Some(_) ->
+          // A persisted thread whose rehydrating restart failed:
+          // retry now rather than staying unavailable (the store may
+          // have come back). Unpersisted ones stay Phase 1.
+          case record.persisted {
+            True -> retry_rehydrate(state, record)
+            False -> Missing
+          }
+        None ->
+          // A dead actor with its DOWN still queued passes the same
+          // retry: a subject to a dead process is useless to every
+          // caller (the routes ask it and would crash), and the
+          // restart is exactly the failed-start machinery. The stale
+          // Down for the OLD pid arrives later and misses the
+          // replaced record (find_by_pid) — ignored.
+          case process.is_alive(record.pid) {
+            True -> Subject(record.subject)
+            False ->
+              case record.persisted {
+                True -> retry_rehydrate(state, record)
+                False -> Missing
+              }
+          }
+      }
+    Error(_) ->
+      // Phase 2: a stored-but-not-live id lazily starts hydrated.
+      case dict.get(state.dormant, id) {
+        Ok(summary) -> lazy_start(state, summary)
+        Error(_) -> Missing
+      }
+  }
+}
+
 /// Lazily start a dormant (stored-but-not-live) thread, hydrated from the
 /// store. Replies through the returned state transition; unknown-store
 /// failures keep the thread dormant (the next Get retries).
@@ -2633,16 +2795,28 @@ fn lazy_start(state: State, summary: StoredSummary) -> Resolved {
   // Get later (e.g. after re-enabling) retries it.
   case state.resolve_provider(summary.provider_id) {
     Error(reason) -> {
+      let #(log_reason, user_reason) = case reason {
+        ProviderUnknown -> #(
+          "unknown",
+          "provider \"" <> summary.provider_id <> "\" is not configured",
+        )
+        ProviderDisabled -> #(
+          "disabled",
+          "provider \"" <> summary.provider_id <> "\" is disabled",
+        )
+        ProviderKeyUnavailable -> #(
+          "key unavailable",
+          "provider \""
+            <> summary.provider_id
+            <> "\" credentials are unavailable",
+        )
+      }
       log.warn("registry", "lazy_start failed", [
         log.str("thread_id", summary.id),
         log.str("provider_id", summary.provider_id),
-        log.str("reason", case reason {
-          ProviderUnknown -> "unknown"
-          ProviderDisabled -> "disabled"
-          ProviderKeyUnavailable -> "key unavailable"
-        }),
+        log.str("reason", log_reason),
       ])
-      Missing
+      Failed(user_reason, summary.context_window, LoadFromStore)
     }
     Ok(endpoint) -> {
       // Filter out known compiled-in plugin tools and unmounted/disabled MCP
@@ -2667,7 +2841,7 @@ fn lazy_start(state: State, summary: StoredSummary) -> Resolved {
             ),
             log.str("reason", reason),
           ])
-          Missing
+          Failed(reason, summary.context_window, LoadFromStore)
         }
         Ok(#(state, resolved)) -> {
           // The environment wrapper rides hydration (environments plan
@@ -2708,7 +2882,11 @@ fn lazy_start(state: State, summary: StoredSummary) -> Resolved {
           case rebuild_transcript(state, summary.id) {
             Error(error) -> {
               log_store_error("lazy_start " <> summary.id, error)
-              Missing
+              Failed(
+                "thread history could not be loaded",
+                summary.context_window,
+                NoReplay,
+              )
             }
             Ok(#(transcript, roster, last_context_tokens)) -> {
               // The roster row persists AT INSERT (insert_thread's
@@ -2778,7 +2956,11 @@ fn lazy_start(state: State, summary: StoredSummary) -> Resolved {
                     "lazy_start " <> summary.id,
                     string.inspect(reason),
                   )
-                  Missing
+                  Failed(
+                    "thread actor failed to start",
+                    summary.context_window,
+                    Rebuilt(transcript, last_context_tokens),
+                  )
                 }
               }
             }
@@ -2795,7 +2977,11 @@ fn retry_rehydrate(state: State, record: Record) -> Resolved {
   case rebuild_transcript(state, record.id) {
     Error(error) -> {
       log_store_error("retry_rehydrate " <> record.id, error)
-      Missing
+      Failed(
+        "thread history could not be loaded",
+        record.spec.context_window,
+        NoReplay,
+      )
     }
     Ok(#(transcript, roster, last_context_tokens)) -> {
       let spec =
@@ -2836,7 +3022,11 @@ fn retry_rehydrate(state: State, record: Record) -> Resolved {
             "retry_rehydrate " <> record.id,
             string.inspect(reason),
           )
-          Missing
+          Failed(
+            "thread actor failed to start",
+            record.spec.context_window,
+            Rebuilt(transcript, last_context_tokens),
+          )
         }
       }
     }
@@ -4339,6 +4529,28 @@ pub fn get(
   id: String,
 ) -> Result(Subject(thread.Msg), Nil) {
   actor.call(registry, 5000, fn(reply) { Get(id:, reply:) })
+}
+
+/// Join a thread as an event subscriber. When a dormant thread fails
+/// `lazy_start`, replays persisted history read-only onto `sub` and returns
+/// `ReadOnly(reason)` so the UI can show the conversation and failure reason.
+pub fn join_thread(
+  registry: Subject(Msg),
+  id: String,
+  sub: Subject(thread.ThreadEvent),
+  visit: Int,
+) -> JoinResult {
+  actor.call(registry, 5000, fn(reply) { Join(id:, sub:, visit:, reply:) })
+}
+
+/// Detach an event subscriber from a thread if its actor is live (never
+/// triggers `lazy_start` on dormant threads).
+pub fn leave_thread(
+  registry: Subject(Msg),
+  id: String,
+  sub: Subject(thread.ThreadEvent),
+) -> Nil {
+  process.send(registry, Leave(id:, sub:))
 }
 
 /// Dispatch manual context compaction (`/compact [focus]`) onto the resolved

@@ -12609,3 +12609,64 @@ pub fn settings_bot_mcp_server_toggles_test() {
   should_not_contain(failed_html, "No MCP servers configured")
   should_not_contain(failed_html, "not configured")
 }
+
+pub fn read_only_thread_shows_banner_disables_composer_and_resets_on_switch_test() {
+  let broken = meta_summary("s-ro", "Legacy", False, [], False, 1_700_000_000)
+  let healthy = meta_summary("s-ok", "Current", False, [], False, 1_700_000_001)
+  let selected =
+    new_model()
+    |> step(ui.ThreadsLoaded([broken, healthy]))
+    |> step(ui.Select("s-ro"))
+  let ro_visit = selected.visit
+  let model =
+    selected
+    |> step(ui.UserEcho("saved question", None, None))
+    |> step(ui.AssistantFull("saved answer", None))
+    |> step(ui.JoinReadOnly("s-ro", ro_visit, "unknown tool name: web_search"))
+
+  let html = view_string(model)
+  should_contain(html, "id=\"read-only-bar\"")
+  should_contain(html, "role=\"alert\"")
+  should_contain(
+    html,
+    "Read-only — this thread could not be started (unknown tool name: web_search).",
+  )
+  // Replayed history stays visible alongside the read-only notice.
+  should_contain(html, "saved question")
+  should_contain(html, "saved answer")
+  // Composer and Send button stand down.
+  should_contain(html, "Read-only — thread could not be started")
+  should_contain(html, "disabled id=\"input\"")
+  should_contain(html, "disabled id=\"send\"")
+
+  // Sends and compaction are ignored while read-only.
+  let after_send = step(model, ui.SendRequested("hello"))
+  after_send.composer |> should.equal(model.composer)
+  after_send.streaming |> should.be_false
+  after_send.log |> should.equal(model.log)
+
+  let after_compact = step(model, ui.SendRequested("/compact"))
+  after_compact.compacting |> should.be_false
+
+  let after_pane_compact = step(model, ui.PaneCompactRequested)
+  after_pane_compact.compacting |> should.be_false
+
+  // Hostile text in the failure reason renders as escaped text, never raw HTML.
+  let hostile_html =
+    selected
+    |> step(ui.JoinReadOnly("s-ro", ro_visit, "<script>alert(1)</script>"))
+    |> view_string
+  should_not_contain(hostile_html, "<script>alert(1)</script>")
+  should_contain(hostile_html, "&lt;script&gt;alert(1)&lt;/script&gt;")
+
+  // Switching to a healthy thread clears read-only mode and ignores stale
+  // JoinReadOnly deliveries from the previous visit.
+  let switched =
+    model
+    |> step(ui.Select("s-ok"))
+    |> step(ui.JoinReadOnly("s-ro", ro_visit, "stale failure"))
+  let switched_html = view_string(switched)
+  should_not_contain(switched_html, "id=\"read-only-bar\"")
+  should_not_contain(switched_html, "disabled id=\"input\"")
+  should_not_contain(switched_html, "disabled id=\"send\"")
+}
