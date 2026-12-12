@@ -118,6 +118,16 @@ let
         ProtectControlGroups = true;
       };
     };
+
+    mcpPackages = {
+      eval = evalNexus {
+        mcpPackages = [ pkgs.hello ];
+      };
+      sandboxBinSuffix = "/bin/bwrap";
+      expected = { };
+      expectedPathPrefix = "${pkgs.hello}/bin:";
+      expectedToolchain = cases.bwrap.eval.service.environment.NEXUS_WORKSPACE_TOOLCHAIN;
+    };
   };
 
   failures = lib.concatLists (
@@ -139,6 +149,29 @@ let
           else
             lib.optional (env ? NEXUS_WORKSPACE_SANDBOX_BIN)
               "${name}: unexpected NEXUS_WORKSPACE_SANDBOX_BIN=${builtins.toJSON env.NEXUS_WORKSPACE_SANDBOX_BIN}";
+        pathFailures =
+          let
+            path = builtins.unsafeDiscardStringContext (env.PATH or "");
+            helloBin = builtins.unsafeDiscardStringContext "${pkgs.hello}/bin";
+          in
+          lib.optionals (spec ? expectedPathPrefix) (
+            let
+              prefix = builtins.unsafeDiscardStringContext spec.expectedPathPrefix;
+            in
+            lib.optional (!lib.hasPrefix prefix path)
+              "${name}: environment.PATH expected prefix ${prefix}, got ${builtins.toJSON path}"
+          )
+          ++ lib.optionals (!(spec ? expectedPathPrefix)) (
+            lib.optional (lib.hasInfix helloBin path)
+              "${name}: unexpected ${helloBin} in environment.PATH=${builtins.toJSON path}"
+          );
+        toolchainFailures = lib.optionals (spec ? expectedToolchain) (
+          let
+            got = env.NEXUS_WORKSPACE_TOOLCHAIN or "";
+          in
+          lib.optional (got != spec.expectedToolchain)
+            "${name}: NEXUS_WORKSPACE_TOOLCHAIN expected ${builtins.toJSON spec.expectedToolchain}, got ${builtins.toJSON got}"
+        );
         serviceConfigFailures = lib.concatLists (
           lib.mapAttrsToList (
             attr: want:
@@ -150,7 +183,7 @@ let
           ) spec.expected
         );
       in
-      failedAssertions ++ sandboxBinFailures ++ serviceConfigFailures
+      failedAssertions ++ sandboxBinFailures ++ pathFailures ++ toolchainFailures ++ serviceConfigFailures
     ) cases
   );
 in
