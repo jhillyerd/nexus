@@ -580,6 +580,11 @@ pub type Model {
     /// screen readers receive a completion signal after `#log` dropped
     /// `aria-live` (Wave 4 F10 / OCR). Cleared on the next turn or switch.
     turn_notice: Option(String),
+    /// Non-empty when the currently selected thread failed `lazy_start` and
+    /// is being displayed in read-only mode (persisted history replayed from
+    /// the store without a live actor). Cleared on every selection change or
+    /// deselect.
+    read_only_reason: Option(String),
   )
 }
 
@@ -663,6 +668,10 @@ pub type Msg {
   SendRequested(String)
   SendAccepted
   SendRejected(String)
+  /// Selected thread failed `lazy_start` (or could not be found) on `Join`:
+  /// carry `id` and `visit` so a slow reply from a previous selection cannot
+  /// taint a newer visit.
+  JoinReadOnly(id: String, visit: Int, reason: String)
   CompactAccepted
   /// Manual compaction accepted after clicking `Compact context` in Thread
   /// Info (Wave 5 F25): unlike `/compact` from the composer, this must not
@@ -996,6 +1005,7 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       stopping: False,
       stop_gen: 0,
       turn_notice: None,
+      read_only_reason: None,
     )
   #(model, events_effect())
 }
@@ -1817,7 +1827,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
 
     SendRequested(text) -> {
       let text = string.trim(text)
-      case selected_archived(model) {
+      case selected_archived(model) || is_read_only(model) {
         True -> #(model, effect.none())
         False ->
           case compaction.parse_command(text) {
@@ -1923,6 +1933,12 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       #(Model(..model, log: [NoteLine(True, note), ..model.log]), effect.none())
     }
 
+    JoinReadOnly(id, visit, reason) ->
+      case model.selected == Some(id) && model.visit == visit {
+        True -> #(Model(..model, read_only_reason: Some(reason)), effect.none())
+        False -> #(model, effect.none())
+      }
+
     // Only rotate the composer here; `compacting` is armed on dispatch and
     // cleared by `CompactionFinished` / `CompactRejected` so a fast compaction
     // finishing before `CompactAccepted` arrives cannot re-lock the composer.
@@ -1937,7 +1953,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
 
     PaneCompactRequested ->
       case
-        selected_archived(model),
+        selected_archived(model) || is_read_only(model),
         model.streaming
         || model.compacting
         || model.create_pending
@@ -3019,6 +3035,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               guard: False,
               turn_base: 0,
               turn_notice: None,
+              read_only_reason: None,
               model_label: "",
               pop: None,
               suppress_autoselect: False,
@@ -3473,6 +3490,7 @@ fn deselect(model: Model, label: String) -> Model {
     compacting: False,
     stopping: False,
     turn_notice: None,
+    read_only_reason: None,
     menu_open: None,
     archived_undo: None,
   )
@@ -3839,6 +3857,7 @@ fn apply_threads_loaded(
         Model(
           ..next,
           visit: next.visit + 1,
+          read_only_reason: None,
           // The new selection's resolution is in flight (batched
           // below) — hold it against any further queued refresh,
           // but only when it is absent from this list (only a
@@ -3869,6 +3888,7 @@ fn apply_threads_loaded(
         Model(
           ..next,
           visit: next.visit + 1,
+          read_only_reason: None,
           channel_pending: case list.any(summaries, fn(s) { s.id == id }) {
             True -> None
             False -> Some(id)
@@ -3883,7 +3903,7 @@ fn apply_threads_loaded(
         ]),
       )
     }
-    None, _ -> #(next, effect.none())
+    None, _ -> #(Model(..next, read_only_reason: None), effect.none())
   }
   #(next, eff)
 }
@@ -3965,10 +3985,13 @@ fn join_effect(model: Model, id: String) -> Effect(Msg) {
   let visit = model.visit
   case model.events {
     Some(events) ->
-      effect.from(fn(_dispatch) {
-        case thread_registry.get(registry, id) {
-          Ok(subject) -> process.send(subject, thread.Join(events, visit))
-          Error(_) -> Nil
+      effect.from(fn(dispatch) {
+        case thread_registry.join_thread(registry, id, events, visit) {
+          thread_registry.Joined -> Nil
+          thread_registry.ReadOnly(reason) ->
+            dispatch(JoinReadOnly(id, visit, reason))
+          thread_registry.NotFound ->
+            dispatch(JoinReadOnly(id, visit, "thread is no longer available"))
         }
       })
     None -> effect.none()
@@ -3983,17 +4006,15 @@ fn join_effect(model: Model, id: String) -> Effect(Msg) {
 /// Leave the old thread's stream kept rendering into the new thread's
 /// view. Fan-out hygiene, not correctness: correctness is the per-event
 /// id filter (`ThreadScoped`), because broadcasts already in the
-/// subscriber's mailbox when Leave lands still arrive. Unknown/vanished
-/// threads fail the registry lookup harmlessly.
+/// subscriber's mailbox when Leave lands still arrive. Routed through
+/// `thread_registry.leave_thread` so leaving a dormant/read-only thread
+/// never triggers `lazy_start`.
 fn leave_effect(model: Model, id: String) -> Effect(Msg) {
   let registry = model.registry
   case model.events {
     Some(events) ->
       effect.from(fn(_dispatch) {
-        case thread_registry.get(registry, id) {
-          Ok(subject) -> process.send(subject, thread.Leave(events))
-          Error(_) -> Nil
-        }
+        thread_registry.leave_thread(registry, id, events)
       })
     None -> effect.none()
   }
@@ -4026,6 +4047,7 @@ fn select_with_primary(
       guard: False,
       turn_base: 0,
       turn_notice: None,
+      read_only_reason: None,
       // The fallback label clears with the old thread's state:
       // a row click's title renders from the list, but a
       // breadcrumb click can target a channel (absent from the
@@ -5592,8 +5614,10 @@ fn context_detail_view(
 ) -> Element(Msg) {
   let warn = usage_pill_warn(usage)
   let archived = selected_archived(model)
+  let read_only = is_read_only(model)
   let compact_disabled =
     archived
+    || read_only
     || model.streaming
     || model.compacting
     || model.create_pending
@@ -5614,7 +5638,7 @@ fn context_detail_view(
         html.span([attr.class("telemetry-line muted")], [html.text(line)])
       None -> element.none()
     },
-    case warn && !archived {
+    case warn && !archived && !read_only {
       True ->
         html.p([attr.class("context-tip")], [
           html.text(
@@ -6354,7 +6378,7 @@ fn chat(model: Model) -> Element(Msg) {
     // the first send will start the thread from. It is NOT keyed with
     // the textarea and replacing it never touches the draft.
     case has_thread {
-      True -> archived_bar(model)
+      True -> element.fragment([read_only_bar(model), archived_bar(model)])
       False -> bot_picker_bar(model)
     },
     offline_banner("offline-banner", Some("offline-reload")),
@@ -6429,7 +6453,7 @@ fn composer_hints(model: Model) -> Element(Msg) {
         None -> []
       }
       let compact_hint = case
-        selected_archived(model),
+        selected_archived(model) || is_read_only(model),
         model.compacting,
         model.usage
       {
@@ -6634,6 +6658,38 @@ fn archive_undo_bar(model: Model) -> Element(Msg) {
   }
 }
 
+/// Whether the currently selected thread or channel failed `lazy_start` and
+/// is displayed read-only. When both archived and read-only, `#read-only-bar`
+/// renders above `#archived-bar` and the composer placeholder shows read-only.
+fn is_read_only(model: Model) -> Bool {
+  option.is_some(model.read_only_reason)
+}
+
+/// Inline banner shown above the disabled composer when a thread or channel
+/// failed `lazy_start` and its persisted history is displayed read-only.
+fn read_only_bar(model: Model) -> Element(Msg) {
+  case model.read_only_reason {
+    None -> element.none()
+    Some(reason) -> {
+      let subject = case model.channel_ctx {
+        Some(_) -> "this channel"
+        None -> "this thread"
+      }
+      html.div([attr.id("read-only-bar"), attr.role("alert")], [
+        html.span([], [
+          html.text(
+            "Read-only — "
+            <> subject
+            <> " could not be started ("
+            <> reason
+            <> ").",
+          ),
+        ]),
+      ])
+    }
+  }
+}
+
 /// Inline restore bar rendered directly above the disabled composer when
 /// viewing an archived thread or channel. Ordinary threads restore
 /// themselves; channels archived with a top-level parent restore that
@@ -6723,7 +6779,9 @@ fn composer(model: Model, has_thread: Bool) -> Element(Msg) {
   // button stands down too — the update-level guard rejects duplicates,
   // and the button stays honest with it (the #88 rule, composer edition).
   let archived = selected_archived(model)
-  let can_send = !archived && { has_thread || model.create_bot != None }
+  let read_only = is_read_only(model)
+  let can_send =
+    !archived && !read_only && { has_thread || model.create_bot != None }
   let busy = model.streaming || model.compacting
   // While a compose-new create is in flight BOTH controls stand down —
   // even if the user selects some other thread in the meantime
@@ -6742,11 +6800,12 @@ fn composer(model: Model, has_thread: Bool) -> Element(Msg) {
             attr.name("text"),
             attr.aria("label", "Message"),
             attr.rows(3),
-            attr.placeholder(case archived, has_thread {
-              True, _ -> "Archived — restore to send messages"
-              False, True ->
+            attr.placeholder(case read_only, archived, has_thread {
+              True, _, _ -> "Read-only — thread could not be started"
+              False, True, _ -> "Archived — restore to send messages"
+              False, False, True ->
                 "Send a message… (Enter · Shift+Enter for a new line)"
-              False, False ->
+              False, False, False ->
                 "Describe your first message — it starts the thread with"
                 <> " the picked bot (Enter to send)"
             }),
@@ -6756,12 +6815,12 @@ fn composer(model: Model, has_thread: Bool) -> Element(Msg) {
             // the element, so edits made meanwhile would be silently lost.
             attr.disabled(!can_send || model.create_pending),
             enter_key(),
-            ..case archived, has_thread {
-              True, _ -> []
-              False, True -> [
+            ..case read_only, archived, has_thread {
+              True, _, _ | False, True, _ -> []
+              False, False, True -> [
                 attr.attribute("data-mobile-placeholder", "Send a message…"),
               ]
-              False, False -> [
+              False, False, False -> [
                 attr.attribute(
                   "data-mobile-placeholder",
                   "Send a message to start the thread…",
@@ -6833,6 +6892,7 @@ fn log_lines(model: Model) -> List(Element(Msg)) {
     || model.compacting
     || model.create_pending
     || selected_archived(model)
+    || is_read_only(model)
   let committed =
     group_chips(model.md_cache, retry_disabled, list.reverse(model.log))
   let with_thinking = case model.thinking {

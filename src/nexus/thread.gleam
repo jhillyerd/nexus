@@ -1336,21 +1336,6 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
       // Deliveries to the JOINING subscriber carry its visit generation:
       // the filter key that lets it drop leftovers from an earlier visit
       // to this thread (see `ThreadEvent`).
-      let deliver = fn(kind) {
-        process.send(sub, ThreadEvent(state.id, visit, kind))
-      }
-      deliver(Hello(
-        transcript.model(state.transcript),
-        transcript.length(state.transcript),
-        state.metrics,
-        state.usage,
-      ))
-      // Replay existing history so a fresh page load / reconnect sees the
-      // thread (system prompt stays server-side, per the cache contract).
-      // M3: tool history is replayed too — assistant tool-call messages as
-      // `ToolCallAssembled`, tool results as `ToolResult` — so a reconnect
-      // can rebuild the full tool state (names resolved from earlier
-      // assistant messages, since tool messages only carry ids).
       //
       // While a turn is in flight the worker holds the extended
       // transcript, so the committed one would replay nothing of the
@@ -1361,103 +1346,28 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
         Some(live) -> live.view
         None -> state.transcript
       }
-      let names =
-        replay
-        |> transcript.messages
-        |> list.fold(dict.new(), fn(names, message) {
-          case message {
-            chat.AssistantMessage(tool_calls: Some(calls), ..) ->
-              list.fold(calls, names, fn(names, call) {
-                let chat.FunctionToolCall(id: id, function: f) = call
-                dict.insert(names, id, f.name)
-              })
-            _ -> names
-          }
-        })
-      let replay_msgs = transcript.messages(replay)
-      let total_replay = list.length(replay_msgs)
-      let replay_compactions = transcript.compactions(replay)
-      replay_msgs
-      |> list.index_fold(Nil, fn(_, message, index) {
-        // Interleave compaction checkpoints at their exact chronological
-        // `cutoff_index` (just before `messages[cutoff_index]`).
-        list.each(replay_compactions, fn(cp) {
-          case cp.cutoff_index == index {
-            True -> deliver(Compacted(cp, 0))
-            False -> Nil
-          }
-        })
-        case message {
-          chat.UserMessage(content: chat.UserTextContent(text), ..) ->
-            deliver(UserEcho(
-              text,
-              transcript.stamped_at(replay, index),
-              // The origin sidecar is the one author source for BOTH
-              // the committed-transcript replay and the mid-turn turn_view
-              // mirror (the Send handler marks the mirror's base
-              // transcript), so live and replay badges agree.
-              transcript.origin_at(replay, index)
-                |> option.map(fn(origin) { origin.author }),
-            ))
-          chat.AssistantMessage(content: text, tool_calls: calls, ..) -> {
-            // Reasoning replay first: it was streamed before the message's
-            // own output, so it replays before it too.
-            case transcript.reasoning_at(replay, index) {
-              Some(reasoning) -> deliver(ReasoningFull(reasoning))
-              None -> Nil
-            }
-            case text {
-              Some(chat.AssistantTextContent(content)) ->
-                deliver(AssistantFull(
-                  content,
-                  transcript.stamped_at(replay, index),
-                ))
-              _ -> Nil
-            }
-            case calls {
-              Some(calls) ->
-                list.each(calls, fn(call) {
-                  let chat.FunctionToolCall(id: id, function: f) = call
-                  deliver(ToolCallAssembled(
-                    id,
-                    f.name,
-                    f.arguments,
-                    transcript.stamped_at(replay, index),
-                  ))
-                })
-              None -> Nil
-            }
-          }
-          chat.ToolMessage(
-            content: chat.ToolTextContent(content),
-            tool_call_id: id,
-          ) ->
-            deliver(ToolResult(
-              id,
-              dict.get(names, id) |> result.unwrap("tool"),
-              // The outcome rides the display-only sidecar — failed
-              // calls stay failed across a reload (True when unknown,
-              // e.g. rows persisted before the sidecar existed).
-              transcript.tool_result_at(replay, index)
-                |> option.unwrap(True),
-              content,
-            ))
-          _ -> Nil
-        }
-        Nil
-      })
-      // Checkpoints whose cutoff_index == total_replay (compacted to the end)
-      // replay after the last message.
-      list.each(replay_compactions, fn(cp) {
-        case cp.cutoff_index >= total_replay {
-          True -> deliver(Compacted(cp, 0))
-          False -> Nil
-        }
-      })
+      replay_transcript(
+        state.id,
+        visit,
+        sub,
+        transcript.model(state.transcript),
+        transcript.length(state.transcript),
+        state.metrics,
+        state.usage,
+        replay,
+      )
       // If a foreground manual compaction is in flight, inform the joining
       // subscriber so reload / second tab shows "Compacting context…".
       case is_manual_compacting(state.compaction) {
-        True -> deliver(CompactionStarted(transcript.ManualCompact))
+        True ->
+          process.send(
+            sub,
+            ThreadEvent(
+              state.id,
+              visit,
+              CompactionStarted(transcript.ManualCompact),
+            ),
+          )
         False -> Nil
       }
       // M3: the UI component keeps one long-lived subscription across
@@ -3855,6 +3765,121 @@ pub fn describe(thread: Subject(Msg)) -> ThreadStatus {
 /// Ask a thread for its full point-in-time state (debug dump read side).
 pub fn inspect(thread: Subject(Msg)) -> ThreadInspect {
   actor.call(thread, 5000, Inspect)
+}
+
+/// Replay a transcript's history to `sub` as a `Hello` followed by
+/// chronological `UserEcho` / `ReasoningFull` / `AssistantFull` /
+/// `ToolCallAssembled` / `ToolResult` / `Compacted` events. Shared by live
+/// `Join` and `thread_registry`'s read-only replay when a dormant thread fails
+/// `lazy_start`.
+pub fn replay_transcript(
+  id: String,
+  visit: Int,
+  sub: Subject(ThreadEvent),
+  model: String,
+  message_count: Int,
+  metrics: List(MetricSample),
+  usage: ContextUsage,
+  replay: Transcript,
+) -> Nil {
+  let deliver = fn(kind) { process.send(sub, ThreadEvent(id, visit, kind)) }
+  deliver(Hello(model, message_count, metrics, usage))
+  // Replay existing history so a fresh page load / reconnect sees the
+  // thread (system prompt stays server-side, per the cache contract).
+  // M3: tool history is replayed too — assistant tool-call messages as
+  // `ToolCallAssembled`, tool results as `ToolResult` — so a reconnect
+  // can rebuild the full tool state (names resolved from earlier
+  // assistant messages, since tool messages only carry ids).
+  let names =
+    replay
+    |> transcript.messages
+    |> list.fold(dict.new(), fn(names, message) {
+      case message {
+        chat.AssistantMessage(tool_calls: Some(calls), ..) ->
+          list.fold(calls, names, fn(names, call) {
+            let chat.FunctionToolCall(id: call_id, function: f) = call
+            dict.insert(names, call_id, f.name)
+          })
+        _ -> names
+      }
+    })
+  let replay_msgs = transcript.messages(replay)
+  let total_replay = list.length(replay_msgs)
+  let replay_compactions = transcript.compactions(replay)
+  replay_msgs
+  |> list.index_fold(Nil, fn(_, message, index) {
+    // Interleave compaction checkpoints at their exact chronological
+    // `cutoff_index` (just before `messages[cutoff_index]`).
+    list.each(replay_compactions, fn(cp) {
+      case cp.cutoff_index == index {
+        True -> deliver(Compacted(cp, 0))
+        False -> Nil
+      }
+    })
+    case message {
+      chat.UserMessage(content: chat.UserTextContent(text), ..) ->
+        deliver(UserEcho(
+          text,
+          transcript.stamped_at(replay, index),
+          // The origin sidecar is the one author source for BOTH
+          // the committed-transcript replay and the mid-turn turn_view
+          // mirror (the Send handler marks the mirror's base
+          // transcript), so live and replay badges agree.
+          transcript.origin_at(replay, index)
+            |> option.map(fn(origin) { origin.author }),
+        ))
+      chat.AssistantMessage(content: text, tool_calls: calls, ..) -> {
+        // Reasoning replay first: it was streamed before the message's
+        // own output, so it replays before it too.
+        case transcript.reasoning_at(replay, index) {
+          Some(reasoning) -> deliver(ReasoningFull(reasoning))
+          None -> Nil
+        }
+        case text {
+          Some(chat.AssistantTextContent(content)) ->
+            deliver(AssistantFull(content, transcript.stamped_at(replay, index)))
+          _ -> Nil
+        }
+        case calls {
+          Some(calls) ->
+            list.each(calls, fn(call) {
+              let chat.FunctionToolCall(id: call_id, function: f) = call
+              deliver(ToolCallAssembled(
+                call_id,
+                f.name,
+                f.arguments,
+                transcript.stamped_at(replay, index),
+              ))
+            })
+          None -> Nil
+        }
+      }
+      chat.ToolMessage(
+        content: chat.ToolTextContent(content),
+        tool_call_id: call_id,
+      ) ->
+        deliver(ToolResult(
+          call_id,
+          dict.get(names, call_id) |> result.unwrap("tool"),
+          // The outcome rides the display-only sidecar — failed
+          // calls stay failed across a reload (True when unknown,
+          // e.g. rows persisted before the sidecar existed).
+          transcript.tool_result_at(replay, index)
+            |> option.unwrap(True),
+          content,
+        ))
+      _ -> Nil
+    }
+    Nil
+  })
+  // Checkpoints whose cutoff_index == total_replay (compacted to the end)
+  // replay after the last message.
+  list.each(replay_compactions, fn(cp) {
+    case cp.cutoff_index >= total_replay {
+      True -> deliver(Compacted(cp, 0))
+      False -> Nil
+    }
+  })
 }
 
 /// The Describe body, shared with Inspect so both report identically.

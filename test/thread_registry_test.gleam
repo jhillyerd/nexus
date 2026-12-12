@@ -3483,3 +3483,116 @@ pub fn thread_summary_carries_frozen_toolset_live_and_dormant_test() {
     thread_registry.summary_of(registry, created_tools.id)
   live_of.toolset |> should.equal(["codemode", "http_fetch"])
 }
+
+pub fn join_thread_replays_read_only_on_unknown_tool_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  store_mock.ensure_fixture_bot(seam)
+  let assert Ok(Nil) =
+    seam.insert_thread(
+      stored_with_toolset("s-ro-tool", ["http_fetch", "web_search"]),
+      "prompt",
+    )
+  let committed =
+    transcript.new("alpha", "prompt")
+    |> transcript.append_user("hello from history")
+    |> transcript.stamp(1_700_000_001)
+    |> transcript.append_assistant("reply from history")
+    |> transcript.stamp(1_700_000_002)
+  seam.commit("s-ro-tool", committed)
+  store_mock.await_commits(mock, 1)
+
+  let spec_captor = process.new_subject()
+  let Boot(registry) = boot(seam, spec_captor)
+
+  let sub = process.new_subject()
+  thread_registry.join_thread(registry, "s-ro-tool", sub, 7)
+  |> should.equal(thread_registry.ReadOnly("unknown tool name: web_search"))
+
+  // No actor was started, yet the persisted transcript replayed onto `sub`
+  // with the caller's visit generation.
+  process.receive(spec_captor, 50) |> should.equal(Error(Nil))
+  let assert Ok(thread.ThreadEvent(
+    "s-ro-tool",
+    7,
+    thread.Hello("alpha", 3, [], _),
+  )) = process.receive(sub, 500)
+  let assert Ok(thread.ThreadEvent(
+    "s-ro-tool",
+    7,
+    thread.UserEcho("hello from history", Some(1_700_000_001), None),
+  )) = process.receive(sub, 500)
+  let assert Ok(thread.ThreadEvent(
+    "s-ro-tool",
+    7,
+    thread.AssistantFull("reply from history", Some(1_700_000_002)),
+  )) = process.receive(sub, 500)
+  process.receive(sub, 50) |> should.equal(Error(Nil))
+
+  // Leaving a dormant/read-only thread is a no-op and never starts an actor.
+  thread_registry.leave_thread(registry, "s-ro-tool", sub)
+  process.receive(spec_captor, 50) |> should.equal(Error(Nil))
+
+  // Missing thread id reports NotFound.
+  thread_registry.join_thread(registry, "s-no-such", sub, 8)
+  |> should.equal(thread_registry.NotFound)
+}
+
+pub fn join_thread_replays_read_only_on_disabled_provider_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  store_mock.ensure_fixture_bot(seam)
+  let assert Ok(Nil) =
+    seam.insert_thread(
+      stored_with_toolset("s-ro-prov", ["http_fetch"]),
+      "prompt",
+    )
+  let committed =
+    transcript.new("alpha", "prompt")
+    |> transcript.append_user("saved before disable")
+  seam.commit("s-ro-prov", committed)
+  store_mock.await_commits(mock, 1)
+
+  let spec_captor = process.new_subject()
+  let factory_name = process.new_name("ro_prov_factory")
+  let assert Ok(_) =
+    factory_supervisor.start(
+      thread_registry.factory_builder_with_child(
+        factory_name,
+        fn(argument: thread_registry.ChildArgument) {
+          process.send(spec_captor, argument.spec)
+          thread_registry.thread_child(argument)
+        },
+      ),
+    )
+  let assert Ok(started) =
+    thread_registry.start(
+      test_config(),
+      factory_supervisor.get_by_name(factory_name),
+      process.new_name("ro_prov_reg"),
+      seam,
+      fn(_id) { Error(thread_registry.ProviderDisabled) },
+      process.new_name("ro_prov_bots"),
+      dict.new(),
+      dict.new(),
+      None,
+    )
+  let registry = started.data
+
+  let sub = process.new_subject()
+  thread_registry.join_thread(registry, "s-ro-prov", sub, 3)
+  |> should.equal(thread_registry.ReadOnly(
+    "provider \"" <> store_mock.fixture_provider_id <> "\" is disabled",
+  ))
+
+  let assert Ok(thread.ThreadEvent(
+    "s-ro-prov",
+    3,
+    thread.Hello("alpha", 2, [], _),
+  )) = process.receive(sub, 500)
+  let assert Ok(thread.ThreadEvent(
+    "s-ro-prov",
+    3,
+    thread.UserEcho("saved before disable", None, None),
+  )) = process.receive(sub, 500)
+}
