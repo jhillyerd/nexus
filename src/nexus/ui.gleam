@@ -3903,7 +3903,7 @@ fn apply_threads_loaded(
         ]),
       )
     }
-    None, _ -> #(next, effect.none())
+    None, _ -> #(Model(..next, read_only_reason: None), effect.none())
   }
   #(next, eff)
 }

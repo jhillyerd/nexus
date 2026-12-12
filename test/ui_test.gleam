@@ -12669,4 +12669,10 @@ pub fn read_only_thread_shows_banner_disables_composer_and_resets_on_switch_test
   should_not_contain(switched_html, "id=\"read-only-bar\"")
   should_not_contain(switched_html, "disabled id=\"input\"")
   should_not_contain(switched_html, "disabled id=\"send\"")
+
+  // If a refresh removes the selected read-only thread with no replacement,
+  // read-only state clears so compose-new is not left locked.
+  let cleared_by_refresh = step(model, ui.ThreadsLoaded([]))
+  cleared_by_refresh.selected |> should.equal(None)
+  cleared_by_refresh.read_only_reason |> should.equal(None)
 }

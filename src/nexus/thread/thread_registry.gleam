@@ -1730,14 +1730,16 @@ fn handle_rest(state: State, msg: Msg) -> actor.Next(State, Msg) {
           actor.continue(next)
         }
         Failed(reason, context_window, replay) -> {
+          // Reply immediately so `join_thread`'s 5s call deadline cannot expire
+          // while a slow store read runs (production store reads allow 15s) and
+          // so a replay worker crash never strands the caller.
+          process.send(reply, ReadOnly(reason))
           case replay {
-            NoReplay -> process.send(reply, ReadOnly(reason))
+            NoReplay -> Nil
             LoadFromStore | Rebuilt(..) -> {
               // Run store reads, usage estimation, and message replay on an
               // unlinked one-shot process so the registry actor stays
-              // responsive to concurrent Get/Create/List calls. The reply
-              // subject is callable from any process and fires after replay
-              // completes.
+              // responsive to concurrent Get/Create/List calls.
               let store = state.store
               let _ =
                 process.spawn_unlinked(fn() {
@@ -1746,8 +1748,6 @@ fn handle_rest(state: State, msg: Msg) -> actor.Next(State, Msg) {
                     id,
                     visit,
                     sub,
-                    reply,
-                    reason,
                     context_window,
                     replay,
                   )
@@ -2700,8 +2700,6 @@ fn replay_read_only(
   id: String,
   visit: Int,
   sub: Subject(thread.ThreadEvent),
-  reply: Subject(JoinResult),
-  reason: String,
   context_window: Option(Int),
   replay: ReadOnlyReplay,
 ) -> Nil {
@@ -2744,7 +2742,6 @@ fn replay_read_only(
     }
     Error(Nil) -> Nil
   }
-  process.send(reply, ReadOnly(reason))
 }
 
 fn resolve_for_get(state: State, id: String) -> Resolved {
