@@ -32,6 +32,7 @@ import lustre
 import lustre/component
 import lustre/server_component.{type ClientMessage}
 import mist
+import nexus/auth
 import nexus/bot_registry
 import nexus/llm/provider_registry
 import nexus/store
@@ -73,6 +74,7 @@ type SocketState {
 /// from `/lustre/runtime.mjs`) connects here.
 pub fn websocket(
   req: Request(mist.Connection),
+  principal: auth.Principal,
   registry: Subject(thread_registry.Msg),
   providers: Subject(provider_registry.Msg),
   bots: Subject(bot_registry.Msg),
@@ -87,6 +89,7 @@ pub fn websocket(
     on_init: fn(_conn) {
       init_socket(runtime_flags(
         req,
+        principal,
         registry,
         providers,
         bots,
@@ -102,15 +105,17 @@ pub fn websocket(
   )
 }
 
-/// The per-connection flags: the registry/provider/bot subjects, the
-/// shared live-model budget (the ONE `list_models` timeout rule — the
-/// UI's picker and its create path both use it), plus the
-/// client-supplied last-selected thread from the route's query string
-/// (the page shell persists it; see `nexus/ui/page`). The store seam and
-/// the mint URL's base ride along for the info pane's Environments
-/// section (tui-pairing plan Phase C).
+/// The per-connection flags: the authenticated principal, the
+/// registry/provider/bot subjects, the shared live-model budget (the ONE
+/// `list_models` timeout rule — the UI's picker and its create path both
+/// use it), plus the client-supplied last-selected thread from the route's
+/// query string (the page shell persists it; see `nexus/ui/page`). The
+/// store seam and the mint URL's base ride along for the info pane's
+/// Environments section (tui-pairing plan Phase C) and Account/Users
+/// Settings (auth plan Phase 1).
 fn runtime_flags(
   req: Request(mist.Connection),
+  principal: auth.Principal,
   registry: Subject(thread_registry.Msg),
   providers: Subject(provider_registry.Msg),
   bots: Subject(bot_registry.Msg),
@@ -121,6 +126,7 @@ fn runtime_flags(
   pair_base: String,
 ) -> Flags {
   ui.Flags(
+    principal: principal,
     registry: registry,
     providers: providers,
     bots: bots,

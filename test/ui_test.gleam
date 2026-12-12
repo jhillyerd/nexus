@@ -17,6 +17,7 @@ import lustre
 import lustre/effect
 import lustre/element
 import lustre/server_component
+import nexus/auth
 import nexus/bot
 import nexus/bot_registry
 import nexus/config
@@ -72,9 +73,19 @@ fn stub_mcp() -> process.Subject(mcp_registry.Msg) {
   started.data
 }
 
+fn test_admin_principal() -> auth.Principal {
+  auth.Principal(
+    account_id: Some("acct_test_admin"),
+    username: "admin",
+    role: auth.Admin,
+    method: auth.SessionCookie("sess_test"),
+  )
+}
+
 fn new_model() -> ui.Model {
   let #(model, _effect) =
     ui.init(ui.Flags(
+      principal: test_admin_principal(),
       registry: process.new_subject(),
       providers: process.new_subject(),
       bots: process.new_subject(),
@@ -93,6 +104,7 @@ fn new_model() -> ui.Model {
 fn new_model_with_thread(id: Option(String)) -> ui.Model {
   let #(model, _effect) =
     ui.init(ui.Flags(
+      principal: test_admin_principal(),
       registry: process.new_subject(),
       providers: process.new_subject(),
       bots: process.new_subject(),
@@ -3399,6 +3411,7 @@ pub fn meta_updated_refreshes_sidebar_test() {
     lustre.start_server_component(
       ui_runtime.app(),
       ui.Flags(
+        principal: test_admin_principal(),
         registry: registry,
         providers: providers,
         bots: bots,
@@ -3555,6 +3568,7 @@ pub fn send_moves_previous_day_row_into_today_immediately_test() {
     lustre.start_server_component(
       ui_runtime.app(),
       ui.Flags(
+        principal: test_admin_principal(),
         registry: registry,
         providers: providers,
         bots: bots,
@@ -3661,6 +3675,7 @@ pub fn connect_with_configured_provider_never_notes_no_provider_test() {
     lustre.start_server_component(
       ui_runtime.app(),
       ui.Flags(
+        principal: test_admin_principal(),
         registry: registry,
         providers: providers,
         bots: bots,
@@ -3838,6 +3853,7 @@ pub fn thread_switch_drops_left_thread_stream_test() {
     lustre.start_server_component(
       ui_runtime.app(),
       ui.Flags(
+        principal: test_admin_principal(),
         registry: registry,
         providers: providers,
         bots: bots,
@@ -3936,6 +3952,7 @@ pub fn meta_updated_from_other_thread_refreshes_sidebar_test() {
     lustre.start_server_component(
       ui_runtime.app(),
       ui.Flags(
+        principal: test_admin_principal(),
         registry: registry,
         providers: providers,
         bots: bots,
@@ -4741,6 +4758,7 @@ pub fn bot_picker_submit_roundtrip_test() {
     lustre.start_server_component(
       ui_runtime.app(),
       ui.Flags(
+        principal: test_admin_principal(),
         registry: registry,
         providers: providers,
         bots: bots,
@@ -5753,6 +5771,7 @@ fn boot_create_runtime(
     lustre.start_server_component(
       ui_runtime.app(),
       ui.Flags(
+        principal: test_admin_principal(),
         registry: registry,
         providers: providers,
         bots: bots,
@@ -12302,6 +12321,8 @@ pub fn settings_plugins_errors_refresh_bot_catalog_and_hostile_text_test() {
     ui_settings.update(
       with_cached_tools,
       ui_settings.PluginToggled("xss", True, Ok(hostile)),
+      test_admin_principal(),
+      store_mock.seam(store_mock.start()),
       process.new_subject(),
       process.new_subject(),
       process.new_subject(),
@@ -12418,6 +12439,8 @@ pub fn settings_mcp_tab_renders_crud_dialogs_and_hostile_text_test() {
     ui_settings.update(
       with_cached_tools,
       ui_settings.McpToggled("github", False, Ok(github)),
+      test_admin_principal(),
+      store_mock.seam(store_mock.start()),
       process.new_subject(),
       process.new_subject(),
       process.new_subject(),
@@ -12678,4 +12701,188 @@ pub fn read_only_thread_shows_banner_disables_composer_and_resets_on_switch_test
   let cleared_by_refresh = step(model, ui.ThreadsLoaded([]))
   cleared_by_refresh.selected |> should.equal(None)
   cleared_by_refresh.read_only_reason |> should.equal(None)
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1c: Role-aware UI, Settings -> Account & Settings -> Users
+// ---------------------------------------------------------------------------
+
+fn new_model_with_role(role: auth.Role, username: String) -> ui.Model {
+  let #(model, _eff) =
+    ui.init(ui.Flags(
+      principal: auth.Principal(
+        account_id: Some("acct_" <> username),
+        username: username,
+        role: role,
+        method: auth.SessionCookie("sess_" <> username),
+      ),
+      registry: process.new_subject(),
+      providers: process.new_subject(),
+      bots: process.new_subject(),
+      plugins: process.new_subject(),
+      mcp: process.new_subject(),
+      models_timeout_ms: 60_000,
+      thread: None,
+      store: store_mock.seam(store_mock.start()),
+      pair_base: "http://127.0.0.1:8080",
+    ))
+  model
+}
+
+pub fn ui_readonly_role_hides_and_rejects_mutations_test() {
+  let base =
+    new_model_with_role(auth.ReadOnly, "viewer")
+    |> step(ui.ThreadsLoaded([summary("t1", False)]))
+    |> step(ui.ProvidersLoaded([]))
+
+  // Empty provider load does NOT auto-open Settings for non-admins.
+  base.view |> should.equal(ui.ChatView)
+
+  let html = view_string(base)
+  should_not_contain(html, "id=\"composer\"")
+  should_not_contain(html, "id=\"new-thread\"")
+  should_not_contain(html, "class=\"row-controls\"")
+  should_contain(html, "id=\"readonly-role-bar\"")
+
+  // Defense in depth: mutation messages are rejected in update.
+  let after_send = step(base, ui.SendRequested("hello"))
+  after_send.composer |> should.equal(base.composer)
+  after_send.pending_send |> should.equal(None)
+
+  let after_new = step(base, ui.NewThreadToggled)
+  after_new.selected |> should.equal(base.selected)
+
+  let after_mint = step(base, ui.GrantMintRequested)
+  after_mint.grant_minting |> should.be_false
+
+  // Settings opens on Account tab only.
+  let settings_model = step(base, ui.SettingsToggled)
+  let settings_html = view_string(settings_model)
+  should_contain(settings_html, "id=\"tab-account\"")
+  should_contain(settings_html, "id=\"account-username\"")
+  should_contain(settings_html, "viewer")
+  should_contain(settings_html, "readonly")
+  should_contain(settings_html, "id=\"account-logout\"")
+  should_not_contain(settings_html, "id=\"tab-bots\"")
+  should_not_contain(settings_html, "id=\"tab-providers\"")
+  should_not_contain(settings_html, "id=\"tab-users\"")
+}
+
+pub fn ui_member_role_chat_and_account_only_settings_test() {
+  let base =
+    new_model_with_role(auth.Member, "alice")
+    |> step(ui.ThreadsLoaded([summary("t1", False)]))
+    |> step(ui.ProvidersLoaded([]))
+
+  // Members can compose and manage threads, and don't get auto-opened into Settings.
+  base.view |> should.equal(ui.ChatView)
+  let chat_html = view_string(base)
+  should_contain(chat_html, "id=\"composer\"")
+  should_contain(chat_html, "id=\"new-thread\"")
+  should_contain(chat_html, "class=\"row-controls\"")
+
+  // Settings shows only Account tab and ignores admin SettingsMsgs.
+  let in_settings = step(base, ui.SettingsToggled)
+  in_settings.settings.tab |> should.equal(ui_settings.AccountTab)
+  let html = view_string(in_settings)
+  should_contain(html, "id=\"tab-account\"")
+  should_not_contain(html, "id=\"tab-bots\"")
+  should_not_contain(html, "id=\"tab-users\"")
+
+  let after_admin_attempt =
+    in_settings
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
+    |> step(ui.Settings(ui_settings.UserAddToggled))
+  after_admin_attempt.settings.tab |> should.equal(ui_settings.AccountTab)
+  after_admin_attempt.settings.user_add_open |> should.be_false
+}
+
+pub fn ui_admin_users_and_account_settings_test() {
+  let admin_acct =
+    auth.Account(
+      id: "acct_test_admin",
+      username: "admin",
+      password_hash: "h",
+      role: auth.Admin,
+      disabled_at: None,
+      created_at: 100,
+      updated_at: 100,
+    )
+  let hostile_acct =
+    auth.Account(
+      id: "acct_xss",
+      username: "<script>alert(1)</script>",
+      password_hash: "h",
+      role: auth.Member,
+      disabled_at: None,
+      created_at: 101,
+      updated_at: 101,
+    )
+
+  let in_users =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.UsersTab)))
+    |> step(ui.AccountsLoaded(2, [admin_acct, hostile_acct]))
+
+  let html = view_string(in_users)
+  should_contain(html, "id=\"tab-bots\"")
+  should_contain(html, "id=\"tab-providers\"")
+  should_contain(html, "id=\"tab-plugins\"")
+  should_contain(html, "id=\"tab-mcp\"")
+  should_contain(html, "id=\"tab-users\"")
+  should_contain(html, "id=\"tab-account\"")
+  should_contain(html, "id=\"users-list\"")
+  should_not_contain(html, "<script>alert(1)</script>")
+  should_contain(html, "&lt;script&gt;alert(1)&lt;/script&gt;")
+
+  // Opening Add User form works.
+  let add_open = step(in_users, ui.Settings(ui_settings.UserAddToggled))
+  should_contain(view_string(add_open), "id=\"user-add-form\"")
+
+  // Last-active-admin guard errors render inline in #users-error.
+  let demote_err =
+    step(
+      in_users,
+      ui.Settings(ui_settings.UserRoleUpdated("acct_test_admin", Ok(False))),
+    )
+  should_contain(
+    view_string(demote_err),
+    "Cannot demote the last active admin account.",
+  )
+
+  let disable_err =
+    step(
+      in_users,
+      ui.Settings(ui_settings.UserDisableUpdated(
+        "acct_test_admin",
+        True,
+        Ok(False),
+      )),
+    )
+  should_contain(
+    view_string(disable_err),
+    "Cannot disable the last active admin account.",
+  )
+
+  let delete_err =
+    step(
+      in_users,
+      ui.Settings(ui_settings.UserDeleted("acct_test_admin", Ok(False))),
+    )
+  should_contain(
+    view_string(delete_err),
+    "Cannot delete the last active admin account.",
+  )
+
+  // Account password change success updates notice and rotates form gen.
+  let pw_ok =
+    in_users
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.AccountTab)))
+    |> step(ui.Settings(ui_settings.AccountPasswordChanged(Ok(Nil))))
+  pw_ok.settings.account_pw_form_gen |> should.equal(1)
+  should_contain(
+    view_string(pw_ok),
+    "Password updated. Other sessions have been signed out.",
+  )
 }

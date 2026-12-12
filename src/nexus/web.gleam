@@ -101,9 +101,10 @@ pub fn handler(
           runtime_asset_response()
         })
       Get, ["ws"] ->
-        protected_ws(cfg, store, req, fn(_principal) {
+        protected_ws(cfg, store, req, fn(principal) {
           ui_runtime.websocket(
             req,
+            principal,
             registry,
             providers,
             bots,

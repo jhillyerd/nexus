@@ -41,6 +41,7 @@ import lustre/element/html
 import lustre/element/keyed
 import lustre/event
 import lustre/server_component
+import nexus/auth
 import nexus/bot.{type Bot}
 import nexus/bot_registry
 import nexus/llm/provider.{type Provider}
@@ -78,6 +79,8 @@ import nexus/workspace
 /// auto-selection. `None` for a first-time visitor.
 pub type Flags {
   Flags(
+    /// Authenticated caller identity from `web.gleam` (docs/plans/auth.md §1.5).
+    principal: auth.Principal,
     registry: Subject(thread_registry.Msg),
     providers: Subject(provider_registry.Msg),
     /// The bot registry: the Settings Bots section's CRUD and the
@@ -251,6 +254,8 @@ pub type UiView {
 
 pub type Model {
   Model(
+    /// Authenticated caller identity for this WebSocket connection.
+    principal: auth.Principal,
     providers: Subject(provider_registry.Msg),
     registry: Subject(thread_registry.Msg),
     /// The bot registry subject (Settings Bots CRUD, start-from-bot).
@@ -287,6 +292,8 @@ pub type Model {
     plugin_list: List(PluginInfo),
     /// All configured MCP servers as masked metadata (Settings → MCP).
     mcp_list: List(McpServerInfo),
+    /// All user accounts (Settings → Users, admin only).
+    account_list: List(auth.Account),
     /// The bot selected in the COMPOSER's picker (compose-new mode — no
     /// thread selected): the bot the next send will start the thread
     /// from, sourcing provider/model/prompt/toolset exactly like the
@@ -351,6 +358,10 @@ pub type Model {
     /// Monotonic generation stamped onto `mcp_effect` replies so out-of-order
     /// loads from unlinked spawned workers never overwrite newer state.
     mcp_gen: Int,
+    /// The user accounts list's load lifecycle (Settings → Users, admin only).
+    accounts_seen: ui_settings.LoadSeen,
+    /// Monotonic generation stamped onto `accounts_effect` replies.
+    accounts_gen: Int,
     /// Whether the PREVIOUS load saw an ENABLED provider: the "no
     /// provider configured" note fires on the first empty load and on
     /// the enabled-to-none TRANSITION — never per refresh. Tracking the
@@ -626,6 +637,9 @@ pub type Msg {
   // ---- MCP servers (docs/plans/plugin-config.md, Phase 4) ----
   McpLoaded(gen: Int, servers: List(McpServerInfo))
   McpFailed(gen: Int, reason: String)
+  // ---- User accounts (docs/plans/auth.md, Phase 1c) ----
+  AccountsLoaded(gen: Int, accounts: List(auth.Account))
+  AccountsFailed(gen: Int, reason: String)
   /// The composer's bot select changed (compose-new mode): the bot the
   /// next send starts the thread from. A pure model write — the draft
   /// in the uncontrolled textarea is untouched.
@@ -914,6 +928,7 @@ pub fn from_thread_event(event: thread.EventKind) -> Msg {
 pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
   let model =
     Model(
+      principal: flags.principal,
       providers: flags.providers,
       registry: flags.registry,
       bots: flags.bots,
@@ -927,11 +942,12 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       bot_list: [],
       plugin_list: [],
       mcp_list: [],
+      account_list: [],
       create_bot: None,
       pending_send: None,
       create_pending: False,
       view: ChatView,
-      settings: ui_settings.init(),
+      settings: ui_settings.init_for(flags.principal.role),
       settings_error: None,
       settings_manual: False,
       providers_seen: ui_settings.Loading,
@@ -940,6 +956,8 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       plugins_gen: 0,
       mcp_seen: ui_settings.Loading,
       mcp_gen: 0,
+      accounts_seen: ui_settings.Loading,
+      accounts_gen: 0,
       providers_enabled_last: False,
       suppress_autoselect: False,
       threads: [],
@@ -1025,6 +1043,42 @@ fn events_effect() -> Effect(Msg) {
 }
 
 pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
+  // Defense in depth (docs/plans/auth.md §1.5): reject thread/node mutations
+  // for `readonly` principals even if somehow dispatched over the wire.
+  case
+    !auth.can_mutate_threads(model.principal.role)
+    && is_thread_mutation_msg(msg)
+  {
+    True -> #(model, effect.none())
+    False -> update_authorized(model, msg)
+  }
+}
+
+fn is_thread_mutation_msg(msg: Msg) -> Bool {
+  case msg {
+    NewThreadToggled
+    | SendRequested(_)
+    | StopRequested
+    | PaneCompactRequested
+    | RenameToggled(_)
+    | RenameRequested(_, _)
+    | TagsToggled(_)
+    | TagsEdited(_, _)
+    | PinToggled(_)
+    | Archived(_, _)
+    | ArchiveUndoRequested(_)
+    | DeleteRequested(_)
+    | DeleteConfirmed(_)
+    | GrantMintRequested
+    | NodeRevokeArmed(_)
+    | NodeRevokeRequested(_)
+    | GrantRevokeArmed(_)
+    | GrantRevokeRequested(_) -> True
+    _ -> False
+  }
+}
+
+fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
   case msg {
     Ignored -> #(model, effect.none())
 
@@ -1152,11 +1206,16 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       // unless the user toggled the view by hand. Later loads never
       // re-open it (a list that becomes empty mid-thread must not
       // hijack the chat view).
-      let model = case providers, model.providers_seen, model.settings_manual {
+      let model = case
+        auth.can_admin(model.principal.role),
+        providers,
+        model.providers_seen,
+        model.settings_manual
+      {
         // `Loading` alone — never `Retrying` (the OCR review of R1): a
         // retried load landing empty must not re-open or re-aim the
-        // settings view; only the pristine first load guides.
-        [], ui_settings.Loading, False ->
+        // settings view; only the pristine first load guides admins.
+        True, [], ui_settings.Loading, False ->
           Model(
             ..model,
             view: SettingsView,
@@ -1165,7 +1224,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               ui_settings.ProvidersTab,
             ),
           )
-        _, _, _ -> model
+        _, _, _, _ -> model
       }
       let model =
         Model(
@@ -1363,6 +1422,42 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         )
       }
 
+    AccountsLoaded(gen, accounts) ->
+      case gen == model.accounts_gen {
+        False -> #(model, effect.none())
+        True -> #(
+          Model(
+            ..model,
+            account_list: accounts,
+            accounts_seen: ui_settings.Loaded,
+            settings_error: clear_surface_error(
+              model.settings_error,
+              ui_settings.load_accounts_error_prefix,
+            ),
+          ),
+          effect.none(),
+        )
+      }
+
+    AccountsFailed(gen, reason) ->
+      case gen == model.accounts_gen {
+        False -> #(model, effect.none())
+        True -> {
+          let text = ui_settings.load_accounts_error_prefix <> " " <> reason
+          #(
+            Model(
+              ..model,
+              accounts_seen: ui_settings.LoadFailed,
+              settings_error: case model.view {
+                SettingsView -> Some(text)
+                ChatView -> model.settings_error
+              },
+            ),
+            effect.none(),
+          )
+        }
+      }
+
     McpFailed(gen, reason) ->
       case gen == model.mcp_gen {
         False -> #(model, effect.none())
@@ -1410,7 +1505,16 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             SettingsView -> model.mcp_gen + 1
             ChatView -> model.mcp_gen
           },
-          settings: ui_settings.clear_status(model.settings),
+          accounts_gen: case next_view {
+            SettingsView -> model.accounts_gen + 1
+            ChatView -> model.accounts_gen
+          },
+          settings: case auth.can_admin(model.principal.role) {
+            True -> ui_settings.clear_status(model.settings)
+            False ->
+              ui_settings.select_tab(model.settings, ui_settings.AccountTab)
+              |> ui_settings.clear_status
+          },
           settings_manual: True,
           settings_error: case next_view {
             ChatView -> None
@@ -1426,12 +1530,17 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         )
       let eff = case next_view {
         SettingsView ->
-          effect.batch([
-            providers_effect(next),
-            bots_effect(next),
-            plugins_effect(next),
-            mcp_effect(next),
-          ])
+          case auth.can_admin(model.principal.role) {
+            True ->
+              effect.batch([
+                providers_effect(next),
+                bots_effect(next),
+                plugins_effect(next),
+                mcp_effect(next),
+                accounts_effect(next),
+              ])
+            False -> effect.none()
+          }
         ChatView ->
           effect.batch([
             providers_effect(next),
@@ -1443,8 +1552,12 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
     }
 
     OpenSettings(tab) -> {
+      let effective_tab = case auth.can_admin(model.principal.role) {
+        True -> tab
+        False -> Some(ui_settings.AccountTab)
+      }
       let settings =
-        case tab {
+        case effective_tab {
           Some(target) -> ui_settings.select_tab(model.settings, target)
           None -> model.settings
         }
@@ -1455,6 +1568,7 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           view: SettingsView,
           plugins_gen: model.plugins_gen + 1,
           mcp_gen: model.mcp_gen + 1,
+          accounts_gen: model.accounts_gen + 1,
           settings: settings,
           settings_manual: True,
           pane_open: False,
@@ -1463,15 +1577,17 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           env_loading: False,
           confirm_revoke: None,
         )
-      #(
-        next,
-        effect.batch([
-          providers_effect(next),
-          bots_effect(next),
-          plugins_effect(next),
-          mcp_effect(next),
-        ]),
-      )
+      #(next, case auth.can_admin(model.principal.role) {
+        True ->
+          effect.batch([
+            providers_effect(next),
+            bots_effect(next),
+            plugins_effect(next),
+            mcp_effect(next),
+            accounts_effect(next),
+          ])
+        False -> effect.none()
+      })
     }
 
     // The chat alert cards' Retry (OCR review of R1): same lifecycle
@@ -1563,6 +1679,26 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       #(next, mcp_effect(next))
     }
 
+    Settings(ui_settings.LoadRetryAccounts) ->
+      case auth.can_admin(model.principal.role) {
+        False -> #(model, effect.none())
+        True -> {
+          let settings_error =
+            clear_surface_error(
+              model.settings_error,
+              ui_settings.load_accounts_error_prefix,
+            )
+          let next =
+            Model(
+              ..model,
+              accounts_seen: ui_settings.Retrying,
+              accounts_gen: model.accounts_gen + 1,
+              settings_error: settings_error,
+            )
+          #(next, accounts_effect(next))
+        }
+      }
+
     Settings(msg) -> {
       // The lifted Settings sub-component: delegate, then fold its
       // signals (list reload / bot cleanup / Settings-view alert) into this
@@ -1576,6 +1712,8 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         ui_settings.update(
           model.settings,
           msg,
+          model.principal,
+          model.store,
           model.providers,
           model.bots,
           model.plugins,
@@ -1651,6 +1789,18 @@ pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                     ),
                   )
                 #(next, [mcp_effect(next), ..effs])
+              }
+              ui_settings.AccountsChanged -> {
+                let next =
+                  Model(
+                    ..model,
+                    accounts_gen: model.accounts_gen + 1,
+                    settings_error: clear_surface_error(
+                      model.settings_error,
+                      ui_settings.load_accounts_error_prefix,
+                    ),
+                  )
+                #(next, [accounts_effect(next), ..effs])
               }
               ui_settings.BotRemoved(id) -> #(model, [
                 // The bot delete already NULLed the stored rows (the
@@ -3800,6 +3950,21 @@ fn mcp_effect(model: Model) -> Effect(Msg) {
   })
 }
 
+fn accounts_effect(model: Model) -> Effect(Msg) {
+  let store = model.store
+  let gen = model.accounts_gen
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      case rescue.rescue(fn() { store.list_accounts() }) {
+        Ok(Ok(all)) -> dispatch(AccountsLoaded(gen, all))
+        Ok(Error(reason)) -> dispatch(AccountsFailed(gen, reason))
+        Error(_) -> dispatch(AccountsFailed(gen, "store is unavailable"))
+      }
+    })
+    Nil
+  })
+}
+
 // ---------------------------------------------------------------------------
 // Thread / registry effects
 // ---------------------------------------------------------------------------
@@ -4704,14 +4869,17 @@ pub fn view(model: Model) -> Element(Msg) {
           element.map(
             ui_settings.view(
               model.settings,
+              model.principal,
               model.provider_list,
               model.bot_list,
               model.plugin_list,
               model.mcp_list,
+              model.account_list,
               model.providers_seen,
               model.bots_seen,
               model.plugins_seen,
               model.mcp_seen,
+              model.accounts_seen,
               model.settings_error,
             ),
             Settings,
@@ -5149,6 +5317,18 @@ fn revoke_control(
   item_label: String,
   active_rostered: Bool,
 ) -> Element(Msg) {
+  case auth.can_manage_nodes(model.principal.role) {
+    False -> element.none()
+    True -> revoke_control_inner(model, target, item_label, active_rostered)
+  }
+}
+
+fn revoke_control_inner(
+  model: Model,
+  target: EnvRevoke,
+  item_label: String,
+  active_rostered: Bool,
+) -> Element(Msg) {
   let #(data_attr, arm_msg, confirm_msg) = case target {
     RevokeNode(id) -> #(
       attr.attribute("data-revoke-node", id),
@@ -5359,26 +5539,30 @@ fn mint_area(model: Model) -> Element(Msg) {
       ])
     }
     None ->
-      html.div([attr.class("pair-area")], [
-        html.button(
-          [
-            attr.type_("button"),
-            attr.id("pair-tui"),
-            attr.disabled(
-              model.grant_minting
-              || option.is_some(model.env_revoking)
-              || model.env_loading,
+      case auth.can_manage_nodes(model.principal.role) {
+        False -> element.none()
+        True ->
+          html.div([attr.class("pair-area")], [
+            html.button(
+              [
+                attr.type_("button"),
+                attr.id("pair-tui"),
+                attr.disabled(
+                  model.grant_minting
+                  || option.is_some(model.env_revoking)
+                  || model.env_loading,
+                ),
+                event.on_click(GrantMintRequested),
+              ],
+              [
+                html.text(case model.grant_minting {
+                  True -> "Pairing…"
+                  False -> "Pair a TUI…"
+                }),
+              ],
             ),
-            event.on_click(GrantMintRequested),
-          ],
-          [
-            html.text(case model.grant_minting {
-              True -> "Pairing…"
-              False -> "Pair a TUI…"
-            }),
-          ],
-        ),
-      ])
+          ])
+      }
   }
 }
 
@@ -5647,24 +5831,28 @@ fn context_detail_view(
         ])
       False -> element.none()
     },
-    html.div([attr.class("context-actions")], [
-      html.button(
-        [
-          attr.id("compact-context"),
-          attr.type_("button"),
-          attr.class("mini"),
-          attr.disabled(compact_disabled),
-          attr.aria("busy", bool_aria(model.compacting)),
-          event.on_click(PaneCompactRequested),
-        ],
-        [
-          html.text(case model.compacting {
-            True -> "Compacting…"
-            False -> "Compact context"
-          }),
-        ],
-      ),
-    ]),
+    case auth.can_mutate_threads(model.principal.role) {
+      False -> element.none()
+      True ->
+        html.div([attr.class("context-actions")], [
+          html.button(
+            [
+              attr.id("compact-context"),
+              attr.type_("button"),
+              attr.class("mini"),
+              attr.disabled(compact_disabled),
+              attr.aria("busy", bool_aria(model.compacting)),
+              event.on_click(PaneCompactRequested),
+            ],
+            [
+              html.text(case model.compacting {
+                True -> "Compacting…"
+                False -> "Compact context"
+              }),
+            ],
+          ),
+        ])
+    },
   ])
 }
 
@@ -5685,17 +5873,21 @@ fn sidebar(model: Model) -> Element(Msg) {
       html.div([attr.class("section-head")], [
         html.h2([], [html.text("Threads")]),
         html.div([attr.class("section-actions")], [
-          html.button(
-            [
-              attr.id("new-thread"),
-              attr.type_("button"),
-              attr.title(
-                "Start a new thread (n) — pick a bot above the composer",
-              ),
-              event.on_click(NewThreadToggled),
-            ],
-            [html.text("New")],
-          ),
+          case auth.can_mutate_threads(model.principal.role) {
+            False -> element.none()
+            True ->
+              html.button(
+                [
+                  attr.id("new-thread"),
+                  attr.type_("button"),
+                  attr.title(
+                    "Start a new thread (n) — pick a bot above the composer",
+                  ),
+                  event.on_click(NewThreadToggled),
+                ],
+                [html.text("New")],
+              )
+          },
           html.button(
             [
               attr.id("drawer-close"),
@@ -6171,66 +6363,70 @@ fn thread_row(model: Model, summary: thread.ThreadSummary) -> Element(Msg) {
           }),
         )
     },
-    html.div([attr.class("row-controls")], [
-      // Invariant: an archived thread is never pinned (archiving
-      // unpins; the registry refuses pins on archived rows), so the
-      // control simply does not exist there.
-      case summary.archived {
-        True -> element.none()
-        False ->
+    case auth.can_mutate_threads(model.principal.role) {
+      False -> element.none()
+      True ->
+        html.div([attr.class("row-controls")], [
+          // Invariant: an archived thread is never pinned (archiving
+          // unpins; the registry refuses pins on archived rows), so the
+          // control simply does not exist there.
+          case summary.archived {
+            True -> element.none()
+            False ->
+              ui_settings.control_labeled(
+                case summary.pinned {
+                  True -> "Unpin"
+                  False -> "Pin"
+                },
+                case summary.pinned {
+                  True -> "Unpin this thread"
+                  False -> "Pin this thread to the top"
+                },
+                case summary.pinned {
+                  True -> "Unpin " <> title
+                  False -> "Pin " <> title
+                },
+                PinToggled(id),
+              )
+          },
           ui_settings.control_labeled(
-            case summary.pinned {
-              True -> "Unpin"
-              False -> "Pin"
+            "Rename",
+            "Rename this thread",
+            "Rename " <> title,
+            RenameToggled(id),
+          ),
+          ui_settings.control_labeled(
+            case summary.archived {
+              True -> "Restore"
+              False -> "Archive"
             },
-            case summary.pinned {
-              True -> "Unpin this thread"
-              False -> "Pin this thread to the top"
+            case summary.archived {
+              True -> "Restore this thread to the active list"
+              False -> "Archive (soft-hide) this thread"
             },
-            case summary.pinned {
-              True -> "Unpin " <> title
-              False -> "Pin " <> title
+            case summary.archived {
+              True -> "Restore " <> title
+              False -> "Archive " <> title
             },
-            PinToggled(id),
-          )
-      },
-      ui_settings.control_labeled(
-        "Rename",
-        "Rename this thread",
-        "Rename " <> title,
-        RenameToggled(id),
-      ),
-      ui_settings.control_labeled(
-        case summary.archived {
-          True -> "Restore"
-          False -> "Archive"
-        },
-        case summary.archived {
-          True -> "Restore this thread to the active list"
-          False -> "Archive (soft-hide) this thread"
-        },
-        case summary.archived {
-          True -> "Restore " <> title
-          False -> "Archive " <> title
-        },
-        Archived(id, !summary.archived),
-      ),
-      html.button(
-        [
-          attr.class(case menu_is_open {
-            True -> "ctl row-more-btn on"
-            False -> "ctl row-more-btn"
-          }),
-          attr.type_("button"),
-          attr.title("More actions"),
-          attr.aria("label", "More actions for " <> title),
-          attr.aria("expanded", bool_aria(menu_is_open)),
-          attr.aria("controls", menu_id),
-          event.on_click(MenuToggled(id)),
-        ],
-        [html.text("More")],
-      ),
-    ]),
+            Archived(id, !summary.archived),
+          ),
+          html.button(
+            [
+              attr.class(case menu_is_open {
+                True -> "ctl row-more-btn on"
+                False -> "ctl row-more-btn"
+              }),
+              attr.type_("button"),
+              attr.title("More actions"),
+              attr.aria("label", "More actions for " <> title),
+              attr.aria("expanded", bool_aria(menu_is_open)),
+              attr.aria("controls", menu_id),
+              event.on_click(MenuToggled(id)),
+            ],
+            [html.text("More")],
+          ),
+        ])
+    },
     // Secondary row actions (Wave 3 F16): keeps primary `.row-controls` at
     // <=4 visible buttons and separates destructive Delete (`.ctl.danger`).
     html.div(
@@ -6377,12 +6573,19 @@ fn chat(model: Model) -> Element(Msg) {
     // above the entry field — pick (or change your mind about) the bot
     // the first send will start the thread from. It is NOT keyed with
     // the textarea and replacing it never touches the draft.
-    case has_thread {
-      True -> element.fragment([read_only_bar(model), archived_bar(model)])
-      False -> bot_picker_bar(model)
+    case has_thread, auth.can_mutate_threads(model.principal.role) {
+      True, _ -> element.fragment([read_only_bar(model), archived_bar(model)])
+      False, True -> bot_picker_bar(model)
+      False, False -> element.none()
     },
     offline_banner("offline-banner", Some("offline-reload")),
-    composer(model, has_thread),
+    case auth.can_mutate_threads(model.principal.role) {
+      True -> composer(model, has_thread)
+      False ->
+        html.div([attr.id("readonly-role-bar"), attr.role("status")], [
+          html.text("Read-only access — sending messages is disabled."),
+        ])
+    },
     // The composer hints (the mock): the channel view names the parent
     // it hangs off; a thread WITH channels points at the pane, so the
     // hidden rows are discoverable. Both are plain text nodes.
@@ -6702,15 +6905,19 @@ fn archived_bar(model: Model) -> Element(Msg) {
     True, Some(id), None ->
       html.div([attr.id("archived-bar")], [
         html.span([attr.role("status")], [html.text("This thread is archived.")]),
-        html.button(
-          [
-            attr.id("restore-thread"),
-            attr.type_("button"),
-            attr.title("Restore this thread to resume sending messages"),
-            event.on_click(Archived(id, False)),
-          ],
-          [html.text("Restore")],
-        ),
+        case auth.can_mutate_threads(model.principal.role) {
+          False -> element.none()
+          True ->
+            html.button(
+              [
+                attr.id("restore-thread"),
+                attr.type_("button"),
+                attr.title("Restore this thread to resume sending messages"),
+                event.on_click(Archived(id, False)),
+              ],
+              [html.text("Restore")],
+            )
+        },
       ])
     True, Some(id), Some(ctx) -> {
       let #(notice, label, title, msg) = case

@@ -38,12 +38,15 @@ import lustre/element/html
 import lustre/element/keyed
 import lustre/event
 import lustre/server_component
+import nexus/auth
 import nexus/bot.{type Bot}
 import nexus/bot_registry
 import nexus/llm/openai
 import nexus/llm/provider.{type Provider}
 import nexus/llm/provider_registry
+import nexus/store
 import nexus/support/rescue
+import nexus/support/timing
 import nexus/thread/utility
 import nexus/tools/mcp_registry.{
   type AddParams, type McpServerInfo, type UpdateParams, AddParams, UpdateParams,
@@ -65,6 +68,8 @@ pub type SettingsTab {
   ProvidersTab
   PluginsTab
   McpTab
+  UsersTab
+  AccountTab
 }
 
 /// The load lifecycle of one of the parent-owned lists (providers /
@@ -101,6 +106,8 @@ pub const load_bots_error_prefix = "could not load bots:"
 pub const load_plugins_error_prefix = "could not load plugins:"
 
 pub const load_mcp_error_prefix = "could not load MCP servers:"
+
+pub const load_accounts_error_prefix = "could not load users:"
 
 /// Which section tab is active inside the Add/Edit Bot `<dialog open>`.
 /// Inactive panels stay mounted inside the `<form>` under `attr.hidden`
@@ -395,6 +402,23 @@ pub type State {
     /// Key generations for Add / Edit MCP server dialogs' uncontrolled inputs.
     add_mcp_form_gen: Int,
     edit_mcp_gen: Int,
+    // ---- Account & Users (docs/plans/auth.md, Phase 1c) ----
+    /// Latest self-service password change error on the Account tab.
+    account_pw_error: Option(String),
+    /// Key generation for the Account password change form's uncontrolled inputs.
+    account_pw_form_gen: Int,
+    /// Whether the admin Add User form is open on the Users tab.
+    user_add_open: Bool,
+    /// Key generation for the Add User form's uncontrolled inputs.
+    user_add_form_gen: Int,
+    /// Which user's inline password-reset form is open on the Users tab.
+    user_reset_pw_for: Option(String),
+    /// Key generation for the inline password-reset form's uncontrolled input.
+    user_reset_pw_gen: Int,
+    /// Which user's two-step delete confirmation is armed.
+    user_confirm_delete: Option(String),
+    /// Latest Users management error (e.g. duplicate username or last-active-admin).
+    user_last_error: Option(String),
   )
 }
 
@@ -417,6 +441,7 @@ pub type Msg {
   LoadRetryBots
   LoadRetryPlugins
   LoadRetryMcp
+  LoadRetryAccounts
   /// The add-provider form toggled.
   AddToggled
   /// The footer Cancel of an open dialog: closes unconditionally
@@ -673,6 +698,25 @@ pub type Msg {
   McpToggled(name: String, enabled: Bool, result: Result(McpServerInfo, String))
   /// Settled reply from `mcp_registry.delete_server`.
   McpDeleted(name: String, result: Result(Nil, String))
+  // ---- Account & Users (docs/plans/auth.md, Phase 1c) ----
+  AccountPasswordSubmitted(current: String, next: String, confirm: String)
+  AccountPasswordChanged(result: Result(Nil, String))
+  AccountSignOutOthersClicked
+  AccountOtherSessionsCleared(result: Result(Nil, String))
+  UserAddToggled
+  UserAddSubmitted(username: String, role_raw: String, password: String)
+  UserCreated(username: String, result: Result(Nil, String))
+  UserRoleChanged(id: String, role_raw: String)
+  UserRoleUpdated(id: String, result: Result(Bool, String))
+  UserDisableToggled(id: String, disable: Bool)
+  UserDisableUpdated(id: String, disabled: Bool, result: Result(Bool, String))
+  UserResetPwToggled(id: String)
+  UserResetPwSubmitted(id: String, password: String)
+  UserPasswordReset(id: String, result: Result(Bool, String))
+  UserDeleteArmed(id: String)
+  UserDeleteCancelled
+  UserDeleteConfirmed(id: String)
+  UserDeleted(id: String, result: Result(Bool, String))
 }
 
 /// What the sub-component asks the parent (chat) model to do. Signals
@@ -687,6 +731,8 @@ pub type Signal {
   PluginsChanged
   /// The MCP server list must be reloaded (an MCP server mutation landed).
   McpChanged
+  /// The user account list must be reloaded (an admin user mutation landed).
+  AccountsChanged
   /// A bot was deleted: besides the list reload (`BotsChanged` also
   /// rides), the parent scrubs the deleted id from the thread registry's
   /// in-memory provenance mirror — the store's rows were already fixed
@@ -703,6 +749,10 @@ pub type Signal {
 }
 
 pub fn init() -> State {
+  init_for(auth.Admin)
+}
+
+pub fn init_for(role: auth.Role) -> State {
   State(
     open: False,
     edit: None,
@@ -747,7 +797,10 @@ pub fn init() -> State {
     bot_dialog_tab: BotGeneralTab,
     bot_workspace_mode_draft: None,
     bot_workspace_net_draft: None,
-    tab: BotsTab,
+    tab: case auth.can_admin(role) {
+      True -> BotsTab
+      False -> AccountTab
+    },
     plugin_edit: None,
     plugin_last_error: None,
     edit_plugin_gen: 0,
@@ -757,6 +810,14 @@ pub fn init() -> State {
     mcp_last_error: None,
     add_mcp_form_gen: 0,
     edit_mcp_gen: 0,
+    account_pw_error: None,
+    account_pw_form_gen: 0,
+    user_add_open: False,
+    user_add_form_gen: 0,
+    user_reset_pw_for: None,
+    user_reset_pw_gen: 0,
+    user_confirm_delete: None,
+    user_last_error: None,
   )
 }
 
@@ -1040,6 +1101,52 @@ pub fn sync_edited_bot(
 pub fn update(
   state: State,
   msg: Msg,
+  principal: auth.Principal,
+  store: store.Store,
+  providers: Subject(provider_registry.Msg),
+  bots: Subject(bot_registry.Msg),
+  plugins: Subject(plugin_registry.Msg),
+  mcp: Subject(mcp_registry.Msg),
+  models_timeout_ms: Int,
+) -> #(State, Effect(Msg), List(Signal)) {
+  // Defense in depth (docs/plans/auth.md §1.5): non-admin roles may only
+  // interact with their own Account tab and dismiss banners.
+  case auth.can_admin(principal.role) || is_non_admin_allowed_msg(msg) {
+    False -> #(state, effect.none(), [])
+    True ->
+      update_authorized(
+        state,
+        msg,
+        principal,
+        store,
+        providers,
+        bots,
+        plugins,
+        mcp,
+        models_timeout_ms,
+      )
+  }
+}
+
+fn is_non_admin_allowed_msg(msg: Msg) -> Bool {
+  case msg {
+    Ignored
+    | ErrorDismissed
+    | StatusDismissed
+    | TabSelected(AccountTab)
+    | AccountPasswordSubmitted(_, _, _)
+    | AccountPasswordChanged(_)
+    | AccountSignOutOthersClicked
+    | AccountOtherSessionsCleared(_) -> True
+    _ -> False
+  }
+}
+
+fn update_authorized(
+  state: State,
+  msg: Msg,
+  principal: auth.Principal,
+  store: store.Store,
   providers: Subject(provider_registry.Msg),
   bots: Subject(bot_registry.Msg),
   plugins: Subject(plugin_registry.Msg),
@@ -1054,11 +1161,11 @@ pub fn update(
     // R1 — the reload effects, seen flags, and surface banner are all
     // shell state). This arm exists only for exhaustiveness; a forwarded
     // retry is a no-op here, never a crash.
-    LoadRetryProviders | LoadRetryBots | LoadRetryPlugins | LoadRetryMcp -> #(
-      state,
-      effect.none(),
-      [],
-    )
+    LoadRetryProviders
+    | LoadRetryBots
+    | LoadRetryPlugins
+    | LoadRetryMcp
+    | LoadRetryAccounts -> #(state, effect.none(), [])
 
     // Re-clicking the active tab does nothing: a stray double click on
     // a tab must not close a form the user is mid-way through. Only a
@@ -1075,7 +1182,16 @@ pub fn update(
           effect.none(),
           // Refresh lists on tab switch so another session's changes
           // appear without a page reload.
-          [ProvidersChanged, BotsChanged, PluginsChanged, McpChanged],
+          case auth.can_admin(principal.role) {
+            True -> [
+              ProvidersChanged,
+              BotsChanged,
+              PluginsChanged,
+              McpChanged,
+              AccountsChanged,
+            ]
+            False -> []
+          },
         )
       })
 
@@ -1146,6 +1262,8 @@ pub fn update(
           update(
             State(..state, dialog_dirty: False, discard_pending: None),
             msg,
+            principal,
+            store,
             providers,
             bots,
             plugins,
@@ -2330,7 +2448,17 @@ pub fn update(
     Settled(gen, reply) ->
       case gen == state.pending_op_gen {
         True ->
-          update(state, reply, providers, bots, plugins, mcp, models_timeout_ms)
+          update(
+            state,
+            reply,
+            principal,
+            store,
+            providers,
+            bots,
+            plugins,
+            mcp,
+            models_timeout_ms,
+          )
         False -> #(state, effect.none(), stale_reply_signals(reply))
       }
 
@@ -2818,6 +2946,453 @@ pub fn update(
       effect.none(),
       [OpFailed("MCP server operation failed: " <> reason)],
     )
+
+    // ---- Account (self-service, all roles) ----
+    AccountPasswordSubmitted(current, next_pw, confirm) ->
+      case principal.account_id {
+        None -> #(
+          State(
+            ..state,
+            account_pw_error: Some(
+              "Password change is unavailable for static token sessions.",
+            ),
+          ),
+          effect.none(),
+          [],
+        )
+        Some(account_id) ->
+          case auth.valid_password(next_pw), next_pw == confirm {
+            Error(msg), _ -> #(
+              State(..state, account_pw_error: Some(msg)),
+              effect.none(),
+              [],
+            )
+            Ok(Nil), False -> #(
+              State(
+                ..state,
+                account_pw_error: Some("New passwords do not match."),
+              ),
+              effect.none(),
+              [],
+            )
+            Ok(Nil), True -> {
+              let keep_session = case principal.method {
+                auth.SessionCookie(sid) -> Some(sid)
+                auth.StaticToken -> None
+              }
+              let eff =
+                effect.from(fn(dispatch) {
+                  process.spawn_unlinked(fn() {
+                    let outcome = case store.get_account(account_id) {
+                      Error(err) -> Error("Could not load account: " <> err)
+                      Ok(None) -> Error("Account not found.")
+                      Ok(Some(acct)) ->
+                        case auth.verify_password(current, acct.password_hash) {
+                          False -> Error("Current password is incorrect.")
+                          True ->
+                            case auth.hash_password(next_pw) {
+                              Error(err) -> Error(err)
+                              Ok(new_hash) -> {
+                                let now_s = timing.wall_now_s()
+                                case
+                                  store.update_account_password(
+                                    account_id,
+                                    new_hash,
+                                    now_s,
+                                  )
+                                {
+                                  Error(err) ->
+                                    Error("Could not update password: " <> err)
+                                  Ok(False) -> Error("Account not found.")
+                                  Ok(True) -> {
+                                    case keep_session {
+                                      Some(sid) -> {
+                                        let _ =
+                                          store.delete_other_account_sessions(
+                                            account_id,
+                                            sid,
+                                          )
+                                        Nil
+                                      }
+                                      None -> Nil
+                                    }
+                                    Ok(Nil)
+                                  }
+                                }
+                              }
+                            }
+                        }
+                    }
+                    dispatch(AccountPasswordChanged(outcome))
+                  })
+                  Nil
+                })
+              #(
+                State(..state, account_pw_error: None, status_notice: None),
+                eff,
+                [],
+              )
+            }
+          }
+      }
+
+    AccountPasswordChanged(Ok(Nil)) -> #(
+      State(
+        ..state,
+        account_pw_error: None,
+        account_pw_form_gen: state.account_pw_form_gen + 1,
+        status_notice: Some(
+          "Password updated. Other sessions have been signed out.",
+        ),
+      ),
+      effect.none(),
+      [],
+    )
+
+    AccountPasswordChanged(Error(reason)) -> #(
+      State(..state, account_pw_error: Some(reason), status_notice: None),
+      effect.none(),
+      [],
+    )
+
+    AccountSignOutOthersClicked ->
+      case principal.account_id, principal.method {
+        Some(account_id), auth.SessionCookie(sid) -> {
+          let eff =
+            effect.from(fn(dispatch) {
+              process.spawn_unlinked(fn() {
+                let res = store.delete_other_account_sessions(account_id, sid)
+                dispatch(AccountOtherSessionsCleared(res))
+              })
+              Nil
+            })
+          #(State(..state, status_notice: None), eff, [])
+        }
+        _, _ -> #(state, effect.none(), [])
+      }
+
+    AccountOtherSessionsCleared(Ok(Nil)) -> #(
+      State(
+        ..state,
+        status_notice: Some("All other sessions have been signed out."),
+      ),
+      effect.none(),
+      [],
+    )
+
+    AccountOtherSessionsCleared(Error(reason)) -> #(
+      State(..state, status_notice: None),
+      effect.none(),
+      [OpFailed("Could not sign out other sessions: " <> reason)],
+    )
+
+    // ---- Users (admin-only) ----
+    UserAddToggled -> #(
+      State(
+        ..state,
+        user_add_open: !state.user_add_open,
+        user_last_error: None,
+        user_add_form_gen: state.user_add_form_gen + 1,
+      ),
+      effect.none(),
+      [],
+    )
+
+    UserAddSubmitted(raw_username, role_raw, password) ->
+      case
+        auth.valid_username(raw_username),
+        auth.role_from_string(role_raw),
+        auth.valid_password(password)
+      {
+        Error(msg), _, _ -> #(
+          State(..state, user_last_error: Some(msg)),
+          effect.none(),
+          [],
+        )
+        Ok(_), Error(msg), _ -> #(
+          State(..state, user_last_error: Some(msg)),
+          effect.none(),
+          [],
+        )
+        Ok(_), Ok(_), Error(msg) -> #(
+          State(..state, user_last_error: Some(msg)),
+          effect.none(),
+          [],
+        )
+        Ok(username), Ok(role), Ok(Nil) -> {
+          let eff =
+            effect.from(fn(dispatch) {
+              process.spawn_unlinked(fn() {
+                let outcome = case auth.hash_password(password) {
+                  Error(err) -> Error(err)
+                  Ok(pw_hash) -> {
+                    let now_s = timing.wall_now_s()
+                    let account =
+                      auth.Account(
+                        id: auth.mint_account_id(),
+                        username: username,
+                        password_hash: pw_hash,
+                        role: role,
+                        disabled_at: None,
+                        created_at: now_s,
+                        updated_at: now_s,
+                      )
+                    store.insert_account(account)
+                  }
+                }
+                dispatch(UserCreated(username, outcome))
+              })
+              Nil
+            })
+          #(State(..state, user_last_error: None, status_notice: None), eff, [])
+        }
+      }
+
+    UserCreated(username, Ok(Nil)) -> #(
+      State(
+        ..state,
+        user_add_open: False,
+        user_add_form_gen: state.user_add_form_gen + 1,
+        user_last_error: None,
+        status_notice: Some(named_notice("User", username, "created")),
+      ),
+      effect.none(),
+      [AccountsChanged, ErrorCleared],
+    )
+
+    UserCreated(_username, Error(reason)) -> #(
+      State(..state, user_last_error: Some(reason), status_notice: None),
+      effect.none(),
+      [],
+    )
+
+    UserRoleChanged(id, role_raw) ->
+      case auth.role_from_string(role_raw) {
+        Error(msg) -> #(
+          State(..state, user_last_error: Some(msg)),
+          effect.none(),
+          [],
+        )
+        Ok(role) -> {
+          let eff =
+            effect.from(fn(dispatch) {
+              process.spawn_unlinked(fn() {
+                let res =
+                  store.update_account_role(id, role, timing.wall_now_s())
+                dispatch(UserRoleUpdated(id, res))
+              })
+              Nil
+            })
+          #(State(..state, user_last_error: None), eff, [])
+        }
+      }
+
+    UserRoleUpdated(_id, Ok(True)) -> #(
+      State(
+        ..state,
+        user_last_error: None,
+        status_notice: Some("User role updated."),
+      ),
+      effect.none(),
+      [AccountsChanged, ErrorCleared],
+    )
+
+    UserRoleUpdated(_id, Ok(False)) -> #(
+      State(
+        ..state,
+        user_last_error: Some("Cannot demote the last active admin account."),
+        status_notice: None,
+      ),
+      effect.none(),
+      [AccountsChanged],
+    )
+
+    UserRoleUpdated(_id, Error(reason)) -> #(
+      State(..state, user_last_error: Some(reason), status_notice: None),
+      effect.none(),
+      [],
+    )
+
+    UserDisableToggled(id, disable) -> {
+      let eff =
+        effect.from(fn(dispatch) {
+          process.spawn_unlinked(fn() {
+            let now_s = timing.wall_now_s()
+            let res = case disable {
+              True -> store.disable_account(id, now_s)
+              False -> store.enable_account(id, now_s)
+            }
+            dispatch(UserDisableUpdated(id, disable, res))
+          })
+          Nil
+        })
+      #(State(..state, user_last_error: None), eff, [])
+    }
+
+    UserDisableUpdated(_id, disabled, Ok(True)) -> #(
+      State(
+        ..state,
+        user_last_error: None,
+        status_notice: Some(case disabled {
+          True -> "User disabled and active sessions revoked."
+          False -> "User enabled."
+        }),
+      ),
+      effect.none(),
+      [AccountsChanged, ErrorCleared],
+    )
+
+    UserDisableUpdated(_id, _disabled, Ok(False)) -> #(
+      State(
+        ..state,
+        user_last_error: Some("Cannot disable the last active admin account."),
+        status_notice: None,
+      ),
+      effect.none(),
+      [AccountsChanged],
+    )
+
+    UserDisableUpdated(_id, _disabled, Error(reason)) -> #(
+      State(..state, user_last_error: Some(reason), status_notice: None),
+      effect.none(),
+      [],
+    )
+
+    UserResetPwToggled(id) -> #(
+      State(
+        ..state,
+        user_reset_pw_for: case state.user_reset_pw_for == Some(id) {
+          True -> None
+          False -> Some(id)
+        },
+        user_reset_pw_gen: state.user_reset_pw_gen + 1,
+        user_last_error: None,
+      ),
+      effect.none(),
+      [],
+    )
+
+    UserResetPwSubmitted(id, password) ->
+      case auth.valid_password(password) {
+        Error(msg) -> #(
+          State(..state, user_last_error: Some(msg)),
+          effect.none(),
+          [],
+        )
+        Ok(Nil) -> {
+          let eff =
+            effect.from(fn(dispatch) {
+              process.spawn_unlinked(fn() {
+                let res = case auth.hash_password(password) {
+                  Error(err) -> Error(err)
+                  Ok(pw_hash) ->
+                    case
+                      store.update_account_password(
+                        id,
+                        pw_hash,
+                        timing.wall_now_s(),
+                      )
+                    {
+                      Error(err) -> Error(err)
+                      Ok(False) -> Ok(False)
+                      Ok(True) -> {
+                        let _ = store.delete_account_sessions_for_account(id)
+                        Ok(True)
+                      }
+                    }
+                }
+                dispatch(UserPasswordReset(id, res))
+              })
+              Nil
+            })
+          #(State(..state, user_last_error: None), eff, [])
+        }
+      }
+
+    UserPasswordReset(_id, Ok(True)) -> #(
+      State(
+        ..state,
+        user_reset_pw_for: None,
+        user_reset_pw_gen: state.user_reset_pw_gen + 1,
+        user_last_error: None,
+        status_notice: Some("Password reset and existing sessions revoked."),
+      ),
+      effect.none(),
+      [AccountsChanged, ErrorCleared],
+    )
+
+    UserPasswordReset(_id, Ok(False)) -> #(
+      State(
+        ..state,
+        user_last_error: Some("User account not found."),
+        status_notice: None,
+      ),
+      effect.none(),
+      [AccountsChanged],
+    )
+
+    UserPasswordReset(_id, Error(reason)) -> #(
+      State(..state, user_last_error: Some(reason), status_notice: None),
+      effect.none(),
+      [],
+    )
+
+    UserDeleteArmed(id) -> #(
+      State(..state, user_confirm_delete: Some(id), user_last_error: None),
+      effect.none(),
+      [],
+    )
+
+    UserDeleteCancelled -> #(
+      State(..state, user_confirm_delete: None),
+      effect.none(),
+      [],
+    )
+
+    UserDeleteConfirmed(id) -> {
+      let eff =
+        effect.from(fn(dispatch) {
+          process.spawn_unlinked(fn() {
+            let res = store.delete_account(id)
+            dispatch(UserDeleted(id, res))
+          })
+          Nil
+        })
+      #(State(..state, user_last_error: None), eff, [])
+    }
+
+    UserDeleted(_id, Ok(True)) -> #(
+      State(
+        ..state,
+        user_confirm_delete: None,
+        user_last_error: None,
+        status_notice: Some("User deleted."),
+      ),
+      effect.none(),
+      [AccountsChanged, ErrorCleared],
+    )
+
+    UserDeleted(_id, Ok(False)) -> #(
+      State(
+        ..state,
+        user_confirm_delete: None,
+        user_last_error: Some("Cannot delete the last active admin account."),
+        status_notice: None,
+      ),
+      effect.none(),
+      [AccountsChanged],
+    )
+
+    UserDeleted(_id, Error(reason)) -> #(
+      State(
+        ..state,
+        user_confirm_delete: None,
+        user_last_error: Some(reason),
+        status_notice: None,
+      ),
+      effect.none(),
+      [],
+    )
   }
 }
 
@@ -2841,23 +3416,33 @@ pub fn update(
 /// false-empty copy.
 pub fn view(
   state: State,
+  principal: auth.Principal,
   provider_list: List(Provider),
   bot_list: List(Bot),
   plugin_list: List(PluginInfo),
   mcp_list: List(McpServerInfo),
+  account_list: List(auth.Account),
   providers_seen: LoadSeen,
   bots_seen: LoadSeen,
   plugins_seen: LoadSeen,
   mcp_seen: LoadSeen,
+  accounts_seen: LoadSeen,
   shell_error: Option(String),
 ) -> Element(Msg) {
+  let is_admin = auth.can_admin(principal.role)
+  let active_tab = case is_admin {
+    True -> state.tab
+    False -> AccountTab
+  }
   html.div([attr.id("settings-page"), attr.class("settings-page")], [
     settings_nav(
-      state.tab,
+      is_admin,
+      active_tab,
       list.length(bot_list),
       list.length(provider_list),
       list.length(plugin_list),
       list.length(mcp_list),
+      list.length(account_list),
     ),
     html.div([attr.class("settings-body")], [
       settings_offline_banner(),
@@ -2870,18 +3455,25 @@ pub fn view(
         shell_error,
       ),
       settings_status_banner(state),
-      bots_section(
-        state,
-        provider_list,
-        bot_list,
-        mcp_list,
-        providers_seen,
-        bots_seen,
-        mcp_seen,
-      ),
-      providers_section(state, provider_list, bot_list, providers_seen),
-      plugins_section(state, plugin_list, plugins_seen),
-      mcp_section(state, mcp_list, mcp_seen),
+      ..case is_admin {
+        True -> [
+          bots_section(
+            state,
+            provider_list,
+            bot_list,
+            mcp_list,
+            providers_seen,
+            bots_seen,
+            mcp_seen,
+          ),
+          providers_section(state, provider_list, bot_list, providers_seen),
+          plugins_section(state, plugin_list, plugins_seen),
+          mcp_section(state, mcp_list, mcp_seen),
+          users_section(state, principal, account_list, accounts_seen),
+          account_section(state, principal, active_tab),
+        ]
+        False -> [account_section(state, principal, active_tab)]
+      }
     ]),
   ])
 }
@@ -3183,11 +3775,13 @@ fn load_retry_for(text: String) -> Option(Msg) {
 /// moves focus and activation across the tabs with Arrow/Home/End keys
 /// (the same semantics the dialogs' `dlg-tablist` get from `dialog_js`).
 fn settings_nav(
+  is_admin: Bool,
   active: SettingsTab,
   bot_count: Int,
   provider_count: Int,
   plugin_count: Int,
   mcp_count: Int,
+  account_count: Int,
 ) -> Element(Msg) {
   html.div(
     [
@@ -3196,12 +3790,23 @@ fn settings_nav(
       attr.role("tablist"),
       attr.aria("label", "Settings sections"),
     ],
-    [
-      tab_button("bots", "Bots", BotsTab, active, bot_count),
-      tab_button("providers", "Providers", ProvidersTab, active, provider_count),
-      tab_button("plugins", "Plugins", PluginsTab, active, plugin_count),
-      tab_button("mcp", "MCP", McpTab, active, mcp_count),
-    ],
+    case is_admin {
+      True -> [
+        tab_button("bots", "Bots", BotsTab, active, Some(bot_count)),
+        tab_button(
+          "providers",
+          "Providers",
+          ProvidersTab,
+          active,
+          Some(provider_count),
+        ),
+        tab_button("plugins", "Plugins", PluginsTab, active, Some(plugin_count)),
+        tab_button("mcp", "MCP", McpTab, active, Some(mcp_count)),
+        tab_button("users", "Users", UsersTab, active, Some(account_count)),
+        tab_button("account", "Account", AccountTab, active, None),
+      ]
+      False -> [tab_button("account", "Account", AccountTab, active, None)]
+    },
   )
 }
 
@@ -3210,7 +3815,7 @@ fn tab_button(
   label: String,
   tab: SettingsTab,
   active: SettingsTab,
-  count: Int,
+  count: Option(Int),
 ) -> Element(Msg) {
   let on = tab == active
   html.button(
@@ -3237,14 +3842,480 @@ fn tab_button(
     ],
     [
       html.text(label),
-      // Wave 5 (F19): a quiet count beside the label — the same mono
-      // tabular pill the dialogs' tablist carries, so both tablists read
-      // as one language.
-      html.span([attr.class("settings-tab-count")], [
-        html.text(int.to_string(count)),
+      case count {
+        Some(n) ->
+          html.span([attr.class("settings-tab-count")], [
+            html.text(int.to_string(n)),
+          ])
+        None -> element.none()
+      },
+    ],
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Account section (all roles) & Users section (admin only)
+// ---------------------------------------------------------------------------
+
+fn account_section(
+  state: State,
+  principal: auth.Principal,
+  active_tab: SettingsTab,
+) -> Element(Msg) {
+  let has_account = option.is_some(principal.account_id)
+  let has_cookie_session = case principal.method {
+    auth.SessionCookie(_) -> True
+    auth.StaticToken -> False
+  }
+  html.section(
+    [
+      attr.id("account-panel"),
+      attr.role("tabpanel"),
+      attr.aria("labelledby", "tab-account"),
+      attr.hidden(active_tab != AccountTab),
+    ],
+    [
+      html.header([attr.class("settings-sec-head")], [
+        html.div([], [
+          html.h2([], [html.text("Account")]),
+          html.p([attr.class("settings-sec-sub")], [
+            html.text("Manage your password and active browser sessions."),
+          ]),
+        ]),
+      ]),
+      html.div([attr.class("account-summary")], [
+        html.p([], [
+          html.strong([], [html.text("Signed in as: ")]),
+          html.span([attr.id("account-username")], [
+            html.text(principal.username),
+          ]),
+          html.text(" "),
+          html.span([attr.id("account-role"), attr.class("badge")], [
+            html.text(auth.role_to_string(principal.role)),
+          ]),
+        ]),
+      ]),
+      case has_account {
+        False -> element.none()
+        True ->
+          html.div([attr.class("account-password-box")], [
+            html.h3([], [html.text("Change password")]),
+            case state.account_pw_error {
+              None -> element.none()
+              Some(err) ->
+                html.p(
+                  [
+                    attr.id("account-pw-error"),
+                    attr.role("alert"),
+                    attr.class("form-error"),
+                  ],
+                  [html.text(err)],
+                )
+            },
+            keyed.element(
+              "form",
+              [
+                attr.id("account-password-form"),
+                attr.action("#"),
+                account_password_submitted(),
+              ],
+              [
+                #(
+                  "acct-pw-" <> int.to_string(state.account_pw_form_gen),
+                  html.div([], [
+                    html.label([], [
+                      html.text("Current password"),
+                      html.input([
+                        attr.id("account-current-password"),
+                        attr.name("current_password"),
+                        attr.type_("password"),
+                        attr.required(True),
+                        attr.attribute("autocomplete", "current-password"),
+                      ]),
+                    ]),
+                    html.label([], [
+                      html.text("New password (at least 10 characters)"),
+                      html.input([
+                        attr.id("account-new-password"),
+                        attr.name("new_password"),
+                        attr.type_("password"),
+                        attr.required(True),
+                        attr.attribute("minlength", "10"),
+                        attr.attribute("autocomplete", "new-password"),
+                      ]),
+                    ]),
+                    html.label([], [
+                      html.text("Confirm new password"),
+                      html.input([
+                        attr.id("account-confirm-password"),
+                        attr.name("confirm_password"),
+                        attr.type_("password"),
+                        attr.required(True),
+                        attr.attribute("minlength", "10"),
+                        attr.attribute("autocomplete", "new-password"),
+                      ]),
+                    ]),
+                    html.button(
+                      [attr.id("account-pw-submit"), attr.type_("submit")],
+                      [html.text("Update password")],
+                    ),
+                  ]),
+                ),
+              ],
+            ),
+          ])
+      },
+      html.div([attr.class("account-sessions-actions")], [
+        case has_account && has_cookie_session {
+          False -> element.none()
+          True ->
+            html.button(
+              [
+                attr.id("account-sign-out-others"),
+                attr.type_("button"),
+                attr.class("secondary"),
+                event.on_click(AccountSignOutOthersClicked),
+              ],
+              [html.text("Sign out other sessions")],
+            )
+        },
+        html.form([attr.method("post"), attr.action("/logout")], [
+          html.button(
+            [
+              attr.id("account-logout"),
+              attr.type_("submit"),
+              attr.class("secondary outline"),
+            ],
+            [html.text("Sign out")],
+          ),
+        ]),
       ]),
     ],
   )
+}
+
+fn users_section(
+  state: State,
+  principal: auth.Principal,
+  accounts: List(auth.Account),
+  seen: LoadSeen,
+) -> Element(Msg) {
+  html.section(
+    [
+      attr.id("users-panel"),
+      attr.role("tabpanel"),
+      attr.aria("labelledby", "tab-users"),
+      attr.hidden(state.tab != UsersTab),
+    ],
+    [
+      html.header([attr.class("settings-sec-head")], [
+        html.div([], [
+          html.h2([], [html.text("Users")]),
+          html.p([attr.class("settings-sec-sub")], [
+            html.text("Manage user accounts and roles for this instance."),
+          ]),
+        ]),
+        html.button(
+          [
+            attr.id("user-add-toggle"),
+            attr.type_("button"),
+            event.on_click(UserAddToggled),
+          ],
+          [
+            html.text(case state.user_add_open {
+              True -> "Close"
+              False -> "Add user"
+            }),
+          ],
+        ),
+      ]),
+      case state.user_last_error {
+        None -> element.none()
+        Some(err) ->
+          html.p(
+            [
+              attr.id("users-error"),
+              attr.role("alert"),
+              attr.class("form-error"),
+            ],
+            [html.text(err)],
+          )
+      },
+      case state.user_add_open {
+        False -> element.none()
+        True ->
+          keyed.element(
+            "form",
+            [
+              attr.id("user-add-form"),
+              attr.action("#"),
+              user_add_submitted(),
+            ],
+            [
+              #(
+                "user-add-" <> int.to_string(state.user_add_form_gen),
+                html.div([attr.class("user-add-fields")], [
+                  html.label([], [
+                    html.text("Username"),
+                    html.input([
+                      attr.id("user-add-username"),
+                      attr.name("username"),
+                      attr.type_("text"),
+                      attr.required(True),
+                      attr.attribute("maxlength", "64"),
+                    ]),
+                  ]),
+                  html.label([], [
+                    html.text("Role"),
+                    html.select([attr.id("user-add-role"), attr.name("role")], [
+                      html.option([attr.value("member")], "member"),
+                      html.option([attr.value("admin")], "admin"),
+                      html.option([attr.value("readonly")], "readonly"),
+                    ]),
+                  ]),
+                  html.label([], [
+                    html.text("Initial password (at least 10 characters)"),
+                    html.input([
+                      attr.id("user-add-password"),
+                      attr.name("password"),
+                      attr.type_("password"),
+                      attr.required(True),
+                      attr.attribute("minlength", "10"),
+                    ]),
+                  ]),
+                  html.button(
+                    [attr.id("user-add-submit"), attr.type_("submit")],
+                    [html.text("Create user")],
+                  ),
+                ]),
+              ),
+            ],
+          )
+      },
+      case seen, accounts {
+        Loading, [] | Retrying, [] ->
+          html.p([attr.class("muted")], [html.text("Loading users…")])
+        LoadFailed, [] ->
+          html.div([attr.class("empty-state")], [
+            html.p([], [html.text("Could not load users.")]),
+            html.button(
+              [attr.type_("button"), event.on_click(LoadRetryAccounts)],
+              [html.text("Retry")],
+            ),
+          ])
+        _, [] ->
+          html.p([attr.class("muted")], [html.text("No user accounts found.")])
+        _, rows ->
+          html.ul(
+            [attr.id("users-list"), attr.class("settings-list")],
+            list.map(rows, fn(acct) { user_row(state, principal, acct) }),
+          )
+      },
+    ],
+  )
+}
+
+fn user_row(
+  state: State,
+  principal: auth.Principal,
+  acct: auth.Account,
+) -> Element(Msg) {
+  let is_disabled = option.is_some(acct.disabled_at)
+  let is_self = principal.account_id == Some(acct.id)
+  let confirming_delete = state.user_confirm_delete == Some(acct.id)
+  let resetting_pw = state.user_reset_pw_for == Some(acct.id)
+  html.li(
+    [
+      attr.class("settings-row user-row"),
+      attr.data("account-id", acct.id),
+    ],
+    [
+      html.div([attr.class("settings-row-main")], [
+        html.strong([], [html.text(acct.username)]),
+        case is_self {
+          True -> html.span([attr.class("badge")], [html.text("you")])
+          False -> element.none()
+        },
+        html.span([attr.class("badge")], [
+          html.text(case is_disabled {
+            True -> "disabled"
+            False -> "active"
+          }),
+        ]),
+      ]),
+      html.div([attr.class("settings-row-actions")], [
+        html.select(
+          [
+            attr.aria("label", "Role for " <> acct.username),
+            event.on_change(fn(val) { UserRoleChanged(acct.id, val) }),
+          ],
+          [
+            html.option(
+              [attr.value("admin"), attr.selected(acct.role == auth.Admin)],
+              "admin",
+            ),
+            html.option(
+              [attr.value("member"), attr.selected(acct.role == auth.Member)],
+              "member",
+            ),
+            html.option(
+              [
+                attr.value("readonly"),
+                attr.selected(acct.role == auth.ReadOnly),
+              ],
+              "readonly",
+            ),
+          ],
+        ),
+        html.button(
+          [
+            attr.type_("button"),
+            attr.class("ctl"),
+            event.on_click(UserDisableToggled(acct.id, !is_disabled)),
+          ],
+          [
+            html.text(case is_disabled {
+              True -> "Enable"
+              False -> "Disable"
+            }),
+          ],
+        ),
+        html.button(
+          [
+            attr.type_("button"),
+            attr.class("ctl"),
+            event.on_click(UserResetPwToggled(acct.id)),
+          ],
+          [html.text("Reset password")],
+        ),
+        case confirming_delete {
+          False ->
+            html.button(
+              [
+                attr.type_("button"),
+                attr.class("ctl danger-quiet"),
+                event.on_click(UserDeleteArmed(acct.id)),
+              ],
+              [html.text("Delete")],
+            )
+          True ->
+            html.span([attr.class("confirm-inline")], [
+              html.button(
+                [
+                  attr.type_("button"),
+                  attr.class("ctl danger"),
+                  event.on_click(UserDeleteConfirmed(acct.id)),
+                ],
+                [html.text("Confirm delete")],
+              ),
+              html.button(
+                [
+                  attr.type_("button"),
+                  attr.class("ctl"),
+                  event.on_click(UserDeleteCancelled),
+                ],
+                [html.text("Cancel")],
+              ),
+            ])
+        },
+      ]),
+      case resetting_pw {
+        False -> element.none()
+        True ->
+          keyed.element(
+            "form",
+            [
+              attr.class("user-reset-pw-form"),
+              attr.action("#"),
+              user_reset_pw_submitted(acct.id),
+            ],
+            [
+              #(
+                "reset-pw-"
+                  <> acct.id
+                  <> "-"
+                  <> int.to_string(state.user_reset_pw_gen),
+                html.div([], [
+                  html.input([
+                    attr.name("password"),
+                    attr.type_("password"),
+                    attr.placeholder("New password (min 10 chars)"),
+                    attr.required(True),
+                    attr.attribute("minlength", "10"),
+                  ]),
+                  html.button([attr.type_("submit"), attr.class("ctl")], [
+                    html.text("Save password"),
+                  ]),
+                ]),
+              ),
+            ],
+          )
+      },
+    ],
+  )
+}
+
+fn account_password_submitted() -> attr.Attribute(Msg) {
+  event.on("submit", {
+    use current <- decode.subfield(
+      ["detail", "formData", "current_password"],
+      decode.optional(decode.string),
+    )
+    use next <- decode.subfield(
+      ["detail", "formData", "new_password"],
+      decode.optional(decode.string),
+    )
+    use confirm <- decode.subfield(
+      ["detail", "formData", "confirm_password"],
+      decode.optional(decode.string),
+    )
+    decode.success(AccountPasswordSubmitted(
+      current: option.unwrap(current, ""),
+      next: option.unwrap(next, ""),
+      confirm: option.unwrap(confirm, ""),
+    ))
+  })
+  |> event.prevent_default
+  |> server_component.include(["detail.formData"])
+}
+
+fn user_add_submitted() -> attr.Attribute(Msg) {
+  event.on("submit", {
+    use username <- decode.subfield(
+      ["detail", "formData", "username"],
+      decode.optional(decode.string),
+    )
+    use role <- decode.subfield(
+      ["detail", "formData", "role"],
+      decode.optional(decode.string),
+    )
+    use password <- decode.subfield(
+      ["detail", "formData", "password"],
+      decode.optional(decode.string),
+    )
+    decode.success(UserAddSubmitted(
+      username: option.unwrap(username, ""),
+      role_raw: option.unwrap(role, "member"),
+      password: option.unwrap(password, ""),
+    ))
+  })
+  |> event.prevent_default
+  |> server_component.include(["detail.formData"])
+}
+
+fn user_reset_pw_submitted(id: String) -> attr.Attribute(Msg) {
+  event.on("submit", {
+    use password <- decode.subfield(
+      ["detail", "formData", "password"],
+      decode.optional(decode.string),
+    )
+    decode.success(UserResetPwSubmitted(
+      id: id,
+      password: option.unwrap(password, ""),
+    ))
+  })
+  |> event.prevent_default
+  |> server_component.include(["detail.formData"])
 }
 
 /// The Providers section, verbatim from the pre-bots settings page.
