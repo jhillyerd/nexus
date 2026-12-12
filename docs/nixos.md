@@ -104,7 +104,7 @@ temp (`tmp/<id>`) directories.
 | `workspace.sandboxPackage` | `pkgs.bubblewrap` / `pkgs.nono` | Override to supply a custom sandbox package. |
 | `workspace.root` | `"/var/lib/nexus/workspaces"` | `NEXUS_WORKSPACE_ROOT`. Paths outside `/var/lib/nexus` automatically get `tmpfiles.rules` (`0750`) and `ReadWritePaths`. |
 | `workspace.stateDir` | `"/var/lib/nexus/sandbox-state"` | `NEXUS_WORKSPACE_STATE_DIR`. Required for `"nono"`; must not overlap `workspace.root`. |
-| `workspace.packages` | Curated CLI set | Built with `pkgs.buildEnv` (linking `/bin` and `/etc`) into an immutable `NEXUS_WORKSPACE_TOOLCHAIN`. |
+| `workspace.packages` | Curated CLI set | Built with `pkgs.buildEnv` (linking `/bin` and `/etc`) into an immutable `NEXUS_WORKSPACE_TOOLCHAIN`. Applies only to workspace `bash` commands, not stdio MCP servers (use `mcpPackages` for those). |
 | `workspace.maxMemoryMb` | `1024` | Per-command memory cap in MiB (`16..1048576`). |
 | `workspace.maxPids` | `64` | Per-command PID cap (`4..65536`, enforced via cgroup v2 delegation). |
 | `workspace.timeoutMs` | `60000` | Per-call `bash` wall-clock timeout in ms (`1000..3600000`). |
@@ -174,9 +174,9 @@ A few directives are deliberately relaxed only when required:
 
 ## Optional integrations & reverse proxy
 
-Additional module options cover `codemode`, `utility`, `nodeIdleDays`,
-`logLevel`, `systemPrompt`, `openFirewall`, and `extraEnvironment` (see
-[nix/module.nix](../nix/module.nix) for all options and
+Additional module options cover `mcpPackages`, `codemode`, `utility`,
+`nodeIdleDays`, `logLevel`, `systemPrompt`, `openFirewall`, and
+`extraEnvironment` (see [nix/module.nix](../nix/module.nix) for all options and
 [docs/configuration.md](configuration.md) for environment variable semantics).
 Compiled-in plugins (`searxng`, `example`) and stdio MCP servers are enabled
 and configured live in **Settings → Plugins** and **Settings → MCP** (persisted
@@ -184,6 +184,18 @@ in Postgres with encrypted secrets/env) rather than via NixOS module options.
 Stdio MCP servers run with an allowlisted child environment (`PATH`, `HOME`,
 `TMPDIR`, `TZ`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, plus their configured `env`
 entries) so BEAM secrets never leak to MCP subprocesses.
+
+Bare stdio MCP server commands (`npx`, `uvx`, etc.) are resolved against the
+`nexus-agent.service` unit `PATH`, which on NixOS only includes minimal system
+utilities by default and does **not** include `workspace.packages`. To make
+MCP server launchers available to Nexus, add their packages to `mcpPackages`:
+
+```nix
+services.nexus-agent.mcpPackages = with pkgs; [
+  nodejs # provides npx
+  # uv   # provides uvx
+];
+```
 
 By default Nexus binds to `127.0.0.1:8080`. When placing it behind a
 reverse proxy, enable WebSocket upgrades for `/ws` (web UI) and

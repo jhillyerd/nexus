@@ -367,6 +367,8 @@ in
         description = ''
           Packages bundled via `pkgs.buildEnv` into the immutable workspace
           toolchain profile (`NEXUS_WORKSPACE_TOOLCHAIN`). Must include `bash`.
+          Applies only to workspace `bash` commands, not stdio MCP servers
+          (use `mcpPackages` for MCP server launchers such as `npx` or `uvx`).
         '';
       };
 
@@ -433,6 +435,17 @@ in
       type = lib.types.ints.unsigned;
       default = 7;
       description = "Days before idle paired node credentials are swept at boot (`0` disables; `NEXUS_NODE_IDLE_DAYS`).";
+    };
+
+    mcpPackages = lib.mkOption {
+      type = lib.types.listOf lib.types.package;
+      default = [ ];
+      example = lib.literalExpression "with pkgs; [ nodejs uv ]";
+      description = ''
+        Packages prepended to the service `PATH` so stdio MCP servers can be
+        launched by bare name (`npx`, `uvx`, etc.). Does not affect the
+        workspace sandbox toolchain (`workspace.packages`).
+      '';
     };
 
     extraEnvironment = lib.mkOption {
@@ -522,6 +535,7 @@ in
       ];
       wantedBy = [ "multi-user.target" ];
 
+      path = cfg.mcpPackages;
       environment = cfg.extraEnvironment // baseEnvironment;
 
       serviceConfig = {
