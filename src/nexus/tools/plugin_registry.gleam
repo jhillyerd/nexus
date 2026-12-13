@@ -1,5 +1,5 @@
 //// DB-backed plugin registry and dynamic supervision
-//// (`docs/plans/plugin-config.md`, Phase 2).
+//// (`docs/plans/completed/plugin-config.md`, Phase 2).
 ////
 //// Owns the persisted `plugin` rows, AES-256-GCM secret encryption/decryption
 //// (AAD = `"plugin:" <> name`), schema validation, dynamic `plugin_sup`
@@ -424,7 +424,7 @@ fn boot_record(
     Some(stored) -> {
       let parsed_settings = parse_string_dict(stored.settings_json)
       case stored.enabled {
-        // Disabled rows are NOT decrypted at boot (docs/plans/plugin-config.md).
+        // Disabled rows are NOT decrypted at boot (docs/plans/completed/plugin-config.md).
         False ->
           PluginRecord(
             def: def,

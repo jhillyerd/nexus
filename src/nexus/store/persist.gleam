@@ -164,17 +164,17 @@ pub type Msg {
   /// Boot sweep (tui-pairing plan hygiene): delete idle node rows,
   /// replying with the swept names.
   DeleteIdleNodes(days: Int, reply: Subject(Result(List(String), String)))
-  // ---- plugin rows (docs/plans/plugin-config.md, Phase 1) ----
+  // ---- plugin rows (docs/plans/completed/plugin-config.md, Phase 1) ----
   ListPlugins(reply: Subject(Result(List(store.StoredPlugin), String)))
   UpsertPlugin(plugin: store.StoredPlugin, reply: Subject(Result(Nil, String)))
-  // ---- mcp_server rows (docs/plans/plugin-config.md, Phase 4) ----
+  // ---- mcp_server rows (docs/plans/completed/plugin-config.md, Phase 4) ----
   ListMcpServers(reply: Subject(Result(List(store.StoredMcpServer), String)))
   UpsertMcpServer(
     server: store.StoredMcpServer,
     reply: Subject(Result(Nil, String)),
   )
   DeleteMcpServer(name: String, reply: Subject(Result(Nil, String)))
-  // ---- account & session rows (docs/plans/auth.md, Phase 1) ----
+  // ---- account & session rows (docs/plans/completed/auth.md, Phase 1) ----
   CountAccounts(reply: Subject(Result(Int, String)))
   ListAccounts(reply: Subject(Result(List(store.StoredAccount), String)))
   GetAccount(
@@ -244,7 +244,7 @@ pub type Msg {
     reply: Subject(Result(Nil, String)),
   )
   DeleteExpiredAccountSessions(now_s: Int, reply: Subject(Result(Nil, String)))
-  // ---- api_key rows (docs/plans/auth.md, Phase 2) ----
+  // ---- api_key rows (docs/plans/completed/auth.md, Phase 2) ----
   ListApiKeysForAccount(
     account_id: String,
     reply: Subject(Result(List(store.StoredApiKey), String)),
@@ -1515,7 +1515,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
       actor.continue(state)
     }
 
-    // ---- plugin rows (docs/plans/plugin-config.md, Phase 1) ----
+    // ---- plugin rows (docs/plans/completed/plugin-config.md, Phase 1) ----
     ListPlugins(reply) -> {
       let result =
         sql.list_plugins(state.db)
@@ -1555,7 +1555,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
       actor.continue(state)
     }
 
-    // ---- mcp_server rows (docs/plans/plugin-config.md, Phase 4) ----
+    // ---- mcp_server rows (docs/plans/completed/plugin-config.md, Phase 4) ----
     ListMcpServers(reply) -> {
       let result =
         sql.list_mcp_servers(state.db)
@@ -1608,7 +1608,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
       actor.continue(state)
     }
 
-    // ---- account & session rows (docs/plans/auth.md, Phase 1) ----
+    // ---- account & session rows (docs/plans/completed/auth.md, Phase 1) ----
     CountAccounts(reply) -> {
       let result =
         sql.count_accounts(state.db)
@@ -1906,7 +1906,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
       actor.continue(state)
     }
 
-    // ---- api_key rows (docs/plans/auth.md, Phase 2) ----
+    // ---- api_key rows (docs/plans/completed/auth.md, Phase 2) ----
     ListApiKeysForAccount(account_id, reply) -> {
       let result =
         sql.list_api_keys_for_account(state.db, account_id)

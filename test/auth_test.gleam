@@ -1,5 +1,5 @@
 //// Offline unit tests for `nexus/auth` and the account/session store seam
-//// (docs/plans/auth.md, Phase 1a).
+//// (docs/plans/completed/auth.md, Phase 1a).
 
 import gleam/option.{None, Some}
 import gleam/string

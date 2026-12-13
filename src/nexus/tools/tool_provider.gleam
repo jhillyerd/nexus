@@ -1,4 +1,4 @@
-//// The tool-provider protocol (docs/plans/plugin-api.md): the ONE
+//// The tool-provider protocol (docs/plans/completed/plugin-api.md): the ONE
 //// in-process seam every external tool source speaks. A provider is a
 //// named OTP actor registered under `nexus_plugin_<name>`; tool
 //// executors address it BY NAME (never a captured `Subject`), so a
@@ -103,7 +103,7 @@ pub type Plugin {
 }
 
 /// The UI/validation type of one plugin configuration field
-/// (`docs/plans/plugin-config.md`, Phase 1). Hosted in this leaf module so
+/// (`docs/plans/completed/plugin-config.md`, Phase 1). Hosted in this leaf module so
 /// compiled-in plugin declarations (`plugin_example`, `plugin_searxng`, …)
 /// import only `tool_provider` without creating a cycle through `plugin`.
 pub type FieldKind {

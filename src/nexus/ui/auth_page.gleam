@@ -1,5 +1,5 @@
 //// Server-rendered Pico-styled HTML pages for `/setup` and `/login`
-//// (docs/plans/auth.md §1.3).
+//// (docs/plans/completed/auth.md §1.3).
 ////
 //// Fully self-hosted and offline: uses only the vendored `/css/pico.min.css`
 //// stylesheet and zero external URLs. Every dynamic string is HTML-escaped.

@@ -17,7 +17,7 @@
 ////     requests flow server→client, JSON-RPC responses flow
 ////     client→server, and `notifications/cancelled` flows server→client
 ////     — the third deployment of the provider protocol
-////     (`docs/plans/plugin-api.md`). Familiar shapes, zero novel
+////     (`docs/plans/completed/plugin-api.md`). Familiar shapes, zero novel
 ////     semantics: a future standalone MCP listener on the node could
 ////     share the handler. MCP-SHAPED, not MCP-exact: `params.arguments`
 ////     carries the call's argument JSON **verbatim** (the same bytes the

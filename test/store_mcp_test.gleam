@@ -1,4 +1,4 @@
-//// Offline MCP server store tests — Phase 4 of docs/plans/plugin-config.md.
+//// Offline MCP server store tests — Phase 4 of docs/plans/completed/plugin-config.md.
 ////
 //// Pins the `mcp_server` table's seam contract against `store_mock`:
 //// ciphertext round-trips (AAD = "mcp_server:" <> name), None env,
