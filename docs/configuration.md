@@ -16,7 +16,7 @@ used.
 | `NEXUS_SESSION_TTL_DAYS` | `30` | Browser session cookie lifetime in days (`1..365`). |
 | `NEXUS_SECURE_COOKIES` | `false` | Force `Secure` and `__Host-` prefix on session cookies (also auto-enabled when `X-Forwarded-Proto: https` is present). |
 | `NEXUS_PUBLIC_URL` | unset | Optional public origin (e.g. `https://nexus.example.com`) accepted by WebSocket/CSRF `Origin` checks behind reverse proxies. |
-| `NEXUS_SYSTEM_PROMPT` | built-in concise assistant prompt | Default system prompt frozen onto newly created threads whose bot leaves `system_prompt` blank. The built-in default appends a codemode note when `NEXUS_CODEMODE=true`; explicitly set values are never modified. |
+| `NEXUS_SYSTEM_PROMPT` | built-in concise assistant prompt | Default system prompt frozen onto newly created threads whose bot leaves `system_prompt` blank. The built-in default appends a codemode note while codemode is enabled (the default); explicitly set values are never modified. |
 | `NEXUS_LOG_LEVEL` | `info` | Minimum server log level (`debug`, `info`, `warn`/`warning`, `error`). Emitted as single-line `logfmt` via Erlang `:logger`. |
 
 ## LLM streaming timeouts
@@ -84,7 +84,7 @@ DATABASE_URL=postgres://nexus@127.0.0.1:5433/nexus
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `NEXUS_CODEMODE` | `false` | Registers the `codemode` Lua scripting tool (calls sibling tools and returns one compact result). |
+| `NEXUS_CODEMODE` | `true` | Registers the `codemode` Lua scripting tool (calls sibling tools and returns one compact result). Set `false` to opt out (keeps the default tool envelope byte-identical to pre-codemode). |
 | `NEXUS_CODEMODE_TIMEOUT_MS` | `30000` | Per-script wall-clock deadline in ms (`>= 1000`). |
 | `NEXUS_CODEMODE_MAX_OUTPUT_CHARS` | `32768` | Rendered output cap in characters (`>= 0`; head and tail preserved). |
 

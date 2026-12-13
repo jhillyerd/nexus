@@ -17,7 +17,7 @@ import nexus/tools
 import nexus/tools/tool_provider
 
 /// A config from env overrides; only `NEXUS_ENCRYPTION_KEY` is required,
-/// everything else keeps its default (no SearxNG, codemode off).
+/// everything else keeps its default (no SearxNG, codemode on).
 fn cfg(overrides: List(#(String, String))) -> config.Config {
   let assert Ok(cfg) =
     config.from_env(fn(name) {
@@ -45,7 +45,10 @@ fn names(specs: List(tools.ToolSpec)) -> List(String) {
 // ---- default_names: the config-gated selection ---------------------------
 
 pub fn default_names_minimal_test() {
-  tools.default_names(plain()) |> should.equal(["web_fetch"])
+  // Codemode is ON by default now, so the minimal default is the
+  // codemode + web_fetch pair.
+  tools.default_names(plain())
+  |> should.equal(["codemode", "web_fetch"])
 }
 
 pub fn default_names_codemode_gate_test() {
@@ -54,6 +57,8 @@ pub fn default_names_codemode_gate_test() {
   // `by_names_with` wherever the name sits.
   tools.default_names(enabled)
   |> should.equal(["codemode", "web_fetch"])
+  let disabled = cfg([#("NEXUS_CODEMODE", "false")])
+  tools.default_names(disabled) |> should.equal(["web_fetch"])
 }
 
 /// The env tools join the default exactly when a workspace root exists
@@ -64,6 +69,7 @@ pub fn default_names_env_gate_test() {
   tools.default_names(rooted)
   |> should.equal([
     "bash",
+    "codemode",
     "list_dir",
     "read_file",
     "web_fetch",
@@ -91,9 +97,9 @@ pub fn default_names_everything_usable_test() {
     "write_file",
   ])
   let smoke = cfg([])
-  tools.default_names(smoke) |> should.equal(["web_fetch"])
+  tools.default_names(smoke) |> should.equal(["codemode", "web_fetch"])
   tools.bot_default_names(smoke)
-  |> should.equal(["web_fetch", "bot_message", "list_bots"])
+  |> should.equal(["codemode", "web_fetch", "bot_message", "list_bots"])
 }
 
 /// `http_fetch` remains in the compiled catalog as an opt-in raw HTTP tool
@@ -124,7 +130,7 @@ pub fn default_resolves_its_own_names_test() {
   // depends on it byte-for-byte).
   let assert Ok(specs) = tools.by_names(config, tools.default_names(config))
   tools.default(config) |> names |> should.equal(names(specs))
-  tools.default(config) |> names |> should.equal(["web_fetch"])
+  tools.default(config) |> names |> should.equal(["web_fetch", "codemode"])
 }
 
 // ---- by_names: the config-independent catalog ----------------------------
