@@ -145,7 +145,7 @@ pub type Msg {
     reply: Subject(Result(List(store.TombstonedWorkspace), String)),
   )
   CountBotsForProvider(id: String, reply: Subject(Result(Int, String)))
-  // ---- node rows (docs/plans/environments.md, Phase 2b) ----
+  // ---- node rows (docs/plans/completed/environments.md, Phase 2b) ----
   ListNodes(reply: Subject(Result(List(store.StoredNode), String)))
   GetThreadNode(
     thread_id: String,
@@ -1388,7 +1388,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
       actor.continue(state)
     }
 
-    // ---- node rows (docs/plans/environments.md, Phase 2b) ----
+    // ---- node rows (docs/plans/completed/environments.md, Phase 2b) ----
     ListNodes(reply) -> {
       let result =
         sql.list_nodes(state.db)

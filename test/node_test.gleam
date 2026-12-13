@@ -1,4 +1,4 @@
-//// Pure node domain tests (docs/plans/environments.md, Phase 2b): token
+//// Pure node domain tests (docs/plans/completed/environments.md, Phase 2b): token
 //// hashing/verification (one-way, constant-time, revocable) and the
 //// name gate. Offline: no store, no actor — pure functions only.
 

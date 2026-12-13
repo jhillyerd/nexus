@@ -18,7 +18,7 @@ adapters** (configured MCP servers — a config option, NOT a plugin), and
 **remote node adapters** (the environments plan's `/node/ws` tool plane).
 
 This plan stands alone: it carries its own context and does not assume
-the environments plan doc (`docs/plans/environments.md`, a sibling
+the environments plan doc (`docs/plans/completed/environments.md`, a sibling
 draft at the time of writing) or any unmerged work. Where the two plans
 touch, the connection is named explicitly.
 

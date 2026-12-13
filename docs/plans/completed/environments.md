@@ -1,8 +1,8 @@
 ---
 title: Nexus — environments (bot workspaces + remote paired TUI nodes)
-status: active
+status: completed
 tags: [computing, self-hosting, local-llm, agents, gleam, beam, environments]
-updated: 2026-11-27
+updated: 2026-12-13
 ---
 
 # Environments: one execution seam for bot workspaces and paired remote nodes
@@ -760,15 +760,15 @@ notes:
 
 ### Phase 3 — deferred (recorded, not scheduled)
 
-- External container workspace speaking the node protocol as `workspace`.
+- External container workspace speaking the node protocol as `workspace`
+  (#263).
+- Parallel tool fan-out across targets (#259; today `execute_all` is a
+  sequential fold; correct-first).
+- Fork/upgrade path for chat-only threads that later want env tools —
+  untracked by operator decision (the UX is the open question).
 - General MCP mounts at creation — owned by `docs/plans/completed/plugin-api.md`
   phase 2 (ordered manifests, frozen TEXT snapshots, boundary
   validation); nothing left to build here.
-- Parallel tool fan-out across targets (today `execute_all` is a
-   sequential fold; correct-first).
-- Fork/upgrade path for chat-only threads that later want env tools
-   (a different-toolset fork already shares no cache spans; the UX is the
-   open question).
 
 ## Non-goals (recorded, not planned)
 

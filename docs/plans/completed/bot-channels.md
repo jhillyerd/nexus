@@ -30,7 +30,7 @@ utility title/tag completions, surfaced instead through a **thread info
 pane** reached from the parent's chat pane (the lineage pattern: running
 dots, `rel_time` ages, rows that navigate the main chat area). The pane is
 built as a general thread-info surface — its Environments section is a
-placeholder for `docs/plans/environments.md`'s roster.
+placeholder for `docs/plans/completed/environments.md`'s roster.
 
 Precedent: t3code's thread context panel (attached environment, branch,
 changes, **Lineage · N running** with per-child running dots and ages) —

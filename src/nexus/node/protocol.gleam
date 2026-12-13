@@ -7,7 +7,7 @@
 //// JSON object carrying `"v":1`, new fields and new frame types may be
 //// added over time, and existing fields never change meaning or shape.
 ////
-//// Two planes share the socket (see `docs/plans/environments.md`):
+//// Two planes share the socket (see `docs/plans/completed/environments.md`):
 ////
 ////   - **Event plane** (server→client): a JSON projection of
 ////     `thread.ThreadEvent` — transcript lines, tool chips, turn

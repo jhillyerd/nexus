@@ -7,7 +7,7 @@ updated: 2026-11-29
 
 # Context Usage Monitoring & KV-Cache-Aware Compaction
 
-Related: `.agents/skills/llm-api/SKILL.md` (prefix-caching mechanics across vLLM, llama.cpp, SGLang, Ollama, OpenAI), `docs/plans/completed/utility-titles.md` (prefix-cache piggybacking pattern), `docs/plans/completed/bots.md` (snapshot-at-creation bot templates), `docs/plans/environments.md` (tail roster lines).
+Related: `.agents/skills/llm-api/SKILL.md` (prefix-caching mechanics across vLLM, llama.cpp, SGLang, Ollama, OpenAI), `docs/plans/completed/utility-titles.md` (prefix-cache piggybacking pattern), `docs/plans/completed/bots.md` (snapshot-at-creation bot templates), `docs/plans/completed/environments.md` (tail roster lines).
 
 **Thesis.** Long-lived threads (and autonomous bot DM channels) inevitably approach a model's context limit — or the smaller working budget an operator wants a local model to stay within so generation stays fast. In Nexus, naive context management (sliding windows or per-turn tool-output pruning) would destroy prefix caching on every turn. Instead, Nexus monitors active context occupancy and performs **append-only checkpoint compaction**, generating each summary via **prefix-cache piggybacking** (reusing the exact `nexus/utility` pattern) after a turn settles while the user reads — plus a `/compact [focus]` composer command for manual control.
 

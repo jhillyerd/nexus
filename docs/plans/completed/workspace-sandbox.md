@@ -21,7 +21,7 @@ updated: 2026-12-02
 > [#167](https://github.com/jhillyerd/nexus/issues/167) and
 > [#205](https://github.com/jhillyerd/nexus/issues/205).
 
-**Thesis.** Phase 1 of the environments plan (`docs/plans/environments.md`)
+**Thesis.** Phase 1 of the environments plan (`docs/plans/completed/environments.md`)
 deliberately shipped local workspaces as hygiene, not a security boundary.
 Commit `ad82078` closed the BEAM environment-variable leak (`sandbox_env/1`
 in `src/nexus_env_ffi.erl`), but a prompt-injected `bash` call still runs
@@ -49,7 +49,7 @@ This plan closes those gaps around four product priorities:
    overhead (`microvm.nix` is explicitly rejected for v1 due to image/disk
    lifecycle complexity).
 
-Related: #126 (local workspace sandboxing), `docs/plans/environments.md`
+Related: #126 (local workspace sandboxing), `docs/plans/completed/environments.md`
 (Phase 1 local workspace, Phase 3 escalation seam).
 
 ## Vocabulary
@@ -559,7 +559,7 @@ to keep threads self-contained even after bot edits/deletes, freeze
 - **No KVM / `microvm.nix` orchestration in Nexus** — too much image,
   disk-space, and NixOS host complexity for v1. Users who want a VM
   boundary can still connect a VM as a remote node over `/node/ws`
-  (`docs/plans/environments.md`).
+  (`docs/plans/completed/environments.md`).
 - **No Docker socket access from Nexus** — never hand the BEAM privileges
   to spawn containers.
 - **No mid-thread envelope mutation** — workspace mode, sandbox backend,

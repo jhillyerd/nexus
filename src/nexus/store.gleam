@@ -487,7 +487,7 @@ pub type Store {
     /// Bots pointing at this provider — the provider registry's delete
     /// guard's bot half (a store COUNT, never a bot-registry call).
     count_bots_for_provider: fn(String) -> Result(Int, StoreError),
-    // ---- node rows (docs/plans/environments.md, Phase 2b) ----
+    // ---- node rows (docs/plans/completed/environments.md, Phase 2b) ----
     /// Every stored node, ordered by id. Rows carry their thread_id —
     /// consumers scope by it (the info pane renders one thread's rows).
     list_nodes: fn() -> Result(List(StoredNode), StoreError),

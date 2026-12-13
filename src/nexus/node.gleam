@@ -1,4 +1,4 @@
-//// Pure node domain (docs/plans/environments.md, Phase 2b): the remote
+//// Pure node domain (docs/plans/completed/environments.md, Phase 2b): the remote
 //// paired-TUI-node entity and its token hashing. A node is a machine
 //// running the nexus TUI client that dials OUT to nexus over WebSocket
 //// and serves its machine as an environment target under a stable

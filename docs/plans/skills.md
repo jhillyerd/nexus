@@ -7,7 +7,7 @@ updated: 2026-11-27
 
 # Skills: Postgres-backed progressive disclosure for bots and threads
 
-Related: #152 (skills support), `docs/plans/completed/bots.md` (snapshot-at-creation bot templates), `docs/plans/environments.md` (tool routing & remote nodes), `docs/plans/completed/workspace-sandbox.md` (read-only sandbox mounts).
+Related: #152 (skills support), `docs/plans/completed/bots.md` (snapshot-at-creation bot templates), `docs/plans/completed/environments.md` (tool routing & remote nodes), `docs/plans/completed/workspace-sandbox.md` (read-only sandbox mounts).
 
 **Thesis.** Skills are reusable, task-specific playbooks (following the `agentskills.io` progressive-disclosure model: lightweight `name` + `description` catalog in the system prompt, full instructions loaded on demand). In Nexus, **Postgres is the store of record** — matching `provider` and `bot` as first-class Settings entities editable from the web UI and HTTP API, synced across instances, and backed up with the database.
 
