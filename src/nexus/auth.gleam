@@ -1,4 +1,4 @@
-//// Pure authentication domain (docs/plans/auth.md, Phases 1 & 2):
+//// Pure authentication domain (docs/plans/completed/auth.md, Phases 1 & 2):
 //// - Roles (`Admin`, `Member`, `ReadOnly`), `AuthMethod`, `Principal`
 //// - Stored `Account`, `AccountSession`, and `ApiKeyRecord` entities (no plaintext secrets)
 //// - PBKDF2-HMAC-SHA256 password hashing and constant-time verification

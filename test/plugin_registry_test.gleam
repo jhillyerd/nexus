@@ -1,5 +1,5 @@
 //// Offline tests for `nexus/tools/plugin_registry` and dynamic plugin
-//// catalog/hydration/live-refresh (`docs/plans/plugin-config.md`, Phase 2).
+//// catalog/hydration/live-refresh (`docs/plans/completed/plugin-config.md`, Phase 2).
 
 import gleam/bit_array
 import gleam/dict

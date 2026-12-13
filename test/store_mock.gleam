@@ -182,17 +182,17 @@ pub type MockMsg {
   DeleteNodeGrant(id: String, reply: Subject(Result(Nil, String)))
   DeleteExpiredNodeGrants(reply: Subject(Result(Nil, String)))
   DeleteIdleNodes(days: Int, reply: Subject(Result(List(String), String)))
-  // ---- plugin rows (docs/plans/plugin-config.md, Phase 1) ----
+  // ---- plugin rows (docs/plans/completed/plugin-config.md, Phase 1) ----
   ListPlugins(reply: Subject(Result(List(store.StoredPlugin), String)))
   UpsertPlugin(plugin: store.StoredPlugin, reply: Subject(Result(Nil, String)))
-  // ---- mcp_server rows (docs/plans/plugin-config.md, Phase 4) ----
+  // ---- mcp_server rows (docs/plans/completed/plugin-config.md, Phase 4) ----
   ListMcpServers(reply: Subject(Result(List(store.StoredMcpServer), String)))
   UpsertMcpServer(
     server: store.StoredMcpServer,
     reply: Subject(Result(Nil, String)),
   )
   DeleteMcpServer(name: String, reply: Subject(Result(Nil, String)))
-  // ---- account & session rows (docs/plans/auth.md, Phase 1) ----
+  // ---- account & session rows (docs/plans/completed/auth.md, Phase 1) ----
   CountAccounts(reply: Subject(Result(Int, String)))
   ListAccounts(reply: Subject(Result(List(store.StoredAccount), String)))
   GetAccount(
@@ -262,7 +262,7 @@ pub type MockMsg {
     reply: Subject(Result(Nil, String)),
   )
   DeleteExpiredAccountSessions(now_s: Int, reply: Subject(Result(Nil, String)))
-  // ---- api_key rows (docs/plans/auth.md, Phase 2) ----
+  // ---- api_key rows (docs/plans/completed/auth.md, Phase 2) ----
   ListApiKeysForAccount(
     account_id: String,
     reply: Subject(Result(List(store.StoredApiKey), String)),
@@ -2308,7 +2308,7 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
       )
     }
 
-    // ---- plugin rows (docs/plans/plugin-config.md, Phase 1) ----
+    // ---- plugin rows (docs/plans/completed/plugin-config.md, Phase 1) ----
     ListPlugins(reply) -> {
       let plugins =
         state.plugins
@@ -2347,7 +2347,7 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
       actor.continue(state)
     }
 
-    // ---- mcp_server rows (docs/plans/plugin-config.md, Phase 4) ----
+    // ---- mcp_server rows (docs/plans/completed/plugin-config.md, Phase 4) ----
     ListMcpServers(reply) -> {
       let servers =
         state.mcp_servers
@@ -2398,7 +2398,7 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
       actor.continue(state)
     }
 
-    // ---- account & session rows (docs/plans/auth.md, Phase 1) ----
+    // ---- account & session rows (docs/plans/completed/auth.md, Phase 1) ----
     CountAccounts(reply) -> {
       process.send(reply, Ok(dict.size(state.accounts)))
       actor.continue(state)
@@ -2753,7 +2753,7 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
       actor.continue(State(..state, sessions: sessions))
     }
 
-    // ---- api_key rows (docs/plans/auth.md, Phase 2) ----
+    // ---- api_key rows (docs/plans/completed/auth.md, Phase 2) ----
     ListApiKeysForAccount(account_id, reply) -> {
       let keys =
         state.api_keys

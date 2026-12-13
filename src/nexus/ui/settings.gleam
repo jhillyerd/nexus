@@ -383,7 +383,7 @@ pub type State {
     /// DOM (the inactive one `hidden`, like the forms) so uncontrolled
     /// form state survives tab switches; this only picks the visible one.
     tab: SettingsTab,
-    // ---- Plugins (docs/plans/plugin-config.md, Phase 3) ----
+    // ---- Plugins (docs/plans/completed/plugin-config.md, Phase 3) ----
     /// Which compiled-in plugin's `<dialog open>` config editor is open.
     plugin_edit: Option(String),
     /// Latest plugin mutation error (shown inline inside an open plugin
@@ -392,7 +392,7 @@ pub type State {
     /// Key generation for the plugin config dialog's uncontrolled inputs:
     /// bumped on close/save/tab-switch so Cancel guarantees a clean reset.
     edit_plugin_gen: Int,
-    // ---- MCP servers (docs/plans/plugin-config.md, Phase 4) ----
+    // ---- MCP servers (docs/plans/completed/plugin-config.md, Phase 4) ----
     /// Whether the Add MCP server `<dialog open>` form is open.
     mcp_open: Bool,
     /// Which MCP server's Edit `<dialog open>` editor is open.
@@ -404,7 +404,7 @@ pub type State {
     /// Key generations for Add / Edit MCP server dialogs' uncontrolled inputs.
     add_mcp_form_gen: Int,
     edit_mcp_gen: Int,
-    // ---- Account & Users (docs/plans/auth.md, Phase 1c) ----
+    // ---- Account & Users (docs/plans/completed/auth.md, Phase 1c) ----
     /// Latest self-service password change error on the Account tab.
     account_pw_error: Option(String),
     /// Key generation for the Account password change form's uncontrolled inputs.
@@ -421,7 +421,7 @@ pub type State {
     user_confirm_delete: Option(String),
     /// Latest Users management error (e.g. duplicate username or last-active-admin).
     user_last_error: Option(String),
-    // ---- Scoped API keys (docs/plans/auth.md, Phase 2) ----
+    // ---- Scoped API keys (docs/plans/completed/auth.md, Phase 2) ----
     /// Key generation for the Account create-API-key form's uncontrolled inputs.
     api_key_form_gen: Int,
     /// True while an API key creation request is in flight (prevents double-submit).
@@ -672,7 +672,7 @@ pub type Msg {
   BotToolsLoaded(catalog: bot_registry.ToolCatalog)
   /// The fetch failed: the picker degrades to the free-text field.
   BotToolsFetchFailed
-  // ---- Plugins (docs/plans/plugin-config.md, Phase 3) ----
+  // ---- Plugins (docs/plans/completed/plugin-config.md, Phase 3) ----
   /// Open or close a plugin's `<dialog open>` configuration editor.
   PluginEditToggled(name: String)
   /// Footer Cancel: unconditional discard of the plugin config dialog (`F1`).
@@ -685,7 +685,7 @@ pub type Msg {
   PluginConfigured(name: String, result: Result(PluginInfo, String))
   /// Settled reply from `plugin_registry.set_enabled`.
   PluginToggled(name: String, enabled: Bool, result: Result(PluginInfo, String))
-  // ---- MCP servers (docs/plans/plugin-config.md, Phase 4) ----
+  // ---- MCP servers (docs/plans/completed/plugin-config.md, Phase 4) ----
   /// Open or close the Add MCP server `<dialog open>` form.
   McpAddToggled
   /// Footer Cancel: unconditional discard of the Add MCP server dialog.
@@ -713,7 +713,7 @@ pub type Msg {
   McpToggled(name: String, enabled: Bool, result: Result(McpServerInfo, String))
   /// Settled reply from `mcp_registry.delete_server`.
   McpDeleted(name: String, result: Result(Nil, String))
-  // ---- Account & Users (docs/plans/auth.md, Phase 1c) ----
+  // ---- Account & Users (docs/plans/completed/auth.md, Phase 1c) ----
   AccountPasswordSubmitted(current: String, next: String, confirm: String)
   AccountPasswordChanged(result: Result(Nil, String))
   AccountSignOutOthersClicked
@@ -732,7 +732,7 @@ pub type Msg {
   UserDeleteCancelled
   UserDeleteConfirmed(id: String)
   UserDeleted(id: String, result: Result(Bool, String))
-  // ---- Scoped API keys (docs/plans/auth.md, Phase 2) ----
+  // ---- Scoped API keys (docs/plans/completed/auth.md, Phase 2) ----
   AccountApiKeySubmitted(
     name: String,
     role_raw: String,
@@ -1153,7 +1153,7 @@ pub fn update(
   mcp: Subject(mcp_registry.Msg),
   models_timeout_ms: Int,
 ) -> #(State, Effect(Msg), List(Signal)) {
-  // Defense in depth (docs/plans/auth.md §1.5): non-admin roles may only
+  // Defense in depth (docs/plans/completed/auth.md §1.5): non-admin roles may only
   // interact with their own Account tab and dismiss banners.
   case auth.can_admin(principal.role) || is_non_admin_allowed_msg(msg) {
     False -> #(state, effect.none(), [])
@@ -2554,7 +2554,7 @@ fn update_authorized(
         [],
       )
 
-    // ---- Plugins (docs/plans/plugin-config.md, Phase 3) ----
+    // ---- Plugins (docs/plans/completed/plugin-config.md, Phase 3) ----
     PluginEditToggled(name) ->
       case state.pending_op {
         Some(ConfiguringPlugin(n)) if n == name -> #(state, effect.none(), [])
@@ -2706,7 +2706,7 @@ fn update_authorized(
       [OpFailed("plugin operation failed: " <> reason)],
     )
 
-    // ---- MCP servers (docs/plans/plugin-config.md, Phase 4) ----
+    // ---- MCP servers (docs/plans/completed/plugin-config.md, Phase 4) ----
     McpAddToggled ->
       case state.pending_op {
         Some(AddingMcp) -> #(state, effect.none(), [])
@@ -10075,7 +10075,7 @@ fn truncate_preview(text: String, limit: Int) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Plugins section (docs/plans/plugin-config.md, Phase 3)
+// Plugins section (docs/plans/completed/plugin-config.md, Phase 3)
 // ---------------------------------------------------------------------------
 
 fn plugins_section(
@@ -10535,7 +10535,7 @@ fn refresh_bot_tools_after_plugin(
 }
 
 // ---------------------------------------------------------------------------
-// MCP Servers section (docs/plans/plugin-config.md, Phase 4)
+// MCP Servers section (docs/plans/completed/plugin-config.md, Phase 4)
 // ---------------------------------------------------------------------------
 
 fn mcp_section(

@@ -350,7 +350,7 @@ pub type Msg {
   /// killed a moment ago answers from its meta rather than blocking.
   /// No lazy start — `Get` owns that, and the routes ask it first.
   SummaryOf(id: String, reply: Subject(Result(thread.ThreadSummary, Nil)))
-  /// Admin plugin toggle (docs/plans/plugin-config.md, Phase 2): update the
+  /// Admin plugin toggle (docs/plans/completed/plugin-config.md, Phase 2): update the
   /// live enabled `ProviderTable`, drop affected cached bundles, and refresh
   /// running thread actors whose manifest mentions compiled-in plugin tools
   /// (applied between turns without disturbing in-flight workers).
@@ -2819,7 +2819,7 @@ fn lazy_start(state: State, summary: StoredSummary) -> Resolved {
     }
     Ok(endpoint) -> {
       // Filter out known compiled-in plugin tools and unmounted/disabled MCP
-      // server tools (docs/plans/plugin-config.md, Phases 2 & 4). Genuine
+      // server tools (docs/plans/completed/plugin-config.md, Phases 2 & 4). Genuine
       // unknown plain tool names still fail hydration loudly.
       let effective_entries =
         filter_unavailable_entries(

@@ -79,7 +79,7 @@ import nexus/workspace
 /// auto-selection. `None` for a first-time visitor.
 pub type Flags {
   Flags(
-    /// Authenticated caller identity from `web.gleam` (docs/plans/auth.md §1.5).
+    /// Authenticated caller identity from `web.gleam` (docs/plans/completed/auth.md §1.5).
     principal: auth.Principal,
     registry: Subject(thread_registry.Msg),
     providers: Subject(provider_registry.Msg),
@@ -636,16 +636,16 @@ pub type Msg {
   /// picker, thread subtitle provenance names).
   BotsLoaded(List(Bot))
   BotsFailed(String)
-  // ---- Plugins (docs/plans/plugin-config.md, Phase 3) ----
+  // ---- Plugins (docs/plans/completed/plugin-config.md, Phase 3) ----
   PluginsLoaded(gen: Int, plugins: List(PluginInfo))
   PluginsFailed(gen: Int, reason: String)
-  // ---- MCP servers (docs/plans/plugin-config.md, Phase 4) ----
+  // ---- MCP servers (docs/plans/completed/plugin-config.md, Phase 4) ----
   McpLoaded(gen: Int, servers: List(McpServerInfo))
   McpFailed(gen: Int, reason: String)
-  // ---- User accounts (docs/plans/auth.md, Phase 1c) ----
+  // ---- User accounts (docs/plans/completed/auth.md, Phase 1c) ----
   AccountsLoaded(gen: Int, accounts: List(auth.Account))
   AccountsFailed(gen: Int, reason: String)
-  // ---- Scoped API keys (docs/plans/auth.md, Phase 2) ----
+  // ---- Scoped API keys (docs/plans/completed/auth.md, Phase 2) ----
   ApiKeysLoaded(gen: Int, keys: List(auth.ApiKeyRecord))
   ApiKeysFailed(gen: Int, reason: String)
   /// The composer's bot select changed (compose-new mode): the bot the
@@ -1054,7 +1054,7 @@ fn events_effect() -> Effect(Msg) {
 }
 
 pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
-  // Defense in depth (docs/plans/auth.md §1.5): deny-by-default gate for
+  // Defense in depth (docs/plans/completed/auth.md §1.5): deny-by-default gate for
   // `readonly` principals — only pure display, navigation, server-event, and
   // Settings-delegated messages (which apply their own Account-only gate) pass;
   // any unclassified or future mutation message fails closed.

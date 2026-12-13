@@ -1,4 +1,4 @@
-//// In-memory sliding-window login rate limiter (docs/plans/auth.md §1.3).
+//// In-memory sliding-window login rate limiter (docs/plans/completed/auth.md §1.3).
 ////
 //// Pure logic (`Limiter`, `check_and_record`, `reset`) is unit-tested directly
 //// without clocks or actors; `start` wraps it in a tiny OTP actor for the HTTP

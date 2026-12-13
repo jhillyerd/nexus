@@ -12344,7 +12344,7 @@ pub fn settings_plugins_errors_refresh_bot_catalog_and_hostile_text_test() {
   should_contain(load_failed_html, "id=\"retry-plugins-load\"")
 }
 
-/// Settings MCP tab (docs/plans/plugin-config.md, Phase 4):
+/// Settings MCP tab (docs/plans/completed/plugin-config.md, Phase 4):
 /// - Renders MCP servers with status badges, command/args preview, discovered
 ///   tools, and masked `configured_env_keys` (never secret values).
 /// - Add dialog, Edit dialog (with per-key Clear checkboxes and blank env

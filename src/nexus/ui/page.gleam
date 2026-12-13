@@ -19,7 +19,7 @@
 import gleam/string
 
 /// `route` attribute for the component element. Browser auth rides the
-/// `HttpOnly` session cookie (docs/plans/auth.md §1.4), never a URL token.
+/// `HttpOnly` session cookie (docs/plans/completed/auth.md §1.4), never a URL token.
 pub fn ws_route() -> String {
   "/ws"
 }

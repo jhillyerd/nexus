@@ -197,7 +197,7 @@ pub type Config {
     /// after the turn), and a running worker is cancelled outright.
     compaction_delay_ms: Int,
     /// Browser cookie session lifetime in days (`NEXUS_SESSION_TTL_DAYS`,
-    /// `1..365`, default `30`; docs/plans/auth.md §1.1).
+    /// `1..365`, default `30`; docs/plans/completed/auth.md §1.1).
     session_ttl_days: Int,
     /// Force `Secure` attribute on session cookies (`NEXUS_SECURE_COOKIES`,
     /// default `False`; `X-Forwarded-Proto: https` also sets `Secure`).

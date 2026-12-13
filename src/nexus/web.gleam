@@ -79,7 +79,7 @@ pub fn handler(
   let ip_limiter = rate_limit.start(30, rate_limit.default_window_s)
   fn(req: Request(mist.Connection)) -> Response(mist.ResponseData) {
     case req.method, request.path_segments(req) {
-      // Public auth & health & stylesheet routes (docs/plans/auth.md §1.3–1.4).
+      // Public auth & health & stylesheet routes (docs/plans/completed/auth.md §1.3–1.4).
       Get, ["healthz"] ->
         json_response(200, json.object([#("ok", json.bool(True))]))
       Get, ["css", "pico.min.css"] -> pico_asset_response()
@@ -1936,7 +1936,7 @@ pub fn bearer_token(req: Request(a)) -> Option(String) {
 }
 
 /// Check optional static `NEXUS_UI_TOKEN` via `Authorization: Bearer` header
-/// (constant-time). `?token=` query-string auth is removed (docs/plans/auth.md
+/// (constant-time). `?token=` query-string auth is removed (docs/plans/completed/auth.md
 /// §1.4).
 pub fn bearer_authorized(req: Request(a), token: Option(String)) -> Bool {
   case token, bearer_token(req) {

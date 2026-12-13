@@ -1,5 +1,5 @@
 //// Offline plugin-config store & definition tests — P1 of
-//// docs/plans/plugin-config.md.
+//// docs/plans/completed/plugin-config.md.
 ////
 //// Pins:
 //// - The `plugin` table's seam contract against `store_mock`: ciphertext

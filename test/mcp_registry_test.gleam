@@ -1,4 +1,4 @@
-//// Offline `mcp_registry` tests — Phase 4 of docs/plans/plugin-config.md.
+//// Offline `mcp_registry` tests — Phase 4 of docs/plans/completed/plugin-config.md.
 ////
 //// Covers:
 //// - Boot hydration: empty store, disabled rows (never decrypted at boot),

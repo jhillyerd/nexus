@@ -259,7 +259,7 @@ Pinned by the e2e browser suite (`docs/plans/completed/m3-verification.md`);
   skipped shape per path, or a reload resurrects the empty pill.
 - **One frozen toolset per thread** (amended by bots plan P2;
   `docs/plans/completed/bots.md`; amended again — threads are bot-only;
-  amended by plugin-config plan P2 — `docs/plans/plugin-config.md`).
+  amended by plugin-config plan P2 — `docs/plans/completed/plugin-config.md`).
   The toolset is persisted at creation as resolved manifest entries
   (the default set's, or the creating bot's; never NULL-for-default)
   and resolved through the registry's manifest path (`tools.by_names`
@@ -519,7 +519,7 @@ deltas; the rules that bite silently:
 
 ## Plugin / tool-provider invariants (Phase 1 shipped)
 
-`docs/plans/plugin-api.md` carries the full design and as-built deltas;
+`docs/plans/completed/plugin-api.md` carries the full design and as-built deltas;
 the rules that bite silently:
 
 - **`__` is the reserved tool-name separator.** Compiled-in tool names

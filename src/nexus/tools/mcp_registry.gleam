@@ -1,5 +1,5 @@
 //// DB-backed MCP server registry and dynamic supervision
-//// (`docs/plans/plugin-config.md`, Phase 4).
+//// (`docs/plans/completed/plugin-config.md`, Phase 4).
 ////
 //// Owns the persisted `mcp_server` rows, AES-256-GCM env encryption/decryption
 //// (AAD = `"mcp_server:" <> name`), validation, dynamic `mcp_sup`

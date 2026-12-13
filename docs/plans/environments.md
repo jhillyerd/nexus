@@ -18,7 +18,7 @@ container workspace (later, same wire protocol), and remote nodes reached
 through TUI clients that dial out to nexus.
 
 The tool plane has a named internal counterpart: the **tool provider
-protocol** (`docs/plans/plugin-api.md`) — named OTP actors answering
+protocol** (`docs/plans/completed/plugin-api.md`) — named OTP actors answering
 `ListTools` / `Call` / `Cancelled` with caller-owned reply subjects. That
 plan declares this plan's `/node/ws` tool plane the *third deployment* of
 the protocol (after compiled-in plugins and MCP client adapters): the
@@ -55,7 +55,7 @@ adapter, never as this transport).
   server-component protocol, which is Lustre-internal and version-coupled
   to the generated `runtime.mjs` it ships with.
 - **Provider protocol** — the internal tool-provider seam defined by
-  `docs/plans/plugin-api.md` (`nexus/provider.gleam`: `ListTools`, `Call`,
+  `docs/plans/completed/plugin-api.md` (`nexus/provider.gleam`: `ListTools`, `Call`,
   `Cancelled`; ok/err replies; adapter-side truncation). Node adapters are
   one deployment of it.
 
@@ -297,7 +297,7 @@ not a Postgres keyword; FK/index naming per AGENTS.md):
 
 Third-party MCP servers mount **at thread creation only**, never
 mid-thread — the generalization is specified in
-`docs/plans/plugin-api.md`: an MCP client adapter per configured server
+`docs/plans/completed/plugin-api.md`: an MCP client adapter per configured server
 (a config option, not a plugin), `thread.toolset` growing into an ordered
 manifest of tagged entries, schema TEXT frozen at create, hydration that
 never contacts the server, and boundary validation of `tools/list`
@@ -761,7 +761,7 @@ notes:
 ### Phase 3 — deferred (recorded, not scheduled)
 
 - External container workspace speaking the node protocol as `workspace`.
-- General MCP mounts at creation — owned by `docs/plans/plugin-api.md`
+- General MCP mounts at creation — owned by `docs/plans/completed/plugin-api.md`
   phase 2 (ordered manifests, frozen TEXT snapshots, boundary
   validation); nothing left to build here.
 - Parallel tool fan-out across targets (today `execute_all` is a

@@ -854,7 +854,7 @@ pub type Msg {
   /// to stop a live actor: the in-flight turn is preserved untouched.
   /// Display state only — no transcript or request-byte change.
   SetArchived(archived: Bool, reply: Subject(Nil))
-  /// Admin plugin toggle (docs/plans/plugin-config.md, Phase 2): replace the
+  /// Admin plugin toggle (docs/plans/completed/plugin-config.md, Phase 2): replace the
   /// active toolset bundle for subsequent turns without disturbing any
   /// in-flight turn worker (which already captured its own runner before
   /// spawning).
@@ -1094,7 +1094,7 @@ type State {
     /// apply.
     pending_roster: List(RosterChange),
     /// Pending toolset swap queued while a turn is in flight
-    /// (`docs/plans/plugin-config.md`, Phase 2): applied in `WorkerDone` /
+    /// (`docs/plans/completed/plugin-config.md`, Phase 2): applied in `WorkerDone` /
     /// `WorkerDown` after terminal usage accounting so an active turn always
     /// measures against its own envelope while the next turn uses the new one.
     pending_toolset: Option(Toolset),

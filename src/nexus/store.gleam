@@ -275,12 +275,12 @@ pub type StoredNode =
 pub type StoredGrant =
   node.Grant
 
-/// A stored user account row (docs/plans/auth.md, Phase 1) — password hash
+/// A stored user account row (docs/plans/completed/auth.md, Phase 1) — password hash
 /// only, never plaintext. Shared verbatim like `StoredNode`.
 pub type StoredAccount =
   auth.Account
 
-/// A stored browser cookie session row (docs/plans/auth.md, Phase 1) —
+/// A stored browser cookie session row (docs/plans/completed/auth.md, Phase 1) —
 /// SHA-256 token hash only, never plaintext.
 pub type StoredAccountSession =
   auth.AccountSession
@@ -289,7 +289,7 @@ pub type StoredAccountSession =
 pub type StoredResolvedSession =
   auth.ResolvedSession
 
-/// A stored scoped API key row (docs/plans/auth.md, Phase 2) — SHA-256 token
+/// A stored scoped API key row (docs/plans/completed/auth.md, Phase 2) — SHA-256 token
 /// hash only, never plaintext.
 pub type StoredApiKey =
   auth.ApiKeyRecord
@@ -299,7 +299,7 @@ pub type StoredResolvedApiKey =
   auth.ResolvedApiKey
 
 /// A stored compiled-in plugin row — **ciphertext only**
-/// (`docs/plans/plugin-config.md`, Phase 1). `secrets_encrypted` is the
+/// (`docs/plans/completed/plugin-config.md`, Phase 1). `secrets_encrypted` is the
 /// `nexus/support/crypto` envelope (AAD = `"plugin:" <> name`); the store
 /// never sees plaintext secrets (encryption lives in `plugin_registry`, so
 /// this seam and its mocks stay secret-free). `None` = no secrets set.
@@ -321,7 +321,7 @@ pub type StoredPlugin {
 }
 
 /// A stored stdio MCP server row — **ciphertext only** for env
-/// (`docs/plans/plugin-config.md`, Phase 4). `env_encrypted` is the
+/// (`docs/plans/completed/plugin-config.md`, Phase 4). `env_encrypted` is the
 /// `nexus/support/crypto` envelope (AAD = `"mcp_server:" <> name`); the store
 /// never sees plaintext env values (encryption lives in `mcp_registry`, so
 /// this seam and its mocks stay secret-free). `None` = no configured env.
@@ -526,13 +526,13 @@ pub type Store {
     /// never-connected). Returns the swept NAMES (logged at boot); `0`
     /// idle days never reaches this call (the caller checks the config).
     delete_idle_nodes: fn(Int) -> Result(List(String), StoreError),
-    // ---- plugin rows (docs/plans/plugin-config.md, Phase 1) ----
+    // ---- plugin rows (docs/plans/completed/plugin-config.md, Phase 1) ----
     /// Every stored plugin row, ordered by name (registry boot load). The
     /// ciphertext rides along: decryption lives in `plugin_registry`.
     list_plugins: fn() -> Result(List(StoredPlugin), StoreError),
     /// Insert or update a plugin's configuration row (write-through).
     upsert_plugin: fn(StoredPlugin) -> Result(Nil, StoreError),
-    // ---- mcp_server rows (docs/plans/plugin-config.md, Phase 4) ----
+    // ---- mcp_server rows (docs/plans/completed/plugin-config.md, Phase 4) ----
     /// Every stored MCP server row, ordered by name (registry boot load).
     /// Ciphertext rides along: decryption lives in `mcp_registry`.
     list_mcp_servers: fn() -> Result(List(StoredMcpServer), StoreError),
@@ -540,7 +540,7 @@ pub type Store {
     upsert_mcp_server: fn(StoredMcpServer) -> Result(Nil, StoreError),
     /// Hard delete one MCP server row by name (write-through).
     delete_mcp_server: fn(String) -> Result(Nil, StoreError),
-    // ---- account & session rows (docs/plans/auth.md, Phase 1) ----
+    // ---- account & session rows (docs/plans/completed/auth.md, Phase 1) ----
     /// Total number of user accounts (`0` means first-run `/setup` is open).
     count_accounts: fn() -> Result(Int, StoreError),
     /// Every stored account, oldest first.
@@ -586,7 +586,7 @@ pub type Store {
     delete_other_account_sessions: fn(String, String) -> Result(Nil, StoreError),
     /// Sweep all sessions with `expires_at <= now_s`.
     delete_expired_account_sessions: fn(Int) -> Result(Nil, StoreError),
-    // ---- api_key rows (docs/plans/auth.md, Phase 2) ----
+    // ---- api_key rows (docs/plans/completed/auth.md, Phase 2) ----
     /// All API keys belonging to one account, newest first.
     list_api_keys_for_account: fn(String) ->
       Result(List(StoredApiKey), StoreError),
