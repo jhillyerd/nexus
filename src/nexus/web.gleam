@@ -104,8 +104,12 @@ pub fn handler(
         })
       Get, ["ws"] ->
         protected_ws(cfg, store, req, fn(principal) {
-          let token_hash =
-            session_cookie_token(req) |> option.map(auth.hash_token)
+          let token_hash = case principal.method {
+            auth.SessionCookie(_) ->
+              session_cookie_token(req) |> option.map(auth.hash_token)
+            auth.ApiKey(_) -> bearer_token(req) |> option.map(auth.hash_token)
+            auth.StaticToken -> None
+          }
           ui_runtime.websocket(
             req,
             principal,
@@ -1902,21 +1906,42 @@ pub const secure_session_cookie_name = "__Host-nexus_session"
 /// session so normal browsing does not write on every request.
 const session_touch_interval_s = 300
 
+/// Minimum interval (seconds) between `last_used_at` writes on a scoped API
+/// key so scripted traffic does not write on every request.
+const api_key_touch_interval_s = 300
+
 /// Maximum form body bytes for `/setup` and `/login`.
 const max_auth_form_bytes = 16_384
+
+/// Extract the raw token from an `Authorization: Bearer <token>` header, if any.
+pub fn bearer_token(req: Request(a)) -> Option(String) {
+  case request.get_header(req, "authorization") {
+    Ok(header) ->
+      case string.split_once(string.trim(header), " ") {
+        Ok(#(scheme, presented)) ->
+          case string.lowercase(scheme) == "bearer" {
+            True -> {
+              let trimmed = string.trim(presented)
+              case trimmed == "" {
+                True -> None
+                False -> Some(trimmed)
+              }
+            }
+            False -> None
+          }
+        Error(_) -> None
+      }
+    Error(_) -> None
+  }
+}
 
 /// Check optional static `NEXUS_UI_TOKEN` via `Authorization: Bearer` header
 /// (constant-time). `?token=` query-string auth is removed (docs/plans/auth.md
 /// §1.4).
 pub fn bearer_authorized(req: Request(a), token: Option(String)) -> Bool {
-  case token, request.get_header(req, "authorization") {
-    Some(expected), Ok(header) ->
-      case string.split_once(header, " ") {
-        Ok(#(scheme, presented)) ->
-          string.lowercase(scheme) == "bearer"
-          && crypto.secure_compare(<<presented:utf8>>, <<expected:utf8>>)
-        Error(_) -> False
-      }
+  case token, bearer_token(req) {
+    Some(expected), Some(presented) ->
+      crypto.secure_compare(<<presented:utf8>>, <<expected:utf8>>)
     _, _ -> False
   }
 }
@@ -1947,9 +1972,11 @@ pub fn session_cookie_token(req: Request(a)) -> Option(String) {
   }
 }
 
-/// Authenticate an incoming request via either:
-/// 1. `Authorization: Bearer <NEXUS_UI_TOKEN>` (optional Phase 1 admin token), or
-/// 2. `HttpOnly` session cookie backed by `account_session` + active `account`.
+/// Authenticate an incoming request via:
+/// 1. `Authorization: Bearer <NEXUS_UI_TOKEN>` (optional admin automation token),
+/// 2. `Authorization: Bearer nxk_...` (scoped API key backed by `api_key` +
+///    active `account`, effective role clamped to `min(key.role, account.role)`),
+/// 3. `HttpOnly` session cookie backed by `account_session` + active `account`.
 pub fn authenticate_request(
   cfg: Config,
   store: store.Store,
@@ -1964,42 +1991,78 @@ pub fn authenticate_request(
         method: auth.StaticToken,
       ))
     False ->
-      case session_cookie_token(req) {
-        None -> Error(Nil)
-        Some(raw_token) -> {
-          let token_hash = auth.hash_token(raw_token)
-          case store.get_account_session_by_token_hash(token_hash) {
-            Ok(Some(resolved)) -> {
-              let now_s = timing.wall_now_s()
-              case
-                auth.session_live(resolved.session, now_s)
-                && auth.account_active(resolved.account)
-              {
-                False -> Error(Nil)
-                True -> {
-                  case
-                    now_s - resolved.session.last_seen_at
-                    >= session_touch_interval_s
-                  {
-                    True -> {
-                      let _ =
-                        store.touch_account_session(resolved.session.id, now_s)
-                      Nil
+      case bearer_token(req) {
+        Some(raw_bearer) ->
+          case auth.is_api_key_token(raw_bearer) {
+            False -> Error(Nil)
+            True -> {
+              let token_hash = auth.hash_token(raw_bearer)
+              case store.get_api_key_by_token_hash(token_hash) {
+                Ok(Some(resolved)) -> {
+                  let now_s = timing.wall_now_s()
+                  case auth.resolve_api_key_principal(resolved, now_s) {
+                    Error(Nil) -> Error(Nil)
+                    Ok(principal) -> {
+                      let should_touch = case resolved.key.last_used_at {
+                        None -> True
+                        Some(last) -> now_s - last >= api_key_touch_interval_s
+                      }
+                      case should_touch {
+                        True -> {
+                          let _ = store.touch_api_key(resolved.key.id, now_s)
+                          Nil
+                        }
+                        False -> Nil
+                      }
+                      Ok(principal)
                     }
-                    False -> Nil
                   }
-                  Ok(auth.Principal(
-                    account_id: Some(resolved.account.id),
-                    username: resolved.account.username,
-                    role: resolved.account.role,
-                    method: auth.SessionCookie(resolved.session.id),
-                  ))
                 }
+                _ -> Error(Nil)
               }
             }
-            _ -> Error(Nil)
           }
-        }
+        None ->
+          case session_cookie_token(req) {
+            None -> Error(Nil)
+            Some(raw_token) -> {
+              let token_hash = auth.hash_token(raw_token)
+              case store.get_account_session_by_token_hash(token_hash) {
+                Ok(Some(resolved)) -> {
+                  let now_s = timing.wall_now_s()
+                  case
+                    auth.session_live(resolved.session, now_s)
+                    && auth.account_active(resolved.account)
+                  {
+                    False -> Error(Nil)
+                    True -> {
+                      case
+                        now_s - resolved.session.last_seen_at
+                        >= session_touch_interval_s
+                      {
+                        True -> {
+                          let _ =
+                            store.touch_account_session(
+                              resolved.session.id,
+                              now_s,
+                            )
+                          Nil
+                        }
+                        False -> Nil
+                      }
+                      Ok(auth.Principal(
+                        account_id: Some(resolved.account.id),
+                        username: resolved.account.username,
+                        role: resolved.account.role,
+                        method: auth.SessionCookie(resolved.session.id),
+                      ))
+                    }
+                  }
+                }
+                _ -> Error(Nil)
+              }
+            }
+          }
       }
   }
 }
@@ -2073,7 +2136,7 @@ fn ws_origin_ok(
   principal: auth.Principal,
 ) -> Bool {
   case principal.method {
-    auth.StaticToken -> True
+    auth.StaticToken | auth.ApiKey(_) -> True
     auth.SessionCookie(_) ->
       case request.get_header(req, "origin") {
         Ok(origin) -> origin_header_matches(cfg, req, origin)

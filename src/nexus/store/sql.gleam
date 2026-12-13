@@ -544,6 +544,78 @@ where account_id = $1
   |> pog.execute(db)
 }
 
+/// A row you get from running the `delete_api_key` query
+/// defined in `./src/nexus/store/sql/delete_api_key.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type DeleteApiKeyRow {
+  DeleteApiKeyRow(id: String)
+}
+
+/// Revoke (delete) one API key by id (admin action).
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn delete_api_key(
+  db: pog.Connection,
+  id: String,
+) -> Result(pog.Returned(DeleteApiKeyRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    decode.success(DeleteApiKeyRow(id:))
+  }
+
+  "-- Revoke (delete) one API key by id (admin action).
+delete from api_key
+where id = $1
+returning id
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `delete_api_key_for_account` query
+/// defined in `./src/nexus/store/sql/delete_api_key_for_account.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type DeleteApiKeyForAccountRow {
+  DeleteApiKeyForAccountRow(id: String)
+}
+
+/// Revoke (delete) one API key belonging to a specific account (self-service).
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn delete_api_key_for_account(
+  db: pog.Connection,
+  id: String,
+  account_id: String,
+) -> Result(pog.Returned(DeleteApiKeyForAccountRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    decode.success(DeleteApiKeyForAccountRow(id:))
+  }
+
+  "-- Revoke (delete) one API key belonging to a specific account (self-service).
+delete from api_key
+where id = $1 and account_id = $2
+returning id
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.parameter(pog.text(account_id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// Hard delete. No guard: `thread.bot_id` is ON DELETE SET NULL
 /// (provenance only — a bot's threads are self-contained frozen columns),
 /// so deleting a bot orphans nothing. The provider RESTRICT is the other
@@ -1215,6 +1287,105 @@ where s.token_hash = $1
   |> pog.execute(db)
 }
 
+/// A row you get from running the `get_api_key_by_token_hash` query
+/// defined in `./src/nexus/store/sql/get_api_key_by_token_hash.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type GetApiKeyByTokenHashRow {
+  GetApiKeyByTokenHashRow(
+    key_id: String,
+    account_id: String,
+    key_name: String,
+    key_prefix: String,
+    token_hash: String,
+    key_role: String,
+    key_created_s: Int,
+    key_expires_s: Int,
+    key_last_used_s: Int,
+    username: String,
+    password_hash: String,
+    account_role: String,
+    account_disabled_s: Int,
+    account_created_s: Int,
+    account_updated_s: Int,
+  )
+}
+
+/// Resolve a scoped API key by its SHA-256 token hash, joined with its
+/// owning account in one round-trip.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn get_api_key_by_token_hash(
+  db: pog.Connection,
+  k_token_hash: String,
+) -> Result(pog.Returned(GetApiKeyByTokenHashRow), pog.QueryError) {
+  let decoder = {
+    use key_id <- decode.field(0, decode.string)
+    use account_id <- decode.field(1, decode.string)
+    use key_name <- decode.field(2, decode.string)
+    use key_prefix <- decode.field(3, decode.string)
+    use token_hash <- decode.field(4, decode.string)
+    use key_role <- decode.field(5, decode.string)
+    use key_created_s <- decode.field(6, decode.int)
+    use key_expires_s <- decode.field(7, decode.int)
+    use key_last_used_s <- decode.field(8, decode.int)
+    use username <- decode.field(9, decode.string)
+    use password_hash <- decode.field(10, decode.string)
+    use account_role <- decode.field(11, decode.string)
+    use account_disabled_s <- decode.field(12, decode.int)
+    use account_created_s <- decode.field(13, decode.int)
+    use account_updated_s <- decode.field(14, decode.int)
+    decode.success(GetApiKeyByTokenHashRow(
+      key_id:,
+      account_id:,
+      key_name:,
+      key_prefix:,
+      token_hash:,
+      key_role:,
+      key_created_s:,
+      key_expires_s:,
+      key_last_used_s:,
+      username:,
+      password_hash:,
+      account_role:,
+      account_disabled_s:,
+      account_created_s:,
+      account_updated_s:,
+    ))
+  }
+
+  "-- Resolve a scoped API key by its SHA-256 token hash, joined with its
+-- owning account in one round-trip.
+select
+  k.id as key_id,
+  k.account_id,
+  k.name as key_name,
+  k.key_prefix,
+  k.token_hash,
+  k.role as key_role,
+  extract(epoch from k.created_at)::int8 as key_created_s,
+  coalesce(extract(epoch from k.expires_at)::int8, 0) as key_expires_s,
+  coalesce(extract(epoch from k.last_used_at)::int8, 0) as key_last_used_s,
+  a.username,
+  a.password_hash,
+  a.role as account_role,
+  coalesce(extract(epoch from a.disabled_at)::int8, 0) as account_disabled_s,
+  extract(epoch from a.created_at)::int8 as account_created_s,
+  extract(epoch from a.updated_at)::int8 as account_updated_s
+from api_key k
+join account a on a.id = k.account_id
+where k.token_hash = $1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(k_token_hash))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `get_bot` query
 /// defined in `./src/nexus/store/sql/get_bot.sql`.
 ///
@@ -1727,6 +1898,57 @@ values (
   |> pog.parameter(pog.float(arg_4))
   |> pog.parameter(pog.float(arg_5))
   |> pog.parameter(pog.float(arg_6))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Insert a new scoped API key (SHA-256 token hash only).
+/// `expires_at` and `last_used_at` use the 0 sentinel -> NULL.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn insert_api_key(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: String,
+  arg_3: String,
+  arg_4: String,
+  arg_5: String,
+  arg_6: String,
+  arg_7: Float,
+  arg_8: Int,
+  arg_9: Int,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Insert a new scoped API key (SHA-256 token hash only).
+-- `expires_at` and `last_used_at` use the 0 sentinel -> NULL.
+insert into api_key (
+  id, account_id, name, key_prefix, token_hash, role, created_at, expires_at, last_used_at
+)
+values (
+  $1,
+  $2,
+  $3,
+  $4,
+  $5,
+  $6,
+  to_timestamp($7),
+  to_timestamp(nullif($8, 0::bigint)),
+  to_timestamp(nullif($9, 0::bigint))
+)
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.text(arg_3))
+  |> pog.parameter(pog.text(arg_4))
+  |> pog.parameter(pog.text(arg_5))
+  |> pog.parameter(pog.text(arg_6))
+  |> pog.parameter(pog.float(arg_7))
+  |> pog.parameter(pog.int(arg_8))
+  |> pog.parameter(pog.int(arg_9))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -2376,6 +2598,149 @@ from account
 order by created_at asc, id asc
 "
   |> pog.query
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `list_all_api_keys` query
+/// defined in `./src/nexus/store/sql/list_all_api_keys.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type ListAllApiKeysRow {
+  ListAllApiKeysRow(
+    id: String,
+    account_id: String,
+    name: String,
+    key_prefix: String,
+    token_hash: String,
+    role: String,
+    created_s: Int,
+    expires_s: Int,
+    last_used_s: Int,
+  )
+}
+
+/// List all API keys across all accounts, newest first.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn list_all_api_keys(
+  db: pog.Connection,
+) -> Result(pog.Returned(ListAllApiKeysRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    use account_id <- decode.field(1, decode.string)
+    use name <- decode.field(2, decode.string)
+    use key_prefix <- decode.field(3, decode.string)
+    use token_hash <- decode.field(4, decode.string)
+    use role <- decode.field(5, decode.string)
+    use created_s <- decode.field(6, decode.int)
+    use expires_s <- decode.field(7, decode.int)
+    use last_used_s <- decode.field(8, decode.int)
+    decode.success(ListAllApiKeysRow(
+      id:,
+      account_id:,
+      name:,
+      key_prefix:,
+      token_hash:,
+      role:,
+      created_s:,
+      expires_s:,
+      last_used_s:,
+    ))
+  }
+
+  "-- List all API keys across all accounts, newest first.
+select
+  id,
+  account_id,
+  name,
+  key_prefix,
+  token_hash,
+  role,
+  extract(epoch from created_at)::int8 as created_s,
+  coalesce(extract(epoch from expires_at)::int8, 0) as expires_s,
+  coalesce(extract(epoch from last_used_at)::int8, 0) as last_used_s
+from api_key
+order by created_at desc, id asc
+"
+  |> pog.query
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `list_api_keys_for_account` query
+/// defined in `./src/nexus/store/sql/list_api_keys_for_account.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type ListApiKeysForAccountRow {
+  ListApiKeysForAccountRow(
+    id: String,
+    account_id: String,
+    name: String,
+    key_prefix: String,
+    token_hash: String,
+    role: String,
+    created_s: Int,
+    expires_s: Int,
+    last_used_s: Int,
+  )
+}
+
+/// List all API keys belonging to one account, newest first.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn list_api_keys_for_account(
+  db: pog.Connection,
+  account_id: String,
+) -> Result(pog.Returned(ListApiKeysForAccountRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    use account_id <- decode.field(1, decode.string)
+    use name <- decode.field(2, decode.string)
+    use key_prefix <- decode.field(3, decode.string)
+    use token_hash <- decode.field(4, decode.string)
+    use role <- decode.field(5, decode.string)
+    use created_s <- decode.field(6, decode.int)
+    use expires_s <- decode.field(7, decode.int)
+    use last_used_s <- decode.field(8, decode.int)
+    decode.success(ListApiKeysForAccountRow(
+      id:,
+      account_id:,
+      name:,
+      key_prefix:,
+      token_hash:,
+      role:,
+      created_s:,
+      expires_s:,
+      last_used_s:,
+    ))
+  }
+
+  "-- List all API keys belonging to one account, newest first.
+select
+  id,
+  account_id,
+  name,
+  key_prefix,
+  token_hash,
+  role,
+  extract(epoch from created_at)::int8 as created_s,
+  coalesce(extract(epoch from expires_at)::int8, 0) as expires_s,
+  coalesce(extract(epoch from last_used_at)::int8, 0) as last_used_s
+from api_key
+where account_id = $1
+order by created_at desc, id asc
+"
+  |> pog.query
+  |> pog.parameter(pog.text(account_id))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -3572,6 +3937,32 @@ pub fn touch_account_session(
   "-- Update a session's last_seen_at timestamp (throttled by caller).
 update account_session
 set last_seen_at = to_timestamp($2)
+where id = $1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.parameter(pog.float(arg_2))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Record API key usage (throttled by caller to avoid per-request writes).
+/// `greatest` prevents an out-of-order older request from moving `last_used_at` backwards.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn touch_api_key(
+  db: pog.Connection,
+  id: String,
+  arg_2: Float,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Record API key usage (throttled by caller to avoid per-request writes).
+-- `greatest` prevents an out-of-order older request from moving `last_used_at` backwards.
+update api_key
+set last_used_at = greatest(last_used_at, to_timestamp($2))
 where id = $1
 "
   |> pog.query

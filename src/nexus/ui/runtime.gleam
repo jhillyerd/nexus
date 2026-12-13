@@ -186,7 +186,7 @@ fn init_socket(
   let client = process.new_subject()
   let tick = process.new_subject()
   case flags.principal.method, session_token_hash {
-    auth.SessionCookie(_), Some(_) -> {
+    auth.SessionCookie(_), Some(_) | auth.ApiKey(_), Some(_) -> {
       let _ = process.send_after(tick, session_check_interval_ms, Nil)
       Nil
     }
@@ -202,6 +202,11 @@ fn init_socket(
     auth.SessionCookie(_), Some(hash) ->
       case flags.store.get_account_session_by_token_hash(hash) {
         Ok(Some(resolved)) -> Some(resolved.session.expires_at)
+        _ -> None
+      }
+    auth.ApiKey(_), Some(hash) ->
+      case flags.store.get_api_key_by_token_hash(hash) {
+        Ok(Some(resolved)) -> resolved.key.expires_at
         _ -> None
       }
     _, _ -> None
@@ -246,6 +251,33 @@ fn revalidate_session(state: SocketState, now_s: Int) -> #(Bool, SocketState) {
           let ok = case state.session_expires_at {
             Some(exp) -> now_s < exp
             None -> False
+          }
+          #(ok, SocketState(..state, last_checked_s: now_s))
+        }
+      }
+    auth.ApiKey(_), Some(hash) ->
+      case state.store.get_api_key_by_token_hash(hash) {
+        Ok(Some(resolved)) -> {
+          let ok = case auth.resolve_api_key_principal(resolved, now_s) {
+            Ok(p) -> p.role == state.principal.role
+            Error(Nil) -> False
+          }
+          #(
+            ok,
+            SocketState(
+              ..state,
+              session_expires_at: resolved.key.expires_at,
+              last_checked_s: now_s,
+            ),
+          )
+        }
+        Ok(None) -> #(False, SocketState(..state, last_checked_s: now_s))
+        // Keep the socket alive across a brief transient store hiccup, while
+        // still enforcing any known expiry deadline locally.
+        Error(_) -> {
+          let ok = case state.session_expires_at {
+            Some(exp) -> now_s < exp
+            None -> True
           }
           #(ok, SocketState(..state, last_checked_s: now_s))
         }

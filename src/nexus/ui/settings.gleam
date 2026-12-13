@@ -109,6 +109,8 @@ pub const load_mcp_error_prefix = "could not load MCP servers:"
 
 pub const load_accounts_error_prefix = "could not load users:"
 
+pub const load_api_keys_error_prefix = "could not load API keys:"
+
 /// Which section tab is active inside the Add/Edit Bot `<dialog open>`.
 /// Inactive panels stay mounted inside the `<form>` under `attr.hidden`
 /// so Lustre's form-submit decoder receives every tab's values in one
@@ -419,6 +421,18 @@ pub type State {
     user_confirm_delete: Option(String),
     /// Latest Users management error (e.g. duplicate username or last-active-admin).
     user_last_error: Option(String),
+    // ---- Scoped API keys (docs/plans/auth.md, Phase 2) ----
+    /// Key generation for the Account create-API-key form's uncontrolled inputs.
+    api_key_form_gen: Int,
+    /// True while an API key creation request is in flight (prevents double-submit).
+    api_key_creating: Bool,
+    /// Latest Account API key creation/revocation error.
+    api_key_error: Option(String),
+    /// Copy-once newly minted API key `#(name, plaintext_token)` banner.
+    /// Cleared on dismiss or when leaving Settings.
+    api_key_minted: Option(#(String, String)),
+    /// Which API key's two-step revoke confirmation is armed (Account or Users tab).
+    api_key_confirm_revoke: Option(String),
   )
 }
 
@@ -442,6 +456,7 @@ pub type Msg {
   LoadRetryPlugins
   LoadRetryMcp
   LoadRetryAccounts
+  LoadRetryApiKeys
   /// The add-provider form toggled.
   AddToggled
   /// The footer Cancel of an open dialog: closes unconditionally
@@ -717,6 +732,22 @@ pub type Msg {
   UserDeleteCancelled
   UserDeleteConfirmed(id: String)
   UserDeleted(id: String, result: Result(Bool, String))
+  // ---- Scoped API keys (docs/plans/auth.md, Phase 2) ----
+  AccountApiKeySubmitted(
+    name: String,
+    role_raw: String,
+    expiry_days_raw: String,
+  )
+  AccountApiKeyCreated(result: Result(#(String, String), String))
+  AccountApiKeyMintedDismissed
+  AccountApiKeyRevokeArmed(id: String)
+  AccountApiKeyRevokeCancelled
+  AccountApiKeyRevokeConfirmed(id: String)
+  AccountApiKeyRevoked(id: String, result: Result(Bool, String))
+  UserApiKeyRevokeArmed(id: String)
+  UserApiKeyRevokeCancelled
+  UserApiKeyRevokeConfirmed(id: String)
+  UserApiKeyRevoked(id: String, result: Result(Bool, String))
 }
 
 /// What the sub-component asks the parent (chat) model to do. Signals
@@ -733,6 +764,8 @@ pub type Signal {
   McpChanged
   /// The user account list must be reloaded (an admin user mutation landed).
   AccountsChanged
+  /// The API key list must be reloaded (a key was minted or revoked).
+  ApiKeysChanged
   /// A bot was deleted: besides the list reload (`BotsChanged` also
   /// rides), the parent scrubs the deleted id from the thread registry's
   /// in-memory provenance mirror — the store's rows were already fixed
@@ -818,12 +851,23 @@ pub fn init_for(role: auth.Role) -> State {
     user_reset_pw_gen: 0,
     user_confirm_delete: None,
     user_last_error: None,
+    api_key_form_gen: 0,
+    api_key_creating: False,
+    api_key_error: None,
+    api_key_minted: None,
+    api_key_confirm_revoke: None,
   )
 }
 
-/// Clear any transient polite status notice (e.g. when leaving SettingsView).
+/// Clear any transient polite status notice and copy-once API key banner
+/// (e.g. when leaving SettingsView).
 pub fn clear_status(state: State) -> State {
-  State(..state, status_notice: None)
+  State(
+    ..state,
+    status_notice: None,
+    api_key_minted: None,
+    api_key_confirm_revoke: None,
+  )
 }
 
 fn bump_if(gen: Int, cond: Bool) -> Int {
@@ -1134,10 +1178,18 @@ fn is_non_admin_allowed_msg(msg: Msg) -> Bool {
     | ErrorDismissed
     | StatusDismissed
     | TabSelected(AccountTab)
+    | LoadRetryApiKeys
     | AccountPasswordSubmitted(_, _, _)
     | AccountPasswordChanged(_)
     | AccountSignOutOthersClicked
-    | AccountOtherSessionsCleared(_) -> True
+    | AccountOtherSessionsCleared(_)
+    | AccountApiKeySubmitted(_, _, _)
+    | AccountApiKeyCreated(_)
+    | AccountApiKeyMintedDismissed
+    | AccountApiKeyRevokeArmed(_)
+    | AccountApiKeyRevokeCancelled
+    | AccountApiKeyRevokeConfirmed(_)
+    | AccountApiKeyRevoked(_, _) -> True
     _ -> False
   }
 }
@@ -1165,7 +1217,8 @@ fn update_authorized(
     | LoadRetryBots
     | LoadRetryPlugins
     | LoadRetryMcp
-    | LoadRetryAccounts -> #(state, effect.none(), [])
+    | LoadRetryAccounts
+    | LoadRetryApiKeys -> #(state, effect.none(), [])
 
     // Re-clicking the active tab does nothing: a stray double click on
     // a tab must not close a form the user is mid-way through. Only a
@@ -2978,7 +3031,7 @@ fn update_authorized(
             Ok(Nil), True -> {
               let keep_session = case principal.method {
                 auth.SessionCookie(sid) -> Some(sid)
-                auth.StaticToken -> None
+                auth.StaticToken | auth.ApiKey(_) -> None
               }
               let eff =
                 effect.from(fn(dispatch) {
@@ -3026,7 +3079,19 @@ fn update_authorized(
                                                   <> err,
                                                 )
                                             }
-                                          None -> Ok(Nil)
+                                          None ->
+                                            case
+                                              store.delete_account_sessions_for_account(
+                                                account_id,
+                                              )
+                                            {
+                                              Ok(Nil) -> Ok(Nil)
+                                              Error(err) ->
+                                                Error(
+                                                  "Password updated, but could not sign out browser sessions: "
+                                                  <> err,
+                                                )
+                                            }
                                         }
                                     }
                                   }
@@ -3459,6 +3524,339 @@ fn update_authorized(
       effect.none(),
       [],
     )
+
+    // ---- Scoped API keys (Account self-service + Users admin revoke) ----
+    AccountApiKeySubmitted(raw_name, role_raw, expiry_days_raw) ->
+      case state.api_key_creating {
+        True -> #(state, effect.none(), [])
+        False ->
+          case principal.account_id {
+            None -> #(
+              State(
+                ..state,
+                api_key_error: Some(
+                  "API key creation is unavailable for static token sessions.",
+                ),
+              ),
+              effect.none(),
+              [],
+            )
+            Some(account_id) -> {
+              let now_s = timing.wall_now_s()
+              case
+                auth.valid_api_key_name(raw_name),
+                auth.role_from_string(role_raw),
+                parse_api_key_expiry(expiry_days_raw, now_s)
+              {
+                Error(msg), _, _ -> #(
+                  State(..state, api_key_error: Some(msg)),
+                  effect.none(),
+                  [],
+                )
+                Ok(_), Error(msg), _ -> #(
+                  State(..state, api_key_error: Some(msg)),
+                  effect.none(),
+                  [],
+                )
+                Ok(_), Ok(_), Error(msg) -> #(
+                  State(..state, api_key_error: Some(msg)),
+                  effect.none(),
+                  [],
+                )
+                Ok(name), Ok(role), Ok(expires_at) ->
+                  case auth.role_allowed_for(role, principal.role) {
+                    False -> #(
+                      State(
+                        ..state,
+                        api_key_error: Some(
+                          "Cannot mint a key with a higher role than your account.",
+                        ),
+                      ),
+                      effect.none(),
+                      [],
+                    )
+                    True -> {
+                      let eff =
+                        effect.from(fn(dispatch) {
+                          process.spawn_unlinked(fn() {
+                            let outcome = case
+                              rescue.rescue(fn() {
+                                case store.get_account(account_id) {
+                                  Error(err) ->
+                                    Error("Could not load account: " <> err)
+                                  Ok(None) -> Error("Account not found.")
+                                  Ok(Some(acct)) ->
+                                    case
+                                      auth.account_active(acct),
+                                      auth.role_allowed_for(role, acct.role)
+                                    {
+                                      False, _ -> Error("Account is disabled.")
+                                      True, False ->
+                                        Error(
+                                          "Cannot mint a key with a higher role than your account.",
+                                        )
+                                      True, True -> {
+                                        let #(plaintext, record) =
+                                          auth.mint_api_key(
+                                            account_id,
+                                            name,
+                                            role,
+                                            now_s,
+                                            expires_at,
+                                          )
+                                        case store.insert_api_key(record) {
+                                          Ok(Nil) -> Ok(#(name, plaintext))
+                                          Error(err) ->
+                                            Error(
+                                              "Could not create API key: "
+                                              <> err,
+                                            )
+                                        }
+                                      }
+                                    }
+                                }
+                              })
+                            {
+                              Ok(res) -> res
+                              Error(_) -> Error("Store is unavailable.")
+                            }
+                            dispatch(AccountApiKeyCreated(outcome))
+                          })
+                          Nil
+                        })
+                      #(
+                        State(
+                          ..state,
+                          api_key_creating: True,
+                          api_key_error: None,
+                          api_key_minted: None,
+                          status_notice: None,
+                        ),
+                        eff,
+                        [],
+                      )
+                    }
+                  }
+              }
+            }
+          }
+      }
+
+    AccountApiKeyCreated(Ok(#(name, plaintext))) -> #(
+      State(
+        ..state,
+        api_key_form_gen: state.api_key_form_gen + 1,
+        api_key_creating: False,
+        api_key_error: None,
+        api_key_minted: Some(#(name, plaintext)),
+        status_notice: None,
+      ),
+      effect.none(),
+      [ApiKeysChanged, ErrorCleared],
+    )
+
+    AccountApiKeyCreated(Error(reason)) -> #(
+      State(
+        ..state,
+        api_key_creating: False,
+        api_key_error: Some(reason),
+        status_notice: None,
+      ),
+      effect.none(),
+      [],
+    )
+
+    AccountApiKeyMintedDismissed -> #(
+      State(..state, api_key_minted: None),
+      effect.none(),
+      [],
+    )
+
+    AccountApiKeyRevokeArmed(id) -> #(
+      State(..state, api_key_confirm_revoke: Some(id), api_key_error: None),
+      effect.none(),
+      [],
+    )
+
+    AccountApiKeyRevokeCancelled -> #(
+      State(..state, api_key_confirm_revoke: None),
+      effect.none(),
+      [],
+    )
+
+    AccountApiKeyRevokeConfirmed(id) ->
+      case principal.account_id {
+        None -> #(
+          State(..state, api_key_confirm_revoke: None),
+          effect.none(),
+          [],
+        )
+        Some(account_id) -> {
+          let eff =
+            effect.from(fn(dispatch) {
+              process.spawn_unlinked(fn() {
+                let res = case
+                  rescue.rescue(fn() {
+                    store.delete_api_key_for_account(id, account_id)
+                  })
+                {
+                  Ok(r) -> r
+                  Error(_) -> Error("store is unavailable")
+                }
+                dispatch(AccountApiKeyRevoked(id, res))
+              })
+              Nil
+            })
+          #(
+            State(
+              ..state,
+              api_key_confirm_revoke: None,
+              api_key_error: None,
+              status_notice: None,
+            ),
+            eff,
+            [],
+          )
+        }
+      }
+
+    AccountApiKeyRevoked(id, Ok(True)) -> #(
+      State(
+        ..state,
+        api_key_confirm_revoke: case state.api_key_confirm_revoke == Some(id) {
+          True -> None
+          False -> state.api_key_confirm_revoke
+        },
+        api_key_error: None,
+        status_notice: Some("API key revoked."),
+      ),
+      effect.none(),
+      [ApiKeysChanged, ErrorCleared],
+    )
+
+    AccountApiKeyRevoked(id, Ok(False)) -> #(
+      State(
+        ..state,
+        api_key_confirm_revoke: case state.api_key_confirm_revoke == Some(id) {
+          True -> None
+          False -> state.api_key_confirm_revoke
+        },
+        api_key_error: Some("API key not found."),
+        status_notice: None,
+      ),
+      effect.none(),
+      [ApiKeysChanged],
+    )
+
+    AccountApiKeyRevoked(id, Error(reason)) -> #(
+      State(
+        ..state,
+        api_key_confirm_revoke: case state.api_key_confirm_revoke == Some(id) {
+          True -> None
+          False -> state.api_key_confirm_revoke
+        },
+        api_key_error: Some("Could not revoke API key: " <> reason),
+        status_notice: None,
+      ),
+      effect.none(),
+      [ApiKeysChanged],
+    )
+
+    UserApiKeyRevokeArmed(id) -> #(
+      State(..state, api_key_confirm_revoke: Some(id), user_last_error: None),
+      effect.none(),
+      [],
+    )
+
+    UserApiKeyRevokeCancelled -> #(
+      State(..state, api_key_confirm_revoke: None),
+      effect.none(),
+      [],
+    )
+
+    UserApiKeyRevokeConfirmed(id) -> {
+      let eff =
+        effect.from(fn(dispatch) {
+          process.spawn_unlinked(fn() {
+            let res = case rescue.rescue(fn() { store.delete_api_key(id) }) {
+              Ok(r) -> r
+              Error(_) -> Error("store is unavailable")
+            }
+            dispatch(UserApiKeyRevoked(id, res))
+          })
+          Nil
+        })
+      #(
+        State(
+          ..state,
+          api_key_confirm_revoke: None,
+          user_last_error: None,
+          status_notice: None,
+        ),
+        eff,
+        [],
+      )
+    }
+
+    UserApiKeyRevoked(id, Ok(True)) -> #(
+      State(
+        ..state,
+        api_key_confirm_revoke: case state.api_key_confirm_revoke == Some(id) {
+          True -> None
+          False -> state.api_key_confirm_revoke
+        },
+        user_last_error: None,
+        status_notice: Some("API key revoked."),
+      ),
+      effect.none(),
+      [ApiKeysChanged, ErrorCleared],
+    )
+
+    UserApiKeyRevoked(id, Ok(False)) -> #(
+      State(
+        ..state,
+        api_key_confirm_revoke: case state.api_key_confirm_revoke == Some(id) {
+          True -> None
+          False -> state.api_key_confirm_revoke
+        },
+        user_last_error: Some("API key not found."),
+        status_notice: None,
+      ),
+      effect.none(),
+      [ApiKeysChanged],
+    )
+
+    UserApiKeyRevoked(id, Error(reason)) -> #(
+      State(
+        ..state,
+        api_key_confirm_revoke: case state.api_key_confirm_revoke == Some(id) {
+          True -> None
+          False -> state.api_key_confirm_revoke
+        },
+        user_last_error: Some("Could not revoke API key: " <> reason),
+        status_notice: None,
+      ),
+      effect.none(),
+      [ApiKeysChanged],
+    )
+  }
+}
+
+fn parse_api_key_expiry(
+  raw: String,
+  now_s: Int,
+) -> Result(Option(Int), String) {
+  let trimmed = string.lowercase(string.trim(raw))
+  case trimmed == "" || trimmed == "0" || trimmed == "never" {
+    True -> Ok(None)
+    False ->
+      case int.parse(trimmed) {
+        Ok(days) if days >= 1 && days <= 3650 -> Ok(Some(now_s + days * 86_400))
+        _ ->
+          Error(
+            "expiry must be empty (never) or a number of days between 1 and 3650",
+          )
+      }
   }
 }
 
@@ -3488,11 +3886,13 @@ pub fn view(
   plugin_list: List(PluginInfo),
   mcp_list: List(McpServerInfo),
   account_list: List(auth.Account),
+  api_key_list: List(auth.ApiKeyRecord),
   providers_seen: LoadSeen,
   bots_seen: LoadSeen,
   plugins_seen: LoadSeen,
   mcp_seen: LoadSeen,
   accounts_seen: LoadSeen,
+  api_keys_seen: LoadSeen,
   shell_error: Option(String),
 ) -> Element(Msg) {
   let is_admin = auth.can_admin(principal.role)
@@ -3535,10 +3935,30 @@ pub fn view(
           providers_section(state, provider_list, bot_list, providers_seen),
           plugins_section(state, plugin_list, plugins_seen),
           mcp_section(state, mcp_list, mcp_seen),
-          users_section(state, principal, account_list, accounts_seen),
-          account_section(state, principal, active_tab),
+          users_section(
+            state,
+            principal,
+            account_list,
+            api_key_list,
+            accounts_seen,
+          ),
+          account_section(
+            state,
+            principal,
+            active_tab,
+            api_key_list,
+            api_keys_seen,
+          ),
         ]
-        False -> [account_section(state, principal, active_tab)]
+        False -> [
+          account_section(
+            state,
+            principal,
+            active_tab,
+            api_key_list,
+            api_keys_seen,
+          ),
+        ]
       }
     ]),
   ])
@@ -3828,7 +4248,17 @@ fn load_retry_for(text: String) -> Option(Msg) {
             False ->
               case string.starts_with(text, load_mcp_error_prefix) {
                 True -> Some(LoadRetryMcp)
-                False -> None
+                False ->
+                  case string.starts_with(text, load_accounts_error_prefix) {
+                    True -> Some(LoadRetryAccounts)
+                    False ->
+                      case
+                        string.starts_with(text, load_api_keys_error_prefix)
+                      {
+                        True -> Some(LoadRetryApiKeys)
+                        False -> None
+                      }
+                  }
               }
           }
       }
@@ -3927,11 +4357,18 @@ fn account_section(
   state: State,
   principal: auth.Principal,
   active_tab: SettingsTab,
+  api_key_list: List(auth.ApiKeyRecord),
+  api_keys_seen: LoadSeen,
 ) -> Element(Msg) {
   let has_account = option.is_some(principal.account_id)
+  let own_keys = case principal.account_id {
+    None -> []
+    Some(acct_id) ->
+      list.filter(api_key_list, fn(k) { k.account_id == acct_id })
+  }
   let has_cookie_session = case principal.method {
     auth.SessionCookie(_) -> True
-    auth.StaticToken -> False
+    auth.StaticToken | auth.ApiKey(_) -> False
   }
   html.section(
     [
@@ -3945,7 +4382,9 @@ fn account_section(
         html.div([], [
           html.h2([], [html.text("Account")]),
           html.p([attr.class("settings-sec-sub")], [
-            html.text("Manage your password and active browser sessions."),
+            html.text(
+              "Manage your password, scoped API keys, and active browser sessions.",
+            ),
           ]),
         ]),
       ]),
@@ -4031,6 +4470,10 @@ fn account_section(
             ),
           ])
       },
+      case has_account {
+        False -> element.none()
+        True -> account_api_keys_box(state, principal, own_keys, api_keys_seen)
+      },
       html.div([attr.class("account-sessions-actions")], [
         case has_account && has_cookie_session {
           False -> element.none()
@@ -4060,10 +4503,255 @@ fn account_section(
   )
 }
 
+fn account_api_keys_box(
+  state: State,
+  principal: auth.Principal,
+  own_keys: List(auth.ApiKeyRecord),
+  seen: LoadSeen,
+) -> Element(Msg) {
+  let roles = auth.mintable_roles(principal.role)
+  let now_s = timing.wall_now_s()
+  html.div(
+    [attr.id("account-api-keys-box"), attr.class("account-api-keys-box")],
+    [
+      html.div([], [
+        html.h3([], [html.text("API Keys")]),
+        html.p([attr.class("settings-sec-sub")], [
+          html.text(
+            "Create scoped Bearer tokens for scripts and automation. Plaintext keys are shown once at creation.",
+          ),
+        ]),
+      ]),
+      case state.api_key_minted {
+        None -> element.none()
+        Some(#(name, plaintext)) ->
+          html.div(
+            [
+              attr.id("api-key-minted-banner"),
+              attr.class("api-key-minted-banner"),
+              attr.role("status"),
+            ],
+            [
+              html.p([], [
+                html.strong([], [
+                  html.text("API key created (" <> name <> "): "),
+                ]),
+                html.text("Copy it now — it will not be shown again."),
+              ]),
+              html.div([attr.class("api-key-minted-row")], [
+                html.code([attr.id("api-key-minted-value")], [
+                  html.text(plaintext),
+                ]),
+                html.button(
+                  [
+                    attr.id("api-key-minted-dismiss"),
+                    attr.type_("button"),
+                    attr.class("ctl"),
+                    event.on_click(AccountApiKeyMintedDismissed),
+                  ],
+                  [html.text("Dismiss")],
+                ),
+              ]),
+            ],
+          )
+      },
+      case state.api_key_error {
+        None -> element.none()
+        Some(err) ->
+          html.p(
+            [
+              attr.id("api-key-error"),
+              attr.role("alert"),
+              attr.class("form-error"),
+            ],
+            [html.text(err)],
+          )
+      },
+      keyed.element(
+        "form",
+        [
+          attr.id("api-key-create-form"),
+          attr.action("#"),
+          account_api_key_submitted(),
+        ],
+        [
+          #(
+            "api-key-create-" <> int.to_string(state.api_key_form_gen),
+            html.div([attr.class("api-key-create-fields")], [
+              html.label([], [
+                html.text("Name"),
+                html.input([
+                  attr.id("api-key-name"),
+                  attr.name("name"),
+                  attr.type_("text"),
+                  attr.placeholder("e.g. ci-script"),
+                  attr.required(True),
+                  attr.attribute("maxlength", "64"),
+                ]),
+              ]),
+              html.label([], [
+                html.text("Role"),
+                html.select(
+                  [attr.id("api-key-role"), attr.name("role")],
+                  list.map(roles, fn(r) {
+                    let label = auth.role_to_string(r)
+                    html.option([attr.value(label)], label)
+                  }),
+                ),
+              ]),
+              html.label([], [
+                html.text("Expiry"),
+                html.select(
+                  [attr.id("api-key-expiry"), attr.name("expiry_days")],
+                  [
+                    html.option([attr.value("")], "Never"),
+                    html.option([attr.value("30")], "30 days"),
+                    html.option([attr.value("90")], "90 days"),
+                    html.option([attr.value("365")], "365 days"),
+                  ],
+                ),
+              ]),
+              html.button(
+                [
+                  attr.id("api-key-create-submit"),
+                  attr.type_("submit"),
+                  attr.disabled(state.api_key_creating),
+                ],
+                [
+                  html.text(case state.api_key_creating {
+                    True -> "Creating…"
+                    False -> "Create API key"
+                  }),
+                ],
+              ),
+            ]),
+          ),
+        ],
+      ),
+      case seen, own_keys {
+        Loading, [] | Retrying, [] ->
+          html.p([attr.class("muted")], [html.text("Loading API keys…")])
+        LoadFailed, [] ->
+          html.div([attr.class("empty-state")], [
+            html.p([], [html.text("Could not load API keys.")]),
+            html.button(
+              [attr.type_("button"), event.on_click(LoadRetryApiKeys)],
+              [html.text("Retry")],
+            ),
+          ])
+        _, [] -> html.p([attr.class("muted")], [html.text("No API keys yet.")])
+        _, rows ->
+          html.ul(
+            [attr.id("account-api-keys-list"), attr.class("api-keys-list")],
+            list.map(rows, fn(k) {
+              // For cookie sessions, `principal.role` is the owning account's
+              // role. For an API-key-authenticated view, `principal.role` is
+              // the viewing key's clamped role rather than the account's, so
+              // pass `k.role` to avoid mislabeling higher-scoped sibling keys.
+              let owner_role = case principal.method {
+                auth.ApiKey(_) -> k.role
+                auth.SessionCookie(_) | auth.StaticToken -> principal.role
+              }
+              api_key_row(
+                state,
+                k,
+                owner_role,
+                now_s,
+                AccountApiKeyRevokeArmed,
+                AccountApiKeyRevokeConfirmed,
+                AccountApiKeyRevokeCancelled,
+              )
+            }),
+          )
+      },
+    ],
+  )
+}
+
+fn api_key_row(
+  state: State,
+  k: auth.ApiKeyRecord,
+  owner_role: auth.Role,
+  now_s: Int,
+  on_arm: fn(String) -> Msg,
+  on_confirm: fn(String) -> Msg,
+  on_cancel: Msg,
+) -> Element(Msg) {
+  let confirming = state.api_key_confirm_revoke == Some(k.id)
+  let expired = !auth.api_key_live(k, now_s)
+  let effective_role = auth.clamp_role(k.role, owner_role)
+  let last_used_label = case k.last_used_at {
+    None -> "never used"
+    Some(ts) -> "last used " <> timing.wall_to_rfc3339(ts)
+  }
+  let expiry_label = case k.expires_at {
+    None -> "no expiry"
+    Some(ts) ->
+      case expired {
+        True -> "expired " <> timing.wall_to_rfc3339(ts)
+        False -> "expires " <> timing.wall_to_rfc3339(ts)
+      }
+  }
+  html.li([attr.class("api-key-row"), attr.data("api-key-id", k.id)], [
+    html.div([attr.class("settings-row-main")], [
+      html.strong([], [html.text(k.name)]),
+      html.code([], [html.text(auth.api_key_prefix <> k.key_prefix <> "…")]),
+      html.span([attr.class("badge")], [html.text(auth.role_to_string(k.role))]),
+      case effective_role == k.role {
+        True -> element.none()
+        False ->
+          html.span([attr.class("badge")], [
+            html.text("effective: " <> auth.role_to_string(effective_role)),
+          ])
+      },
+      case expired {
+        True -> html.span([attr.class("badge")], [html.text("expired")])
+        False -> element.none()
+      },
+    ]),
+    html.div([attr.class("api-key-meta muted")], [
+      html.text(last_used_label <> " · " <> expiry_label),
+    ]),
+    html.div([attr.class("settings-row-actions")], [
+      case confirming {
+        False ->
+          html.button(
+            [
+              attr.type_("button"),
+              attr.class("ctl danger-quiet"),
+              event.on_click(on_arm(k.id)),
+            ],
+            [html.text("Revoke")],
+          )
+        True ->
+          html.span([attr.class("confirm-inline")], [
+            html.button(
+              [
+                attr.type_("button"),
+                attr.class("ctl danger"),
+                event.on_click(on_confirm(k.id)),
+              ],
+              [html.text("Confirm revoke")],
+            ),
+            html.button(
+              [
+                attr.type_("button"),
+                attr.class("ctl"),
+                event.on_click(on_cancel),
+              ],
+              [html.text("Cancel")],
+            ),
+          ])
+      },
+    ]),
+  ])
+}
+
 fn users_section(
   state: State,
   principal: auth.Principal,
   accounts: List(auth.Account),
+  api_keys: List(auth.ApiKeyRecord),
   seen: LoadSeen,
 ) -> Element(Msg) {
   html.section(
@@ -4175,7 +4863,9 @@ fn users_section(
               _ ->
                 html.ul(
                   [attr.id("users-list"), attr.class("settings-list")],
-                  list.map(rows, fn(acct) { user_row(state, principal, acct) }),
+                  list.map(rows, fn(acct) {
+                    user_row(state, principal, acct, api_keys)
+                  }),
                 )
             },
           ])
@@ -4184,7 +4874,9 @@ fn users_section(
         _, rows ->
           html.ul(
             [attr.id("users-list"), attr.class("settings-list")],
-            list.map(rows, fn(acct) { user_row(state, principal, acct) }),
+            list.map(rows, fn(acct) {
+              user_row(state, principal, acct, api_keys)
+            }),
           )
       },
     ],
@@ -4195,11 +4887,14 @@ fn user_row(
   state: State,
   principal: auth.Principal,
   acct: auth.Account,
+  all_api_keys: List(auth.ApiKeyRecord),
 ) -> Element(Msg) {
   let is_disabled = option.is_some(acct.disabled_at)
   let is_self = principal.account_id == Some(acct.id)
   let confirming_delete = state.user_confirm_delete == Some(acct.id)
   let resetting_pw = state.user_reset_pw_for == Some(acct.id)
+  let acct_keys = list.filter(all_api_keys, fn(k) { k.account_id == acct.id })
+  let now_s = timing.wall_now_s()
   html.li(
     [
       attr.class("settings-row user-row"),
@@ -4327,8 +5022,42 @@ fn user_row(
             ],
           )
       },
+      case acct_keys {
+        [] -> element.none()
+        keys ->
+          html.div([attr.class("user-api-keys")], [
+            html.p([attr.class("muted")], [
+              html.text("API keys (" <> int.to_string(list.length(keys)) <> ")"),
+            ]),
+            html.ul(
+              [attr.class("api-keys-list user-api-keys-list")],
+              list.map(keys, fn(k) {
+                api_key_row(
+                  state,
+                  k,
+                  acct.role,
+                  now_s,
+                  UserApiKeyRevokeArmed,
+                  UserApiKeyRevokeConfirmed,
+                  UserApiKeyRevokeCancelled,
+                )
+              }),
+            ),
+          ])
+      },
     ],
   )
+}
+
+fn account_api_key_submitted() -> attr.Attribute(Msg) {
+  event.on_submit(fn(entries) {
+    AccountApiKeySubmitted(
+      name: result.unwrap(form_field(entries, "name"), ""),
+      role_raw: result.unwrap(form_field(entries, "role"), "readonly"),
+      expiry_days_raw: result.unwrap(form_field(entries, "expiry_days"), ""),
+    )
+  })
+  |> server_component.include(["detail.formData"])
 }
 
 fn account_password_submitted() -> attr.Attribute(Msg) {

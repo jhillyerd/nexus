@@ -2232,3 +2232,164 @@ pub fn auth_role_matrix_and_origin_enforcement_test() {
     )
   csrf_post.status |> should.equal(403)
 }
+
+/// Auth Phase 2: scoped API keys (`Authorization: Bearer nxk_...`) flow
+/// through the exact same role matrix, clamp on account demotion, reject
+/// disabled accounts / expired / revoked keys, and never silently fall back
+/// to a session cookie on invalid Bearer tokens.
+pub fn auth_scoped_api_keys_routes_test() {
+  let #(_registry, port, db) = start_server_with_store()
+  let now = timing.wall_now_s()
+
+  let admin_cookie =
+    seed_account_and_cookie(db, "acct_ak_adm", "ak_admin", auth.Admin)
+  let _ = seed_account_and_cookie(db, "acct_ak_mem", "ak_member", auth.Member)
+  let _ = seed_account_and_cookie(db, "acct_ak_ro", "ak_ro", auth.ReadOnly)
+
+  let #(adm_tok, adm_key) =
+    auth.mint_api_key("acct_ak_adm", "adm-key", auth.Admin, now, None)
+  let #(mem_tok, mem_key) =
+    auth.mint_api_key("acct_ak_mem", "mem-key", auth.Member, now, None)
+  let #(ro_tok, ro_key) =
+    auth.mint_api_key("acct_ak_ro", "ro-key", auth.ReadOnly, now, None)
+  let #(exp_tok, exp_key) =
+    auth.mint_api_key(
+      "acct_ak_adm",
+      "exp-key",
+      auth.Admin,
+      now - 1000,
+      Some(now - 10),
+    )
+  let assert Ok(Nil) = db.insert_api_key(adm_key)
+  let assert Ok(Nil) = db.insert_api_key(mem_key)
+  let assert Ok(Nil) = db.insert_api_key(ro_key)
+  let assert Ok(Nil) = db.insert_api_key(exp_key)
+
+  // ReadOnly API key: GET /threads 200, POST /threads 403, GET /nodes 403.
+  let assert Ok(ro_get) =
+    hackney.send(
+      req(port, Get, "/threads", "")
+      |> request.set_header("authorization", "Bearer " <> ro_tok),
+    )
+  ro_get.status |> should.equal(200)
+
+  let assert Ok(ro_post) =
+    hackney.send(
+      req(port, Post, "/threads", "{\"bot\":\"b-fixture\"}")
+      |> request.set_header("authorization", "Bearer " <> ro_tok),
+    )
+  ro_post.status |> should.equal(403)
+
+  let assert Ok(ro_nodes) =
+    hackney.send(
+      req(port, Get, "/nodes", "")
+      |> request.set_header("authorization", "Bearer " <> ro_tok),
+    )
+  ro_nodes.status |> should.equal(403)
+
+  // Member API key: POST /threads 201 (no Origin required for Bearer auth),
+  // GET /nodes 200, POST /bots 403.
+  let assert Ok(mem_post) =
+    hackney.send(
+      req(port, Post, "/threads", "{\"bot\":\"b-fixture\"}")
+      |> request.set_header("authorization", "Bearer " <> mem_tok),
+    )
+  mem_post.status |> should.equal(201)
+
+  let assert Ok(mem_nodes) =
+    hackney.send(
+      req(port, Get, "/nodes", "")
+      |> request.set_header("authorization", "Bearer " <> mem_tok),
+    )
+  mem_nodes.status |> should.equal(200)
+
+  let assert Ok(mem_bot) =
+    hackney.send(
+      req(
+        port,
+        Post,
+        "/bots",
+        "{\"name\":\"MemKeyBot\",\"provider\":\"p-test\",\"model\":\"alias-a\"}",
+      )
+      |> request.set_header("authorization", "Bearer " <> mem_tok),
+    )
+  mem_bot.status |> should.equal(403)
+
+  // Admin API key: POST /bots 201, and last_used_at is touched.
+  let assert Ok(adm_bot) =
+    hackney.send(
+      req(
+        port,
+        Post,
+        "/bots",
+        "{\"name\":\"AdmKeyBot\",\"provider\":\"p-test\",\"model\":\"alias-a\"}",
+      )
+      |> request.set_header("authorization", "Bearer " <> adm_tok),
+    )
+  adm_bot.status |> should.equal(201)
+
+  let assert Ok(Some(resolved_adm)) =
+    db.get_api_key_by_token_hash(adm_key.token_hash)
+  option.is_some(resolved_adm.key.last_used_at) |> should.be_true
+
+  // Bearer nxk_ on /ws bypasses the cookie Origin check (mist answers 400
+  // for a non-upgrade GET, never 401/403).
+  let assert Ok(ws_key_res) =
+    hackney.send(
+      req(port, Get, "/ws", "")
+      |> request.set_header("authorization", "Bearer " <> ro_tok)
+      |> request.set_header("origin", "https://evil.example"),
+    )
+  { ws_key_res.status != 401 && ws_key_res.status != 403 } |> should.be_true
+
+  // Expired API key -> 401.
+  let assert Ok(exp_res) =
+    hackney.send(
+      req(port, Get, "/threads", "")
+      |> request.set_header("authorization", "Bearer " <> exp_tok),
+    )
+  exp_res.status |> should.equal(401)
+
+  // Invalid Bearer nxk_ token does NOT fall back to a valid session cookie -> 401.
+  let assert Ok(no_fallback) =
+    hackney.send(
+      req(port, Get, "/threads", "")
+      |> request.set_header("authorization", "Bearer nxk_00000000_invalid")
+      |> request.set_header("cookie", admin_cookie),
+    )
+  no_fallback.status |> should.equal(401)
+
+  // Demoting member account to readonly clamps their member key to readonly.
+  let assert Ok(True) =
+    db.update_account_role("acct_ak_mem", auth.ReadOnly, now + 10)
+  let assert Ok(clamped_post) =
+    hackney.send(
+      req(port, Post, "/threads", "{\"bot\":\"b-fixture\"}")
+      |> request.set_header("authorization", "Bearer " <> mem_tok),
+    )
+  clamped_post.status |> should.equal(403)
+  let assert Ok(clamped_get) =
+    hackney.send(
+      req(port, Get, "/threads", "")
+      |> request.set_header("authorization", "Bearer " <> mem_tok),
+    )
+  clamped_get.status |> should.equal(200)
+
+  // Disabling the owning account rejects their API key -> 401.
+  let assert Ok(True) = db.disable_account("acct_ak_mem", now + 20)
+  let assert Ok(disabled_res) =
+    hackney.send(
+      req(port, Get, "/threads", "")
+      |> request.set_header("authorization", "Bearer " <> mem_tok),
+    )
+  disabled_res.status |> should.equal(401)
+
+  // Revoking an API key immediately rejects it -> 401.
+  let assert Ok(True) = db.delete_api_key(ro_key.id)
+  let assert Ok(revoked_res) =
+    hackney.send(
+      req(port, Get, "/threads", "")
+      |> request.set_header("authorization", "Bearer " <> ro_tok),
+    )
+  revoked_res.status |> should.equal(401)
+}

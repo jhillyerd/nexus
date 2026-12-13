@@ -294,6 +294,7 @@ pub type Model {
     mcp_list: List(McpServerInfo),
     /// All user accounts (Settings → Users, admin only).
     account_list: List(auth.Account),
+    api_key_list: List(auth.ApiKeyRecord),
     /// The bot selected in the COMPOSER's picker (compose-new mode — no
     /// thread selected): the bot the next send will start the thread
     /// from, sourcing provider/model/prompt/toolset exactly like the
@@ -362,6 +363,10 @@ pub type Model {
     accounts_seen: ui_settings.LoadSeen,
     /// Monotonic generation stamped onto `accounts_effect` replies.
     accounts_gen: Int,
+    /// The API keys list's load lifecycle (Settings → Account & Users).
+    api_keys_seen: ui_settings.LoadSeen,
+    /// Monotonic generation stamped onto `api_keys_effect` replies.
+    api_keys_gen: Int,
     /// Whether the PREVIOUS load saw an ENABLED provider: the "no
     /// provider configured" note fires on the first empty load and on
     /// the enabled-to-none TRANSITION — never per refresh. Tracking the
@@ -640,6 +645,9 @@ pub type Msg {
   // ---- User accounts (docs/plans/auth.md, Phase 1c) ----
   AccountsLoaded(gen: Int, accounts: List(auth.Account))
   AccountsFailed(gen: Int, reason: String)
+  // ---- Scoped API keys (docs/plans/auth.md, Phase 2) ----
+  ApiKeysLoaded(gen: Int, keys: List(auth.ApiKeyRecord))
+  ApiKeysFailed(gen: Int, reason: String)
   /// The composer's bot select changed (compose-new mode): the bot the
   /// next send starts the thread from. A pure model write — the draft
   /// in the uncontrolled textarea is untouched.
@@ -943,6 +951,7 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       plugin_list: [],
       mcp_list: [],
       account_list: [],
+      api_key_list: [],
       create_bot: None,
       pending_send: None,
       create_pending: False,
@@ -958,6 +967,8 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       mcp_gen: 0,
       accounts_seen: ui_settings.Loading,
       accounts_gen: 0,
+      api_keys_seen: ui_settings.Loading,
+      api_keys_gen: 0,
       providers_enabled_last: False,
       suppress_autoselect: False,
       threads: [],
@@ -1071,6 +1082,8 @@ fn is_readonly_allowed_msg(msg: Msg) -> Bool {
     | McpFailed(_, _)
     | AccountsLoaded(_, _)
     | AccountsFailed(_, _)
+    | ApiKeysLoaded(_, _)
+    | ApiKeysFailed(_, _)
     | SettingsToggled
     | OpenSettings(_)
     | RetryLoadProviders
@@ -1497,6 +1510,42 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         }
       }
 
+    ApiKeysLoaded(gen, keys) ->
+      case gen == model.api_keys_gen {
+        False -> #(model, effect.none())
+        True -> #(
+          Model(
+            ..model,
+            api_key_list: keys,
+            api_keys_seen: ui_settings.Loaded,
+            settings_error: clear_surface_error(
+              model.settings_error,
+              ui_settings.load_api_keys_error_prefix,
+            ),
+          ),
+          effect.none(),
+        )
+      }
+
+    ApiKeysFailed(gen, reason) ->
+      case gen == model.api_keys_gen {
+        False -> #(model, effect.none())
+        True -> {
+          let text = ui_settings.load_api_keys_error_prefix <> " " <> reason
+          #(
+            Model(
+              ..model,
+              api_keys_seen: ui_settings.LoadFailed,
+              settings_error: case model.view {
+                SettingsView -> Some(text)
+                ChatView -> model.settings_error
+              },
+            ),
+            effect.none(),
+          )
+        }
+      }
+
     McpFailed(gen, reason) ->
       case gen == model.mcp_gen {
         False -> #(model, effect.none())
@@ -1548,6 +1597,10 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             SettingsView -> model.accounts_gen + 1
             ChatView -> model.accounts_gen
           },
+          api_keys_gen: case next_view {
+            SettingsView -> model.api_keys_gen + 1
+            ChatView -> model.api_keys_gen
+          },
           settings: case auth.can_admin(model.principal.role) {
             True -> ui_settings.clear_status(model.settings)
             False ->
@@ -1577,8 +1630,9 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                 plugins_effect(next),
                 mcp_effect(next),
                 accounts_effect(next),
+                api_keys_effect(next),
               ])
-            False -> effect.none()
+            False -> api_keys_effect(next)
           }
         ChatView ->
           effect.batch([
@@ -1608,6 +1662,7 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           plugins_gen: model.plugins_gen + 1,
           mcp_gen: model.mcp_gen + 1,
           accounts_gen: model.accounts_gen + 1,
+          api_keys_gen: model.api_keys_gen + 1,
           settings: settings,
           settings_manual: True,
           pane_open: False,
@@ -1624,8 +1679,9 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             plugins_effect(next),
             mcp_effect(next),
             accounts_effect(next),
+            api_keys_effect(next),
           ])
-        False -> effect.none()
+        False -> api_keys_effect(next)
       })
     }
 
@@ -1738,6 +1794,22 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         }
       }
 
+    Settings(ui_settings.LoadRetryApiKeys) -> {
+      let settings_error =
+        clear_surface_error(
+          model.settings_error,
+          ui_settings.load_api_keys_error_prefix,
+        )
+      let next =
+        Model(
+          ..model,
+          api_keys_seen: ui_settings.Retrying,
+          api_keys_gen: model.api_keys_gen + 1,
+          settings_error: settings_error,
+        )
+      #(next, api_keys_effect(next))
+    }
+
     Settings(msg) -> {
       // The lifted Settings sub-component: delegate, then fold its
       // signals (list reload / bot cleanup / Settings-view alert) into this
@@ -1834,12 +1906,25 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                   Model(
                     ..model,
                     accounts_gen: model.accounts_gen + 1,
+                    api_keys_gen: model.api_keys_gen + 1,
                     settings_error: clear_surface_error(
                       model.settings_error,
                       ui_settings.load_accounts_error_prefix,
                     ),
                   )
-                #(next, [accounts_effect(next), ..effs])
+                #(next, [accounts_effect(next), api_keys_effect(next), ..effs])
+              }
+              ui_settings.ApiKeysChanged -> {
+                let next =
+                  Model(
+                    ..model,
+                    api_keys_gen: model.api_keys_gen + 1,
+                    settings_error: clear_surface_error(
+                      model.settings_error,
+                      ui_settings.load_api_keys_error_prefix,
+                    ),
+                  )
+                #(next, [api_keys_effect(next), ..effs])
               }
               ui_settings.BotRemoved(id) -> #(model, [
                 // The bot delete already NULLed the stored rows (the
@@ -4004,6 +4089,29 @@ fn accounts_effect(model: Model) -> Effect(Msg) {
   })
 }
 
+fn api_keys_effect(model: Model) -> Effect(Msg) {
+  let store = model.store
+  let gen = model.api_keys_gen
+  let is_admin = auth.can_admin(model.principal.role)
+  let account_id = model.principal.account_id
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      let outcome = case is_admin, account_id {
+        True, _ -> rescue.rescue(fn() { store.list_all_api_keys() })
+        False, Some(id) ->
+          rescue.rescue(fn() { store.list_api_keys_for_account(id) })
+        False, None -> Ok(Ok([]))
+      }
+      case outcome {
+        Ok(Ok(all)) -> dispatch(ApiKeysLoaded(gen, all))
+        Ok(Error(reason)) -> dispatch(ApiKeysFailed(gen, reason))
+        Error(_) -> dispatch(ApiKeysFailed(gen, "store is unavailable"))
+      }
+    })
+    Nil
+  })
+}
+
 // ---------------------------------------------------------------------------
 // Thread / registry effects
 // ---------------------------------------------------------------------------
@@ -4914,11 +5022,13 @@ pub fn view(model: Model) -> Element(Msg) {
               model.plugin_list,
               model.mcp_list,
               model.account_list,
+              model.api_key_list,
               model.providers_seen,
               model.bots_seen,
               model.plugins_seen,
               model.mcp_seen,
               model.accounts_seen,
+              model.api_keys_seen,
               model.settings_error,
             ),
             Settings,

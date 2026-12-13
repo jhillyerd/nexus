@@ -1,10 +1,10 @@
-//// Pure authentication domain (docs/plans/auth.md, Phase 1):
+//// Pure authentication domain (docs/plans/auth.md, Phases 1 & 2):
 //// - Roles (`Admin`, `Member`, `ReadOnly`), `AuthMethod`, `Principal`
-//// - Stored `Account` and `AccountSession` entities (no plaintext secrets)
+//// - Stored `Account`, `AccountSession`, and `ApiKeyRecord` entities (no plaintext secrets)
 //// - PBKDF2-HMAC-SHA256 password hashing and constant-time verification
-//// - Session token generation and SHA-256 hashing
-//// - Username/password validation, permission helpers, `next` redirect
-////   sanitization, and `Origin` header validation
+//// - Session token and scoped API key (`nxk_<prefix>_<random>`) generation and SHA-256 hashing
+//// - Username/password/key-name validation, permission & role-ceiling helpers,
+////   `next` redirect sanitization, and `Origin` header validation
 ////
 //// Like `nexus/node` and `nexus/bot`, this module never touches the network,
 //// the store, or an actor.
@@ -36,6 +36,12 @@ pub const max_password_bytes = 1024
 /// Maximum username length (characters).
 pub const max_username_length = 64
 
+/// Maximum API key label length (characters).
+pub const max_api_key_name_length = 64
+
+/// Wire prefix for scoped API key bearer tokens (`nxk_<8-char-prefix>_<random>`).
+pub const api_key_prefix = "nxk_"
+
 /// Maximum accepted PBKDF2 iteration count when parsing a stored hash.
 const max_pbkdf2_iterations = 5_000_000
 
@@ -58,6 +64,7 @@ pub type Role {
 pub type AuthMethod {
   SessionCookie(session_id: String)
   StaticToken
+  ApiKey(key_id: String)
 }
 
 /// Authenticated caller identity attached to HTTP and WebSocket sessions.
@@ -98,6 +105,26 @@ pub type AccountSession {
 /// A joined session + account lookup result.
 pub type ResolvedSession {
   ResolvedSession(session: AccountSession, account: Account)
+}
+
+/// A stored scoped API key row (SHA-256 token hash only — never plaintext).
+pub type ApiKeyRecord {
+  ApiKeyRecord(
+    id: String,
+    account_id: String,
+    name: String,
+    key_prefix: String,
+    token_hash: String,
+    role: Role,
+    created_at: Int,
+    expires_at: Option(Int),
+    last_used_at: Option(Int),
+  )
+}
+
+/// A joined API key + owning account lookup result.
+pub type ResolvedApiKey {
+  ResolvedApiKey(key: ApiKeyRecord, account: Account)
 }
 
 @external(erlang, "nexus_crypto_ffi", "strong_rand_bytes")
@@ -162,6 +189,39 @@ pub fn can_admin(role: Role) -> Bool {
   case role {
     Admin -> True
     Member | ReadOnly -> False
+  }
+}
+
+fn role_rank(role: Role) -> Int {
+  case role {
+    ReadOnly -> 0
+    Member -> 1
+    Admin -> 2
+  }
+}
+
+/// Effective role of a scoped API key owned by an account: `min(key_role, account_role)`.
+/// If an account is demoted after minting a key, the key's authority clamps
+/// automatically without requiring key re-issuance.
+pub fn clamp_role(key_role: Role, account_role: Role) -> Role {
+  case role_rank(key_role) <= role_rank(account_role) {
+    True -> key_role
+    False -> account_role
+  }
+}
+
+/// Can an account with `account_role` mint an API key with `requested_role`?
+/// True iff `requested_role <= account_role`.
+pub fn role_allowed_for(requested_role: Role, account_role: Role) -> Bool {
+  role_rank(requested_role) <= role_rank(account_role)
+}
+
+/// Roles an account with `account_role` is allowed to mint, highest first.
+pub fn mintable_roles(account_role: Role) -> List(Role) {
+  case account_role {
+    Admin -> [Admin, Member, ReadOnly]
+    Member -> [Member, ReadOnly]
+    ReadOnly -> [ReadOnly]
   }
 }
 
@@ -230,6 +290,30 @@ pub fn valid_password(password: String) -> Result(Nil, String) {
             <> " bytes",
           )
         False -> Ok(Nil)
+      }
+  }
+}
+
+/// Validate and normalize an API key label: trimmed, 1..64 characters, no
+/// ASCII control characters.
+pub fn valid_api_key_name(raw: String) -> Result(String, String) {
+  let trimmed = string.trim(raw)
+  let len = string.length(trimmed)
+  case len == 0 {
+    True -> Error("key name must not be empty")
+    False ->
+      case len > max_api_key_name_length {
+        True ->
+          Error(
+            "key name must be at most "
+            <> int.to_string(max_api_key_name_length)
+            <> " characters",
+          )
+        False ->
+          case has_control_chars(trimmed) {
+            True -> Error("key name must not contain control characters")
+            False -> Ok(trimmed)
+          }
       }
   }
 }
@@ -383,6 +467,77 @@ pub fn session_live(session: AccountSession, now_s: Int) -> Bool {
 /// Is this account enabled (not disabled)?
 pub fn account_active(account: Account) -> Bool {
   option.is_none(account.disabled_at)
+}
+
+/// Does a bearer token carry the scoped API key prefix (`nxk_`)?
+pub fn is_api_key_token(token: String) -> Bool {
+  string.starts_with(token, api_key_prefix)
+}
+
+/// Mint a fresh scoped API key: returns `#(plaintext_token, ApiKeyRecord)`.
+/// Format: `nxk_<8-char-prefix>_<random>` (32 bytes of entropy).
+/// Only `token_hash` (SHA-256 hex) is persisted; `plaintext_token` is shown
+/// once at creation.
+pub fn mint_api_key(
+  account_id: String,
+  name: String,
+  role: Role,
+  now_s: Int,
+  expires_at: Option(Int),
+) -> #(String, ApiKeyRecord) {
+  let id =
+    crypto.strong_random_bytes(8)
+    |> bit_array.base16_encode
+    |> string.lowercase
+    |> fn(hex) { "key_" <> hex }
+  let prefix =
+    crypto.strong_random_bytes(4)
+    |> bit_array.base16_encode
+    |> string.lowercase
+  let secret =
+    crypto.strong_random_bytes(32) |> bit_array.base64_url_encode(False)
+  let plaintext = api_key_prefix <> prefix <> "_" <> secret
+  #(
+    plaintext,
+    ApiKeyRecord(
+      id: id,
+      account_id: account_id,
+      name: name,
+      key_prefix: prefix,
+      token_hash: hash_token(plaintext),
+      role: role,
+      created_at: now_s,
+      expires_at: expires_at,
+      last_used_at: None,
+    ),
+  )
+}
+
+/// Is this API key still valid at `now_s`? Keys without an expiry never expire.
+pub fn api_key_live(key: ApiKeyRecord, now_s: Int) -> Bool {
+  case key.expires_at {
+    None -> True
+    Some(exp) -> now_s < exp
+  }
+}
+
+/// Resolve a joined API key + account lookup into a `Principal` at `now_s`.
+/// Rejects expired keys and disabled owning accounts, and clamps the effective
+/// role to `min(key.role, account.role)`.
+pub fn resolve_api_key_principal(
+  resolved: ResolvedApiKey,
+  now_s: Int,
+) -> Result(Principal, Nil) {
+  case api_key_live(resolved.key, now_s) && account_active(resolved.account) {
+    False -> Error(Nil)
+    True ->
+      Ok(Principal(
+        account_id: Some(resolved.account.id),
+        username: resolved.account.username,
+        role: clamp_role(resolved.key.role, resolved.account.role),
+        method: ApiKey(resolved.key.id),
+      ))
+  }
 }
 
 // ---------------------------------------------------------------------------

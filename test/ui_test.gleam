@@ -12886,3 +12886,95 @@ pub fn ui_admin_users_and_account_settings_test() {
     "Password updated. Other sessions have been signed out.",
   )
 }
+
+pub fn ui_account_and_users_api_keys_test() {
+  // Member sees Account → API Keys with role options capped at member/readonly.
+  let member_model =
+    new_model_with_role(auth.Member, "alice")
+    |> step(ui.SettingsToggled)
+  let mem_html = view_string(member_model)
+  should_contain(mem_html, "id=\"account-api-keys-box\"")
+  should_contain(mem_html, "id=\"api-key-create-form\"")
+  should_contain(mem_html, "value=\"member\"")
+  should_contain(mem_html, "value=\"readonly\"")
+  should_not_contain(mem_html, "value=\"admin\"")
+
+  // Member attempting to mint an admin key is rejected inline.
+  let escalated =
+    step(
+      member_model,
+      ui.Settings(ui_settings.AccountApiKeySubmitted("ci", "admin", "")),
+    )
+  should_contain(
+    view_string(escalated),
+    "Cannot mint a key with a higher role than your account.",
+  )
+
+  // Copy-once minted banner renders the plaintext once, dismisses cleanly,
+  // and clears when leaving Settings.
+  let minted =
+    step(
+      member_model,
+      ui.Settings(
+        ui_settings.AccountApiKeyCreated(
+          Ok(#("ci-bot", "nxk_12345678_secretvalue")),
+        ),
+      ),
+    )
+  minted.settings.api_key_form_gen |> should.equal(1)
+  should_contain(view_string(minted), "id=\"api-key-minted-banner\"")
+  should_contain(view_string(minted), "nxk_12345678_secretvalue")
+
+  let dismissed =
+    step(minted, ui.Settings(ui_settings.AccountApiKeyMintedDismissed))
+  should_not_contain(view_string(dismissed), "nxk_12345678_secretvalue")
+
+  let left_settings = step(minted, ui.SettingsToggled)
+  left_settings.settings.api_key_minted |> should.equal(None)
+
+  // Non-admin attempting admin UserApiKeyRevokeArmed is ignored.
+  let non_admin_revoke =
+    step(member_model, ui.Settings(ui_settings.UserApiKeyRevokeArmed("key_1")))
+  non_admin_revoke.settings.api_key_confirm_revoke |> should.equal(None)
+
+  // Admin sees per-user API keys in Settings → Users and can arm revoke.
+  let member_acct =
+    auth.Account(
+      id: "acct_bob",
+      username: "bob",
+      password_hash: "h",
+      role: auth.Member,
+      disabled_at: None,
+      created_at: 100,
+      updated_at: 100,
+    )
+  let bob_key =
+    auth.ApiKeyRecord(
+      id: "key_bob_1",
+      account_id: "acct_bob",
+      name: "bob-script",
+      key_prefix: "deadbeef",
+      token_hash: "hash",
+      role: auth.Member,
+      created_at: 100,
+      expires_at: None,
+      last_used_at: None,
+    )
+  let admin_in_users =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.UsersTab)))
+    |> step(ui.AccountsLoaded(2, [member_acct]))
+    |> step(ui.ApiKeysLoaded(2, [bob_key]))
+
+  let users_html = view_string(admin_in_users)
+  should_contain(users_html, "bob-script")
+  should_contain(users_html, "nxk_deadbeef…")
+
+  let armed =
+    step(
+      admin_in_users,
+      ui.Settings(ui_settings.UserApiKeyRevokeArmed("key_bob_1")),
+    )
+  should_contain(view_string(armed), "Confirm revoke")
+}

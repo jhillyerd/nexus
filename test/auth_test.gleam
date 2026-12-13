@@ -348,3 +348,118 @@ pub fn auth_pages_escape_html_and_have_no_cdns_test() {
   string.contains(login, "value=\"/threads/t-1\"") |> should.be_true
   string.contains(login, "https://") |> should.be_false
 }
+
+// ---------------------------------------------------------------------------
+// Scoped API keys (Phase 2)
+// ---------------------------------------------------------------------------
+
+pub fn api_key_role_ceiling_and_clamping_test() {
+  auth.clamp_role(auth.Admin, auth.Admin) |> should.equal(auth.Admin)
+  auth.clamp_role(auth.Admin, auth.Member) |> should.equal(auth.Member)
+  auth.clamp_role(auth.Admin, auth.ReadOnly) |> should.equal(auth.ReadOnly)
+  auth.clamp_role(auth.Member, auth.Admin) |> should.equal(auth.Member)
+  auth.clamp_role(auth.Member, auth.ReadOnly) |> should.equal(auth.ReadOnly)
+  auth.clamp_role(auth.ReadOnly, auth.Admin) |> should.equal(auth.ReadOnly)
+
+  auth.role_allowed_for(auth.Admin, auth.Admin) |> should.be_true
+  auth.role_allowed_for(auth.Member, auth.Admin) |> should.be_true
+  auth.role_allowed_for(auth.ReadOnly, auth.Admin) |> should.be_true
+  auth.role_allowed_for(auth.Admin, auth.Member) |> should.be_false
+  auth.role_allowed_for(auth.Member, auth.Member) |> should.be_true
+  auth.role_allowed_for(auth.ReadOnly, auth.Member) |> should.be_true
+  auth.role_allowed_for(auth.Admin, auth.ReadOnly) |> should.be_false
+  auth.role_allowed_for(auth.Member, auth.ReadOnly) |> should.be_false
+  auth.role_allowed_for(auth.ReadOnly, auth.ReadOnly) |> should.be_true
+
+  auth.mintable_roles(auth.Admin)
+  |> should.equal([auth.Admin, auth.Member, auth.ReadOnly])
+  auth.mintable_roles(auth.Member)
+  |> should.equal([auth.Member, auth.ReadOnly])
+  auth.mintable_roles(auth.ReadOnly) |> should.equal([auth.ReadOnly])
+}
+
+pub fn api_key_name_validation_test() {
+  auth.valid_api_key_name("  ci-runner  ") |> should.equal(Ok("ci-runner"))
+  auth.valid_api_key_name("") |> should.be_error
+  auth.valid_api_key_name("   ") |> should.be_error
+  auth.valid_api_key_name("bad\nname") |> should.be_error
+  auth.valid_api_key_name("bad\tname") |> should.be_error
+  auth.valid_api_key_name("bad\rname") |> should.be_error
+  auth.valid_api_key_name(string.repeat("a", 64)) |> should.be_ok
+  auth.valid_api_key_name(string.repeat("a", 65)) |> should.be_error
+}
+
+pub fn api_key_mint_and_resolve_principal_test() {
+  let #(plaintext, key) =
+    auth.mint_api_key("acct_1", "deploy", auth.Admin, 1000, Some(2000))
+  auth.is_api_key_token(plaintext) |> should.be_true
+  auth.is_api_key_token("not-a-scoped-key") |> should.be_false
+  auth.is_api_key_token("nx") |> should.be_false
+  auth.is_api_key_token("nxk") |> should.be_false
+  string.starts_with(plaintext, "nxk_" <> key.key_prefix <> "_")
+  |> should.be_true
+  string.length(key.key_prefix) |> should.equal(8)
+  string.starts_with(key.id, "key_") |> should.be_true
+  key.token_hash |> should.equal(auth.hash_token(plaintext))
+  { key.token_hash != plaintext } |> should.be_true
+
+  auth.api_key_live(key, 1999) |> should.be_true
+  auth.api_key_live(key, 2000) |> should.be_false
+
+  let no_expiry = auth.ApiKeyRecord(..key, expires_at: None)
+  auth.api_key_live(no_expiry, 9_999_999) |> should.be_true
+
+  let active_admin =
+    auth.Account(
+      id: "acct_1",
+      username: "alice",
+      password_hash: "h",
+      role: auth.Admin,
+      disabled_at: None,
+      created_at: 900,
+      updated_at: 900,
+    )
+  // Active admin with admin key -> Admin principal.
+  auth.resolve_api_key_principal(
+    auth.ResolvedApiKey(key: key, account: active_admin),
+    1500,
+  )
+  |> should.equal(
+    Ok(auth.Principal(
+      account_id: Some("acct_1"),
+      username: "alice",
+      role: auth.Admin,
+      method: auth.ApiKey(key.id),
+    )),
+  )
+
+  // Demoted account clamps admin key to member.
+  let demoted = auth.Account(..active_admin, role: auth.Member)
+  auth.resolve_api_key_principal(
+    auth.ResolvedApiKey(key: key, account: demoted),
+    1500,
+  )
+  |> should.equal(
+    Ok(auth.Principal(
+      account_id: Some("acct_1"),
+      username: "alice",
+      role: auth.Member,
+      method: auth.ApiKey(key.id),
+    )),
+  )
+
+  // Disabled account rejected.
+  let disabled = auth.Account(..active_admin, disabled_at: Some(1400))
+  auth.resolve_api_key_principal(
+    auth.ResolvedApiKey(key: key, account: disabled),
+    1500,
+  )
+  |> should.equal(Error(Nil))
+
+  // Expired key rejected.
+  auth.resolve_api_key_principal(
+    auth.ResolvedApiKey(key: key, account: active_admin),
+    2000,
+  )
+  |> should.equal(Error(Nil))
+}

@@ -51,6 +51,7 @@ pub fn cases() -> List(Case) {
       case_compaction_atomic_persistence_and_cascade,
     ),
     Case("accounts_and_sessions", case_accounts_and_sessions),
+    Case("api_keys", case_api_keys),
   ]
 }
 
@@ -2157,4 +2158,168 @@ fn case_accounts_and_sessions(s: Store) -> Result(Nil, String) {
     Some(_) -> Ok(Nil)
     None -> Error("expected live session to survive expiry sweep")
   }
+}
+
+fn case_api_keys(s: Store) -> Result(Nil, String) {
+  let now = timing.wall_now_s()
+  let admin =
+    auth.Account(
+      id: "acct_k1",
+      username: "key_admin",
+      password_hash: "pbkdf2-sha256$1000$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      role: auth.Admin,
+      disabled_at: None,
+      created_at: now,
+      updated_at: now,
+    )
+  let member =
+    auth.Account(
+      id: "acct_k2",
+      username: "key_member",
+      password_hash: admin.password_hash,
+      role: auth.Member,
+      disabled_at: None,
+      created_at: now + 1,
+      updated_at: now + 1,
+    )
+  use _ <- result.try(expect_ok("insert admin", s.insert_account(admin)))
+  use _ <- result.try(expect_ok("insert member", s.insert_account(member)))
+
+  // FK violation for unknown account.
+  let #(_tok_bad, bad_key) =
+    auth.mint_api_key("acct_missing", "orphan", auth.ReadOnly, now, None)
+  use _ <- result.try(expect_err(
+    "insert_api_key unknown account",
+    s.insert_api_key(bad_key),
+  ))
+
+  let #(_tok1, key1) =
+    auth.mint_api_key("acct_k1", "ci-bot", auth.Admin, now, None)
+  let #(_tok2, key2) =
+    auth.mint_api_key(
+      "acct_k1",
+      "ro-script",
+      auth.ReadOnly,
+      now + 5,
+      Some(now + 3600),
+    )
+  let #(_tok3, key3) =
+    auth.mint_api_key("acct_k2", "member-cli", auth.Member, now + 10, None)
+
+  use _ <- result.try(expect_ok("insert key1", s.insert_api_key(key1)))
+  use _ <- result.try(expect_ok("insert key2", s.insert_api_key(key2)))
+  use _ <- result.try(expect_ok("insert key3", s.insert_api_key(key3)))
+
+  // Duplicate token_hash refused.
+  use _ <- result.try(expect_err(
+    "duplicate token_hash",
+    s.insert_api_key(auth.ApiKeyRecord(..key1, id: "key_dup_hash")),
+  ))
+
+  // Per-account listing is newest first.
+  use k1_list <- result.try(expect_ok(
+    "list_api_keys_for_account acct_k1",
+    s.list_api_keys_for_account("acct_k1"),
+  ))
+  use _ <- result.try(
+    expect_eq("acct_k1 keys newest first", list.map(k1_list, fn(k) { k.id }), [
+      key2.id,
+      key1.id,
+    ]),
+  )
+
+  // Admin all-keys listing includes all accounts, newest first.
+  use all_list <- result.try(expect_ok(
+    "list_all_api_keys",
+    s.list_all_api_keys(),
+  ))
+  use _ <- result.try(
+    expect_eq("all keys newest first", list.map(all_list, fn(k) { k.id }), [
+      key3.id,
+      key2.id,
+      key1.id,
+    ]),
+  )
+
+  // Lookup by token_hash joins account + key and preserves nullable expires_at / last_used_at.
+  use got2 <- result.try(expect_ok(
+    "get_api_key_by_token_hash key2",
+    s.get_api_key_by_token_hash(key2.token_hash),
+  ))
+  use _ <- result.try(case got2 {
+    Some(resolved) -> {
+      use _ <- result.try(expect_eq("resolved key id", resolved.key.id, key2.id))
+      use _ <- result.try(expect_eq(
+        "resolved key expires_at",
+        resolved.key.expires_at,
+        Some(now + 3600),
+      ))
+      use _ <- result.try(expect_eq(
+        "resolved key last_used_at none",
+        resolved.key.last_used_at,
+        None,
+      ))
+      expect_eq(
+        "resolved account username",
+        resolved.account.username,
+        "key_admin",
+      )
+    }
+    None -> Error("expected key2 resolved")
+  })
+
+  // Touch updates last_used_at and never moves it backwards on older timestamps.
+  use _ <- result.try(expect_ok(
+    "touch_api_key key2",
+    s.touch_api_key(key2.id, now + 50),
+  ))
+  use _ <- result.try(expect_ok(
+    "touch_api_key key2 older timestamp ignored",
+    s.touch_api_key(key2.id, now + 10),
+  ))
+  use got2_touched <- result.try(expect_ok(
+    "get_api_key_by_token_hash after touch",
+    s.get_api_key_by_token_hash(key2.token_hash),
+  ))
+  use _ <- result.try(case got2_touched {
+    Some(r) ->
+      expect_eq("last_used_at updated", r.key.last_used_at, Some(now + 50))
+    None -> Error("expected key2 after touch")
+  })
+
+  // delete_api_key_for_account enforces ownership.
+  use wrong_owner <- result.try(expect_ok(
+    "delete_api_key_for_account wrong owner",
+    s.delete_api_key_for_account(key1.id, "acct_k2"),
+  ))
+  use _ <- result.try(expect_eq("wrong owner refused", wrong_owner, False))
+  use right_owner <- result.try(expect_ok(
+    "delete_api_key_for_account right owner",
+    s.delete_api_key_for_account(key1.id, "acct_k1"),
+  ))
+  use _ <- result.try(expect_eq("right owner deleted", right_owner, True))
+
+  // Admin delete_api_key removes any key and returns False when already gone.
+  use del2 <- result.try(expect_ok(
+    "delete_api_key key2",
+    s.delete_api_key(key2.id),
+  ))
+  use _ <- result.try(expect_eq("key2 deleted", del2, True))
+  use del2_again <- result.try(expect_ok(
+    "delete_api_key key2 again",
+    s.delete_api_key(key2.id),
+  ))
+  use _ <- result.try(expect_eq("key2 already gone", del2_again, False))
+
+  // Deleting an account cascades to its api_key rows.
+  use del_member <- result.try(expect_ok(
+    "delete member",
+    s.delete_account("acct_k2"),
+  ))
+  use _ <- result.try(expect_eq("member deleted", del_member, True))
+  use after_cascade <- result.try(expect_ok(
+    "key3 gone after account delete",
+    s.get_api_key_by_token_hash(key3.token_hash),
+  ))
+  expect_eq("key3 cascaded", after_cascade, None)
 }

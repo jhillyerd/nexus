@@ -244,6 +244,28 @@ pub type Msg {
     reply: Subject(Result(Nil, String)),
   )
   DeleteExpiredAccountSessions(now_s: Int, reply: Subject(Result(Nil, String)))
+  // ---- api_key rows (docs/plans/auth.md, Phase 2) ----
+  ListApiKeysForAccount(
+    account_id: String,
+    reply: Subject(Result(List(store.StoredApiKey), String)),
+  )
+  ListAllApiKeys(reply: Subject(Result(List(store.StoredApiKey), String)))
+  InsertApiKey(key: store.StoredApiKey, reply: Subject(Result(Nil, String)))
+  GetApiKeyByTokenHash(
+    token_hash: String,
+    reply: Subject(Result(option.Option(store.StoredResolvedApiKey), String)),
+  )
+  TouchApiKey(
+    id: String,
+    last_used_at: Int,
+    reply: Subject(Result(Nil, String)),
+  )
+  DeleteApiKey(id: String, reply: Subject(Result(Bool, String)))
+  DeleteApiKeyForAccount(
+    id: String,
+    account_id: String,
+    reply: Subject(Result(Bool, String)),
+  )
 }
 
 type State {
@@ -636,6 +658,39 @@ pub fn seam(store_actor: Subject(Msg)) -> store.Store {
     delete_expired_account_sessions: fn(now_s) {
       actor.call(store_actor, call_timeout_ms, fn(reply) {
         DeleteExpiredAccountSessions(now_s, reply)
+      })
+    },
+    list_api_keys_for_account: fn(account_id) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        ListApiKeysForAccount(account_id, reply)
+      })
+    },
+    list_all_api_keys: fn() {
+      actor.call(store_actor, call_timeout_ms, ListAllApiKeys)
+    },
+    insert_api_key: fn(key) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        InsertApiKey(key, reply)
+      })
+    },
+    get_api_key_by_token_hash: fn(token_hash) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        GetApiKeyByTokenHash(token_hash, reply)
+      })
+    },
+    touch_api_key: fn(id, last_used_at) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        TouchApiKey(id, last_used_at, reply)
+      })
+    },
+    delete_api_key: fn(id) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        DeleteApiKey(id, reply)
+      })
+    },
+    delete_api_key_for_account: fn(id, account_id) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        DeleteApiKeyForAccount(id, account_id, reply)
       })
     },
   )
@@ -1851,6 +1906,134 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
       actor.continue(state)
     }
 
+    // ---- api_key rows (docs/plans/auth.md, Phase 2) ----
+    ListApiKeysForAccount(account_id, reply) -> {
+      let result =
+        sql.list_api_keys_for_account(state.db, account_id)
+        |> result.map_error(query_error)
+        |> result.try(fn(returned) {
+          list.try_map(returned.rows, fn(row) {
+            api_key_from_row(
+              row.id,
+              row.account_id,
+              row.name,
+              row.key_prefix,
+              row.token_hash,
+              row.role,
+              row.created_s,
+              row.expires_s,
+              row.last_used_s,
+            )
+          })
+        })
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    ListAllApiKeys(reply) -> {
+      let result =
+        sql.list_all_api_keys(state.db)
+        |> result.map_error(query_error)
+        |> result.try(fn(returned) {
+          list.try_map(returned.rows, fn(row) {
+            api_key_from_row(
+              row.id,
+              row.account_id,
+              row.name,
+              row.key_prefix,
+              row.token_hash,
+              row.role,
+              row.created_s,
+              row.expires_s,
+              row.last_used_s,
+            )
+          })
+        })
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    InsertApiKey(key, reply) -> {
+      let result =
+        sql.insert_api_key(
+          state.db,
+          key.id,
+          key.account_id,
+          key.name,
+          key.key_prefix,
+          key.token_hash,
+          auth.role_to_string(key.role),
+          int.to_float(key.created_at),
+          // 0 is the NULL sentinel and must never carry meaning: clamp
+          // epoch-0 expiry to 1 so an explicitly expired key never decodes
+          // back to None (never expires).
+          option.unwrap(option.map(key.expires_at, fn(e) { int.max(e, 1) }), 0),
+          option.unwrap(key.last_used_at, 0),
+        )
+        |> result.map(fn(_) { Nil })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    GetApiKeyByTokenHash(token_hash, reply) -> {
+      let result = case sql.get_api_key_by_token_hash(state.db, token_hash) {
+        Error(error) -> Error(query_error(error))
+        Ok(pog.Returned(_, [row])) -> {
+          use key <- result.try(api_key_from_row(
+            row.key_id,
+            row.account_id,
+            row.key_name,
+            row.key_prefix,
+            row.token_hash,
+            row.key_role,
+            row.key_created_s,
+            row.key_expires_s,
+            row.key_last_used_s,
+          ))
+          use account <- result.try(account_from_row(
+            row.account_id,
+            row.username,
+            row.password_hash,
+            row.account_role,
+            row.account_disabled_s,
+            row.account_created_s,
+            row.account_updated_s,
+          ))
+          Ok(Some(auth.ResolvedApiKey(key: key, account: account)))
+        }
+        Ok(_) -> Ok(None)
+      }
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    TouchApiKey(id, last_used_at, reply) -> {
+      process.send(
+        reply,
+        update(sql.touch_api_key(state.db, id, int.to_float(last_used_at))),
+      )
+      actor.continue(state)
+    }
+
+    DeleteApiKey(id, reply) -> {
+      let result =
+        sql.delete_api_key(state.db, id)
+        |> result.map(fn(returned) { !list.is_empty(returned.rows) })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    DeleteApiKeyForAccount(id, account_id, reply) -> {
+      let result =
+        sql.delete_api_key_for_account(state.db, id, account_id)
+        |> result.map(fn(returned) { !list.is_empty(returned.rows) })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
     ListDeletedWorkspaces(reply) -> {
       let result = case sql.list_deleted_workspaces(state.db) {
         Ok(returned) ->
@@ -2605,5 +2788,38 @@ fn account_from_row(
     disabled_at: disabled_at,
     created_at: created_s,
     updated_at: updated_s,
+  ))
+}
+
+fn api_key_from_row(
+  id: String,
+  account_id: String,
+  name: String,
+  key_prefix: String,
+  token_hash: String,
+  role_raw: String,
+  created_s: Int,
+  expires_s: Int,
+  last_used_s: Int,
+) -> Result(store.StoredApiKey, String) {
+  use role <- result.try(auth.role_from_string(role_raw))
+  let expires_at = case expires_s {
+    0 -> None
+    n -> Some(n)
+  }
+  let last_used_at = case last_used_s {
+    0 -> None
+    n -> Some(n)
+  }
+  Ok(auth.ApiKeyRecord(
+    id: id,
+    account_id: account_id,
+    name: name,
+    key_prefix: key_prefix,
+    token_hash: token_hash,
+    role: role,
+    created_at: created_s,
+    expires_at: expires_at,
+    last_used_at: last_used_at,
   ))
 }
