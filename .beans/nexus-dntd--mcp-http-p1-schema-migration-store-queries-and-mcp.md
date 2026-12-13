@@ -1,0 +1,18 @@
+---
+# nexus-dntd
+title: 'MCP HTTP P1: schema migration, store queries, and McpServer transport types'
+status: todo
+type: task
+priority: normal
+created_at: 2026-12-13T18:50:39Z
+updated_at: 2026-12-13T18:50:39Z
+parent: nexus-mvo7
+---
+
+Extend Postgres persistence and core MCP types to represent both `stdio` and `http` MCP servers (see #258).
+
+- [ ] Add sequential migration `sql/migrations/0011_mcp_http_transport.sql` extending `mcp_server` with `transport` (`text NOT NULL DEFAULT 'stdio'` with check constraint `transport IN ('stdio', 'http')`), `url` (`text`), and `headers_encrypted` (`bytea`), plus relaxing `command` to nullable with a check constraint enforcing stdio vs http required columns (unquoted-safe singular names, `timestamptz` unchanged)
+- [ ] Update `src/nexus/store/sql/list_mcp_servers.sql` and `src/nexus/store/sql/upsert_mcp_server.sql`, apply migration locally, and regenerate `src/nexus/store/sql.gleam` via `gleam run -m squirrel`
+- [ ] Extend `StoredMcpServer` in `src/nexus/store.gleam`, `src/nexus/store/persist.gleam`, and `test/store_mock.gleam` to carry transport, url, and `headers_encrypted` (ciphertext bytes only)
+- [ ] Refactor `mcp.McpServer` in `src/nexus/tools/mcp.gleam` to hold a `McpTransport` union (`Stdio(command, args, env)` | `Http(url, headers)`) and update callers cleanly
+- [ ] Update and expand offline persistence tests in `test/store_mcp_test.gleam` and verify `gleam test` + `squirrel check` + `gleam format --check src test`
