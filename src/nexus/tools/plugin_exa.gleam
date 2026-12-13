@@ -15,8 +15,8 @@ import gleam/dict
 import gleam/dynamic/decode
 import gleam/http
 import gleam/int
-import gleam/list
 import gleam/json
+import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
@@ -41,6 +41,10 @@ const parameters =
 const max_results = 5
 
 const exa_max_bytes = 200_000
+
+// Per-result snippet budget: highlights are LLM-picked excerpts of one
+// page and can be long; the tool result stays display-oriented.
+const max_snippet_bytes = 2000
 
 /// The fixed base URL: api.exa.ai, overridable in config so the offline
 /// test double (loopback) and self-hosted gateways can point at it.
@@ -67,8 +71,7 @@ pub fn definition() -> tool_provider.PluginDefinition {
       tool_provider.ConfigField(
         key: "base_url",
         label: "Base URL",
-        description:
-          "Base URL of the Exa API (e.g. https://api.exa.ai).",
+        description: "Base URL of the Exa API (e.g. https://api.exa.ai).",
         kind: tool_provider.UrlField,
         required: False,
         default: Some(default_base_url),
@@ -76,8 +79,7 @@ pub fn definition() -> tool_provider.PluginDefinition {
       tool_provider.ConfigField(
         key: "token",
         label: "API Key",
-        description:
-          "Exa API key sent in the x-api-key header (dashboard.exa.ai).",
+        description: "Exa API key sent in the x-api-key header (dashboard.exa.ai).",
         kind: tool_provider.SecretField,
         required: True,
         default: None,
@@ -96,25 +98,22 @@ fn build_from_config(
     dict.get(cfg.settings, "base_url")
     |> result.unwrap("")
     |> string.trim
-  let base_url =
-    case base_url {
-      "" -> default_base_url
-      url -> url
-    }
+  let base_url = case base_url {
+    "" -> default_base_url
+    url -> url
+  }
   use _ <- result.try(
     net.validate_url(base_url, True)
     |> result.map_error(fn(reason) { "invalid base_url: " <> reason }),
   )
-  use token <- result.try(
-    case dict.get(cfg.secrets, "token") {
-      Ok(raw) ->
-        case string.trim(raw) {
-          "" -> Error("token is required")
-          trimmed -> Ok(trimmed)
-        }
-      Error(Nil) -> Error("token is required")
-    }
-  )
+  use token <- result.try(case dict.get(cfg.secrets, "token") {
+    Ok(raw) ->
+      case string.trim(raw) {
+        "" -> Error("token is required")
+        trimmed -> Ok(trimmed)
+      }
+    Error(Nil) -> Error("token is required")
+  })
   Ok(plugin(base_url, token, ctx.http_fetch_timeout_ms))
 }
 
@@ -175,7 +174,18 @@ fn request(
   let headers = [#("x-api-key", token)]
   // No SSRF guard: the base URL is admin configuration, and tests point it
   // at loopback services by design.
-  case net.request(http.Post, url, headers, body, exa_max_bytes, timeout_ms, True, 2) {
+  case
+    net.request(
+      http.Post,
+      url,
+      headers,
+      body,
+      exa_max_bytes,
+      timeout_ms,
+      True,
+      2,
+    )
+  {
     Ok(response) ->
       case response.status {
         200 -> Ok(response)
@@ -192,14 +202,24 @@ type SearchHit {
 }
 
 fn parse_results(body: String) -> Result(List(SearchHit), String) {
+  // Per the Exa OpenAPI spec (SearchResultOutput): `title`, `url`, and
+  // `highlights` — an ARRAY of strings (when contents.highlights is set),
+  // else `text` with the full page content. Snippet = the first
+  // highlight, falling back to a bounded slice of `text`.
   let hit = {
     use title <- decode.optional_field("title", "", decode.string)
     use url <- decode.optional_field("url", "", decode.string)
-    use highlight <- decode.optional_field("highlight", "", decode.string)
-    decode.success(SearchHit(title, url, highlight))
+    // A missing field yields the plain default; a WRONG-typed field
+    // (e.g. `highlights` as an object) accumulates a decode error and
+    // surfaces as an unparseable-results tool error.
+    use highlights <- decode.optional_field(
+      "highlights",
+      [],
+      decode.list(decode.string),
+    )
+    use text <- decode.optional_field("text", "", decode.string)
+    decode.success(SearchHit(title, url, snippet(highlights, text)))
   }
-  // Exa returns the snippets under `highlight` (when contents.highlights
-  // is set); `text` is the full-page fallback, `snippet` an older alias.
   let decoder = {
     use results <- decode.field("results", decode.list(hit))
     decode.success(results)
@@ -207,6 +227,19 @@ fn parse_results(body: String) -> Result(List(SearchHit), String) {
   case json.parse(body, decoder) {
     Ok(results) -> Ok(results |> list.take(max_results))
     Error(_) -> Error("search backend returned unparseable results")
+  }
+}
+
+/// First highlight if present, else a bounded prefix of `text`.
+fn snippet(highlights: List(String), text: String) -> String {
+  case highlights {
+    [first, ..] -> string.slice(first, 0, max_snippet_bytes)
+    [] ->
+      case string.length(text) {
+        n if n > max_snippet_bytes ->
+          string.slice(text, 0, max_snippet_bytes) <> "…"
+        _ -> text
+      }
   }
 }
 

@@ -24,14 +24,14 @@ const port = 18_061
 
 const token = "super-secret-exa-key"
 
-/// The controlled Exa stand-in: /search serves results JSON, /boom fails
+/// The controlled Exa stand-in: POST /search serves results JSON in the
+/// real Exa shape (`title`, `url`, `highlights` array), /boom/search fails
 /// with 500, /echo-auth echoes whether the x-api-key header arrived.
 fn handler(req: Request(mist.Connection)) -> Response(mist.ResponseData) {
-  let authorized =
-    case request.get_header(req, "x-api-key") {
-      Ok(t) if t == token -> True
-      _ -> False
-    }
+  let authorized = case request.get_header(req, "x-api-key") {
+    Ok(t) if t == token -> True
+    _ -> False
+  }
   case req.method, req.path {
     http.Post, "/search" ->
       case authorized {
@@ -39,18 +39,18 @@ fn handler(req: Request(mist.Connection)) -> Response(mist.ResponseData) {
           respond(
             200,
             "{\"results\":[{\"title\":\"Gleam\",\"url\":\"https://gleam.run\","
-              <> "\"highlight\":\"A language on the BEAM\"},"
+              <> "\"highlights\":[\"A language on the BEAM\"]},"
               <> "{\"title\":\"Extra\",\"url\":\"https://example.invalid/x\","
-              <> "\"highlight\":\"tail\"}]}",
+              <> "\"text\":\"tail\"}]}",
           )
         False -> respond(401, "{\"error\":\"unauthorized\"}")
       }
+    http.Post, "/boom/search" -> respond(500, "internal error")
     _, "/echo-auth" ->
       case request.get_header(req, "x-api-key") {
         Ok(_) -> respond(200, "{\"authorized\":true}")
         Error(Nil) -> respond(200, "{\"authorized\":false}")
       }
-    _, "/boom" -> respond(500, "internal error")
     _, _ -> respond(404, "not found")
   }
 }
@@ -110,7 +110,10 @@ pub fn adapter_roundtrips_test() {
   let assert Ok(content) = run("{\"query\":\"gleam\"}")
   should.be_true(string.contains(content, "\"title\":\"Gleam\""))
   should.be_true(string.contains(content, "gleam.run"))
-  should.be_true(string.contains(content, "\"snippet\":\"A language on the BEAM\""))
+  should.be_true(string.contains(
+    content,
+    "\"snippet\":\"A language on the BEAM\"",
+  ))
 
   // Missing/absent token: the fake refuses, and the error carries only the
   // status — never the key or the URL with credentials.
@@ -119,7 +122,8 @@ pub fn adapter_roundtrips_test() {
   should.be_true(string.contains(reason, "401"))
   should.be_false(string.contains(reason, token))
 
-  // Backend failures surface as tool errors without the key.
+  // Backend failures surface as tool errors without the key. The plugin
+  // always appends `/search`, so the fake serves the 500 at /boom/search.
   let run_boom = plugin_exa.run(base(port) <> "/boom", token, 2000)
   let assert Error(boom) = run_boom("{\"query\":\"gleam\"}")
   should.be_false(string.contains(boom, token))
