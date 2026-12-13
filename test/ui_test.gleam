@@ -12357,9 +12357,11 @@ pub fn settings_mcp_tab_renders_crud_dialogs_and_hostile_text_test() {
       name: "github",
       enabled: True,
       status: mcp_registry.Running,
-      command: "npx",
-      args: ["-y", "@modelcontextprotocol/server-github"],
-      configured_env_keys: ["GITHUB_TOKEN"],
+      transport: mcp_registry.StdioInfo(
+        command: "npx",
+        args: ["-y", "@modelcontextprotocol/server-github"],
+        configured_env_keys: ["GITHUB_TOKEN"],
+      ),
       timeout_ms: Some(15_000),
       tools: [
         tool_provider.ToolDef(
@@ -12375,9 +12377,24 @@ pub fn settings_mcp_tab_renders_crud_dialogs_and_hostile_text_test() {
       name: "bad",
       enabled: True,
       status: mcp_registry.Errored("<script>alert(1)</script>"),
-      command: "./<script>evil</script>",
-      args: [],
-      configured_env_keys: [],
+      transport: mcp_registry.StdioInfo(
+        command: "./<script>evil</script>",
+        args: [],
+        configured_env_keys: [],
+      ),
+      timeout_ms: None,
+      tools: [],
+    )
+
+  let remote_http =
+    mcp_registry.McpServerInfo(
+      name: "remote_http",
+      enabled: True,
+      status: mcp_registry.Running,
+      transport: mcp_registry.HttpInfo(
+        url: "https://mcp.example.com/v1?q=<script>x</script>",
+        configured_header_names: ["Authorization", "X-Api-Key"],
+      ),
       timeout_ms: None,
       tools: [],
     )
@@ -12387,7 +12404,7 @@ pub fn settings_mcp_tab_renders_crud_dialogs_and_hostile_text_test() {
     new_model()
     |> step(ui.SettingsToggled)
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.McpTab)))
-    |> step(ui.McpLoaded(2, [github, hostile]))
+    |> step(ui.McpLoaded(2, [github, hostile, remote_http]))
 
   let html = view_string(base)
   should_contain(html, "id=\"mcp-panel\"")
@@ -12395,11 +12412,19 @@ pub fn settings_mcp_tab_renders_crud_dialogs_and_hostile_text_test() {
   should_contain(html, "npx -y @modelcontextprotocol/server-github")
   should_contain(html, "Tools: github__get_issue")
   should_contain(html, "Env keys: GITHUB_TOKEN")
+  should_contain(html, "remote_http")
+  should_contain(
+    html,
+    "https://mcp.example.com/v1?q=&lt;script&gt;x&lt;/script&gt;",
+  )
+  should_contain(html, "Headers: Authorization, X-Api-Key")
+  should_contain(html, "HTTP MCP editing is not yet available")
   should_contain(html, "enabled")
   should_contain(html, "error")
   // Hostile text must be escaped as text nodes, never raw <script>.
   should_not_contain(html, "<script>alert(1)</script>")
   should_not_contain(html, "<script>evil</script>")
+  should_not_contain(html, "<script>x</script>")
   should_contain(html, "&lt;script&gt;alert(1)&lt;/script&gt;")
 
   // Opening Add dialog renders the add form.
@@ -12421,6 +12446,14 @@ pub fn settings_mcp_tab_renders_crud_dialogs_and_hostile_text_test() {
   should_contain(edit_html, "id=\"edit-mcp-github-dialog\"")
   should_contain(edit_html, "name=\"clear_env:GITHUB_TOKEN\"")
   should_contain(edit_html, "Leave blank to keep existing values")
+
+  // Interim Phase 3 guard: toggling edit on an HTTP row never renders a stdio
+  // edit dialog (prevents accidental UpdateStdio transport-switch data loss).
+  let http_edit_html =
+    base
+    |> step(ui.Settings(ui_settings.McpEditToggled("remote_http")))
+    |> view_string
+  should_not_contain(http_edit_html, "id=\"edit-mcp-remote_http-dialog\"")
 
   // Arming Delete shows two-step confirmation strip.
   let del_html =
@@ -12487,9 +12520,11 @@ pub fn settings_bot_mcp_server_toggles_test() {
       name: "github",
       enabled: True,
       status: mcp_registry.Running,
-      command: "npx",
-      args: [],
-      configured_env_keys: [],
+      transport: mcp_registry.StdioInfo(
+        command: "npx",
+        args: [],
+        configured_env_keys: [],
+      ),
       timeout_ms: None,
       tools: [
         tool_provider.ToolDef(
@@ -12511,9 +12546,11 @@ pub fn settings_bot_mcp_server_toggles_test() {
       name: "\"><b>bad</b>",
       enabled: False,
       status: mcp_registry.Disabled,
-      command: "/bin/false",
-      args: [],
-      configured_env_keys: [],
+      transport: mcp_registry.StdioInfo(
+        command: "/bin/false",
+        args: [],
+        configured_env_keys: [],
+      ),
       timeout_ms: None,
       tools: [],
     )

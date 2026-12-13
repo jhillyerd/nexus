@@ -245,9 +245,15 @@ pub fn boot_empty_and_disabled_row_test() {
   info.name |> should.equal("disabled_srv")
   info.enabled |> should.equal(False)
   info.status |> should.equal(mcp_registry.Disabled)
-  info.args |> should.equal(["--flag"])
   // Undecryptable envelope degrades cleanly to [] on masked read.
-  info.configured_env_keys |> should.equal([])
+  info.transport
+  |> should.equal(
+    mcp_registry.StdioInfo(
+      command: "./disabled",
+      args: ["--flag"],
+      configured_env_keys: [],
+    ),
+  )
   // No actor was spawned and foreign_servers is empty.
   process.receive(seen, 100) |> should.equal(Error(Nil))
   mcp_registry.foreign_servers(reg) |> should.equal(dict.new())
@@ -292,7 +298,14 @@ pub fn boot_enabled_row_starts_and_probes_tools_test() {
   info.name |> should.equal("github")
   info.enabled |> should.equal(True)
   info.status |> should.equal(mcp_registry.Running)
-  info.configured_env_keys |> should.equal(["TOKEN"])
+  info.transport
+  |> should.equal(
+    mcp_registry.StdioInfo(
+      command: "npx",
+      args: ["-y", "server-github"],
+      configured_env_keys: ["TOKEN"],
+    ),
+  )
   list.map(info.tools, fn(t) { t.name }) |> should.equal(["get_issue"])
 
   let foreign = mcp_registry.foreign_servers(reg)
@@ -379,9 +392,11 @@ pub fn validation_and_plugin_name_collision_test() {
       mcp_registry.AddParams(
         name: "example",
         enabled: True,
-        command: "./x",
-        args: [],
-        env: dict.new(),
+        transport: mcp_registry.AddStdio(
+          command: "./x",
+          args: [],
+          env: dict.new(),
+        ),
         timeout_ms: None,
       ),
     )
@@ -393,9 +408,11 @@ pub fn validation_and_plugin_name_collision_test() {
       mcp_registry.AddParams(
         name: "searxng",
         enabled: False,
-        command: "./x",
-        args: [],
-        env: dict.new(),
+        transport: mcp_registry.AddStdio(
+          command: "./x",
+          args: [],
+          env: dict.new(),
+        ),
         timeout_ms: None,
       ),
     )
@@ -408,9 +425,11 @@ pub fn validation_and_plugin_name_collision_test() {
       mcp_registry.AddParams(
         name: "bad__name",
         enabled: True,
-        command: "./x",
-        args: [],
-        env: dict.new(),
+        transport: mcp_registry.AddStdio(
+          command: "./x",
+          args: [],
+          env: dict.new(),
+        ),
         timeout_ms: None,
       ),
     )
@@ -422,9 +441,11 @@ pub fn validation_and_plugin_name_collision_test() {
       mcp_registry.AddParams(
         name: "ok_srv",
         enabled: True,
-        command: "   ",
-        args: [],
-        env: dict.new(),
+        transport: mcp_registry.AddStdio(
+          command: "   ",
+          args: [],
+          env: dict.new(),
+        ),
         timeout_ms: None,
       ),
     )
@@ -436,9 +457,11 @@ pub fn validation_and_plugin_name_collision_test() {
       mcp_registry.AddParams(
         name: "ok_srv",
         enabled: True,
-        command: "./x",
-        args: [],
-        env: dict.from_list([#("A=B", "1")]),
+        transport: mcp_registry.AddStdio(
+          command: "./x",
+          args: [],
+          env: dict.from_list([#("A=B", "1")]),
+        ),
         timeout_ms: None,
       ),
     )
@@ -451,9 +474,11 @@ pub fn validation_and_plugin_name_collision_test() {
       mcp_registry.AddParams(
         name: "ok_srv",
         enabled: True,
-        command: "./x",
-        args: [],
-        env: dict.new(),
+        transport: mcp_registry.AddStdio(
+          command: "./x",
+          args: [],
+          env: dict.new(),
+        ),
         timeout_ms: Some(10),
       ),
     )
@@ -466,9 +491,11 @@ pub fn validation_and_plugin_name_collision_test() {
       mcp_registry.AddParams(
         name: "ok_srv",
         enabled: True,
-        command: "x\u{0000}y",
-        args: [],
-        env: dict.new(),
+        transport: mcp_registry.AddStdio(
+          command: "x\u{0000}y",
+          args: [],
+          env: dict.new(),
+        ),
         timeout_ms: None,
       ),
     )
@@ -490,14 +517,23 @@ pub fn crud_encrypted_env_merge_clear_and_lifecycle_test() {
       mcp_registry.AddParams(
         name: "linear",
         enabled: True,
-        command: "npx",
-        args: ["-y", "linear-mcp"],
-        env: dict.from_list([#("API_KEY", "secret-1"), #("ORG", "acme")]),
+        transport: mcp_registry.AddStdio(
+          command: "npx",
+          args: ["-y", "linear-mcp"],
+          env: dict.from_list([#("API_KEY", "secret-1"), #("ORG", "acme")]),
+        ),
         timeout_ms: None,
       ),
     )
   added.status |> should.equal(mcp_registry.Running)
-  added.configured_env_keys |> should.equal(["API_KEY", "ORG"])
+  added.transport
+  |> should.equal(
+    mcp_registry.StdioInfo(
+      command: "npx",
+      args: ["-y", "linear-mcp"],
+      configured_env_keys: ["API_KEY", "ORG"],
+    ),
+  )
   list.map(added.tools, fn(t) { t.name }) |> should.equal(["ping"])
 
   // Duplicate add refused.
@@ -507,9 +543,11 @@ pub fn crud_encrypted_env_merge_clear_and_lifecycle_test() {
       mcp_registry.AddParams(
         name: "linear",
         enabled: False,
-        command: "npx",
-        args: [],
-        env: dict.new(),
+        transport: mcp_registry.AddStdio(
+          command: "npx",
+          args: [],
+          env: dict.new(),
+        ),
         timeout_ms: None,
       ),
     )
@@ -534,14 +572,23 @@ pub fn crud_encrypted_env_merge_clear_and_lifecycle_test() {
       "linear",
       mcp_registry.UpdateParams(
         enabled: True,
-        command: "npx",
-        args: ["-y", "linear-mcp", "--v2"],
-        env_updates: dict.from_list([#("EXTRA", "v2")]),
-        clear_env: ["ORG"],
+        transport: mcp_registry.UpdateStdio(
+          command: "npx",
+          args: ["-y", "linear-mcp", "--v2"],
+          env_updates: dict.from_list([#("EXTRA", "v2")]),
+          clear_env: ["ORG"],
+        ),
         timeout_ms: Some(20_000),
       ),
     )
-  updated.configured_env_keys |> should.equal(["API_KEY", "EXTRA"])
+  updated.transport
+  |> should.equal(
+    mcp_registry.StdioInfo(
+      command: "npx",
+      args: ["-y", "linear-mcp", "--v2"],
+      configured_env_keys: ["API_KEY", "EXTRA"],
+    ),
+  )
   updated.timeout_ms |> should.equal(Some(20_000))
   let assert Ok(#("linear", env2)) = process.receive(seen, 2000)
   env2 |> should.equal([#("API_KEY", "secret-1"), #("EXTRA", "v2")])
@@ -556,14 +603,19 @@ pub fn crud_encrypted_env_merge_clear_and_lifecycle_test() {
       "linear",
       mcp_registry.UpdateParams(
         enabled: True,
-        command: "npx",
-        args: [],
-        env_updates: dict.new(),
-        clear_env: ["API_KEY", "EXTRA"],
+        transport: mcp_registry.UpdateStdio(
+          command: "npx",
+          args: [],
+          env_updates: dict.new(),
+          clear_env: ["API_KEY", "EXTRA"],
+        ),
         timeout_ms: None,
       ),
     )
-  cleared.configured_env_keys |> should.equal([])
+  cleared.transport
+  |> should.equal(
+    mcp_registry.StdioInfo(command: "npx", args: [], configured_env_keys: []),
+  )
   let assert [row3] = store_mock.mcp_servers(mock)
   row3.env_encrypted |> should.equal(None)
   let assert Ok(#("linear", [])) = process.receive(seen, 2000)
@@ -610,9 +662,11 @@ pub fn thread_hydration_filters_disabled_mcp_server_test() {
       mcp_registry.AddParams(
         name: "gh",
         enabled: True,
-        command: "./gh",
-        args: [],
-        env: dict.new(),
+        transport: mcp_registry.AddStdio(
+          command: "./gh",
+          args: [],
+          env: dict.new(),
+        ),
         timeout_ms: None,
       ),
     )
@@ -753,4 +807,629 @@ fn collect_env_stdout(
       }
     Error(Nil) -> ""
   }
+}
+
+// ---------------------------------------------------------------------------
+// Streamable HTTP MCP server tests (#258, Phase 3)
+// ---------------------------------------------------------------------------
+
+pub fn http_boot_disabled_enabled_and_corrupted_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  let seen = process.new_subject()
+  let changes = process.new_subject()
+
+  // 1. Disabled HTTP row with corrupted ciphertext: NOT decrypted at boot.
+  let assert Ok(Nil) =
+    seam.upsert_mcp_server(store.StoredMcpServer(
+      name: "http_disabled",
+      enabled: False,
+      transport: "http",
+      command: None,
+      args_json: "[]",
+      env_encrypted: None,
+      url: Some("https://disabled.example.com/mcp"),
+      headers_encrypted: Some(<<1, 2, 3>>),
+      timeout_ms: None,
+      key_version: 1,
+      created_at: 1_700_000_000,
+      updated_at: 1_700_000_000,
+    ))
+
+  // 2. Enabled HTTP row with valid encrypted headers: starts, decrypts, probes.
+  let assert Ok(hdr_ct) =
+    crypto.encrypt(
+      key_bits(),
+      "mcp_server:http_ok",
+      "{\"Authorization\":\"Bearer top-secret-token\",\"X-Org\":\"acme\"}",
+    )
+  let assert Ok(Nil) =
+    seam.upsert_mcp_server(store.StoredMcpServer(
+      name: "http_ok",
+      enabled: True,
+      transport: "http",
+      command: None,
+      args_json: "[]",
+      env_encrypted: None,
+      url: Some("https://mcp.example.com/v1"),
+      headers_encrypted: Some(hdr_ct),
+      timeout_ms: Some(12_000),
+      key_version: 1,
+      created_at: 1_700_000_000,
+      updated_at: 1_700_000_000,
+    ))
+
+  // 3. Enabled HTTP row with corrupted ciphertext: degrades to Errored, boot succeeds.
+  let assert Ok(Nil) =
+    seam.upsert_mcp_server(store.StoredMcpServer(
+      name: "http_corrupt",
+      enabled: True,
+      transport: "http",
+      command: None,
+      args_json: "[]",
+      env_encrypted: None,
+      url: Some("https://corrupt.example.com/mcp"),
+      headers_encrypted: Some(<<9, 9, 9>>),
+      timeout_ms: None,
+      key_version: 1,
+      created_at: 1_700_000_000,
+      updated_at: 1_700_000_000,
+    ))
+
+  // 4. Enabled HTTP row with invalid URL: degrades to Errored, boot succeeds.
+  let assert Ok(Nil) =
+    seam.upsert_mcp_server(store.StoredMcpServer(
+      name: "http_bad_url",
+      enabled: True,
+      transport: "http",
+      command: None,
+      args_json: "[]",
+      env_encrypted: None,
+      url: Some("ftp://not-http.example.com/mcp"),
+      headers_encrypted: None,
+      timeout_ms: None,
+      key_version: 1,
+      created_at: 1_700_000_000,
+      updated_at: 1_700_000_000,
+    ))
+
+  let tools_json =
+    "[{\"name\":\"search\",\"description\":\"Search docs\",\"inputSchema\":{\"type\":\"object\"}}]"
+  let reg = start_registry(seam, fake_starter(tools_json, seen), changes)
+
+  // Only http_ok started an adapter actor, receiving decrypted headers.
+  let assert Ok(#("http_ok", hdrs)) = process.receive(seen, 2000)
+  hdrs
+  |> should.equal([
+    #("Authorization", "Bearer top-secret-token"),
+    #("X-Org", "acme"),
+  ])
+  process.receive(seen, 100) |> should.equal(Error(Nil))
+
+  // Verify masked metadata for all 4 rows and secret non-leakage.
+  let assert Ok(disabled_info) = mcp_registry.get_server(reg, "http_disabled")
+  disabled_info.status |> should.equal(mcp_registry.Disabled)
+  disabled_info.transport
+  |> should.equal(
+    mcp_registry.HttpInfo(
+      url: "https://disabled.example.com/mcp",
+      configured_header_names: [],
+    ),
+  )
+
+  let assert Ok(ok_info) = mcp_registry.get_server(reg, "http_ok")
+  ok_info.status |> should.equal(mcp_registry.Running)
+  ok_info.transport
+  |> should.equal(
+    mcp_registry.HttpInfo(
+      url: "https://mcp.example.com/v1",
+      configured_header_names: ["Authorization", "X-Org"],
+    ),
+  )
+  list.map(ok_info.tools, fn(t) { t.name }) |> should.equal(["search"])
+  // Plaintext header values must NEVER appear in McpServerInfo.
+  should.be_false(string.contains(string.inspect(ok_info), "top-secret-token"))
+
+  let assert Ok(corrupt_info) = mcp_registry.get_server(reg, "http_corrupt")
+  case corrupt_info.status {
+    mcp_registry.Errored(_) -> Nil
+    other -> panic as { "expected Errored, got: " <> string.inspect(other) }
+  }
+
+  let assert Ok(bad_url_info) = mcp_registry.get_server(reg, "http_bad_url")
+  case bad_url_info.status {
+    mcp_registry.Errored(reason) ->
+      should.be_true(string.contains(reason, "scheme"))
+    other -> panic as { "expected Errored, got: " <> string.inspect(other) }
+  }
+
+  // Only http_ok is mounted in ForeignServers.
+  let foreign = mcp_registry.foreign_servers(reg)
+  dict.keys(foreign) |> should.equal(["http_ok"])
+  let assert Ok(mount) = dict.get(foreign, "http_ok")
+  mount.timeout_ms |> should.equal(12_000)
+}
+
+pub fn http_validation_url_headers_and_timeout_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  let seen = process.new_subject()
+  let changes = process.new_subject()
+  let reg = start_registry(seam, fake_starter("[]", seen), changes)
+
+  // Invalid URLs: empty, missing scheme, non-http scheme, userinfo, missing host,
+  // NUL, CR/LF, spaces.
+  let bad_urls = [
+    "",
+    "   ",
+    "mcp.example.com/v1",
+    "ftp://mcp.example.com/v1",
+    "file:///etc/passwd",
+    "http://user:pass@mcp.example.com/v1",
+    "http:///no-host",
+    "https://mcp.example.com/a\u{0000}b",
+    "https://mcp.example.com/a\r\nb",
+    "https://mcp.example.com/with space",
+    "https://mcp.example.com/a\u{00A0}b",
+    "https://mcp.example.com/a\u{2028}b",
+  ]
+  list.each(bad_urls, fn(bad_url) {
+    let assert Error(mcp_registry.ValidationError(_)) =
+      mcp_registry.add_server(
+        reg,
+        mcp_registry.AddParams(
+          name: "bad_url_srv",
+          enabled: False,
+          transport: mcp_registry.AddHttp(url: bad_url, headers: dict.new()),
+          timeout_ms: None,
+        ),
+      )
+  })
+
+  // Private/localhost URLs are allowed for self-hosted MCP servers.
+  let assert Ok(local) =
+    mcp_registry.add_server(
+      reg,
+      mcp_registry.AddParams(
+        name: "local_mcp",
+        enabled: False,
+        transport: mcp_registry.AddHttp(
+          url: "  http://127.0.0.1:8080/mcp  ",
+          headers: dict.new(),
+        ),
+        timeout_ms: None,
+      ),
+    )
+  local.transport
+  |> should.equal(
+    mcp_registry.HttpInfo(
+      url: "http://127.0.0.1:8080/mcp",
+      configured_header_names: [],
+    ),
+  )
+
+  // Invalid RFC 9110 header names refused.
+  let bad_header_names = [
+    "",
+    "Bad Header",
+    "Bad:Header",
+    "Bad=Header",
+    "Bad\r\nHeader",
+    "Bad\u{0000}Header",
+  ]
+  list.each(bad_header_names, fn(bad_name) {
+    let assert Error(mcp_registry.ValidationError(_)) =
+      mcp_registry.add_server(
+        reg,
+        mcp_registry.AddParams(
+          name: "hdr_srv",
+          enabled: False,
+          transport: mcp_registry.AddHttp(
+            url: "https://mcp.example.com/v1",
+            headers: dict.from_list([#(bad_name, "ok")]),
+          ),
+          timeout_ms: None,
+        ),
+      )
+  })
+
+  // Reserved / transport-managed headers refused (case-insensitive).
+  let reserved = [
+    "content-type",
+    "Content-Type",
+    "Accept",
+    "Content-Length",
+    "Host",
+    "Mcp-Session-Id",
+    "MCP-Protocol-Version",
+  ]
+  list.each(reserved, fn(res_hdr) {
+    let assert Error(mcp_registry.ValidationError(reason)) =
+      mcp_registry.add_server(
+        reg,
+        mcp_registry.AddParams(
+          name: "hdr_srv",
+          enabled: False,
+          transport: mcp_registry.AddHttp(
+            url: "https://mcp.example.com/v1",
+            headers: dict.from_list([#(res_hdr, "val")]),
+          ),
+          timeout_ms: None,
+        ),
+      )
+    should.be_true(string.contains(reason, "reserved"))
+  })
+
+  // Case-insensitive duplicate header names refused.
+  let assert Error(mcp_registry.ValidationError(dup_reason)) =
+    mcp_registry.add_server(
+      reg,
+      mcp_registry.AddParams(
+        name: "hdr_srv",
+        enabled: False,
+        transport: mcp_registry.AddHttp(
+          url: "https://mcp.example.com/v1",
+          headers: dict.from_list([
+            #("Authorization", "Bearer a"),
+            #("authorization", "Bearer b"),
+          ]),
+        ),
+        timeout_ms: None,
+      ),
+    )
+  should.be_true(string.contains(dup_reason, "duplicate"))
+
+  // CR, LF, NUL, and DEL in header values refused — and secret value MUST NOT
+  // leak in the validation error message.
+  let bad_values = [
+    "Bearer secret-canary\r\nX-Injected: 1",
+    "Bearer secret-canary\nX-Injected: 1",
+    "Bearer secret-canary\u{0000}tail",
+    "Bearer secret-canary\u{007F}tail",
+  ]
+  list.each(bad_values, fn(bad_val) {
+    let assert Error(mcp_registry.ValidationError(reason)) =
+      mcp_registry.add_server(
+        reg,
+        mcp_registry.AddParams(
+          name: "hdr_srv",
+          enabled: False,
+          transport: mcp_registry.AddHttp(
+            url: "https://mcp.example.com/v1",
+            headers: dict.from_list([#("Authorization", bad_val)]),
+          ),
+          timeout_ms: None,
+        ),
+      )
+    should.be_false(string.contains(reason, "secret-canary"))
+  })
+
+  // Low timeout_ms refused on HTTP servers.
+  let assert Error(mcp_registry.ValidationError(to_reason)) =
+    mcp_registry.add_server(
+      reg,
+      mcp_registry.AddParams(
+        name: "hdr_srv",
+        enabled: False,
+        transport: mcp_registry.AddHttp(
+          url: "https://mcp.example.com/v1",
+          headers: dict.new(),
+        ),
+        timeout_ms: Some(10),
+      ),
+    )
+  should.be_true(string.contains(to_reason, "timeout_ms"))
+}
+
+pub fn http_crud_encrypted_headers_merge_clear_and_lifecycle_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  let seen = process.new_subject()
+  let changes = process.new_subject()
+  let tools_json =
+    "[{\"name\":\"query\",\"description\":\"Query\",\"inputSchema\":{\"type\":\"object\"}}]"
+  let reg = start_registry(seam, fake_starter(tools_json, seen), changes)
+
+  // 1. Add enabled HTTP server with two encrypted headers.
+  let assert Ok(added) =
+    mcp_registry.add_server(
+      reg,
+      mcp_registry.AddParams(
+        name: "remote_api",
+        enabled: True,
+        transport: mcp_registry.AddHttp(
+          url: "https://api.example.com/mcp",
+          headers: dict.from_list([
+            #("Authorization", "Bearer super-secret-1"),
+            #("X-Tenant", "acme-secret"),
+          ]),
+        ),
+        timeout_ms: None,
+      ),
+    )
+  added.status |> should.equal(mcp_registry.Running)
+  added.transport
+  |> should.equal(
+    mcp_registry.HttpInfo(
+      url: "https://api.example.com/mcp",
+      configured_header_names: ["Authorization", "X-Tenant"],
+    ),
+  )
+  list.map(added.tools, fn(t) { t.name }) |> should.equal(["query"])
+  // Secret header values must never appear in McpServerInfo.
+  should.be_false(string.contains(string.inspect(added), "super-secret-1"))
+  should.be_false(string.contains(string.inspect(added), "acme-secret"))
+
+  // Verify DB row columns and AES-256-GCM ciphertext at rest.
+  let assert [row1] = store_mock.mcp_servers(mock)
+  row1.transport |> should.equal("http")
+  row1.command |> should.equal(None)
+  row1.args_json |> should.equal("[]")
+  row1.env_encrypted |> should.equal(None)
+  row1.url |> should.equal(Some("https://api.example.com/mcp"))
+  let assert Some(ct1) = row1.headers_encrypted
+  let assert Ok(pt1) = crypto.decrypt(key_bits(), "mcp_server:remote_api", ct1)
+  should.be_true(string.contains(
+    pt1,
+    "\"Authorization\":\"Bearer super-secret-1\"",
+  ))
+  should.be_true(string.contains(pt1, "\"X-Tenant\":\"acme-secret\""))
+
+  // Verify adapter received decrypted headers and on_change fired.
+  let assert Ok(#("remote_api", hdrs1)) = process.receive(seen, 2000)
+  hdrs1
+  |> should.equal([
+    #("Authorization", "Bearer super-secret-1"),
+    #("X-Tenant", "acme-secret"),
+  ])
+  let assert Ok(foreign1) = process.receive(changes, 2000)
+  dict.has_key(foreign1, "remote_api") |> should.be_true
+
+  // 2. Partial update: clear X-Tenant (case-insensitive), keep Authorization,
+  //    add X-Workspace, update URL and timeout.
+  let assert Ok(updated) =
+    mcp_registry.update_server(
+      reg,
+      "remote_api",
+      mcp_registry.UpdateParams(
+        enabled: True,
+        transport: mcp_registry.UpdateHttp(
+          url: "https://api.example.com/mcp/v2",
+          header_updates: dict.from_list([#("X-Workspace", "ws-42")]),
+          clear_headers: ["x-tenant"],
+        ),
+        timeout_ms: Some(18_000),
+      ),
+    )
+  updated.transport
+  |> should.equal(
+    mcp_registry.HttpInfo(
+      url: "https://api.example.com/mcp/v2",
+      configured_header_names: ["Authorization", "X-Workspace"],
+    ),
+  )
+  updated.timeout_ms |> should.equal(Some(18_000))
+  let assert Ok(#("remote_api", hdrs2)) = process.receive(seen, 2000)
+  hdrs2
+  |> should.equal([
+    #("Authorization", "Bearer super-secret-1"),
+    #("X-Workspace", "ws-42"),
+  ])
+  let assert Ok(foreign2) = process.receive(changes, 2000)
+  let assert Ok(m2) = dict.get(foreign2, "remote_api")
+  m2.timeout_ms |> should.equal(18_000)
+
+  // 3. Case-insensitive header overwrite replaces existing key without creating duplicate.
+  let assert Ok(overwritten) =
+    mcp_registry.update_server(
+      reg,
+      "remote_api",
+      mcp_registry.UpdateParams(
+        enabled: True,
+        transport: mcp_registry.UpdateHttp(
+          url: "https://api.example.com/mcp/v2",
+          header_updates: dict.from_list([
+            #("authorization", "Bearer rotated-2"),
+          ]),
+          clear_headers: [],
+        ),
+        timeout_ms: Some(18_000),
+      ),
+    )
+  overwritten.transport
+  |> should.equal(
+    mcp_registry.HttpInfo(
+      url: "https://api.example.com/mcp/v2",
+      configured_header_names: ["X-Workspace", "authorization"],
+    ),
+  )
+  let assert Ok(#("remote_api", hdrs3)) = process.receive(seen, 2000)
+  hdrs3
+  |> should.equal([
+    #("X-Workspace", "ws-42"),
+    #("authorization", "Bearer rotated-2"),
+  ])
+  let assert Ok(_) = process.receive(changes, 2000)
+
+  // 4. Clear all remaining headers -> headers_encrypted becomes None.
+  let assert Ok(cleared) =
+    mcp_registry.update_server(
+      reg,
+      "remote_api",
+      mcp_registry.UpdateParams(
+        enabled: True,
+        transport: mcp_registry.UpdateHttp(
+          url: "https://api.example.com/mcp/v2",
+          header_updates: dict.new(),
+          clear_headers: ["Authorization", "X-Workspace"],
+        ),
+        timeout_ms: None,
+      ),
+    )
+  cleared.transport
+  |> should.equal(
+    mcp_registry.HttpInfo(
+      url: "https://api.example.com/mcp/v2",
+      configured_header_names: [],
+    ),
+  )
+  let assert [row4] = store_mock.mcp_servers(mock)
+  row4.headers_encrypted |> should.equal(None)
+  let assert Ok(#("remote_api", [])) = process.receive(seen, 2000)
+  let assert Ok(_) = process.receive(changes, 2000)
+
+  // 5. Disable stops actor and removes from ForeignServers.
+  let assert Ok(disabled) = mcp_registry.set_enabled(reg, "remote_api", False)
+  disabled.enabled |> should.equal(False)
+  disabled.status |> should.equal(mcp_registry.Disabled)
+  disabled.tools |> should.equal([])
+  let assert Ok(foreign_off) = process.receive(changes, 2000)
+  dict.has_key(foreign_off, "remote_api") |> should.be_false
+
+  // 6. Re-enable restarts actor and re-mounts in ForeignServers.
+  let assert Ok(reenabled) = mcp_registry.set_enabled(reg, "remote_api", True)
+  reenabled.status |> should.equal(mcp_registry.Running)
+  let assert Ok(#("remote_api", [])) = process.receive(seen, 2000)
+  let assert Ok(foreign_on) = process.receive(changes, 2000)
+  dict.has_key(foreign_on, "remote_api") |> should.be_true
+
+  // 7. Delete removes row, stops actor, and unmounts from ForeignServers.
+  let assert Ok(Nil) = mcp_registry.delete_server(reg, "remote_api")
+  mcp_registry.list_servers(reg) |> should.equal([])
+  store_mock.mcp_servers(mock) |> should.equal([])
+  let assert Ok(foreign_del) = process.receive(changes, 2000)
+  dict.has_key(foreign_del, "remote_api") |> should.be_false
+}
+
+pub fn http_update_undecryptable_recovery_and_transport_switch_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  let seen = process.new_subject()
+  let changes = process.new_subject()
+
+  // Seed an enabled HTTP row with corrupted headers_encrypted.
+  let assert Ok(Nil) =
+    seam.upsert_mcp_server(store.StoredMcpServer(
+      name: "mig",
+      enabled: True,
+      transport: "http",
+      command: None,
+      args_json: "[]",
+      env_encrypted: None,
+      url: Some("https://mig.example.com/mcp"),
+      headers_encrypted: Some(<<7, 7, 7>>),
+      timeout_ms: None,
+      key_version: 1,
+      created_at: 1_700_000_000,
+      updated_at: 1_700_000_000,
+    ))
+
+  let reg = start_registry(seam, fake_starter("[]", seen), changes)
+
+  // Keeping enabled while ciphertext is undecryptable returns DecryptFailed.
+  let assert Error(mcp_registry.DecryptFailed) =
+    mcp_registry.update_server(
+      reg,
+      "mig",
+      mcp_registry.UpdateParams(
+        enabled: True,
+        transport: mcp_registry.UpdateHttp(
+          url: "https://mig.example.com/mcp",
+          header_updates: dict.new(),
+          clear_headers: [],
+        ),
+        timeout_ms: None,
+      ),
+    )
+
+  // Disabling recovers and replaces the undecryptable envelope.
+  let assert Ok(recovered) =
+    mcp_registry.update_server(
+      reg,
+      "mig",
+      mcp_registry.UpdateParams(
+        enabled: False,
+        transport: mcp_registry.UpdateHttp(
+          url: "https://mig.example.com/mcp",
+          header_updates: dict.from_list([#("X-Key", "fresh-val")]),
+          clear_headers: [],
+        ),
+        timeout_ms: None,
+      ),
+    )
+  recovered.status |> should.equal(mcp_registry.Disabled)
+  recovered.transport
+  |> should.equal(
+    mcp_registry.HttpInfo(
+      url: "https://mig.example.com/mcp",
+      configured_header_names: ["X-Key"],
+    ),
+  )
+
+  // Switch transport HTTP -> stdio: clears url and headers_encrypted.
+  let assert Ok(as_stdio) =
+    mcp_registry.update_server(
+      reg,
+      "mig",
+      mcp_registry.UpdateParams(
+        enabled: True,
+        transport: mcp_registry.UpdateStdio(
+          command: "./mig-cli",
+          args: ["--serve"],
+          env_updates: dict.from_list([#("CLI_TOKEN", "cli-secret")]),
+          clear_env: [],
+        ),
+        timeout_ms: None,
+      ),
+    )
+  as_stdio.status |> should.equal(mcp_registry.Running)
+  as_stdio.transport
+  |> should.equal(
+    mcp_registry.StdioInfo(
+      command: "./mig-cli",
+      args: ["--serve"],
+      configured_env_keys: ["CLI_TOKEN"],
+    ),
+  )
+  let assert [stdio_row] = store_mock.mcp_servers(mock)
+  stdio_row.transport |> should.equal("stdio")
+  stdio_row.command |> should.equal(Some("./mig-cli"))
+  stdio_row.url |> should.equal(None)
+  stdio_row.headers_encrypted |> should.equal(None)
+  should.be_true(option.is_some(stdio_row.env_encrypted))
+  let assert Ok(#("mig", [#("CLI_TOKEN", "cli-secret")])) =
+    process.receive(seen, 2000)
+
+  // Switch transport stdio -> HTTP: clears command, args_json, and env_encrypted.
+  let assert Ok(as_http) =
+    mcp_registry.update_server(
+      reg,
+      "mig",
+      mcp_registry.UpdateParams(
+        enabled: True,
+        transport: mcp_registry.UpdateHttp(
+          url: "https://mig-v2.example.com/mcp",
+          header_updates: dict.from_list([#("Authorization", "Bearer v2")]),
+          clear_headers: [],
+        ),
+        timeout_ms: None,
+      ),
+    )
+  as_http.status |> should.equal(mcp_registry.Running)
+  as_http.transport
+  |> should.equal(
+    mcp_registry.HttpInfo(
+      url: "https://mig-v2.example.com/mcp",
+      configured_header_names: ["Authorization"],
+    ),
+  )
+  let assert [http_row] = store_mock.mcp_servers(mock)
+  http_row.transport |> should.equal("http")
+  http_row.command |> should.equal(None)
+  http_row.args_json |> should.equal("[]")
+  http_row.env_encrypted |> should.equal(None)
+  http_row.url |> should.equal(Some("https://mig-v2.example.com/mcp"))
+  should.be_true(option.is_some(http_row.headers_encrypted))
+  let assert Ok(#("mig", [#("Authorization", "Bearer v2")])) =
+    process.receive(seen, 2000)
 }
