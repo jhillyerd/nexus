@@ -83,6 +83,7 @@ type SocketState {
     tick: Subject(Nil),
     principal: auth.Principal,
     session_token_hash: Option(String),
+    session_expires_at: Option(Int),
     store: store.Store,
     last_checked_s: Int,
   )
@@ -197,6 +198,14 @@ fn init_socket(
     |> process.select_map(tick, fn(_) { SessionTick })
   server_component.register_subject(client)
   |> lustre.send(to: runtime)
+  let initial_expires_at = case flags.principal.method, session_token_hash {
+    auth.SessionCookie(_), Some(hash) ->
+      case flags.store.get_account_session_by_token_hash(hash) {
+        Ok(Some(resolved)) -> Some(resolved.session.expires_at)
+        _ -> None
+      }
+    _, _ -> None
+  }
   #(
     SocketState(
       runtime:,
@@ -204,6 +213,7 @@ fn init_socket(
       tick:,
       principal: flags.principal,
       session_token_hash:,
+      session_expires_at: initial_expires_at,
       store: flags.store,
       last_checked_s: timing.wall_now_s(),
     ),
@@ -211,18 +221,36 @@ fn init_socket(
   )
 }
 
-fn session_still_valid(state: SocketState, now_s: Int) -> Bool {
+fn revalidate_session(state: SocketState, now_s: Int) -> #(Bool, SocketState) {
   case state.principal.method, state.session_token_hash {
     auth.SessionCookie(_), Some(hash) ->
       case state.store.get_account_session_by_token_hash(hash) {
-        Ok(Some(resolved)) ->
-          auth.session_live(resolved.session, now_s)
-          && auth.account_active(resolved.account)
-        Ok(None) -> False
-        // Keep the socket alive across a brief transient store hiccup.
-        Error(_) -> True
+        Ok(Some(resolved)) -> {
+          let ok =
+            auth.session_live(resolved.session, now_s)
+            && auth.account_active(resolved.account)
+            && resolved.account.role == state.principal.role
+          #(
+            ok,
+            SocketState(
+              ..state,
+              session_expires_at: Some(resolved.session.expires_at),
+              last_checked_s: now_s,
+            ),
+          )
+        }
+        Ok(None) -> #(False, SocketState(..state, last_checked_s: now_s))
+        // Keep the socket alive across a brief transient store hiccup, while
+        // still enforcing the last-known session expiry deadline locally.
+        Error(_) -> {
+          let ok = case state.session_expires_at {
+            Some(exp) -> now_s < exp
+            None -> False
+          }
+          #(ok, SocketState(..state, last_checked_s: now_s))
+        }
       }
-    _, _ -> True
+    _, _ -> #(True, state)
   }
 }
 
@@ -238,10 +266,7 @@ fn loop_socket(
         now_s - state.last_checked_s >= session_recheck_throttle_s
       {
         False -> #(True, state)
-        True -> #(
-          session_still_valid(state, now_s),
-          SocketState(..state, last_checked_s: now_s),
-        )
+        True -> revalidate_session(state, now_s)
       }
       case ok {
         False -> mist.stop()
@@ -264,11 +289,13 @@ fn loop_socket(
 
     mist.Custom(SessionTick) -> {
       let now_s = timing.wall_now_s()
-      case session_still_valid(state, now_s) {
+      let #(ok, next_state) = revalidate_session(state, now_s)
+      case ok {
         False -> mist.stop()
         True -> {
-          let _ = process.send_after(state.tick, session_check_interval_ms, Nil)
-          mist.continue(SocketState(..state, last_checked_s: now_s))
+          let _ =
+            process.send_after(next_state.tick, session_check_interval_ms, Nil)
+          mist.continue(next_state)
         }
       }
     }

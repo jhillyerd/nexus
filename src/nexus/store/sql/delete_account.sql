@@ -1,10 +1,8 @@
 -- Hard-delete an account (cascades to account_session), refusing to delete
 -- the last active admin (returns 0 rows).
-with lock as (
-  select pg_advisory_xact_lock(783910422)
-)
+-- Must run inside a transaction that acquired advisory lock 783910422 in an
+-- earlier statement so this statement sees a fresh post-lock snapshot.
 delete from account
-using lock
 where account.id = $1
   and (
     account.role <> 'admin'

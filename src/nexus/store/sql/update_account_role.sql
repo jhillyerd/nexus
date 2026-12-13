@@ -1,12 +1,8 @@
 -- Update an account's role, refusing to demote the last active admin.
--- Returns the updated id if the update applied, or 0 rows if the account
--- does not exist or would leave zero active admins.
-with lock as (
-  select pg_advisory_xact_lock(783910422)
-)
+-- Must run inside a transaction that acquired advisory lock 783910422 in an
+-- earlier statement so this statement sees a fresh post-lock snapshot.
 update account
 set role = $2, updated_at = to_timestamp($3)
-from lock
 where account.id = $1
   and (
     $2 = 'admin'

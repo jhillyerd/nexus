@@ -39,6 +39,7 @@ import nexus/node
 import nexus/store
 import nexus/store/sql
 import nexus/support/log
+import nexus/support/rescue
 import nexus/support/timing
 import nexus/thread
 import nexus/thread/transcript.{type Transcript}
@@ -1630,15 +1631,22 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
 
     InsertInitialAdmin(account, reply) -> {
       let result =
-        sql.insert_initial_admin(
-          state.db,
-          account.id,
-          account.username,
-          account.password_hash,
-          int.to_float(account.created_at),
-        )
-        |> result.map(fn(returned) { !list.is_empty(returned.rows) })
-        |> result.map_error(query_error)
+        pog.transaction(state.db, fn(tx) {
+          use _ <- result.try(
+            sql.advisory_xact_lock(tx, 783_910_421)
+            |> result.map_error(query_error),
+          )
+          sql.insert_initial_admin(
+            tx,
+            account.id,
+            account.username,
+            account.password_hash,
+            int.to_float(account.created_at),
+          )
+          |> result.map(fn(returned) { !list.is_empty(returned.rows) })
+          |> result.map_error(query_error)
+        })
+        |> result.map_error(transaction_error)
       process.send(reply, result)
       actor.continue(state)
     }
@@ -1662,23 +1670,37 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
 
     UpdateAccountRole(id, role, updated_at, reply) -> {
       let result =
-        sql.update_account_role(
-          state.db,
-          id,
-          auth.role_to_string(role),
-          int.to_float(updated_at),
-        )
-        |> result.map(fn(returned) { !list.is_empty(returned.rows) })
-        |> result.map_error(query_error)
+        pog.transaction(state.db, fn(tx) {
+          use _ <- result.try(
+            sql.advisory_xact_lock(tx, 783_910_422)
+            |> result.map_error(query_error),
+          )
+          sql.update_account_role(
+            tx,
+            id,
+            auth.role_to_string(role),
+            int.to_float(updated_at),
+          )
+          |> result.map(fn(returned) { !list.is_empty(returned.rows) })
+          |> result.map_error(query_error)
+        })
+        |> result.map_error(transaction_error)
       process.send(reply, result)
       actor.continue(state)
     }
 
     DisableAccount(id, disabled_at, reply) -> {
       let result =
-        sql.disable_account(state.db, id, int.to_float(disabled_at))
-        |> result.map(fn(returned) { !list.is_empty(returned.rows) })
-        |> result.map_error(query_error)
+        pog.transaction(state.db, fn(tx) {
+          use _ <- result.try(
+            sql.advisory_xact_lock(tx, 783_910_422)
+            |> result.map_error(query_error),
+          )
+          sql.disable_account(tx, id, int.to_float(disabled_at))
+          |> result.map(fn(returned) { !list.is_empty(returned.rows) })
+          |> result.map_error(query_error)
+        })
+        |> result.map_error(transaction_error)
       process.send(reply, result)
       actor.continue(state)
     }
@@ -1708,9 +1730,16 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
 
     DeleteAccount(id, reply) -> {
       let result =
-        sql.delete_account(state.db, id)
-        |> result.map(fn(returned) { !list.is_empty(returned.rows) })
-        |> result.map_error(query_error)
+        pog.transaction(state.db, fn(tx) {
+          use _ <- result.try(
+            sql.advisory_xact_lock(tx, 783_910_422)
+            |> result.map_error(query_error),
+          )
+          sql.delete_account(tx, id)
+          |> result.map(fn(returned) { !list.is_empty(returned.rows) })
+          |> result.map_error(query_error)
+        })
+        |> result.map_error(transaction_error)
       process.send(reply, result)
       actor.continue(state)
     }
@@ -2508,13 +2537,22 @@ pub fn boot_sweeps(cfg: Config, db: store.Store) -> Nil {
         log.str("error", error),
       ])
   }
-  case db.delete_expired_account_sessions(timing.wall_now_s()) {
-    Ok(_) ->
+  case
+    rescue.rescue(fn() {
+      db.delete_expired_account_sessions(timing.wall_now_s())
+    })
+  {
+    Ok(Ok(_)) ->
       log.info("store", "boot sweep deleted expired account sessions", [])
-    Error(error) ->
+    Ok(Error(error)) ->
       log.error("store", "boot sweep failed", [
         log.str("sweep", "expired_account_sessions"),
         log.str("error", error),
+      ])
+    Error(_) ->
+      log.error("store", "boot sweep failed", [
+        log.str("sweep", "expired_account_sessions"),
+        log.str("error", "store call timed out or crashed"),
       ])
   }
   case cfg.node_idle_days {

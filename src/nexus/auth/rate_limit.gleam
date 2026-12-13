@@ -17,12 +17,22 @@ pub const default_window_s = 900
 
 /// Pure sliding-window rate limiter state.
 pub opaque type Limiter {
-  Limiter(buckets: Dict(String, List(Int)), max_attempts: Int, window_s: Int)
+  Limiter(
+    buckets: Dict(String, List(Int)),
+    max_attempts: Int,
+    window_s: Int,
+    last_pruned_s: Int,
+  )
 }
 
 /// Create a new empty rate limiter.
 pub fn new(max_attempts: Int, window_s: Int) -> Limiter {
-  Limiter(buckets: dict.new(), max_attempts: max_attempts, window_s: window_s)
+  Limiter(
+    buckets: dict.new(),
+    max_attempts: max_attempts,
+    window_s: window_s,
+    last_pruned_s: 0,
+  )
 }
 
 /// Check whether `key` is allowed at `now_s` and, if allowed, record the
@@ -34,7 +44,8 @@ pub fn check_and_record(
   now_s: Int,
 ) -> #(Bool, Limiter) {
   let cutoff = now_s - limiter.window_s
-  let buckets = maybe_prune_all(limiter.buckets, cutoff)
+  let #(buckets, last_pruned_s) =
+    maybe_prune_all(limiter.buckets, cutoff, now_s, limiter.last_pruned_s)
   let recent =
     dict.get(buckets, key)
     |> fn(res) {
@@ -46,11 +57,19 @@ pub fn check_and_record(
   case list.length(recent) >= limiter.max_attempts {
     True -> #(
       False,
-      Limiter(..limiter, buckets: dict.insert(buckets, key, recent)),
+      Limiter(
+        ..limiter,
+        buckets: dict.insert(buckets, key, recent),
+        last_pruned_s: last_pruned_s,
+      ),
     )
     False -> #(
       True,
-      Limiter(..limiter, buckets: dict.insert(buckets, key, [now_s, ..recent])),
+      Limiter(
+        ..limiter,
+        buckets: dict.insert(buckets, key, [now_s, ..recent]),
+        last_pruned_s: last_pruned_s,
+      ),
     )
   }
 }
@@ -63,16 +82,21 @@ pub fn reset(limiter: Limiter, key: String) -> Limiter {
 fn maybe_prune_all(
   buckets: Dict(String, List(Int)),
   cutoff: Int,
-) -> Dict(String, List(Int)) {
-  case dict.size(buckets) > 256 {
-    False -> buckets
-    True ->
-      dict.fold(buckets, dict.new(), fn(acc, key, stamps) {
-        case list.filter(stamps, fn(t) { t > cutoff }) {
-          [] -> acc
-          kept -> dict.insert(acc, key, kept)
-        }
-      })
+  now_s: Int,
+  last_pruned_s: Int,
+) -> #(Dict(String, List(Int)), Int) {
+  case dict.size(buckets) > 256 && now_s - last_pruned_s >= 60 {
+    False -> #(buckets, last_pruned_s)
+    True -> {
+      let pruned =
+        dict.fold(buckets, dict.new(), fn(acc, key, stamps) {
+          case list.filter(stamps, fn(t) { t > cutoff }) {
+            [] -> acc
+            kept -> dict.insert(acc, key, kept)
+          }
+        })
+      #(pruned, now_s)
+    }
   }
 }
 

@@ -9,6 +9,46 @@ import gleam/json.{type Json}
 import gleam/option.{type Option}
 import pog
 
+/// A row you get from running the `advisory_xact_lock` query
+/// defined in `./src/nexus/store/sql/advisory_xact_lock.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type AdvisoryXactLockRow {
+  AdvisoryXactLockRow(locked: Int)
+}
+
+/// Acquire a transaction-scoped advisory lock as its own statement before a
+/// guarded write so the subsequent statement takes a fresh READ COMMITTED
+/// snapshot after waiting on the lock.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn advisory_xact_lock(
+  db: pog.Connection,
+  arg_1: Int,
+) -> Result(pog.Returned(AdvisoryXactLockRow), pog.QueryError) {
+  let decoder = {
+    use locked <- decode.field(0, decode.int)
+    decode.success(AdvisoryXactLockRow(locked:))
+  }
+
+  "-- Acquire a transaction-scoped advisory lock as its own statement before a
+-- guarded write so the subsequent statement takes a fresh READ COMMITTED
+-- snapshot after waiting on the lock.
+with lock as (
+  select pg_advisory_xact_lock($1::bigint)
+)
+select 1::int4 as locked from lock
+"
+  |> pog.query
+  |> pog.parameter(pog.int(arg_1))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// Append a user or plain-assistant row. Idempotent on replay.
 /// reasoning is display-only chain-of-thought; the '' sentinel inserts
 /// NULL — Postgres exposes no parameter nullability, so squirrel
@@ -402,6 +442,8 @@ pub type DeleteAccountRow {
 
 /// Hard-delete an account (cascades to account_session), refusing to delete
 /// the last active admin (returns 0 rows).
+/// Must run inside a transaction that acquired advisory lock 783910422 in an
+/// earlier statement so this statement sees a fresh post-lock snapshot.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -417,11 +459,9 @@ pub fn delete_account(
 
   "-- Hard-delete an account (cascades to account_session), refusing to delete
 -- the last active admin (returns 0 rows).
-with lock as (
-  select pg_advisory_xact_lock(783910422)
-)
+-- Must run inside a transaction that acquired advisory lock 783910422 in an
+-- earlier statement so this statement sees a fresh post-lock snapshot.
 delete from account
-using lock
 where account.id = $1
   and (
     account.role <> 'admin'
@@ -821,6 +861,8 @@ pub type DisableAccountRow {
 
 /// Disable an account and immediately delete all of its active sessions.
 /// Refuses to disable the last active admin (returns 0 rows).
+/// Must run inside a transaction that acquired advisory lock 783910422 in an
+/// earlier statement so this statement sees a fresh post-lock snapshot.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -837,13 +879,11 @@ pub fn disable_account(
 
   "-- Disable an account and immediately delete all of its active sessions.
 -- Refuses to disable the last active admin (returns 0 rows).
-with lock as (
-  select pg_advisory_xact_lock(783910422)
-),
-disabled as (
+-- Must run inside a transaction that acquired advisory lock 783910422 in an
+-- earlier statement so this statement sees a fresh post-lock snapshot.
+with disabled as (
   update account
   set disabled_at = to_timestamp($2), updated_at = to_timestamp($2)
-  from lock
   where account.id = $1
     and (
       account.role <> 'admin'
@@ -1886,10 +1926,9 @@ pub type InsertInitialAdminRow {
   InsertInitialAdminRow(id: String)
 }
 
-/// Atomically insert the first admin account during /setup.
-/// Serialized with a transaction-scoped advisory lock so two concurrent
-/// POST /setup requests cannot both succeed. Returns the inserted id only
-/// if zero accounts existed; returns 0 rows once setup is closed.
+/// Insert the first admin account during /setup.
+/// Must run inside a transaction that acquired advisory lock 783910421 in an
+/// earlier statement so this statement sees a fresh post-lock snapshot.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -1906,16 +1945,11 @@ pub fn insert_initial_admin(
     decode.success(InsertInitialAdminRow(id:))
   }
 
-  "-- Atomically insert the first admin account during /setup.
--- Serialized with a transaction-scoped advisory lock so two concurrent
--- POST /setup requests cannot both succeed. Returns the inserted id only
--- if zero accounts existed; returns 0 rows once setup is closed.
-with lock as (
-  select pg_advisory_xact_lock(783910421)
-)
+  "-- Insert the first admin account during /setup.
+-- Must run inside a transaction that acquired advisory lock 783910421 in an
+-- earlier statement so this statement sees a fresh post-lock snapshot.
 insert into account (id, username, password_hash, role, created_at, updated_at)
 select $1, $2, $3, 'admin', to_timestamp($4), to_timestamp($4)
-from lock
 where not exists (select 1 from account)
 returning id
 "
@@ -3680,8 +3714,8 @@ pub type UpdateAccountRoleRow {
 }
 
 /// Update an account's role, refusing to demote the last active admin.
-/// Returns the updated id if the update applied, or 0 rows if the account
-/// does not exist or would leave zero active admins.
+/// Must run inside a transaction that acquired advisory lock 783910422 in an
+/// earlier statement so this statement sees a fresh post-lock snapshot.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -3698,14 +3732,10 @@ pub fn update_account_role(
   }
 
   "-- Update an account's role, refusing to demote the last active admin.
--- Returns the updated id if the update applied, or 0 rows if the account
--- does not exist or would leave zero active admins.
-with lock as (
-  select pg_advisory_xact_lock(783910422)
-)
+-- Must run inside a transaction that acquired advisory lock 783910422 in an
+-- earlier statement so this statement sees a fresh post-lock snapshot.
 update account
 set role = $2, updated_at = to_timestamp($3)
-from lock
 where account.id = $1
   and (
     $2 = 'admin'

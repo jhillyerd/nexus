@@ -438,17 +438,14 @@ pub fn origin_matches(
     Ok(#(origin_scheme, origin_auth)) -> {
       let host_norm = normalize_authority(origin_scheme, string.trim(host))
       let host_ok = host_norm != "" && origin_auth == host_norm
-      case host_ok {
-        True -> True
-        False ->
-          case public_url {
-            None -> False
-            Some(pub_raw) ->
-              case parse_url_origin(pub_raw) {
-                Ok(#(pub_scheme, pub_auth)) ->
-                  origin_scheme == pub_scheme && origin_auth == pub_auth
-                Error(Nil) -> False
-              }
+      case public_url {
+        None -> host_ok
+        Some(pub_raw) ->
+          case parse_url_origin(pub_raw) {
+            Ok(#(pub_scheme, pub_auth)) ->
+              origin_scheme == pub_scheme
+              && { origin_auth == pub_auth || host_ok }
+            Error(Nil) -> host_ok
           }
       }
     }

@@ -169,6 +169,13 @@ pub fn origin_matches_test() {
     Some("https://chat.example.com"),
   )
   |> should.be_false
+  // Even when Host matches, an http Origin is rejected if NEXUS_PUBLIC_URL is https
+  auth.origin_matches(
+    "http://chat.example.com",
+    "chat.example.com",
+    Some("https://chat.example.com"),
+  )
+  |> should.be_false
   // Rejects origins with paths or bogus schemes
   auth.origin_matches(
     "https://nexus.example.com/path",

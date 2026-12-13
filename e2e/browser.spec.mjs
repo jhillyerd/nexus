@@ -665,7 +665,7 @@ async function main() {
       eq(closed.status(), 303, "/setup closed after first admin");
       eq(closed.headers()["location"], "/login", "/setup redirects to /login");
       // Sign out via Settings -> Account -> Sign out, then sign back in via /login.
-      await page.click("#settings-btn");
+      await page.click("#settings");
       await page.click("#tab-account");
       await Promise.all([
         page.waitForURL((u) => new URL(u).pathname === "/login"),
@@ -680,19 +680,22 @@ async function main() {
       await connected(page);
     });
     await test("auth: thread create requires a bot (no token → 401)", async () => {
-      // GET /models is gone (P3 hard cut: no default provider); the
-      // create shape is bot-only now, so a provider/model body answers
-      // the honest bot-required 400 — gated by the token like every
-      // route, and the bot shape still needs the token.
-      const noToken = await page.request.post(`${base}/threads`, {
-        data: { provider: "fake", model: "smart" },
-      });
-      eq(noToken.status(), 401, "no token → 401");
-      const denied = await page.request.post(`${base}/threads`, {
-        data: { provider: "fake", model: "smart" },
-        headers: { authorization: "Bearer wrong" },
-      });
-      eq(denied.status(), 401, "wrong token → 401");
+      // Run the unauthenticated / invalid-token checks in a cookie-free
+      // context so the session cookie minted above is not attached.
+      const anonCtx = await browser.newContext();
+      try {
+        const noToken = await anonCtx.request.post(`${base}/threads`, {
+          data: { provider: "fake", model: "smart" },
+        });
+        eq(noToken.status(), 401, "no token → 401");
+        const denied = await anonCtx.request.post(`${base}/threads`, {
+          data: { provider: "fake", model: "smart" },
+          headers: { authorization: "Bearer wrong" },
+        });
+        eq(denied.status(), 401, "wrong token → 401");
+      } finally {
+        await anonCtx.close();
+      }
       const shape = await page.request.post(`${base}/threads`, {
         data: { provider: "fake", model: "smart" },
         headers: { authorization: `Bearer ${TOKEN}` },

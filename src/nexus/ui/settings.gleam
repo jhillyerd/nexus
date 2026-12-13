@@ -3099,7 +3099,7 @@ fn update_authorized(
         status_notice: Some("All other sessions have been signed out."),
       ),
       effect.none(),
-      [],
+      [ErrorCleared],
     )
 
     AccountOtherSessionsCleared(Error(reason)) -> #(
@@ -3418,10 +3418,13 @@ fn update_authorized(
       #(State(..state, user_last_error: None), eff, [])
     }
 
-    UserDeleted(_id, Ok(True)) -> #(
+    UserDeleted(id, Ok(True)) -> #(
       State(
         ..state,
-        user_confirm_delete: None,
+        user_confirm_delete: case state.user_confirm_delete == Some(id) {
+          True -> None
+          False -> state.user_confirm_delete
+        },
         user_last_error: None,
         status_notice: Some("User deleted."),
       ),
@@ -3429,10 +3432,13 @@ fn update_authorized(
       [AccountsChanged, ErrorCleared],
     )
 
-    UserDeleted(_id, Ok(False)) -> #(
+    UserDeleted(id, Ok(False)) -> #(
       State(
         ..state,
-        user_confirm_delete: None,
+        user_confirm_delete: case state.user_confirm_delete == Some(id) {
+          True -> None
+          False -> state.user_confirm_delete
+        },
         user_last_error: Some("Cannot delete the last active admin account."),
         status_notice: None,
       ),
@@ -3440,10 +3446,13 @@ fn update_authorized(
       [AccountsChanged],
     )
 
-    UserDeleted(_id, Error(reason)) -> #(
+    UserDeleted(id, Error(reason)) -> #(
       State(
         ..state,
-        user_confirm_delete: None,
+        user_confirm_delete: case state.user_confirm_delete == Some(id) {
+          True -> None
+          False -> state.user_confirm_delete
+        },
         user_last_error: Some(reason),
         status_notice: None,
       ),
@@ -4152,13 +4161,23 @@ fn users_section(
       case seen, accounts {
         Loading, [] | Retrying, [] ->
           html.p([attr.class("muted")], [html.text("Loading users…")])
-        LoadFailed, [] ->
-          html.div([attr.class("empty-state")], [
-            html.p([], [html.text("Could not load users.")]),
-            html.button(
-              [attr.type_("button"), event.on_click(LoadRetryAccounts)],
-              [html.text("Retry")],
-            ),
+        LoadFailed, rows ->
+          html.div([], [
+            html.div([attr.class("empty-state")], [
+              html.p([], [html.text("Could not load users.")]),
+              html.button(
+                [attr.type_("button"), event.on_click(LoadRetryAccounts)],
+                [html.text("Retry")],
+              ),
+            ]),
+            case rows {
+              [] -> element.none()
+              _ ->
+                html.ul(
+                  [attr.id("users-list"), attr.class("settings-list")],
+                  list.map(rows, fn(acct) { user_row(state, principal, acct) }),
+                )
+            },
           ])
         _, [] ->
           html.p([attr.class("muted")], [html.text("No user accounts found.")])
@@ -4313,65 +4332,34 @@ fn user_row(
 }
 
 fn account_password_submitted() -> attr.Attribute(Msg) {
-  event.on("submit", {
-    use current <- decode.subfield(
-      ["detail", "formData", "current_password"],
-      decode.optional(decode.string),
+  event.on_submit(fn(entries) {
+    AccountPasswordSubmitted(
+      current: result.unwrap(form_field(entries, "current_password"), ""),
+      next: result.unwrap(form_field(entries, "new_password"), ""),
+      confirm: result.unwrap(form_field(entries, "confirm_password"), ""),
     )
-    use next <- decode.subfield(
-      ["detail", "formData", "new_password"],
-      decode.optional(decode.string),
-    )
-    use confirm <- decode.subfield(
-      ["detail", "formData", "confirm_password"],
-      decode.optional(decode.string),
-    )
-    decode.success(AccountPasswordSubmitted(
-      current: option.unwrap(current, ""),
-      next: option.unwrap(next, ""),
-      confirm: option.unwrap(confirm, ""),
-    ))
   })
-  |> event.prevent_default
   |> server_component.include(["detail.formData"])
 }
 
 fn user_add_submitted() -> attr.Attribute(Msg) {
-  event.on("submit", {
-    use username <- decode.subfield(
-      ["detail", "formData", "username"],
-      decode.optional(decode.string),
+  event.on_submit(fn(entries) {
+    UserAddSubmitted(
+      username: result.unwrap(form_field(entries, "username"), ""),
+      role_raw: result.unwrap(form_field(entries, "role"), "member"),
+      password: result.unwrap(form_field(entries, "password"), ""),
     )
-    use role <- decode.subfield(
-      ["detail", "formData", "role"],
-      decode.optional(decode.string),
-    )
-    use password <- decode.subfield(
-      ["detail", "formData", "password"],
-      decode.optional(decode.string),
-    )
-    decode.success(UserAddSubmitted(
-      username: option.unwrap(username, ""),
-      role_raw: option.unwrap(role, "member"),
-      password: option.unwrap(password, ""),
-    ))
   })
-  |> event.prevent_default
   |> server_component.include(["detail.formData"])
 }
 
 fn user_reset_pw_submitted(id: String) -> attr.Attribute(Msg) {
-  event.on("submit", {
-    use password <- decode.subfield(
-      ["detail", "formData", "password"],
-      decode.optional(decode.string),
-    )
-    decode.success(UserResetPwSubmitted(
+  event.on_submit(fn(entries) {
+    UserResetPwSubmitted(
       id: id,
-      password: option.unwrap(password, ""),
-    ))
+      password: result.unwrap(form_field(entries, "password"), ""),
+    )
   })
-  |> event.prevent_default
   |> server_component.include(["detail.formData"])
 }
 

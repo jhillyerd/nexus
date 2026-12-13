@@ -2330,10 +2330,18 @@ fn login_post_response(
               let ip_key = "ip:" <> ip
               let pair_key = ip <> ":" <> lower_user
               let user_key = "u:" <> lower_user
-              let ip_ok = rate_limit.allow(ip_limiter, ip_key, now_s)
-              let pair_ok = rate_limit.allow(limiter, pair_key, now_s)
-              let user_ok = rate_limit.allow(limiter, user_key, now_s)
-              case ip_ok && pair_ok && user_ok {
+              // Short-circuit per-IP limit BEFORE charging the pair or
+              // username buckets so a blocked peer cannot exhaust a victim's
+              // username budget or grow username buckets.
+              let allowed = case rate_limit.allow(ip_limiter, ip_key, now_s) {
+                False -> False
+                True ->
+                  case rate_limit.allow(limiter, pair_key, now_s) {
+                    False -> False
+                    True -> rate_limit.allow(limiter, user_key, now_s)
+                  }
+              }
+              case allowed {
                 False ->
                   html_response(
                     429,
@@ -2383,7 +2391,6 @@ fn login_post_response(
                         True -> {
                           rate_limit.clear(limiter, pair_key)
                           rate_limit.clear(limiter, user_key)
-                          let _ = store.delete_expired_account_sessions(now_s)
                           let ttl_s = cfg.session_ttl_days * 86_400
                           let #(token, session) =
                             auth.mint_session(account.id, now_s, ttl_s)

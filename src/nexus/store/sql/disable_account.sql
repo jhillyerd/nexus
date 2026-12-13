@@ -1,12 +1,10 @@
 -- Disable an account and immediately delete all of its active sessions.
 -- Refuses to disable the last active admin (returns 0 rows).
-with lock as (
-  select pg_advisory_xact_lock(783910422)
-),
-disabled as (
+-- Must run inside a transaction that acquired advisory lock 783910422 in an
+-- earlier statement so this statement sees a fresh post-lock snapshot.
+with disabled as (
   update account
   set disabled_at = to_timestamp($2), updated_at = to_timestamp($2)
-  from lock
   where account.id = $1
     and (
       account.role <> 'admin'
