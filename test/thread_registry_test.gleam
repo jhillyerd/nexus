@@ -3599,3 +3599,297 @@ pub fn join_thread_replays_read_only_on_disabled_provider_test() {
     thread.UserEcho("saved before disable", None, None),
   )) = process.receive(sub, 500)
 }
+
+fn await_turn_done(sub: process.Subject(thread.ThreadEvent)) -> Nil {
+  case process.receive(sub, 5000) {
+    Ok(thread.ThreadEvent(_, _, thread.TurnDone(_, _))) -> Nil
+    Ok(_) -> await_turn_done(sub)
+    Error(Nil) -> panic as "timed out waiting for TurnDone"
+  }
+}
+
+/// Workspace network policy (`workspace_net` + `workspace_domains`) resolves
+/// live from the thread's bot on every turn, so enabling proxy mode or adding
+/// hosts to the allowlist takes effect on existing threads without restarting
+/// the session. Deleting the bot falls back to the thread's creation snapshot.
+pub fn env_workspace_net_follows_live_bot_updates_test() {
+  let root = "/tmp/nexus-env-live-net-" <> int.to_string(timing.now_us())
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  store_mock.ensure_fixture_provider(seam)
+  let cfg = config.Config(..test_config(), workspace_root: Some(root))
+  let bots_name = process.new_name("nexus_live_net_bots")
+  let assert Ok(started_bots) =
+    bot_registry.start(
+      seam,
+      bots_name,
+      fn(names) { tools.by_names(cfg, names) |> result.replace(names) },
+      fn(servers) { Ok(servers) },
+      fn() { bot_registry.ToolCatalog([]) },
+    )
+  let bots = started_bots.data
+
+  let assert Ok(bot_row) =
+    bot_registry.create_bot(
+      bots,
+      bot.BotParams(
+        name: "net-bot",
+        description: "",
+        provider_id: store_mock.fixture_provider_id,
+        model: "alpha",
+        system_prompt: None,
+        tools: Some(["bash"]),
+        mcp_servers: [],
+        context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
+      ),
+    )
+
+  let seen = process.new_subject()
+  let env_toolset =
+    thread.Toolset(
+      names: ["bash"],
+      specs: tools.default(cfg),
+      runner: fn(_endpoint, tr, _cancel, _delivery, environment, _on_event) {
+        process.send(seen, environment)
+        thread.StreamDone(stats(), transcript.append_assistant(tr, "ok"))
+      },
+      utility_runner: fn(_endpoint, _tr, _cancel, _allow_pass) {
+        Error("no utility call in this test")
+      },
+      compaction_runner: fn(_endpoint, _tr, _cutoff, _prev, _ctx, _bpt, _cancel) {
+        Error("no compaction in this test")
+      },
+    )
+
+  let factory_name = process.new_name("nexus_live_net_factory")
+  let assert Ok(_factory) =
+    factory_supervisor.start(thread_registry.factory_builder(factory_name))
+  let assert Ok(started_reg) =
+    thread_registry.start_with_toolset(
+      cfg,
+      factory_supervisor.get_by_name(factory_name),
+      process.new_name("nexus_live_net_reg"),
+      seam,
+      env_toolset,
+      fn() { [] },
+      fixture_resolver(),
+      bots_name,
+      dict.new(),
+      dict.new(),
+    )
+  let registry = started_reg.data
+
+  let assert Ok(summary) =
+    thread_registry.create_with_toolset(
+      registry,
+      thread_registry.NewThread(
+        ..new_thread(store_mock.fixture_provider_id, "alpha"),
+        bot_id: bot_row.id,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
+      ),
+      env_toolset,
+    )
+  let assert Ok(sess) = thread_registry.get(registry, summary.id)
+  let events = process.new_subject()
+  process.send(sess, thread.Join(events, 1))
+
+  // Turn 1: initial NetNone / [].
+  let assert thread.Sent = thread.send_message(sess, "turn 1")
+  let assert Ok(Some(workspace.Environment(
+    workspace_net: net1,
+    workspace_domains: domains1,
+    ..,
+  ))) = process.receive(seen, 5000)
+  should.equal(net1, workspace.NetNone)
+  should.equal(domains1, [])
+  await_turn_done(events)
+
+  // Enable proxy mode + allowlist on the bot.
+  let assert Ok(_) =
+    bot_registry.update_bot(
+      bots,
+      bot_row.id,
+      bot.BotUpdate(
+        name: None,
+        description: None,
+        provider_id: None,
+        model: None,
+        system_prompt: None,
+        tools: None,
+        mcp_servers: None,
+        allow_inbound: None,
+        context_window: None,
+        workspace_mode: None,
+        workspace_net: Some(bot.NetProxy),
+        workspace_domains: Some(["api.github.com"]),
+      ),
+    )
+
+  // Turn 2 on the SAME thread: picks up NetProxy + ["api.github.com"].
+  let assert thread.Sent = thread.send_message(sess, "turn 2")
+  let assert Ok(Some(workspace.Environment(
+    workspace_net: net2,
+    workspace_domains: domains2,
+    ..,
+  ))) = process.receive(seen, 5000)
+  should.equal(net2, workspace.NetProxy)
+  should.equal(domains2, ["api.github.com"])
+  await_turn_done(events)
+
+  // Expand the allowlist on the bot.
+  let assert Ok(_) =
+    bot_registry.update_bot(
+      bots,
+      bot_row.id,
+      bot.BotUpdate(
+        name: None,
+        description: None,
+        provider_id: None,
+        model: None,
+        system_prompt: None,
+        tools: None,
+        mcp_servers: None,
+        allow_inbound: None,
+        context_window: None,
+        workspace_mode: None,
+        workspace_net: None,
+        workspace_domains: Some(["api.github.com", "*.pypi.org"]),
+      ),
+    )
+
+  // Turn 3 on the SAME thread: picks up the updated allowlist.
+  let assert thread.Sent = thread.send_message(sess, "turn 3")
+  let assert Ok(Some(workspace.Environment(
+    workspace_net: net3,
+    workspace_domains: domains3,
+    ..,
+  ))) = process.receive(seen, 5000)
+  should.equal(net3, workspace.NetProxy)
+  should.equal(domains3, ["api.github.com", "*.pypi.org"])
+  await_turn_done(events)
+
+  // Deleting the bot falls back cleanly to the thread's creation snapshot.
+  let assert Ok(Nil) = bot_registry.delete_bot(bots, bot_row.id)
+  let assert thread.Sent = thread.send_message(sess, "turn 4")
+  let assert Ok(Some(workspace.Environment(
+    workspace_net: net4,
+    workspace_domains: domains4,
+    ..,
+  ))) = process.receive(seen, 5000)
+  should.equal(net4, workspace.NetNone)
+  should.equal(domains4, [])
+  await_turn_done(events)
+}
+
+/// A hydrated thread also resolves workspace network policy live from its bot
+/// rather than staying stuck on the stored creation-time snapshot.
+pub fn env_hydrated_thread_follows_live_bot_network_policy_test() {
+  let root = "/tmp/nexus-env-hyd-net-" <> int.to_string(timing.now_us())
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  store_mock.ensure_fixture_provider(seam)
+  let cfg = config.Config(..test_config(), workspace_root: Some(root))
+  let bots_name = process.new_name("nexus_hyd_net_bots")
+  let assert Ok(started_bots) =
+    bot_registry.start(
+      seam,
+      bots_name,
+      fn(names) { tools.by_names(cfg, names) |> result.replace(names) },
+      fn(servers) { Ok(servers) },
+      fn() { bot_registry.ToolCatalog([]) },
+    )
+  let bots = started_bots.data
+
+  let assert Ok(bot_row) =
+    bot_registry.create_bot(
+      bots,
+      bot.BotParams(
+        name: "hyd-net-bot",
+        description: "",
+        provider_id: store_mock.fixture_provider_id,
+        model: "alpha",
+        system_prompt: None,
+        tools: Some(["bash"]),
+        mcp_servers: [],
+        context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetProxy,
+        workspace_domains: ["example.com"],
+      ),
+    )
+
+  // Seed a dormant thread with stale NetNone / [] snapshot pointing at bot_row.
+  let assert Ok(Nil) =
+    seam.insert_thread(
+      store.StoredSummary(
+        id: "s-hyd-net",
+        provider_id: store_mock.fixture_provider_id,
+        model: "alpha",
+        meta: thread.ThreadMeta(..fresh_meta(), bot_id: Some(bot_row.id)),
+        last_active_at: 100,
+        message_count: 1,
+        toolset: thread_registry.plain_entries(["bash"]),
+        workspace_root: Some(root),
+        workspaces: Some(store.ThreadWorkspaces(
+          workspace_id: "ws-hyd-net",
+          rel_path: "threads/s-hyd-net",
+          tmp_id: Some("ws-hyd-net-tmp"),
+          tmp_rel_path: Some("tmp/s-hyd-net"),
+        )),
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
+        roster: None,
+        context_window: None,
+        last_context_tokens: None,
+      ),
+      "prompt",
+    )
+
+  let seen = process.new_subject()
+  let capture_bundle =
+    thread.Toolset(
+      names: ["bash"],
+      specs: tools.default(cfg),
+      runner: fn(_endpoint, tr, _cancel, _delivery, environment, _on_event) {
+        process.send(seen, environment)
+        thread.StreamDone(stats(), transcript.append_assistant(tr, "ok"))
+      },
+      utility_runner: fn(_endpoint, _tr, _cancel, _allow_pass) {
+        Error("no utility call in this test")
+      },
+      compaction_runner: fn(_endpoint, _tr, _cutoff, _prev, _ctx, _bpt, _cancel) {
+        Error("no compaction in this test")
+      },
+    )
+
+  let factory_name = process.new_name("nexus_hyd_net_factory")
+  let assert Ok(_factory) =
+    factory_supervisor.start(thread_registry.factory_builder(factory_name))
+  let assert Ok(started) =
+    thread_registry.start_with_toolset(
+      cfg,
+      factory_supervisor.get_by_name(factory_name),
+      process.new_name("nexus_hyd_net_reg"),
+      seam,
+      capture_bundle,
+      fn() { [] },
+      fixture_resolver(),
+      bots_name,
+      dict.new(),
+      dict.new(),
+    )
+
+  let assert Ok(sess) = thread_registry.get(started.data, "s-hyd-net")
+  let assert thread.Sent = thread.send_message(sess, "run hydrated")
+  let assert Ok(Some(workspace.Environment(
+    workspace_net: net,
+    workspace_domains: domains,
+    ..,
+  ))) = process.receive(seen, 5000)
+  should.equal(net, workspace.NetProxy)
+  should.equal(domains, ["example.com"])
+}
