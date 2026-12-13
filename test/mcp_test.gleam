@@ -25,6 +25,7 @@ import nexus/bot
 import nexus/config.{type Config}
 import nexus/llm/openai
 import nexus/store
+import nexus/support/sse
 import nexus/thread/thread_registry
 import nexus/tools
 import nexus/tools/mcp
@@ -1491,6 +1492,7 @@ pub fn http_post_headers_and_reserved_filtering_test() {
         #("Host", "evil.example"),
       ],
       Some("sess-42"),
+      mcp.protocol_version,
     )
   should.be_true(has_header(headers, "content-type", "application/json"))
   should.be_true(has_header(
@@ -1509,6 +1511,39 @@ pub fn http_post_headers_and_reserved_filtering_test() {
   should.equal(has_header(headers, "content-type", "text/plain"), False)
   should.equal(has_header(headers, "mcp-session-id", "spoofed"), False)
   should.equal(has_header(headers, "host", "evil.example"), False)
+
+  // Client requests yield their integer ID; notifications and server-request
+  // replies (no "method") yield None so ping replies cannot collide with
+  // pending client calls.
+  mcp_http.extract_request_id(
+    "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{}}",
+  )
+  |> should.equal(Some(7))
+  mcp_http.extract_request_id(
+    "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+  )
+  |> should.equal(None)
+  mcp_http.extract_request_id("{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}")
+  |> should.equal(None)
+}
+
+pub fn sse_edge_cases_leading_blank_split_lf_bare_data_and_combining_mark_test() {
+  // Leading blank line does not count against 6-byte cap.
+  let assert Ok(#(["x"], _)) =
+    sse.feed(sse.new(6), bit_array.from_string("\ndata:x\n\n"))
+
+  // Split \n + \n delimiter at exact 6-byte cap does not charge the first LF.
+  let assert Ok(#([], f1)) =
+    sse.feed(sse.new(6), bit_array.from_string("data:x\n"))
+  let assert Ok(#(["x"], _)) = sse.feed(f1, bit_array.from_string("\n"))
+
+  // Bare `data` line yields an empty value, joined with `\n`.
+  let assert Ok(#(["\nx"], _)) =
+    sse.feed(sse.new(64), bit_array.from_string("data\ndata:x\n\n"))
+
+  // Combining mark immediately after `data:` is preserved (no grapheme drop).
+  let assert Ok(#(["\u{0301}a"], _)) =
+    sse.feed(sse.new(64), bit_array.from_string("data:\u{0301}a\n\n"))
 }
 
 pub fn http_json_lifecycle_session_id_and_delete_test() {
@@ -1952,9 +1987,26 @@ pub fn http_max_frame_bytes_cap_json_and_sse_test() {
   let url = "https://mcp.example.com/mcp"
   let json_closed = process.new_subject()
   let sse_closed = process.new_subject()
+  let json_pulls = process.new_subject()
+  let sse_pulls = process.new_subject()
   // Tight cap (256 bytes) so test stays fast while proving bounded reads.
   let small_cap = 256
   let big_chunk = bit_array.from_string(string.repeat("x", 300))
+
+  let tracked_stream = fn(
+    chunks: List(mcp_http.StreamChunk),
+    closed_sub: process.Subject(Nil),
+    pulls_sub: process.Subject(Nil),
+  ) {
+    let base = scripted_http_stream(chunks, Some(closed_sub))
+    mcp_http.HttpStream(
+      next: fn() {
+        process.send(pulls_sub, Nil)
+        base.next()
+      },
+      close: base.close,
+    )
+  }
 
   let client = fn(req: mcp_http.HttpRequest) {
     case string.contains(req.body, "\"initialize\"") {
@@ -1982,7 +2034,7 @@ pub fn http_max_frame_bytes_cap_json_and_sse_test() {
           False ->
             case string.contains(req.body, "\"big_json\"") {
               True ->
-                Ok(scripted_http_stream(
+                Ok(tracked_stream(
                   [
                     mcp_http.Status(200),
                     mcp_http.Headers([#("content-type", "application/json")]),
@@ -1990,10 +2042,11 @@ pub fn http_max_frame_bytes_cap_json_and_sse_test() {
                     mcp_http.BodyChunk(big_chunk),
                     mcp_http.Done,
                   ],
-                  Some(json_closed),
+                  json_closed,
+                  json_pulls,
                 ))
               False ->
-                Ok(scripted_http_stream(
+                Ok(tracked_stream(
                   [
                     mcp_http.Status(200),
                     mcp_http.Headers([#("content-type", "text/event-stream")]),
@@ -2001,9 +2054,11 @@ pub fn http_max_frame_bytes_cap_json_and_sse_test() {
                       bit_array.from_string("data: "),
                       big_chunk,
                     )),
+                    mcp_http.BodyChunk(bit_array.from_string("\n\n")),
                     mcp_http.Done,
                   ],
-                  Some(sse_closed),
+                  sse_closed,
+                  sse_pulls,
                 ))
             }
         }
@@ -2031,17 +2086,27 @@ pub fn http_max_frame_bytes_cap_json_and_sse_test() {
         )
       },
     )
-  // Oversized application/json body aborts and closes the stream immediately.
+  // Oversized application/json body aborts and closes the stream immediately
+  // without pulling the second body chunk (3 pulls: Status, Headers, chunk 1).
   let assert tool_provider.ToolErr(json_err) =
     call_when_ready(name, "big_json", "{}", 5000)
   should.be_true(string.contains(json_err, "max_frame_bytes"))
   let assert Ok(Nil) = process.receive(json_closed, 2000)
+  let assert Ok(Nil) = process.receive(json_pulls, 1000)
+  let assert Ok(Nil) = process.receive(json_pulls, 1000)
+  let assert Ok(Nil) = process.receive(json_pulls, 1000)
+  process.receive(json_pulls, 100) |> should.equal(Error(Nil))
 
-  // Oversized text/event-stream event aborts and closes the stream immediately.
+  // Oversized text/event-stream event aborts and closes the stream immediately
+  // without pulling the trailing chunk (3 pulls: Status, Headers, chunk 1).
   let assert tool_provider.ToolErr(sse_err) =
     call_when_ready(name, "big_sse", "{}", 5000)
   should.be_true(string.contains(sse_err, "max_frame_bytes"))
   let assert Ok(Nil) = process.receive(sse_closed, 2000)
+  let assert Ok(Nil) = process.receive(sse_pulls, 1000)
+  let assert Ok(Nil) = process.receive(sse_pulls, 1000)
+  let assert Ok(Nil) = process.receive(sse_pulls, 1000)
+  process.receive(sse_pulls, 100) |> should.equal(Error(Nil))
 
   mcp_adapter.stop(started.data)
 }

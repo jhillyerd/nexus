@@ -712,91 +712,106 @@ fn handle_update(
 ) -> #(State, Result(McpServerInfo, RegistryError)) {
   case dict.get(state.records, name) {
     Error(Nil) -> #(state, Error(Unknown))
-    Ok(rec) -> {
-      let existing_env_res = decrypt_env(state.key, name, rec.row.env_encrypted)
-      let merged_env_res = case existing_env_res {
-        Ok(existing) -> {
-          let after_clear =
-            list.fold(params.clear_env, existing, fn(acc, k) {
-              dict.delete(acc, k)
-            })
-          let merged =
-            dict.fold(params.env_updates, after_clear, fn(acc, k, v) {
-              dict.insert(acc, k, v)
-            })
-          Ok(merged)
-        }
-        Error(_) ->
-          // Undecryptable existing envelope: allow recovery when disabling or
-          // replacing without relying on old keys.
-          case params.enabled {
-            False -> Ok(params.env_updates)
-            True -> Error(DecryptFailed)
-          }
+    Ok(rec) ->
+      case rec.row.transport {
+        "stdio" -> handle_stdio_update(state, name, rec, params)
+        "http" -> #(
+          state,
+          Error(ValidationError("HTTP MCP transport is not supported yet")),
+        )
+        other -> #(
+          state,
+          Error(ValidationError("unsupported MCP transport: " <> other)),
+        )
       }
-      case merged_env_res {
-        Error(err) -> #(state, Error(err))
-        Ok(merged_env) ->
-          case
-            validate_server_config(
-              name,
-              params.command,
-              params.args,
-              merged_env,
-              params.timeout_ms,
-            )
-          {
-            Error(reason) -> #(state, Error(ValidationError(reason)))
-            Ok(server) ->
-              case encrypt_env(state.key, name, merged_env) {
-                Error(err) -> #(state, Error(err))
-                Ok(env_encrypted) -> {
-                  let #(cmd, args) = case server.transport {
-                    mcp.Stdio(command:, args:, ..) -> #(command, args)
-                    mcp.Http(..) ->
-                      panic as "HTTP transport cannot be persisted yet"
-                  }
-                  let new_row =
-                    StoredMcpServer(
-                      ..rec.row,
-                      enabled: params.enabled,
-                      transport: "stdio",
-                      command: Some(cmd),
-                      args_json: encode_string_list(args),
-                      env_encrypted: env_encrypted,
-                      url: None,
-                      headers_encrypted: None,
-                      timeout_ms: server.timeout_ms,
-                      key_version: 1,
-                      updated_at: timing.wall_now_s(),
+  }
+}
+
+fn handle_stdio_update(
+  state: State,
+  name: String,
+  rec: ServerRecord,
+  params: UpdateParams,
+) -> #(State, Result(McpServerInfo, RegistryError)) {
+  let existing_env_res = decrypt_env(state.key, name, rec.row.env_encrypted)
+  let merged_env_res = case existing_env_res {
+    Ok(existing) -> {
+      let after_clear =
+        list.fold(params.clear_env, existing, fn(acc, k) { dict.delete(acc, k) })
+      let merged =
+        dict.fold(params.env_updates, after_clear, fn(acc, k, v) {
+          dict.insert(acc, k, v)
+        })
+      Ok(merged)
+    }
+    Error(_) ->
+      // Undecryptable existing envelope: allow recovery when disabling or
+      // replacing without relying on old keys.
+      case params.enabled {
+        False -> Ok(params.env_updates)
+        True -> Error(DecryptFailed)
+      }
+  }
+  case merged_env_res {
+    Error(err) -> #(state, Error(err))
+    Ok(merged_env) ->
+      case
+        validate_server_config(
+          name,
+          params.command,
+          params.args,
+          merged_env,
+          params.timeout_ms,
+        )
+      {
+        Error(reason) -> #(state, Error(ValidationError(reason)))
+        Ok(server) ->
+          case encrypt_env(state.key, name, merged_env) {
+            Error(err) -> #(state, Error(err))
+            Ok(env_encrypted) -> {
+              let #(cmd, args) = case server.transport {
+                mcp.Stdio(command:, args:, ..) -> #(command, args)
+                mcp.Http(..) -> panic as "HTTP transport cannot be persisted yet"
+              }
+              let new_row =
+                StoredMcpServer(
+                  ..rec.row,
+                  enabled: params.enabled,
+                  transport: "stdio",
+                  command: Some(cmd),
+                  args_json: encode_string_list(args),
+                  env_encrypted: env_encrypted,
+                  url: None,
+                  headers_encrypted: None,
+                  timeout_ms: server.timeout_ms,
+                  key_version: 1,
+                  updated_at: timing.wall_now_s(),
+                )
+              case state.store.upsert_mcp_server(new_row) {
+                Error(err) -> #(state, Error(StoreFailed(err)))
+                Ok(Nil) -> {
+                  let env_keys = sorted_keys(merged_env)
+                  let updated_rec =
+                    reconcile_after_persist(
+                      state,
+                      new_row,
+                      rec.proc_name,
+                      server,
+                      env_keys,
+                      rec.running,
                     )
-                  case state.store.upsert_mcp_server(new_row) {
-                    Error(err) -> #(state, Error(StoreFailed(err)))
-                    Ok(Nil) -> {
-                      let env_keys = sorted_keys(merged_env)
-                      let updated_rec =
-                        reconcile_after_persist(
-                          state,
-                          new_row,
-                          rec.proc_name,
-                          server,
-                          env_keys,
-                          rec.running,
-                        )
-                      let next_state =
-                        State(
-                          ..state,
-                          records: dict.insert(state.records, name, updated_rec),
-                        )
-                      notify_change(next_state)
-                      #(next_state, Ok(to_info(next_state.key, updated_rec)))
-                    }
-                  }
+                  let next_state =
+                    State(
+                      ..state,
+                      records: dict.insert(state.records, name, updated_rec),
+                    )
+                  notify_change(next_state)
+                  #(next_state, Ok(to_info(next_state.key, updated_rec)))
                 }
               }
+            }
           }
       }
-    }
   }
 }
 

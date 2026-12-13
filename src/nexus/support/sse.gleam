@@ -4,15 +4,19 @@
 //// Streamable HTTP transport (`nexus/tools/mcp_http`).
 ////
 //// Handles:
+//// - Single-pass O(n) scanning over incoming chunks (no O(n^2) rescanning of
+////   the unfinished event buffer)
 //// - Incomplete multi-byte UTF-8 sequences split across TCP/HTTP chunk boundaries
 //// - Leading UTF-8 BOM (`U+FEFF`) stripping on the first chunk
 //// - `\r\n` and bare `\r` line-ending normalization (including `\r` / `\n` split
 ////   across chunk boundaries)
 //// - Bounded buffering: both the running unfinished event buffer (including any
 ////   carried UTF-8 prefix bytes) and every completed event frame are capped at
-////   `max_event_bytes` so a hostile server cannot trigger unbounded allocation
-//// - Extracting `data:` payloads per WHATWG SSE framing (joining multi-line
-////   `data:` fields with `\n`, stripping one optional leading space after `data:`)
+////   `max_event_bytes` without charging leading blank lines or event-terminating
+////   `\n\n` delimiter bytes against the event cap
+//// - Extracting `data:` payloads per WHATWG SSE framing (bare `data` -> `""`,
+////   literal `"data:"` prefix without grapheme dropping, stripping at most one
+////   leading ASCII space, joining multi-line `data:` fields with `\n`)
 
 import gleam/bit_array
 import gleam/list
@@ -32,7 +36,15 @@ pub opaque type Feeder {
     started: Bool,
     pending_utf8: BitArray,
     pending_cr: Bool,
-    buffer: String,
+    /// Accumulated slices of the current unfinished event (in reverse order),
+    /// excluding any trailing `\n` that may be the first byte of `\n\n`.
+    chunks: List(String),
+    /// Exact UTF-8 byte size of `chunks`.
+    buf_bytes: Int,
+    /// True when the current non-empty event ended with a single `\n` (held
+    /// outside `buf_bytes` until we see whether the next byte completes `\n\n`
+    /// or starts another line within the same event).
+    pending_lf: Bool,
   )
 }
 
@@ -43,7 +55,9 @@ pub fn new(max_event_bytes: Int) -> Feeder {
     started: False,
     pending_utf8: <<>>,
     pending_cr: False,
-    buffer: "",
+    chunks: [],
+    buf_bytes: 0,
+    pending_lf: False,
   )
 }
 
@@ -65,22 +79,34 @@ pub fn feed(
       let #(normalized, next_pending_cr) =
         normalize_line_endings(feeder.pending_cr, incoming)
       let pending_utf8_len = bit_array.byte_size(next_pending_utf8)
-      use #(events, next_buffer) <- result.try(parse_bounded(
-        feeder.buffer,
+      let state0 =
+        ScanState(
+          chunks: feeder.chunks,
+          buf_bytes: feeder.buf_bytes,
+          pending_lf: feeder.pending_lf,
+          events: [],
+        )
+      use state1 <- result.try(scan_normalized(
+        state0,
         normalized,
-        pending_utf8_len,
         feeder.max_event_bytes,
       ))
-      Ok(#(
-        events,
-        Feeder(
-          max_event_bytes: feeder.max_event_bytes,
-          started: next_started,
-          pending_utf8: next_pending_utf8,
-          pending_cr: next_pending_cr,
-          buffer: next_buffer,
-        ),
-      ))
+      case state1.buf_bytes + pending_utf8_len > feeder.max_event_bytes {
+        True -> Error(EventTooLarge)
+        False ->
+          Ok(#(
+            list.reverse(state1.events),
+            Feeder(
+              max_event_bytes: feeder.max_event_bytes,
+              started: next_started,
+              pending_utf8: next_pending_utf8,
+              pending_cr: next_pending_cr,
+              chunks: state1.chunks,
+              buf_bytes: state1.buf_bytes,
+              pending_lf: state1.pending_lf,
+            ),
+          ))
+      }
     }
   }
 }
@@ -204,61 +230,111 @@ fn normalize_line_endings(
   }
 }
 
-fn parse_bounded(
-  buffer: String,
+type ScanState {
+  ScanState(
+    chunks: List(String),
+    buf_bytes: Int,
+    pending_lf: Bool,
+    events: List(String),
+  )
+}
+
+fn scan_normalized(
+  state: ScanState,
   normalized: String,
-  pending_utf8_len: Int,
   max_event_bytes: Int,
-) -> Result(#(List(String), String), Error) {
+) -> Result(ScanState, Error) {
   case normalized {
-    "" ->
-      case string.byte_size(buffer) + pending_utf8_len > max_event_bytes {
-        True -> Error(EventTooLarge)
-        False -> Ok(#([], buffer))
-      }
-    _ -> {
-      let full = buffer <> normalized
-      let parts = string.split(full, "\n\n")
-      case list.reverse(parts) {
-        [next_buffer, ..rev_frames] -> {
-          use events <- result.try(
-            collect_bounded_frames(
-              list.reverse(rev_frames),
-              max_event_bytes,
-              [],
-            ),
-          )
-          case
-            string.byte_size(next_buffer) + pending_utf8_len > max_event_bytes
-          {
-            True -> Error(EventTooLarge)
-            False -> Ok(#(events, next_buffer))
-          }
-        }
-        [] -> Ok(#([], ""))
-      }
-    }
+    "" -> Ok(state)
+    _ -> scan_parts(state, string.split(normalized, "\n"), max_event_bytes)
   }
 }
 
-fn collect_bounded_frames(
-  frames: List(String),
+fn scan_parts(
+  state: ScanState,
+  parts: List(String),
   max_event_bytes: Int,
-  acc: List(String),
-) -> Result(List(String), Error) {
-  case frames {
-    [] -> Ok(list.reverse(acc))
-    [frame, ..rest] ->
-      case string.byte_size(frame) > max_event_bytes {
-        True -> Error(EventTooLarge)
-        False -> {
-          let next_acc = case frame_data(frame) {
-            Ok(data) -> [data, ..acc]
-            Error(Nil) -> acc
+) -> Result(ScanState, Error) {
+  case parts {
+    [] -> Ok(state)
+    // Last element has no trailing '\n': append any non-empty tail to the
+    // running event without changing `pending_lf` when empty.
+    [tail] -> append_piece(state, tail, False, max_event_bytes)
+    // Non-last element is followed by '\n'.
+    [part, ..rest] ->
+      case part, state.chunks, state.pending_lf {
+        // Leading blank line outside any event: ignore as separator.
+        "", [], _ -> scan_parts(state, rest, max_event_bytes)
+        // Second consecutive '\n' after a non-empty event: dispatch event
+        // without charging either delimiter byte against `max_event_bytes`.
+        "", _, True -> {
+          let frame = string.concat(list.reverse(state.chunks))
+          let next_events = case frame_data(frame) {
+            Ok(data) -> [data, ..state.events]
+            Error(Nil) -> state.events
           }
-          collect_bounded_frames(rest, max_event_bytes, next_acc)
+          scan_parts(
+            ScanState(
+              chunks: [],
+              buf_bytes: 0,
+              pending_lf: False,
+              events: next_events,
+            ),
+            rest,
+            max_event_bytes,
+          )
+        }
+        // First '\n' at the end of a line in the current event: hold the LF.
+        "", _, False ->
+          scan_parts(
+            ScanState(..state, pending_lf: True),
+            rest,
+            max_event_bytes,
+          )
+        // Non-empty line followed by '\n'.
+        _, _, _ -> {
+          use next <- result.try(append_piece(
+            state,
+            part,
+            True,
+            max_event_bytes,
+          ))
+          scan_parts(next, rest, max_event_bytes)
         }
       }
+  }
+}
+
+fn append_piece(
+  state: ScanState,
+  piece: String,
+  followed_by_lf: Bool,
+  max_event_bytes: Int,
+) -> Result(ScanState, Error) {
+  case piece {
+    "" -> Ok(state)
+    _ -> {
+      let piece_bytes = string.byte_size(piece)
+      let #(next_chunks, next_bytes) = case state.pending_lf {
+        True -> #(
+          [piece, "\n", ..state.chunks],
+          state.buf_bytes + 1 + piece_bytes,
+        )
+        False -> #([piece, ..state.chunks], state.buf_bytes + piece_bytes)
+      }
+      case next_bytes > max_event_bytes {
+        True -> Error(EventTooLarge)
+        False ->
+          Ok(
+            ScanState(
+              ..state,
+              chunks: next_chunks,
+              buf_bytes: next_bytes,
+              pending_lf: followed_by_lf,
+            ),
+          )
+      }
+    }
   }
 }
 
@@ -266,13 +342,11 @@ fn frame_data(frame: String) -> Result(String, Nil) {
   frame
   |> string.split("\n")
   |> list.filter_map(fn(line) {
-    case string.starts_with(line, "data:") {
-      True ->
-        case string.drop_start(line, 5) {
-          " " <> value -> Ok(value)
-          value -> Ok(value)
-        }
-      False -> Error(Nil)
+    case line {
+      "data" -> Ok("")
+      "data: " <> value -> Ok(value)
+      "data:" <> value -> Ok(value)
+      _ -> Error(Nil)
     }
   })
   |> data_lines_value

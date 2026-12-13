@@ -158,7 +158,9 @@ pub fn open_with_client(
 type SessionMsg {
   SendFrame(line: String)
   RecordSessionId(sid: String, reply: Subject(Nil))
+  RecordProtocolVersion(version: String, reply: Subject(Nil))
   ClearSessionId
+  InitNotifDone(result: Result(Nil, String))
   PostDone
   Close
   OwnerDown
@@ -174,6 +176,9 @@ type SessionState {
     events: Subject(mcp.TransportEvent),
     client: HttpClient,
     session_id: Option(String),
+    protocol_version: String,
+    init_notif_in_flight: Bool,
+    pending_after_init: List(String),
     in_flight: Int,
   )
 }
@@ -203,6 +208,9 @@ fn start_session_actor(
         events: events,
         client: client,
         session_id: None,
+        protocol_version: mcp.protocol_version,
+        init_notif_in_flight: False,
+        pending_after_init: [],
         in_flight: 0,
       )
     Ok(
@@ -227,7 +235,40 @@ fn handle_session(
       actor.continue(SessionState(..state, session_id: Some(sid)))
     }
 
+    RecordProtocolVersion(version, reply) -> {
+      process.send(reply, Nil)
+      actor.continue(SessionState(..state, protocol_version: version))
+    }
+
     ClearSessionId -> actor.continue(SessionState(..state, session_id: None))
+
+    InitNotifDone(outcome) ->
+      case outcome {
+        Ok(Nil) -> {
+          let queued = list.reverse(state.pending_after_init)
+          let base =
+            SessionState(
+              ..state,
+              init_notif_in_flight: False,
+              pending_after_init: [],
+            )
+          let next = list.fold(queued, base, dispatch_post_frame)
+          actor.continue(next)
+        }
+        Error(reason) -> {
+          process.send(
+            state.events,
+            mcp.Closed("notifications/initialized failed: " <> reason),
+          )
+          actor.continue(
+            SessionState(
+              ..state,
+              init_notif_in_flight: False,
+              pending_after_init: [],
+            ),
+          )
+        }
+      }
 
     PostDone ->
       actor.continue(
@@ -235,24 +276,15 @@ fn handle_session(
       )
 
     SendFrame(line) ->
-      case state.in_flight >= max_in_flight_posts {
-        True -> {
-          emit_request_error(
-            state.events,
-            extract_request_id(line),
-            "too many concurrent HTTP MCP requests",
+      case state.init_notif_in_flight {
+        True ->
+          actor.continue(
+            SessionState(..state, pending_after_init: [
+              line,
+              ..state.pending_after_init
+            ]),
           )
-          actor.continue(state)
-        }
-        False -> {
-          let sid = state.session_id
-          let _ =
-            process.spawn_unlinked(fn() {
-              let _ = rescue.rescue(fn() { execute_post(state, sid, line) })
-              process.send(state.self, PostDone)
-            })
-          actor.continue(SessionState(..state, in_flight: state.in_flight + 1))
-        }
+        False -> actor.continue(dispatch_post_frame(state, line))
       }
 
     Close -> {
@@ -270,12 +302,67 @@ fn handle_session(
   }
 }
 
+fn dispatch_post_frame(state: SessionState, line: String) -> SessionState {
+  let is_init_notif = is_initialized_notification(line)
+  case state.in_flight >= max_in_flight_posts {
+    True -> {
+      case is_init_notif {
+        True ->
+          process.send(
+            state.self,
+            InitNotifDone(Error("too many concurrent HTTP MCP requests")),
+          )
+        False ->
+          emit_request_error(
+            state.events,
+            extract_request_id(line),
+            "too many concurrent HTTP MCP requests",
+          )
+      }
+      state
+    }
+    False -> {
+      let sid = state.session_id
+      let version = state.protocol_version
+      let _ =
+        process.spawn_unlinked(fn() {
+          case
+            rescue.rescue(fn() {
+              execute_post(state, sid, version, line, is_init_notif)
+            })
+          {
+            Ok(outcome) ->
+              case is_init_notif {
+                True -> process.send(state.self, InitNotifDone(outcome))
+                False -> Nil
+              }
+            Error(_) ->
+              case is_init_notif {
+                True ->
+                  process.send(
+                    state.self,
+                    InitNotifDone(Error("HTTP worker crashed")),
+                  )
+                False -> Nil
+              }
+          }
+          process.send(state.self, PostDone)
+        })
+      SessionState(
+        ..state,
+        init_notif_in_flight: state.init_notif_in_flight || is_init_notif,
+        in_flight: state.in_flight + 1,
+      )
+    }
+  }
+}
+
 fn send_delete(state: SessionState, sid: String) -> Nil {
   let req =
     HttpRequest(
       method: Delete,
       url: state.url,
-      headers: build_delete_headers(state.headers, sid),
+      headers: build_delete_headers(state.headers, sid, state.protocol_version),
       body: "",
       timeout_ms: delete_timeout_ms,
     )
@@ -308,19 +395,29 @@ fn drain_delete(stream: HttpStream, steps: Int) -> Nil {
 fn execute_post(
   state: SessionState,
   sent_session_id: Option(String),
+  protocol_version: String,
   line: String,
-) -> Nil {
+  is_init_notif: Bool,
+) -> Result(Nil, String) {
   let request_id = extract_request_id(line)
+  let is_initialize = is_initialize_request(line)
   let req =
     HttpRequest(
       method: Post,
       url: state.url,
-      headers: build_post_headers(state.headers, sent_session_id),
+      headers: build_post_headers(
+        state.headers,
+        sent_session_id,
+        protocol_version,
+      ),
       body: line,
       timeout_ms: state.deadline_ms,
     )
   case state.client(req) {
-    Error(reason) -> emit_request_error(state.events, request_id, reason)
+    Error(reason) -> {
+      emit_request_error(state.events, request_id, reason)
+      Error(reason)
+    }
     Ok(stream) -> {
       let ctx =
         PostCtx(
@@ -329,6 +426,8 @@ fn execute_post(
           max_frame_bytes: state.max_frame_bytes,
           request_id: request_id,
           sent_session_id: sent_session_id,
+          is_initialize: is_initialize,
+          is_init_notif: is_init_notif,
         )
       drive_stream(stream, ctx, AwaitingStatus)
     }
@@ -342,6 +441,8 @@ type PostCtx {
     max_frame_bytes: Int,
     request_id: Option(Int),
     sent_session_id: Option(String),
+    is_initialize: Bool,
+    is_init_notif: Bool,
   )
 }
 
@@ -350,22 +451,24 @@ type StreamPhase {
   AwaitingHeaders(status: Int)
   AcceptedNoBody(status: Int, seen_bytes: Int)
   JsonBody(buf: BitArray)
-  SseBody(feeder: sse.Feeder, emitted: Bool)
+  SseBody(feeder: sse.Feeder, replied: Bool)
   ErrorBody(status: Int, buf: BitArray)
 }
 
-fn drive_stream(stream: HttpStream, ctx: PostCtx, phase: StreamPhase) -> Nil {
+fn drive_stream(
+  stream: HttpStream,
+  ctx: PostCtx,
+  phase: StreamPhase,
+) -> Result(Nil, String) {
   case stream.next() {
     Status(code) ->
       case phase {
         AwaitingStatus -> drive_stream(stream, ctx, AwaitingHeaders(code))
         _ -> {
           stream.close()
-          emit_request_error(
-            ctx.events,
-            ctx.request_id,
-            "unexpected duplicate HTTP status frame",
-          )
+          let reason = "unexpected duplicate HTTP status frame"
+          emit_request_error(ctx.events, ctx.request_id, reason)
+          Error(reason)
         }
       }
 
@@ -374,11 +477,9 @@ fn drive_stream(stream: HttpStream, ctx: PostCtx, phase: StreamPhase) -> Nil {
         AwaitingHeaders(status) -> on_headers(stream, ctx, status, resp_headers)
         _ -> {
           stream.close()
-          emit_request_error(
-            ctx.events,
-            ctx.request_id,
-            "unexpected out-of-order HTTP headers frame",
-          )
+          let reason = "unexpected out-of-order HTTP headers frame"
+          emit_request_error(ctx.events, ctx.request_id, reason)
+          Error(reason)
         }
       }
 
@@ -386,16 +487,17 @@ fn drive_stream(stream: HttpStream, ctx: PostCtx, phase: StreamPhase) -> Nil {
       case phase {
         AwaitingStatus -> {
           stream.close()
-          emit_request_error(
-            ctx.events,
-            ctx.request_id,
-            "HTTP response body arrived before status",
-          )
+          let reason = "HTTP response body arrived before status"
+          emit_request_error(ctx.events, ctx.request_id, reason)
+          Error(reason)
         }
         AwaitingHeaders(status) ->
           // Treat missing headers as empty header list.
           case classify_response(ctx, status, []) {
-            StopWithClose -> stream.close()
+            StopWithClose(outcome) -> {
+              stream.close()
+              outcome
+            }
             ContinueWith(next_phase) ->
               on_body_chunk(stream, ctx, next_phase, bits)
           }
@@ -410,12 +512,13 @@ fn drive_stream(stream: HttpStream, ctx: PostCtx, phase: StreamPhase) -> Nil {
     Failed(reason) -> {
       stream.close()
       emit_request_error(ctx.events, ctx.request_id, reason)
+      Error(reason)
     }
   }
 }
 
 type HeaderDecision {
-  StopWithClose
+  StopWithClose(Result(Nil, String))
   ContinueWith(StreamPhase)
 }
 
@@ -424,9 +527,12 @@ fn on_headers(
   ctx: PostCtx,
   status: Int,
   resp_headers: List(#(String, String)),
-) -> Nil {
+) -> Result(Nil, String) {
   case classify_response(ctx, status, resp_headers) {
-    StopWithClose -> stream.close()
+    StopWithClose(outcome) -> {
+      stream.close()
+      outcome
+    }
     ContinueWith(next_phase) -> drive_stream(stream, ctx, next_phase)
   }
 }
@@ -467,8 +573,12 @@ fn classify_response(
       case ctx.sent_session_id {
         Some(_) -> {
           process.send(ctx.session, ClearSessionId)
-          process.send(ctx.events, mcp.Closed("HTTP 404: MCP session expired"))
-          StopWithClose
+          let reason = "HTTP 404: MCP session expired"
+          case ctx.is_init_notif {
+            True -> Nil
+            False -> process.send(ctx.events, mcp.Closed(reason))
+          }
+          StopWithClose(Error(reason))
         }
         None -> ContinueWith(ErrorBody(404, <<>>))
       }
@@ -480,21 +590,16 @@ fn classify_response(
             "text/event-stream" ->
               ContinueWith(SseBody(sse.new(ctx.max_frame_bytes), False))
             other -> {
-              emit_request_error(
-                ctx.events,
-                ctx.request_id,
-                "unexpected Content-Type: " <> other,
-              )
-              StopWithClose
+              let reason = "unexpected Content-Type: " <> other
+              emit_request_error(ctx.events, ctx.request_id, reason)
+              StopWithClose(Error(reason))
             }
           }
         None -> {
-          emit_request_error(
-            ctx.events,
-            ctx.request_id,
-            "missing Content-Type header on HTTP " <> int.to_string(code),
-          )
-          StopWithClose
+          let reason =
+            "missing Content-Type header on HTTP " <> int.to_string(code)
+          emit_request_error(ctx.events, ctx.request_id, reason)
+          StopWithClose(Error(reason))
         }
       }
     code -> ContinueWith(ErrorBody(code, <<>>))
@@ -506,7 +611,7 @@ fn on_body_chunk(
   ctx: PostCtx,
   phase: StreamPhase,
   bits: BitArray,
-) -> Nil {
+) -> Result(Nil, String) {
   case phase {
     AcceptedNoBody(status, seen) -> {
       let next_seen = seen + bit_array.byte_size(bits)
@@ -526,46 +631,51 @@ fn on_body_chunk(
       {
         True -> {
           stream.close()
-          emit_request_error(
-            ctx.events,
-            ctx.request_id,
-            "HTTP response exceeded max_frame_bytes",
-          )
+          let reason = "HTTP response exceeded max_frame_bytes"
+          emit_request_error(ctx.events, ctx.request_id, reason)
+          Error(reason)
         }
         False ->
           drive_stream(stream, ctx, JsonBody(bit_array.append(buf, bits)))
       }
 
-    SseBody(feeder, emitted) ->
+    SseBody(feeder, replied) ->
       case sse.feed(feeder, bits) {
         Error(sse.InvalidUtf8) -> {
           stream.close()
-          emit_request_error(
-            ctx.events,
-            ctx.request_id,
-            "SSE stream contained non-UTF-8 bytes",
-          )
+          let reason = "SSE stream contained non-UTF-8 bytes"
+          emit_request_error(ctx.events, ctx.request_id, reason)
+          Error(reason)
         }
         Error(sse.EventTooLarge) -> {
           stream.close()
-          emit_request_error(
-            ctx.events,
-            ctx.request_id,
-            "SSE event exceeded max_frame_bytes",
-          )
+          let reason = "SSE event exceeded max_frame_bytes"
+          emit_request_error(ctx.events, ctx.request_id, reason)
+          Error(reason)
         }
         Ok(#(payloads, next_feeder)) -> {
-          let next_emitted =
-            list.fold(payloads, emitted, fn(did_emit, payload) {
+          let next_replied =
+            list.fold(payloads, replied, fn(did_reply, payload) {
               case compact_json_frame(payload) {
-                "" -> did_emit
+                "" -> did_reply
                 line -> {
+                  record_negotiated_version(ctx, line)
                   emit_frame(ctx.events, line)
-                  True
+                  did_reply || is_response_for_id(line, ctx.request_id)
                 }
               }
             })
-          drive_stream(stream, ctx, SseBody(next_feeder, next_emitted))
+          // Once the matching JSON-RPC reply for this POST has been forwarded,
+          // close the SSE stream immediately to release the POST slot even if
+          // the server keeps sending keepalives.
+          case next_replied {
+            True -> {
+              stream.close()
+              Ok(Nil)
+            }
+            False ->
+              drive_stream(stream, ctx, SseBody(next_feeder, next_replied))
+          }
         }
       }
 
@@ -580,18 +690,20 @@ fn on_body_chunk(
       }
     }
 
-    AwaitingStatus | AwaitingHeaders(_) -> stream.close()
+    AwaitingStatus | AwaitingHeaders(_) -> {
+      stream.close()
+      Ok(Nil)
+    }
   }
 }
 
-fn on_done(ctx: PostCtx, phase: StreamPhase) -> Nil {
+fn on_done(ctx: PostCtx, phase: StreamPhase) -> Result(Nil, String) {
   case phase {
-    AwaitingStatus ->
-      emit_request_error(
-        ctx.events,
-        ctx.request_id,
-        "HTTP connection closed before status",
-      )
+    AwaitingStatus -> {
+      let reason = "HTTP connection closed before status"
+      emit_request_error(ctx.events, ctx.request_id, reason)
+      Error(reason)
+    }
 
     AwaitingHeaders(status) ->
       case status {
@@ -600,10 +712,12 @@ fn on_done(ctx: PostCtx, phase: StreamPhase) -> Nil {
           case ctx.sent_session_id {
             Some(_) -> {
               process.send(ctx.session, ClearSessionId)
-              process.send(
-                ctx.events,
-                mcp.Closed("HTTP 404: MCP session expired"),
-              )
+              let reason = "HTTP 404: MCP session expired"
+              case ctx.is_init_notif {
+                True -> Nil
+                False -> process.send(ctx.events, mcp.Closed(reason))
+              }
+              Error(reason)
             }
             None -> emit_http_status_error(ctx, 404, <<>>)
           }
@@ -612,68 +726,86 @@ fn on_done(ctx: PostCtx, phase: StreamPhase) -> Nil {
 
     AcceptedNoBody(status, _) ->
       case ctx.request_id {
-        None -> Nil
-        Some(_) ->
-          emit_request_error(
-            ctx.events,
-            ctx.request_id,
+        None -> Ok(Nil)
+        Some(_) -> {
+          let reason =
             "unexpected HTTP "
-              <> int.to_string(status)
-              <> " for JSON-RPC request",
-          )
+            <> int.to_string(status)
+            <> " for JSON-RPC request"
+          emit_request_error(ctx.events, ctx.request_id, reason)
+          Error(reason)
+        }
       }
 
     JsonBody(buf) ->
       case bit_array.to_string(buf) {
-        Error(Nil) ->
-          emit_request_error(
-            ctx.events,
-            ctx.request_id,
-            "HTTP response contained non-UTF-8 bytes",
-          )
+        Error(Nil) -> {
+          let reason = "HTTP response contained non-UTF-8 bytes"
+          emit_request_error(ctx.events, ctx.request_id, reason)
+          Error(reason)
+        }
         Ok(text) ->
           case compact_json_frame(text) {
             "" ->
               case ctx.request_id {
-                None -> Nil
-                Some(_) ->
-                  emit_request_error(
-                    ctx.events,
-                    ctx.request_id,
-                    "HTTP 200 response body was empty",
-                  )
+                None -> Ok(Nil)
+                Some(_) -> {
+                  let reason = "HTTP 200 response body was empty"
+                  emit_request_error(ctx.events, ctx.request_id, reason)
+                  Error(reason)
+                }
               }
-            line -> emit_frame(ctx.events, line)
+            line -> {
+              record_negotiated_version(ctx, line)
+              emit_frame(ctx.events, line)
+              Ok(Nil)
+            }
           }
       }
 
-    SseBody(feeder, emitted) ->
+    SseBody(feeder, replied) ->
       case sse.finish(feeder) {
-        Error(sse.InvalidUtf8) ->
-          emit_request_error(
-            ctx.events,
-            ctx.request_id,
-            "SSE stream contained non-UTF-8 bytes",
-          )
-        Error(sse.EventTooLarge) ->
-          emit_request_error(
-            ctx.events,
-            ctx.request_id,
-            "SSE event exceeded max_frame_bytes",
-          )
+        Error(sse.InvalidUtf8) -> {
+          let reason = "SSE stream contained non-UTF-8 bytes"
+          emit_request_error(ctx.events, ctx.request_id, reason)
+          Error(reason)
+        }
+        Error(sse.EventTooLarge) -> {
+          let reason = "SSE event exceeded max_frame_bytes"
+          emit_request_error(ctx.events, ctx.request_id, reason)
+          Error(reason)
+        }
         Ok(Nil) ->
-          case emitted, ctx.request_id {
-            False, Some(_) ->
-              emit_request_error(
-                ctx.events,
-                ctx.request_id,
-                "SSE stream ended without a JSON-RPC reply",
-              )
-            _, _ -> Nil
+          case replied, ctx.request_id {
+            False, Some(_) -> {
+              let reason = "SSE stream ended without a JSON-RPC reply"
+              emit_request_error(ctx.events, ctx.request_id, reason)
+              Error(reason)
+            }
+            _, _ -> Ok(Nil)
           }
       }
 
     ErrorBody(status, buf) -> emit_http_status_error(ctx, status, buf)
+  }
+}
+
+fn record_negotiated_version(ctx: PostCtx, line: String) -> Nil {
+  case ctx.is_initialize {
+    False -> Nil
+    True ->
+      case extract_negotiated_protocol_version(line) {
+        None -> Nil
+        Some(version) -> {
+          let _ =
+            rescue.rescue(fn() {
+              actor.call(ctx.session, 5000, fn(reply) {
+                RecordProtocolVersion(version, reply)
+              })
+            })
+          Nil
+        }
+      }
   }
 }
 
@@ -692,13 +824,18 @@ fn emit_request_error(
   }
 }
 
-fn emit_http_status_error(ctx: PostCtx, status: Int, body: BitArray) -> Nil {
+fn emit_http_status_error(
+  ctx: PostCtx,
+  status: Int,
+  body: BitArray,
+) -> Result(Nil, String) {
   let snippet = error_snippet(body)
   let reason = case snippet {
     "" -> "HTTP " <> int.to_string(status)
     text -> "HTTP " <> int.to_string(status) <> ": " <> text
   }
   emit_request_error(ctx.events, ctx.request_id, reason)
+  Error(reason)
 }
 
 // ---------------------------------------------------------------------------
@@ -711,11 +848,12 @@ fn emit_http_status_error(ctx: PostCtx, status: Int, body: BitArray) -> Nil {
 pub fn build_post_headers(
   custom_headers: List(#(String, String)),
   session_id: Option(String),
+  protocol_version: String,
 ) -> List(#(String, String)) {
   let base = [
     #("content-type", "application/json"),
     #("accept", "application/json, text/event-stream"),
-    #("mcp-protocol-version", mcp.protocol_version),
+    #("mcp-protocol-version", protocol_version),
   ]
   let with_session = case session_id {
     Some(sid) -> list.append(base, [#("mcp-session-id", sid)])
@@ -730,9 +868,10 @@ pub fn build_post_headers(
 pub fn build_delete_headers(
   custom_headers: List(#(String, String)),
   session_id: String,
+  protocol_version: String,
 ) -> List(#(String, String)) {
   let base = [
-    #("mcp-protocol-version", mcp.protocol_version),
+    #("mcp-protocol-version", protocol_version),
     #("mcp-session-id", session_id),
   ]
   let safe_custom =
@@ -752,16 +891,89 @@ fn is_reserved_header(name: String) -> Bool {
   }
 }
 
-/// Extract the integer JSON-RPC `id` from an outbound frame, if it is a
-/// request (`None` for notifications such as `notifications/initialized`).
+/// Extract the integer JSON-RPC `id` from an outbound client REQUEST frame
+/// (requires a string `"method"` field so notifications and replies to
+/// server-initiated requests like `ping` return `None`).
 pub fn extract_request_id(frame: String) -> Option(Int) {
   let decoder = {
+    use _method <- decode.field("method", decode.string)
     use id <- decode.optional_field("id", None, decode.optional(decode.int))
     decode.success(id)
   }
   case json.parse(frame, decoder) {
     Ok(Some(id)) -> Some(id)
     _ -> None
+  }
+}
+
+fn is_initialize_request(frame: String) -> Bool {
+  let decoder = {
+    use method <- decode.field("method", decode.string)
+    decode.success(method == "initialize")
+  }
+  case json.parse(frame, decoder) {
+    Ok(True) -> True
+    _ -> False
+  }
+}
+
+fn is_initialized_notification(frame: String) -> Bool {
+  let decoder = {
+    use method <- decode.field("method", decode.string)
+    use id <- decode.optional_field("id", None, decode.optional(decode.dynamic))
+    decode.success(method == "notifications/initialized" && id == None)
+  }
+  case json.parse(frame, decoder) {
+    Ok(True) -> True
+    _ -> False
+  }
+}
+
+fn extract_negotiated_protocol_version(frame: String) -> Option(String) {
+  let result_decoder = {
+    use version <- decode.optional_field(
+      "protocolVersion",
+      None,
+      decode.optional(decode.string),
+    )
+    decode.success(version)
+  }
+  let decoder = {
+    use version <- decode.optional_field(
+      "result",
+      None,
+      decode.optional(result_decoder),
+    )
+    decode.success(option.flatten(version))
+  }
+  case json.parse(frame, decoder) {
+    Ok(Some(v)) ->
+      case string.trim(v) {
+        "" -> None
+        trimmed -> Some(trimmed)
+      }
+    _ -> None
+  }
+}
+
+fn is_response_for_id(frame: String, expected_id: Option(Int)) -> Bool {
+  case expected_id {
+    None -> False
+    Some(target) -> {
+      let decoder = {
+        use method <- decode.optional_field(
+          "method",
+          None,
+          decode.optional(decode.string),
+        )
+        use id <- decode.optional_field("id", None, decode.optional(decode.int))
+        decode.success(method == None && id == Some(target))
+      }
+      case json.parse(frame, decoder) {
+        Ok(True) -> True
+        _ -> False
+      }
+    }
   }
 }
 
@@ -853,14 +1065,17 @@ fn error_snippet(body: BitArray) -> String {
 @external(erlang, "nexus_boot_ffi", "ensure_hackney_started")
 fn ensure_hackney_started() -> Result(Nil, String)
 
-@external(erlang, "nexus_boot_ffi", "hackney_stream_start")
-fn hackney_stream_start(
+@external(erlang, "nexus_boot_ffi", "hackney_stream_start_once")
+fn hackney_stream_start_once(
   method: Method,
   url: String,
   headers: List(#(String, String)),
   body: BytesTree,
   recv_timeout: Int,
 ) -> Result(hackney.HackneyResponse, hackney.Error)
+
+@external(erlang, "nexus_boot_ffi", "hackney_stream_next")
+fn hackney_stream_next(ref: hackney.ClientRef) -> Nil
 
 fn hackney_client(req: HttpRequest) -> Result(HttpStream, String) {
   use Nil <- result.try(
@@ -869,7 +1084,7 @@ fn hackney_client(req: HttpRequest) -> Result(HttpStream, String) {
   )
   let recv_timeout = int.max(req.timeout_ms, 1000)
   case
-    hackney_stream_start(
+    hackney_stream_start_once(
       req.method,
       req.url,
       req.headers,
@@ -902,9 +1117,18 @@ fn receive_for_ref(
       )
     Ok(#(ref, msg)) if ref == expected_ref ->
       case msg {
-        hackney.Status(code) -> Status(code)
-        hackney.Headers(headers) -> Headers(headers)
-        hackney.Binary(bits) -> BodyChunk(bits)
+        hackney.Status(code) -> {
+          hackney_stream_next(expected_ref)
+          Status(code)
+        }
+        hackney.Headers(headers) -> {
+          hackney_stream_next(expected_ref)
+          Headers(headers)
+        }
+        hackney.Binary(bits) -> {
+          hackney_stream_next(expected_ref)
+          BodyChunk(bits)
+        }
         hackney.DoneStreaming -> Done
         hackney.Redirect(..) | hackney.SeeOther(..) ->
           Failed("unexpected HTTP redirect from MCP server")
