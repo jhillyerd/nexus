@@ -528,9 +528,10 @@ pub fn spam_then_final_item_survives_test() {
 // ---------------------------------------------------------------------------
 
 /// With the flag off, the registry is exactly the pre-codemode schema
-/// list — the frozen envelope is unchanged until codemode is enabled.
+/// list — opting out keeps the frozen envelope unchanged.
 pub fn registry_unchanged_with_flag_off_test() {
-  let names = tools.default(base_config()) |> spec_names
+  let cfg = config.Config(..base_config(), codemode: False)
+  let names = tools.default(cfg) |> spec_names
   should.equal(names, ["web_fetch"])
 }
 

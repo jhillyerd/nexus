@@ -103,8 +103,8 @@ pub type Config {
     /// (so a fast follow-up message cancels it before it starts).
     utility_delay_ms: Int,
     /// Codemode (codemode plan phase 1): register the Lua-script tool.
-    /// Off keeps the tool schema list byte-identical to the pre-codemode
-    /// registry (KV-cache contract rule 4).
+    /// On by default; `false` keeps the tool schema list byte-identical
+    /// to the pre-codemode registry (KV-cache contract rule 4).
     codemode: Bool,
     /// Codemode: per-script wall-clock deadline in ms.
     codemode_timeout_ms: Int,
@@ -474,9 +474,9 @@ fn parse_env(
     "NEXUS_UTILITY_DELAY_MS",
     1500,
   ))
-  // ---- Codemode (codemode plan phase 1). Off by default so the frozen
-  // tool envelope is unchanged until explicitly enabled.
-  use codemode <- result.try(optional_bool(get, "NEXUS_CODEMODE", False))
+  // ---- Codemode (codemode plan phase 1). On by default: new installs
+  // are expected to want it; set NEXUS_CODEMODE=false to opt out.
+  use codemode <- result.try(optional_bool(get, "NEXUS_CODEMODE", True))
   use codemode_timeout_ms <- result.try(optional_min_int(
     get,
     "NEXUS_CODEMODE_TIMEOUT_MS",

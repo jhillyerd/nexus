@@ -199,7 +199,10 @@ pub fn system_prompt_gains_codemode_ascii_note_test() {
 }
 
 pub fn system_prompt_without_codemode_has_no_ascii_note_test() {
-  set_all([#("NEXUS_ENCRYPTION_KEY", key_b64)])
+  set_all([
+    #("NEXUS_ENCRYPTION_KEY", key_b64),
+    #("NEXUS_CODEMODE", "false"),
+  ])
   let assert Ok(cfg) = config.load()
   should.be_false(cfg.system_prompt |> string.contains("ASCII"))
 }
@@ -258,12 +261,12 @@ pub fn load_rejects_negative_http_fetch_timeout_test() {
 // Codemode (phase 1)
 // ---------------------------------------------------------------------------
 
-/// Off by default: the frozen tool envelope is byte-identical to the
-/// pre-codemode registry until the flag is explicitly set.
+/// On by default: new installs are expected to want codemode; set
+/// NEXUS_CODEMODE=false to opt out.
 pub fn load_codemode_defaults_test() {
   set_all([#("NEXUS_ENCRYPTION_KEY", key_b64)])
   let assert Ok(cfg) = config.load()
-  cfg.codemode |> should.equal(False)
+  cfg.codemode |> should.equal(True)
   cfg.codemode_timeout_ms |> should.equal(30_000)
   cfg.codemode_max_output_chars |> should.equal(32_768)
 }
