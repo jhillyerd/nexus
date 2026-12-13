@@ -1,4 +1,4 @@
-//// The environment domain (docs/plans/environments.md, Phase 1): the
+//// The environment domain (docs/plans/completed/environments.md, Phase 1): the
 //// place where environment tools execute, addressed from a frozen
 //// toolset by a `target` string.
 ////

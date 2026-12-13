@@ -35,7 +35,7 @@ story needs beyond that already shipped with environments 2b-3:
 The only missing piece is a credential that outlives one process and a
 way to mint it without knowing the UI token. This plan is environments
 Phase 2's deferred "Pairing UX" detail work
-(`docs/plans/environments.md`, "Auth and persistence for nodes (P2)").
+(`docs/plans/completed/environments.md`, "Auth and persistence for nodes (P2)").
 
 ## Vocabulary
 

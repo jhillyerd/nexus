@@ -1,4 +1,4 @@
-//// Offline node-store tests (docs/plans/environments.md, Phase 2b).
+//// Offline node-store tests (docs/plans/completed/environments.md, Phase 2b).
 ////
 //// The `node` table's seam contract against the in-memory mock: pair
 //// (insert), stateless verification lookup (get-by-name), boot load

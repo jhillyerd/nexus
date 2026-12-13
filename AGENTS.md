@@ -332,7 +332,7 @@ stays open, one runtime per connection.
 
 ## Environment / workspace invariants (Phase 1 shipped)
 
-`docs/plans/environments.md` carries the full design and as-built
+`docs/plans/completed/environments.md` carries the full design and as-built
 deltas; the rules that bite silently:
 
 - **Env tools join the default set only while a root can be frozen.**
@@ -475,7 +475,7 @@ deltas; the rules that bite silently:
 
 ## Node protocol invariants (environments 2b-3 shipped)
 
-`docs/plans/environments.md` §2b-3 carries the design and as-built
+`docs/plans/completed/environments.md` §2b-3 carries the design and as-built
  deltas; the rules that bite silently:
 
 - **Only the socket-owner process sends frames.** mist panics on a
