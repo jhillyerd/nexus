@@ -130,11 +130,11 @@ pub type NewThread {
     /// Workspace directory sharing mode copied from the creating bot
     /// (workspace-sandbox plan Phase 3).
     workspace_mode: bot.WorkspaceMode,
-    /// Workspace outbound network tier frozen onto the thread at creation
-    /// (workspace-sandbox plan Phase 3).
+    /// Workspace outbound network tier snapshot stored at creation (used as
+    /// fallback if the bot is deleted; live turns resolve current bot config).
     workspace_net: bot.WorkspaceNet,
-    /// Workspace proxy domain allowlist frozen onto the thread at creation
-    /// (workspace-sandbox plan Phase 3).
+    /// Workspace proxy domain allowlist snapshot stored at creation (used as
+    /// fallback if the bot is deleted; live turns resolve current bot config).
     workspace_domains: List(String),
   )
 }
@@ -1529,6 +1529,8 @@ fn finish_start_new_thread(
         toolset: env_toolset(
           toolset,
           id,
+          meta.bot_id,
+          state.bots_name,
           root,
           workspaces,
           requested.workspace_net,
@@ -2851,6 +2853,8 @@ fn lazy_start(state: State, summary: StoredSummary) -> Resolved {
               env_toolset(
                 resolved,
                 summary.id,
+                summary.meta.bot_id,
+                state.bots_name,
                 root,
                 summary.workspaces,
                 summary.workspace_net,
@@ -4050,20 +4054,17 @@ fn inbound_gate(state: State, bot_id: Option(String)) -> Result(Nil, String) {
 fn env_toolset(
   toolset: thread.Toolset,
   thread_id: String,
+  bot_id: Option(String),
+  bots_name: process.Name(bot_registry.Msg),
   workspace_root: String,
   workspaces: Option(store.ThreadWorkspaces),
-  workspace_net: bot.WorkspaceNet,
-  workspace_domains: List(String),
+  fallback_net: bot.WorkspaceNet,
+  fallback_domains: List(String),
   registry: Subject(Msg),
   cfg: Config,
 ) -> thread.Toolset {
   let workspace_rel_path = option.map(workspaces, fn(ws) { ws.rel_path })
   let tmp_rel_path = option.then(workspaces, fn(ws) { ws.tmp_rel_path })
-  let env_net = case workspace_net {
-    bot.NetNone -> workspace.NetNone
-    bot.NetProxy -> workspace.NetProxy
-    bot.NetHost -> workspace.NetHost
-  }
   let base = toolset.runner
   // Bind only the needed scalars outside `router` so the full `Config`
   // (including secrets and system prompt) is not captured into per-thread
@@ -4088,6 +4089,13 @@ fn env_toolset(
   thread.Toolset(
     ..toolset,
     runner: fn(endpoint, tr, cancel, delivery, _environment, on_event) {
+      let #(live_net, live_domains) =
+        workspace_net_ask(bots_name, bot_id, fallback_net, fallback_domains)
+      let env_net = case live_net {
+        bot.NetNone -> workspace.NetNone
+        bot.NetProxy -> workspace.NetProxy
+        bot.NetHost -> workspace.NetHost
+      }
       base(
         endpoint,
         tr,
@@ -4099,7 +4107,7 @@ fn env_toolset(
           workspace_rel_path: workspace_rel_path,
           tmp_rel_path: tmp_rel_path,
           workspace_net: env_net,
-          workspace_domains: workspace_domains,
+          workspace_domains: live_domains,
           roster: workspace.attached_targets(),
           remote: Some(router),
         )),
@@ -4107,6 +4115,35 @@ fn env_toolset(
       )
     },
   )
+}
+
+/// The thread's CURRENT workspace network policy, resolved live from
+/// the bot registry at turn start (same `try_send_named` manual ask
+/// pattern as `sender_name_ask`). Editing a bot's `workspace_net` or
+/// `workspace_domains` therefore takes effect on the very next turn of
+/// existing threads without forcing a new thread. Falls back to the
+/// thread's stored creation-time snapshot when the bot was deleted
+/// (`bot_id == None` or `Unknown`) or the bot registry is unreachable.
+fn workspace_net_ask(
+  bots_name: process.Name(bot_registry.Msg),
+  bot_id: Option(String),
+  fallback_net: bot.WorkspaceNet,
+  fallback_domains: List(String),
+) -> #(bot.WorkspaceNet, List(String)) {
+  case bot_id {
+    None -> #(fallback_net, fallback_domains)
+    Some(id) -> {
+      let reply = process.new_subject()
+      case try_send_named(bots_name, bot_registry.Get(id, reply)) {
+        False -> #(fallback_net, fallback_domains)
+        True ->
+          case process.receive(reply, delivery_ask_timeout_ms) {
+            Ok(Ok(row)) -> #(row.workspace_net, row.workspace_domains)
+            _ -> #(fallback_net, fallback_domains)
+          }
+      }
+    }
+  }
 }
 
 /// The `RouteEnv` ask, built for the turn worker (environments plan
@@ -4453,6 +4490,8 @@ fn refresh_live_threads(
                 env_toolset(
                   base_toolset,
                   record.id,
+                  record.meta.bot_id,
+                  acc.bots_name,
                   root,
                   record.workspaces,
                   record.workspace_net,

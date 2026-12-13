@@ -59,8 +59,11 @@ only. Keyless local endpoints (Ollama, llama.cpp, vLLM) are first-class.
 
 ## Bots
 
-Bots are named creation-time templates (provider, model, system prompt,
-toolset). Editing a bot never mutates existing threads; deleting a bot
+Bots are named templates (provider, model, system prompt, toolset,
+workspace settings). Most fields are frozen onto each thread at creation;
+`workspace_net` and `workspace_domains` are resolved live from the bot's
+current config on each turn (falling back to the thread's creation snapshot
+if the bot is deleted or the bot registry is unreachable). Deleting a bot
 leaves existing threads intact (`bot_id` becomes `NULL`).
 
 - `GET /bots` — list bots
@@ -86,8 +89,10 @@ leaves existing threads intact (`bot_id` becomes `NULL`).
 ## Threads
 
 Every thread is created from a bot and freezes its `(provider, model,
-system_prompt, tools, context_window, workspace_mode, workspace_net,
-workspace_domains)` tuple at creation.
+system_prompt, tools, context_window, workspace_mode)` tuple at creation;
+`workspace_net` and `workspace_domains` are resolved live from the bot on
+each turn (with the creation-time snapshot kept as fallback if the bot is
+deleted or the bot registry is unreachable).
 
 - `GET /threads` — active thread summaries, pinned first then most
   recently active (excludes child bot-channel threads)

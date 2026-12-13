@@ -129,10 +129,11 @@ pub type Environment {
     /// scratch temp directory (e.g. `"tmp/<id>"`). `None` for legacy
     /// Phase 1 rows without a managed `tmp` workspace and TUI nodes.
     tmp_rel_path: Option(String),
-    /// Frozen outbound network tier for local `bash` (workspace-sandbox plan
-    /// Phase 3).
+    /// Effective outbound network tier for local `bash` (resolved live from
+    /// the thread's bot config on each turn, falling back to the thread's
+    /// creation snapshot if the bot was deleted).
     workspace_net: WorkspaceNet,
-    /// Frozen domain allowlist when `workspace_net == NetProxy` (`[]` =
+    /// Effective domain allowlist when `workspace_net == NetProxy` (`[]` =
     /// public internet via SSRF-checked proxy).
     workspace_domains: List(String),
     roster: List(String),
