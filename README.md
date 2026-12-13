@@ -6,6 +6,9 @@ UI over WebSocket, durable Postgres-backed threads, bot templates and
 inter-bot channels, sandboxed local workspaces, remote node TUIs, and
 strict append-only request encoding for KV prefix-cache reuse.
 
+![The nexus web UI: a thread sidebar beside a conversation with markdown
+replies and collapsed thinking/bash tool-call chips](docs/img/screenshot-main.png)
+
 ## Mission
 
 Some of my goals for this project:
