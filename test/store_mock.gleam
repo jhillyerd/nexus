@@ -262,6 +262,28 @@ pub type MockMsg {
     reply: Subject(Result(Nil, String)),
   )
   DeleteExpiredAccountSessions(now_s: Int, reply: Subject(Result(Nil, String)))
+  // ---- api_key rows (docs/plans/auth.md, Phase 2) ----
+  ListApiKeysForAccount(
+    account_id: String,
+    reply: Subject(Result(List(store.StoredApiKey), String)),
+  )
+  ListAllApiKeys(reply: Subject(Result(List(store.StoredApiKey), String)))
+  InsertApiKey(key: store.StoredApiKey, reply: Subject(Result(Nil, String)))
+  GetApiKeyByTokenHash(
+    token_hash: String,
+    reply: Subject(Result(option.Option(store.StoredResolvedApiKey), String)),
+  )
+  TouchApiKey(
+    id: String,
+    last_used_at: Int,
+    reply: Subject(Result(Nil, String)),
+  )
+  DeleteApiKey(id: String, reply: Subject(Result(Bool, String)))
+  DeleteApiKeyForAccount(
+    id: String,
+    account_id: String,
+    reply: Subject(Result(Bool, String)),
+  )
   // ---- test-only introspection ----
   Events(reply: Subject(List(Event)))
   Rows(reply: Subject(List(#(String, List(store.MessageRow)))))
@@ -324,6 +346,7 @@ type State {
     mcp_servers: Dict(String, store.StoredMcpServer),
     accounts: Dict(String, store.StoredAccount),
     sessions: Dict(String, store.StoredAccountSession),
+    api_keys: Dict(String, store.StoredApiKey),
     events: List(Event),
   )
 }
@@ -423,6 +446,7 @@ pub fn start() -> Subject(MockMsg) {
           mcp_servers: dict.new(),
           accounts: dict.new(),
           sessions: dict.new(),
+          api_keys: dict.new(),
           events: [],
         ),
       )
@@ -591,6 +615,21 @@ pub fn seam(mock: Subject(MockMsg)) -> Store {
     },
     delete_expired_account_sessions: fn(now_s) {
       call(mock, 5000, fn(r) { DeleteExpiredAccountSessions(now_s, r) })
+    },
+    list_api_keys_for_account: fn(account_id) {
+      call(mock, 5000, fn(r) { ListApiKeysForAccount(account_id, r) })
+    },
+    list_all_api_keys: fn() { call(mock, 5000, ListAllApiKeys) },
+    insert_api_key: fn(key) { call(mock, 5000, fn(r) { InsertApiKey(key, r) }) },
+    get_api_key_by_token_hash: fn(token_hash) {
+      call(mock, 5000, fn(r) { GetApiKeyByTokenHash(token_hash, r) })
+    },
+    touch_api_key: fn(id, last_used_at) {
+      call(mock, 5000, fn(r) { TouchApiKey(id, last_used_at, r) })
+    },
+    delete_api_key: fn(id) { call(mock, 5000, fn(r) { DeleteApiKey(id, r) }) },
+    delete_api_key_for_account: fn(id, account_id) {
+      call(mock, 5000, fn(r) { DeleteApiKeyForAccount(id, account_id, r) })
     },
   )
 }
@@ -2586,12 +2625,15 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
             True -> {
               let sessions =
                 dict.filter(state.sessions, fn(_k, s) { s.account_id != id })
+              let api_keys =
+                dict.filter(state.api_keys, fn(_k, k) { k.account_id != id })
               process.send(reply, Ok(True))
               actor.continue(
                 State(
                   ..state,
                   accounts: dict.delete(state.accounts, id),
                   sessions: sessions,
+                  api_keys: api_keys,
                   events: [EvDeleteAccount(id), ..state.events],
                 ),
               )
@@ -2710,6 +2752,116 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
       process.send(reply, Ok(Nil))
       actor.continue(State(..state, sessions: sessions))
     }
+
+    // ---- api_key rows (docs/plans/auth.md, Phase 2) ----
+    ListApiKeysForAccount(account_id, reply) -> {
+      let keys =
+        state.api_keys
+        |> dict.values
+        |> list.filter(fn(k) { k.account_id == account_id })
+        |> sorted_api_keys
+      process.send(reply, Ok(keys))
+      actor.continue(state)
+    }
+
+    ListAllApiKeys(reply) -> {
+      let keys = state.api_keys |> dict.values |> sorted_api_keys
+      process.send(reply, Ok(keys))
+      actor.continue(state)
+    }
+
+    InsertApiKey(key, reply) -> {
+      let dup_token =
+        state.api_keys
+        |> dict.values
+        |> list.any(fn(k) { k.token_hash == key.token_hash })
+      case
+        dict.has_key(state.api_keys, key.id),
+        dup_token,
+        dict.has_key(state.accounts, key.account_id)
+      {
+        True, _, _ -> {
+          process.send(reply, Error("duplicate api_key id " <> key.id))
+          actor.continue(state)
+        }
+        _, True, _ -> {
+          process.send(reply, Error("duplicate api_key token_hash"))
+          actor.continue(state)
+        }
+        _, _, False -> {
+          process.send(reply, Error("unknown account " <> key.account_id))
+          actor.continue(state)
+        }
+        False, False, True -> {
+          process.send(reply, Ok(Nil))
+          actor.continue(
+            State(..state, api_keys: dict.insert(state.api_keys, key.id, key)),
+          )
+        }
+      }
+    }
+
+    GetApiKeyByTokenHash(token_hash, reply) -> {
+      let found =
+        state.api_keys
+        |> dict.values
+        |> list.find(fn(k) { k.token_hash == token_hash })
+      case found {
+        Error(_) -> process.send(reply, Ok(None))
+        Ok(key) ->
+          case dict.get(state.accounts, key.account_id) {
+            Ok(account) ->
+              process.send(
+                reply,
+                Ok(Some(auth.ResolvedApiKey(key: key, account: account))),
+              )
+            Error(_) -> process.send(reply, Ok(None))
+          }
+      }
+      actor.continue(state)
+    }
+
+    TouchApiKey(id, last_used_at, reply) -> {
+      let api_keys = case dict.get(state.api_keys, id) {
+        Ok(k) ->
+          dict.insert(
+            state.api_keys,
+            id,
+            auth.ApiKeyRecord(..k, last_used_at: Some(last_used_at)),
+          )
+        Error(_) -> state.api_keys
+      }
+      process.send(reply, Ok(Nil))
+      actor.continue(State(..state, api_keys: api_keys))
+    }
+
+    DeleteApiKey(id, reply) ->
+      case dict.has_key(state.api_keys, id) {
+        False -> {
+          process.send(reply, Ok(False))
+          actor.continue(state)
+        }
+        True -> {
+          process.send(reply, Ok(True))
+          actor.continue(
+            State(..state, api_keys: dict.delete(state.api_keys, id)),
+          )
+        }
+      }
+
+    DeleteApiKeyForAccount(id, account_id, reply) ->
+      case dict.get(state.api_keys, id) {
+        Ok(k) if k.account_id == account_id -> {
+          process.send(reply, Ok(True))
+          actor.continue(
+            State(..state, api_keys: dict.delete(state.api_keys, id)),
+          )
+        }
+        _ -> {
+          process.send(reply, Ok(False))
+          actor.continue(state)
+        }
+      }
 
     Accounts(reply) -> {
       process.send(reply, sorted_accounts(state.accounts))
@@ -2990,6 +3142,15 @@ fn sorted_accounts(
   |> dict.values
   |> list.sort(fn(a, b) {
     case int.compare(a.created_at, b.created_at) {
+      order.Eq -> string.compare(a.id, b.id)
+      other -> other
+    }
+  })
+}
+
+fn sorted_api_keys(keys: List(store.StoredApiKey)) -> List(store.StoredApiKey) {
+  list.sort(keys, fn(a, b) {
+    case int.compare(b.created_at, a.created_at) {
       order.Eq -> string.compare(a.id, b.id)
       other -> other
     }

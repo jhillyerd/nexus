@@ -1,8 +1,8 @@
 ---
 title: Nexus — User Accounts, Session Auth, Roles, and Scoped API Keys
-status: draft
+status: completed
 tags: [computing, self-hosting, auth, gleam, beam, security, ui]
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 
 # Authentication: User Accounts, Roles, and Scoped API Keys (#184)
@@ -311,7 +311,8 @@ CREATE INDEX api_key_account ON api_key (account_id);
   name/prefix/role/last-used, create with role + optional expiry, copy-once
   modal/banner, revoke). Admins can also view/revoke any account's keys from
   Settings → Users.
-- **`NEXUS_UI_TOKEN` disposition:** evaluate removing `NEXUS_UI_TOKEN` once
-  `e2e/` and `nix/test.nix` migrate to `/setup` or seeded API keys (or keep it
-  strictly as a documented automation escape hatch if NixOS VM tests benefit
-  from it).
+- **`NEXUS_UI_TOKEN` disposition:** kept strictly as an optional `admin`
+  `Authorization: Bearer` automation escape hatch (used by `e2e/` and
+  `nix/test.nix`), while browser auth uses cookie sessions and programmatic
+  access uses scoped `nxk_...` API keys. Documented in `README.md`,
+  `docs/configuration.md`, and `docs/api.md`.

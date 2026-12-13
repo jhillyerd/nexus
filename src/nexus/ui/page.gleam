@@ -2384,17 +2384,33 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   gap: .75rem; flex-wrap: wrap; border: none; padding: 0; }
 .settings-sec-sub { margin: .15rem 0 0; font-size: var(--nexus-text-sm);
   color: var(--pico-muted-color); }
-.account-summary, .account-password-box { display: flex; flex-direction: column; gap: .75rem;
+.account-summary, .account-password-box, .account-api-keys-box { display: flex; flex-direction: column; gap: .75rem;
   border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
   border-radius: 10px; padding: .85rem 1rem; }
 .account-summary p { margin: 0; display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
-#account-password-form > div, .user-add-fields { display: flex; flex-direction: column; gap: .75rem; }
+#account-password-form > div, .user-add-fields, .api-key-create-fields { display: flex; flex-direction: column; gap: .75rem; }
 .user-add-fields { border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
   border-radius: 10px; padding: .85rem 1rem; }
 #app #account-panel label, #app #users-panel label { display: flex; flex-direction: column;
   gap: .3rem; margin: 0; font-size: var(--nexus-text-sm); }
-#app #account-panel input, #app #users-panel input, #app #users-panel select { margin: 0; }
-#app #account-pw-submit, #app #user-add-submit { align-self: flex-start; margin-top: .15rem; }
+#app #account-panel input, #app #account-panel select, #app #users-panel input, #app #users-panel select { margin: 0; }
+#app #account-pw-submit, #app #user-add-submit, #app #api-key-create-submit { align-self: flex-start; margin-top: .15rem; }
+.api-key-minted-banner { display: flex; flex-direction: column; gap: .45rem;
+  border: 1px solid color-mix(in srgb, var(--pico-primary) 50%, transparent);
+  background: color-mix(in srgb, var(--pico-primary) 8%, transparent);
+  border-radius: 8px; padding: .7rem .85rem; }
+.api-key-minted-banner p { margin: 0; font-size: var(--nexus-text-sm); }
+.api-key-minted-row { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.api-key-minted-row code { word-break: break-all; font-size: var(--nexus-text-sm); }
+#app .api-keys-list { list-style: none; margin: 0; padding: 0;
+  display: flex; flex-direction: column; gap: .5rem; }
+#app .api-key-row { list-style: none; margin: 0; display: flex; flex-direction: column; gap: .35rem;
+  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  border-radius: 8px; padding: .55rem .75rem; }
+.api-key-meta { font-size: var(--nexus-text-xs); }
+.user-api-keys { display: flex; flex-direction: column; gap: .4rem;
+  padding-top: .45rem; border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
+.user-api-keys > p { margin: 0; font-size: var(--nexus-text-xs); }
 .account-sessions-actions { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
 .account-sessions-actions form { margin: 0; }
 #app #users-list { list-style: none; margin: 0; padding: 0;

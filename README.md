@@ -53,8 +53,8 @@ without it, use the three commands above instead.
 
 A fresh database starts with zero providers and zero threads.
 
-1. Open `http://127.0.0.1:8080/` (or `/?token=<NEXUS_UI_TOKEN>` if auth
-   is enabled).
+1. Open `http://127.0.0.1:8080/` — on a fresh database, you are redirected
+   to `/setup` to create the initial `admin` account.
 2. Add an OpenAI-compatible `/v1` endpoint in **Settings → Providers**
    (keyless local endpoints like Ollama, llama.cpp, or vLLM work with no
    API key).
@@ -79,7 +79,7 @@ Common environment variables to get running (see
 | Variable | Default | Purpose |
 |---|---|---|
 | `NEXUS_ENCRYPTION_KEY` | — | **Required.** Master key for provider API keys at rest (`openssl rand -base64 32`). |
-| `NEXUS_UI_TOKEN` | unset | Single-user bearer token; unset disables UI/API auth. |
+| `NEXUS_UI_TOKEN` | unset | Optional static `admin` bearer token for HTTP API automation (`Authorization: Bearer`); browser auth always uses user accounts and cookie sessions. |
 | `NEXUS_HTTP_BIND` | `127.0.0.1` | Server bind address. |
 | `NEXUS_HTTP_PORT` | `8080` | Server port. |
 | `NEXUS_PG_HOST` / `PORT` / `DATABASE` / `USER` / `PASSWORD` | `127.0.0.1` / `5433` / `nexus` / `nexus` / unset | Server Postgres connection (defaults match `docker-compose.yml`). |

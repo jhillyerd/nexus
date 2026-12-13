@@ -289,6 +289,15 @@ pub type StoredAccountSession =
 pub type StoredResolvedSession =
   auth.ResolvedSession
 
+/// A stored scoped API key row (docs/plans/auth.md, Phase 2) — SHA-256 token
+/// hash only, never plaintext.
+pub type StoredApiKey =
+  auth.ApiKeyRecord
+
+/// Joined API key + account lookup result for bearer authentication.
+pub type StoredResolvedApiKey =
+  auth.ResolvedApiKey
+
 /// A stored compiled-in plugin row — **ciphertext only**
 /// (`docs/plans/plugin-config.md`, Phase 1). `secrets_encrypted` is the
 /// `nexus/support/crypto` envelope (AAD = `"plugin:" <> name`); the store
@@ -577,6 +586,25 @@ pub type Store {
     delete_other_account_sessions: fn(String, String) -> Result(Nil, StoreError),
     /// Sweep all sessions with `expires_at <= now_s`.
     delete_expired_account_sessions: fn(Int) -> Result(Nil, StoreError),
+    // ---- api_key rows (docs/plans/auth.md, Phase 2) ----
+    /// All API keys belonging to one account, newest first.
+    list_api_keys_for_account: fn(String) ->
+      Result(List(StoredApiKey), StoreError),
+    /// All API keys across all accounts (admin Settings → Users), newest first.
+    list_all_api_keys: fn() -> Result(List(StoredApiKey), StoreError),
+    /// Insert a new scoped API key (SHA-256 token hash only).
+    insert_api_key: fn(StoredApiKey) -> Result(Nil, StoreError),
+    /// Resolve an API key and its owning account by SHA-256 token hash.
+    get_api_key_by_token_hash: fn(String) ->
+      Result(Option(StoredResolvedApiKey), StoreError),
+    /// Update an API key's `last_used_at` timestamp (epoch seconds).
+    touch_api_key: fn(String, Int) -> Result(Nil, StoreError),
+    /// Revoke (delete) one API key by id (admin action). Returns `Ok(True)` if
+    /// deleted, `Ok(False)` if missing.
+    delete_api_key: fn(String) -> Result(Bool, StoreError),
+    /// Revoke (delete) one API key belonging to a specific account. Returns
+    /// `Ok(True)` if deleted, `Ok(False)` if missing or owned by another user.
+    delete_api_key_for_account: fn(String, String) -> Result(Bool, StoreError),
   )
 }
 

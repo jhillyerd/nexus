@@ -12,7 +12,10 @@ used.
 | `NEXUS_ENCRYPTION_KEY` | — | **Required.** Master key for encrypting provider API keys at rest (AES-256-GCM): base64 of exactly 32 random bytes (`openssl rand -base64 32`). |
 | `NEXUS_HTTP_BIND` | `127.0.0.1` | Server bind address. |
 | `NEXUS_HTTP_PORT` | `8080` | Server port. |
-| `NEXUS_UI_TOKEN` | unset | Single-user bearer token; unset disables auth. With it set, open `/?token=<token>` in the browser (the shell forwards it via `Bearer` header or query param on WebSocket/asset routes). |
+| `NEXUS_UI_TOKEN` | unset | Optional static `admin` bearer token (`Authorization: Bearer`) for headless HTTP API automation (e.g. NixOS VM tests and CI). Browser auth always uses Postgres-backed user accounts (`/setup`, `/login`) and `HttpOnly` cookie sessions; for scoped programmatic access, prefer per-account `nxk_...` API keys created in **Settings → Account**. |
+| `NEXUS_SESSION_TTL_DAYS` | `30` | Browser session cookie lifetime in days (`1..365`). |
+| `NEXUS_SECURE_COOKIES` | `false` | Force `Secure` and `__Host-` prefix on session cookies (also auto-enabled when `X-Forwarded-Proto: https` is present). |
+| `NEXUS_PUBLIC_URL` | unset | Optional public origin (e.g. `https://nexus.example.com`) accepted by WebSocket/CSRF `Origin` checks behind reverse proxies. |
 | `NEXUS_SYSTEM_PROMPT` | built-in concise assistant prompt | Default system prompt frozen onto newly created threads whose bot leaves `system_prompt` blank. The built-in default appends a codemode note when `NEXUS_CODEMODE=true`; explicitly set values are never modified. |
 | `NEXUS_LOG_LEVEL` | `info` | Minimum server log level (`debug`, `info`, `warn`/`warning`, `error`). Emitted as single-line `logfmt` via Erlang `:logger`. |
 

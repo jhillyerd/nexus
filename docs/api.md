@@ -5,10 +5,26 @@ The browser UI talks exclusively to the Lustre server component over
 
 ## Authentication
 
-When `NEXUS_UI_TOKEN` is set, every route requires `Authorization: Bearer <token>`
-(or `?token=<token>` on browser/WebSocket/asset routes), except:
+Nexus always enforces authentication via Postgres-backed user accounts,
+roles (`admin`, `member`, `readonly`), and one of three credentials:
 
-- `GET /healthz` — unauthenticated liveness probe
+- **Browser cookie session** (`nexus_session` / `__Host-nexus_session`) —
+  obtained via first-run `/setup` or `/login` (`POST /logout` revokes it).
+  Cookie-authenticated mutations and `/ws` upgrades enforce `Origin` matching.
+- **Scoped API key** (`Authorization: Bearer nxk_<prefix>_<random>`) —
+  minted per account in **Settings → Account** with a role `<= account.role`
+  and optional expiry. Effective role is clamped to `min(key.role, account.role)`;
+  disabled accounts and expired/revoked keys are rejected with `401`.
+- **Static automation token** (`Authorization: Bearer <NEXUS_UI_TOKEN>`) —
+  optional `admin` escape hatch for headless scripts and NixOS VM tests when
+  `NEXUS_UI_TOKEN` is configured.
+
+Unauthenticated browser HTML requests (`GET /`, `GET /threads/<id>`) redirect
+(`303`) to `/setup` (when zero accounts exist) or `/login`; API and `/ws`
+requests return `401`. Public routes:
+
+- `GET /healthz`, `GET /css/pico.min.css` — liveness probe and stylesheet
+- `GET|POST /setup`, `GET|POST /login`, `POST /logout` — browser auth forms
 - `GET /node/ws` — authenticated by a per-thread node token (`token`
   query param or `Authorization: Bearer`)
 - `POST /nodes/pair` — public pairing exchange authenticated by the
