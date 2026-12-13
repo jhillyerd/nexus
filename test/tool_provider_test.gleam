@@ -374,13 +374,17 @@ pub fn run_cancel_re_signals_and_notifies_provider_test() {
   let report = process.new_subject()
   process.spawn(fn() { run_in_runner(name, 5000, runner_gate, report) })
   let assert Ok(cancel) = process.receive(runner_gate, 2000)
+  // Wait for the call to reach the provider before cancelling so the
+  // adapter's cancel path fires while the call is genuinely in flight
+  // and the fake actor's CallParts delivery cannot race the runner's
+  // report.
+  let assert Ok(CallParts(ref, _)) = process.receive(calls, 2000)
   // Stop the turn: the adapter consumes the Nil, must return cancelled,
   // re-signal the subject, and deliver Cancelled to the provider.
   process.send(cancel, Nil)
   let assert Ok(RunReport(Error("cancelled"), True)) =
     process.receive(report, 2000)
   // The provider saw the cancellation for the in-flight ref.
-  let assert Ok(CallParts(ref, _)) = process.receive(calls, 0)
   let assert Ok(cancelled_ref) = process.receive(cancels, 2000)
   should.equal(cancelled_ref, ref)
 }
@@ -447,7 +451,7 @@ pub fn run_late_reply_is_inert_test() {
     tool_provider.run(name, "fetch", 150, 100, cancel2, "{}"),
     Error("timed out after 150 ms"),
   )
-  let assert Ok(CallParts(_, _)) = process.receive(calls, 0)
+  let assert Ok(CallParts(_, _)) = process.receive(calls, 2000)
 }
 
 // ---------------------------------------------------------------------------
