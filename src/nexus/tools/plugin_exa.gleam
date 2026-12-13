@@ -170,8 +170,10 @@ fn request(
     ])
     |> json.to_string
   // The token rides only in this header; error strings below carry the
-  // status/transport reason, never headers or credentials.
-  let headers = [#("x-api-key", token)]
+  // status/transport reason, never headers or credentials. The content-type
+  // is required: Exa's API rejects a bodied POST without it with a 400
+  // (its docs list Content-Type: application/json on every endpoint).
+  let headers = [#("x-api-key", token), #("content-type", "application/json")]
   // No SSRF guard: the base URL is admin configuration, and tests point it
   // at loopback services by design.
   case

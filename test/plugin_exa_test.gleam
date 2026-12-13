@@ -32,10 +32,17 @@ fn handler(req: Request(mist.Connection)) -> Response(mist.ResponseData) {
     Ok(t) if t == token -> True
     _ -> False
   }
+  // Exa requires `Content-Type: application/json` on the bodied POST; a
+  // missing header is a 400 there, so the fake enforces it too.
+  let json_content_type =
+    case request.get_header(req, "content-type") {
+      Ok(ct) -> string.starts_with(string.lowercase(ct), "application/json")
+      Error(Nil) -> False
+    }
   case req.method, req.path {
     http.Post, "/search" ->
-      case authorized {
-        True ->
+      case authorized, json_content_type {
+        True, True ->
           respond(
             200,
             "{\"results\":[{\"title\":\"Gleam\",\"url\":\"https://gleam.run\","
@@ -43,7 +50,8 @@ fn handler(req: Request(mist.Connection)) -> Response(mist.ResponseData) {
               <> "{\"title\":\"Extra\",\"url\":\"https://example.invalid/x\","
               <> "\"text\":\"tail\"}]}",
           )
-        False -> respond(401, "{\"error\":\"unauthorized\"}")
+        True, False -> respond(400, "{\"error\":\"content-type required\"}")
+        False, _ -> respond(401, "{\"error\":\"unauthorized\"}")
       }
     http.Post, "/boom/search" -> respond(500, "internal error")
     _, "/echo-auth" ->
