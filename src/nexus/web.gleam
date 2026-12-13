@@ -104,8 +104,12 @@ pub fn handler(
         })
       Get, ["ws"] ->
         protected_ws(cfg, store, req, fn(principal) {
-          let token_hash =
-            session_cookie_token(req) |> option.map(auth.hash_token)
+          let token_hash = case principal.method {
+            auth.SessionCookie(_) ->
+              session_cookie_token(req) |> option.map(auth.hash_token)
+            auth.ApiKey(_) -> bearer_token(req) |> option.map(auth.hash_token)
+            auth.StaticToken -> None
+          }
           ui_runtime.websocket(
             req,
             principal,

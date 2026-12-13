@@ -2268,10 +2268,14 @@ fn case_api_keys(s: Store) -> Result(Nil, String) {
     None -> Error("expected key2 resolved")
   })
 
-  // Touch updates last_used_at.
+  // Touch updates last_used_at and never moves it backwards on older timestamps.
   use _ <- result.try(expect_ok(
     "touch_api_key key2",
     s.touch_api_key(key2.id, now + 50),
+  ))
+  use _ <- result.try(expect_ok(
+    "touch_api_key key2 older timestamp ignored",
+    s.touch_api_key(key2.id, now + 10),
   ))
   use got2_touched <- result.try(expect_ok(
     "get_api_key_by_token_hash after touch",

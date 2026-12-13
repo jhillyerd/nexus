@@ -3947,6 +3947,7 @@ where id = $1
 }
 
 /// Record API key usage (throttled by caller to avoid per-request writes).
+/// `greatest` prevents an out-of-order older request from moving `last_used_at` backwards.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -3959,8 +3960,9 @@ pub fn touch_api_key(
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
   "-- Record API key usage (throttled by caller to avoid per-request writes).
+-- `greatest` prevents an out-of-order older request from moving `last_used_at` backwards.
 update api_key
-set last_used_at = to_timestamp($2)
+set last_used_at = greatest(last_used_at, to_timestamp($2))
 where id = $1
 "
   |> pog.query

@@ -2823,12 +2823,17 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
 
     TouchApiKey(id, last_used_at, reply) -> {
       let api_keys = case dict.get(state.api_keys, id) {
-        Ok(k) ->
+        Ok(k) -> {
+          let next_ts = case k.last_used_at {
+            Some(prev) if prev > last_used_at -> prev
+            _ -> last_used_at
+          }
           dict.insert(
             state.api_keys,
             id,
-            auth.ApiKeyRecord(..k, last_used_at: Some(last_used_at)),
+            auth.ApiKeyRecord(..k, last_used_at: Some(next_ts)),
           )
+        }
         Error(_) -> state.api_keys
       }
       process.send(reply, Ok(Nil))

@@ -2407,10 +2407,10 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 #app .api-key-row { list-style: none; margin: 0; display: flex; flex-direction: column; gap: .35rem;
   border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
   border-radius: 8px; padding: .55rem .75rem; }
-.api-key-meta { font-size: var(--nexus-text-xs); }
+.api-key-meta { font-size: var(--nexus-text-meta); }
 .user-api-keys { display: flex; flex-direction: column; gap: .4rem;
   padding-top: .45rem; border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
-.user-api-keys > p { margin: 0; font-size: var(--nexus-text-xs); }
+.user-api-keys > p { margin: 0; font-size: var(--nexus-text-meta); }
 .account-sessions-actions { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
 .account-sessions-actions form { margin: 0; }
 #app #users-list { list-style: none; margin: 0; padding: 0;

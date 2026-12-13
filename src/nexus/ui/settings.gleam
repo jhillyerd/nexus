@@ -424,6 +424,8 @@ pub type State {
     // ---- Scoped API keys (docs/plans/auth.md, Phase 2) ----
     /// Key generation for the Account create-API-key form's uncontrolled inputs.
     api_key_form_gen: Int,
+    /// True while an API key creation request is in flight (prevents double-submit).
+    api_key_creating: Bool,
     /// Latest Account API key creation/revocation error.
     api_key_error: Option(String),
     /// Copy-once newly minted API key `#(name, plaintext_token)` banner.
@@ -850,6 +852,7 @@ pub fn init_for(role: auth.Role) -> State {
     user_confirm_delete: None,
     user_last_error: None,
     api_key_form_gen: 0,
+    api_key_creating: False,
     api_key_error: None,
     api_key_minted: None,
     api_key_confirm_revoke: None,
@@ -3076,7 +3079,19 @@ fn update_authorized(
                                                   <> err,
                                                 )
                                             }
-                                          None -> Ok(Nil)
+                                          None ->
+                                            case
+                                              store.delete_account_sessions_for_account(
+                                                account_id,
+                                              )
+                                            {
+                                              Ok(Nil) -> Ok(Nil)
+                                              Error(err) ->
+                                                Error(
+                                                  "Password updated, but could not sign out browser sessions: "
+                                                  <> err,
+                                                )
+                                            }
                                         }
                                     }
                                   }
@@ -3512,119 +3527,126 @@ fn update_authorized(
 
     // ---- Scoped API keys (Account self-service + Users admin revoke) ----
     AccountApiKeySubmitted(raw_name, role_raw, expiry_days_raw) ->
-      case principal.account_id {
-        None -> #(
-          State(
-            ..state,
-            api_key_error: Some(
-              "API key creation is unavailable for static token sessions.",
-            ),
-          ),
-          effect.none(),
-          [],
-        )
-        Some(account_id) -> {
-          let now_s = timing.wall_now_s()
-          case
-            auth.valid_api_key_name(raw_name),
-            auth.role_from_string(role_raw),
-            parse_api_key_expiry(expiry_days_raw, now_s)
-          {
-            Error(msg), _, _ -> #(
-              State(..state, api_key_error: Some(msg)),
+      case state.api_key_creating {
+        True -> #(state, effect.none(), [])
+        False ->
+          case principal.account_id {
+            None -> #(
+              State(
+                ..state,
+                api_key_error: Some(
+                  "API key creation is unavailable for static token sessions.",
+                ),
+              ),
               effect.none(),
               [],
             )
-            Ok(_), Error(msg), _ -> #(
-              State(..state, api_key_error: Some(msg)),
-              effect.none(),
-              [],
-            )
-            Ok(_), Ok(_), Error(msg) -> #(
-              State(..state, api_key_error: Some(msg)),
-              effect.none(),
-              [],
-            )
-            Ok(name), Ok(role), Ok(expires_at) ->
-              case auth.role_allowed_for(role, principal.role) {
-                False -> #(
-                  State(
-                    ..state,
-                    api_key_error: Some(
-                      "Cannot mint a key with a higher role than your account.",
-                    ),
-                  ),
+            Some(account_id) -> {
+              let now_s = timing.wall_now_s()
+              case
+                auth.valid_api_key_name(raw_name),
+                auth.role_from_string(role_raw),
+                parse_api_key_expiry(expiry_days_raw, now_s)
+              {
+                Error(msg), _, _ -> #(
+                  State(..state, api_key_error: Some(msg)),
                   effect.none(),
                   [],
                 )
-                True -> {
-                  let eff =
-                    effect.from(fn(dispatch) {
-                      process.spawn_unlinked(fn() {
-                        let outcome = case
-                          rescue.rescue(fn() {
-                            case store.get_account(account_id) {
-                              Error(err) ->
-                                Error("Could not load account: " <> err)
-                              Ok(None) -> Error("Account not found.")
-                              Ok(Some(acct)) ->
-                                case
-                                  auth.account_active(acct),
-                                  auth.role_allowed_for(role, acct.role)
-                                {
-                                  False, _ -> Error("Account is disabled.")
-                                  True, False ->
-                                    Error(
-                                      "Cannot mint a key with a higher role than your account.",
-                                    )
-                                  True, True -> {
-                                    let #(plaintext, record) =
-                                      auth.mint_api_key(
-                                        account_id,
-                                        name,
-                                        role,
-                                        now_s,
-                                        expires_at,
-                                      )
-                                    case store.insert_api_key(record) {
-                                      Ok(Nil) -> Ok(#(name, plaintext))
-                                      Error(err) ->
+                Ok(_), Error(msg), _ -> #(
+                  State(..state, api_key_error: Some(msg)),
+                  effect.none(),
+                  [],
+                )
+                Ok(_), Ok(_), Error(msg) -> #(
+                  State(..state, api_key_error: Some(msg)),
+                  effect.none(),
+                  [],
+                )
+                Ok(name), Ok(role), Ok(expires_at) ->
+                  case auth.role_allowed_for(role, principal.role) {
+                    False -> #(
+                      State(
+                        ..state,
+                        api_key_error: Some(
+                          "Cannot mint a key with a higher role than your account.",
+                        ),
+                      ),
+                      effect.none(),
+                      [],
+                    )
+                    True -> {
+                      let eff =
+                        effect.from(fn(dispatch) {
+                          process.spawn_unlinked(fn() {
+                            let outcome = case
+                              rescue.rescue(fn() {
+                                case store.get_account(account_id) {
+                                  Error(err) ->
+                                    Error("Could not load account: " <> err)
+                                  Ok(None) -> Error("Account not found.")
+                                  Ok(Some(acct)) ->
+                                    case
+                                      auth.account_active(acct),
+                                      auth.role_allowed_for(role, acct.role)
+                                    {
+                                      False, _ -> Error("Account is disabled.")
+                                      True, False ->
                                         Error(
-                                          "Could not create API key: " <> err,
+                                          "Cannot mint a key with a higher role than your account.",
                                         )
+                                      True, True -> {
+                                        let #(plaintext, record) =
+                                          auth.mint_api_key(
+                                            account_id,
+                                            name,
+                                            role,
+                                            now_s,
+                                            expires_at,
+                                          )
+                                        case store.insert_api_key(record) {
+                                          Ok(Nil) -> Ok(#(name, plaintext))
+                                          Error(err) ->
+                                            Error(
+                                              "Could not create API key: "
+                                              <> err,
+                                            )
+                                        }
+                                      }
                                     }
-                                  }
                                 }
+                              })
+                            {
+                              Ok(res) -> res
+                              Error(_) -> Error("Store is unavailable.")
                             }
+                            dispatch(AccountApiKeyCreated(outcome))
                           })
-                        {
-                          Ok(res) -> res
-                          Error(_) -> Error("Store is unavailable.")
-                        }
-                        dispatch(AccountApiKeyCreated(outcome))
-                      })
-                      Nil
-                    })
-                  #(
-                    State(
-                      ..state,
-                      api_key_error: None,
-                      api_key_minted: None,
-                      status_notice: None,
-                    ),
-                    eff,
-                    [],
-                  )
-                }
+                          Nil
+                        })
+                      #(
+                        State(
+                          ..state,
+                          api_key_creating: True,
+                          api_key_error: None,
+                          api_key_minted: None,
+                          status_notice: None,
+                        ),
+                        eff,
+                        [],
+                      )
+                    }
+                  }
               }
+            }
           }
-        }
       }
 
     AccountApiKeyCreated(Ok(#(name, plaintext))) -> #(
       State(
         ..state,
         api_key_form_gen: state.api_key_form_gen + 1,
+        api_key_creating: False,
         api_key_error: None,
         api_key_minted: Some(#(name, plaintext)),
         status_notice: None,
@@ -3634,7 +3656,12 @@ fn update_authorized(
     )
 
     AccountApiKeyCreated(Error(reason)) -> #(
-      State(..state, api_key_error: Some(reason), status_notice: None),
+      State(
+        ..state,
+        api_key_creating: False,
+        api_key_error: Some(reason),
+        status_notice: None,
+      ),
       effect.none(),
       [],
     )
@@ -3732,7 +3759,7 @@ fn update_authorized(
         status_notice: None,
       ),
       effect.none(),
-      [],
+      [ApiKeysChanged],
     )
 
     UserApiKeyRevokeArmed(id) -> #(
@@ -3810,7 +3837,7 @@ fn update_authorized(
         status_notice: None,
       ),
       effect.none(),
-      [],
+      [ApiKeysChanged],
     )
   }
 }
@@ -4585,8 +4612,17 @@ fn account_api_keys_box(
                 ),
               ]),
               html.button(
-                [attr.id("api-key-create-submit"), attr.type_("submit")],
-                [html.text("Create API key")],
+                [
+                  attr.id("api-key-create-submit"),
+                  attr.type_("submit"),
+                  attr.disabled(state.api_key_creating),
+                ],
+                [
+                  html.text(case state.api_key_creating {
+                    True -> "Creating…"
+                    False -> "Create API key"
+                  }),
+                ],
               ),
             ]),
           ),
@@ -4608,10 +4644,18 @@ fn account_api_keys_box(
           html.ul(
             [attr.id("account-api-keys-list"), attr.class("api-keys-list")],
             list.map(rows, fn(k) {
+              // For cookie sessions, `principal.role` is the owning account's
+              // role. For an API-key-authenticated view, `principal.role` is
+              // the viewing key's clamped role rather than the account's, so
+              // pass `k.role` to avoid mislabeling higher-scoped sibling keys.
+              let owner_role = case principal.method {
+                auth.ApiKey(_) -> k.role
+                auth.SessionCookie(_) | auth.StaticToken -> principal.role
+              }
               api_key_row(
                 state,
                 k,
-                principal.role,
+                owner_role,
                 now_s,
                 AccountApiKeyRevokeArmed,
                 AccountApiKeyRevokeConfirmed,
