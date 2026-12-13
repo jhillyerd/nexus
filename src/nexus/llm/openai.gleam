@@ -37,6 +37,7 @@ import glopenai/config.{type Config as OpenAiConfig} as oai_config
 import glopenai/model
 import glopenai/shared.{type CompletionUsage}
 import nexus/llm/hackney
+import nexus/support/sse
 import nexus/support/timing
 import nexus/thread/transcript.{type Options, type Transcript}
 
@@ -428,22 +429,13 @@ const max_error_body_bytes = 1600
 /// Used directly by `raw_stream_loop` and exported so offline property and
 /// dialect tests exercise the exact production wire-parsing path.
 pub opaque type StreamFeeder {
-  StreamFeeder(
-    started: Bool,
-    pending_utf8: BitArray,
-    pending_cr: Bool,
-    buffer: String,
-    acc: Acc,
-  )
+  StreamFeeder(sse: sse.Feeder, acc: Acc)
 }
 
 /// Create a fresh byte-level SSE feeder stamped with `started_us`.
 pub fn new_feeder(started_us: Int) -> StreamFeeder {
   StreamFeeder(
-    started: False,
-    pending_utf8: <<>>,
-    pending_cr: False,
-    buffer: "",
+    sse: sse.new(max_sse_event_bytes),
     acc: Acc(
       started_us: started_us,
       ttft_us: None,
@@ -477,37 +469,17 @@ pub fn feed_bytes(
   now_us: Int,
   on_event: fn(StreamEvent) -> Nil,
 ) -> Result(StreamFeeder, StreamError) {
-  let combined = case bit_array.byte_size(feeder.pending_utf8) {
-    0 -> bits
-    _ -> bit_array.append(feeder.pending_utf8, bits)
-  }
-  case decode_utf8_prefix(combined) {
-    Error(Nil) -> Error(Transport("stream contained non-UTF-8 bytes"))
-    Ok(#(decoded, next_pending_utf8)) -> {
-      let #(incoming, next_started) = strip_leading_bom(feeder.started, decoded)
-      let #(normalized, next_pending_cr) =
-        normalize_line_endings(feeder.pending_cr, incoming)
-      let pending_utf8_len = bit_array.byte_size(next_pending_utf8)
-      case
-        parse_sse_bounded(
-          feeder.buffer,
-          normalized,
-          pending_utf8_len,
-          now_us,
-          feeder.acc,
-          on_event,
-        )
-      {
-        Error(err) -> Error(err)
-        Ok(#(next_buffer, next_acc)) ->
-          Ok(StreamFeeder(
-            started: next_started,
-            pending_utf8: next_pending_utf8,
-            pending_cr: next_pending_cr,
-            buffer: next_buffer,
-            acc: next_acc,
-          ))
-      }
+  case sse.feed(feeder.sse, bits) {
+    Error(sse.InvalidUtf8) ->
+      Error(Transport("stream contained non-UTF-8 bytes"))
+    Error(sse.EventTooLarge) ->
+      Error(Transport("sse event exceeded maximum buffer size"))
+    Ok(#(events, next_sse)) -> {
+      let next_acc =
+        list.fold(events, feeder.acc, fn(acc, data) {
+          handle_data(data, now_us, acc, on_event)
+        })
+      Ok(StreamFeeder(sse: next_sse, acc: next_acc))
     }
   }
 }
@@ -520,9 +492,12 @@ pub fn finish_feeder(
   feeder: StreamFeeder,
   ended_us: Int,
 ) -> Result(StreamStats, StreamError) {
-  case bit_array.byte_size(feeder.pending_utf8) > 0 {
-    True -> Error(Transport("stream contained non-UTF-8 bytes"))
-    False -> {
+  case sse.finish(feeder.sse) {
+    Error(sse.InvalidUtf8) ->
+      Error(Transport("stream contained non-UTF-8 bytes"))
+    Error(sse.EventTooLarge) ->
+      Error(Transport("sse event exceeded maximum buffer size"))
+    Ok(Nil) -> {
       let acc = feeder.acc
       let stats = build_stats(acc.started_us, ended_us, acc)
       case classify_eof(acc, stats) {
@@ -634,9 +609,12 @@ fn raw_stream_loop(
         Non200Body(status, body) ->
           LoopTimedOut(Non200(status, non200_snippet(body)))
         Streaming(_, feeder) ->
-          case bit_array.byte_size(feeder.pending_utf8) > 0 {
-            True -> LoopTimedOut(Transport("stream contained non-UTF-8 bytes"))
-            False -> LoopEnded(feeder.acc)
+          case sse.finish(feeder.sse) {
+            Error(sse.InvalidUtf8) ->
+              LoopTimedOut(Transport("stream contained non-UTF-8 bytes"))
+            Error(sse.EventTooLarge) ->
+              LoopTimedOut(Transport("sse event exceeded maximum buffer size"))
+            Ok(Nil) -> LoopEnded(feeder.acc)
           }
       }
     Ok(LoopHttp(hackney.NotDecoded(reason))) ->
@@ -671,7 +649,7 @@ fn append_bounded_bytes(
 }
 
 fn non200_snippet(body: BitArray) -> String {
-  case decode_utf8_prefix(body) {
+  case sse.decode_utf8_prefix(body) {
     Ok(#(text, _incomplete_tail)) -> snippet(text)
     Error(Nil) -> snippet(string.inspect(body))
   }
@@ -719,198 +697,6 @@ pub fn handle_data(
           )
       }
     }
-  }
-}
-
-fn decode_utf8_prefix(bytes: BitArray) -> Result(#(String, BitArray), Nil) {
-  case bit_array.to_string(bytes) {
-    Ok(text) -> Ok(#(text, <<>>))
-    Error(Nil) -> {
-      let total = bit_array.byte_size(bytes)
-      try_utf8_split(bytes, total, 1)
-      |> result.lazy_or(fn() { try_utf8_split(bytes, total, 2) })
-      |> result.lazy_or(fn() { try_utf8_split(bytes, total, 3) })
-    }
-  }
-}
-
-fn try_utf8_split(
-  bytes: BitArray,
-  total: Int,
-  tail_len: Int,
-) -> Result(#(String, BitArray), Nil) {
-  case tail_len <= total {
-    False -> Error(Nil)
-    True -> {
-      let head_len = total - tail_len
-      use tail <- result.try(bit_array.slice(bytes, head_len, tail_len))
-      case is_incomplete_utf8_prefix(tail) {
-        False -> Error(Nil)
-        True -> {
-          use head <- result.try(bit_array.slice(bytes, 0, head_len))
-          use text <- result.try(bit_array.to_string(head))
-          Ok(#(text, tail))
-        }
-      }
-    }
-  }
-}
-
-fn is_incomplete_utf8_prefix(tail: BitArray) -> Bool {
-  case tail {
-    <<b0:8>> -> b0 >= 0xC2 && b0 <= 0xF4
-    <<b0:8, b1:8>> -> is_valid_utf8_2_of_3_or_4(b0, b1)
-    <<b0:8, b1:8, b2:8>> -> is_valid_utf8_2_of_4(b0, b1) && is_utf8_cont(b2)
-    _ -> False
-  }
-}
-
-fn is_utf8_cont(byte: Int) -> Bool {
-  byte >= 0x80 && byte <= 0xBF
-}
-
-fn is_valid_utf8_2_of_4(b0: Int, b1: Int) -> Bool {
-  case b0 {
-    0xF0 -> b1 >= 0x90 && b1 <= 0xBF
-    0xF1 | 0xF2 | 0xF3 -> is_utf8_cont(b1)
-    0xF4 -> b1 >= 0x80 && b1 <= 0x8F
-    _ -> False
-  }
-}
-
-fn is_valid_utf8_2_of_3_or_4(b0: Int, b1: Int) -> Bool {
-  case b0 {
-    0xE0 -> b1 >= 0xA0 && b1 <= 0xBF
-    0xED -> b1 >= 0x80 && b1 <= 0x9F
-    0xE1
-    | 0xE2
-    | 0xE3
-    | 0xE4
-    | 0xE5
-    | 0xE6
-    | 0xE7
-    | 0xE8
-    | 0xE9
-    | 0xEA
-    | 0xEB
-    | 0xEC
-    | 0xEE
-    | 0xEF -> is_utf8_cont(b1)
-    _ -> is_valid_utf8_2_of_4(b0, b1)
-  }
-}
-
-fn strip_leading_bom(started: Bool, incoming: String) -> #(String, Bool) {
-  case started, incoming {
-    True, _ -> #(incoming, True)
-    False, "" -> #("", False)
-    False, "\u{FEFF}" <> rest -> #(rest, True)
-    False, _ -> #(incoming, True)
-  }
-}
-
-fn normalize_line_endings(
-  pending_cr: Bool,
-  incoming: String,
-) -> #(String, Bool) {
-  case incoming {
-    "" -> #("", pending_cr)
-    _ -> {
-      let rest = case pending_cr, incoming {
-        True, "\n" <> tail -> tail
-        _, _ -> incoming
-      }
-      let next_pending_cr = string.ends_with(rest, "\r")
-      let normalized =
-        rest
-        |> string.replace("\r\n", "\n")
-        |> string.replace("\r", "\n")
-      #(normalized, next_pending_cr)
-    }
-  }
-}
-
-fn parse_sse_bounded(
-  buffer: String,
-  normalized: String,
-  pending_utf8_len: Int,
-  now_us: Int,
-  acc: Acc,
-  on_event: fn(StreamEvent) -> Nil,
-) -> Result(#(String, Acc), StreamError) {
-  case normalized {
-    "" ->
-      case string.byte_size(buffer) + pending_utf8_len > max_sse_event_bytes {
-        True -> Error(Transport("sse event exceeded maximum buffer size"))
-        False -> Ok(#(buffer, acc))
-      }
-    _ -> {
-      let full = buffer <> normalized
-      let parts = string.split(full, "\n\n")
-      case list.reverse(parts) {
-        [next_buffer, ..rev_frames] -> {
-          use next_acc <- result.try(fold_bounded_frames(
-            list.reverse(rev_frames),
-            now_us,
-            acc,
-            on_event,
-          ))
-          case
-            string.byte_size(next_buffer) + pending_utf8_len
-            > max_sse_event_bytes
-          {
-            True -> Error(Transport("sse event exceeded maximum buffer size"))
-            False -> Ok(#(next_buffer, next_acc))
-          }
-        }
-        [] -> Ok(#("", acc))
-      }
-    }
-  }
-}
-
-fn fold_bounded_frames(
-  frames: List(String),
-  now_us: Int,
-  acc: Acc,
-  on_event: fn(StreamEvent) -> Nil,
-) -> Result(Acc, StreamError) {
-  case frames {
-    [] -> Ok(acc)
-    [frame, ..rest] ->
-      case string.byte_size(frame) > max_sse_event_bytes {
-        True -> Error(Transport("sse event exceeded maximum buffer size"))
-        False -> {
-          let next_acc = case frame_data(frame) {
-            Ok(data) -> handle_data(data, now_us, acc, on_event)
-            Error(Nil) -> acc
-          }
-          fold_bounded_frames(rest, now_us, next_acc, on_event)
-        }
-      }
-  }
-}
-
-fn frame_data(frame: String) -> Result(String, Nil) {
-  frame
-  |> string.split("\n")
-  |> list.filter_map(fn(line) {
-    case string.starts_with(line, "data:") {
-      True ->
-        case string.drop_start(line, 5) {
-          " " <> value -> Ok(value)
-          value -> Ok(value)
-        }
-      False -> Error(Nil)
-    }
-  })
-  |> data_lines_value
-}
-
-fn data_lines_value(data_lines: List(String)) -> Result(String, Nil) {
-  case data_lines {
-    [] -> Error(Nil)
-    _ -> Ok(string.join(data_lines, "\n"))
   }
 }
 

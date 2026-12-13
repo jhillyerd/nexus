@@ -2358,24 +2358,53 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
     }
 
     UpsertMcpServer(server, reply) -> {
-      let stored = case dict.get(state.mcp_servers, server.name) {
-        Error(_) ->
-          store.StoredMcpServer(..server, updated_at: server.created_at)
-        Ok(existing) ->
-          store.StoredMcpServer(
-            ..server,
-            created_at: existing.created_at,
-            updated_at: timing.wall_now_s(),
-          )
+      // Mirror Postgres's `mcp_server_transport_columns_check` so offline tests
+      // catch transport/column mismatches before hitting a live database.
+      let valid = case server.transport {
+        "stdio" ->
+          case server.command, server.url, server.headers_encrypted {
+            Some(cmd), None, None if cmd != "" -> Ok(Nil)
+            _, _, _ ->
+              Error(
+                "mcp_server_transport_columns_check violated: stdio requires non-empty command and NULL url/headers_encrypted",
+              )
+          }
+        "http" ->
+          case server.url, server.command, server.env_encrypted {
+            Some(u), None, None if u != "" -> Ok(Nil)
+            _, _, _ ->
+              Error(
+                "mcp_server_transport_columns_check violated: http requires non-empty url and NULL command/env_encrypted",
+              )
+          }
+        other -> Error("mcp_server_transport_check violated: " <> other)
       }
-      process.send(reply, Ok(Nil))
-      actor.continue(
-        State(
-          ..state,
-          mcp_servers: dict.insert(state.mcp_servers, server.name, stored),
-          events: [EvUpsertMcpServer(server.name), ..state.events],
-        ),
-      )
+      case valid {
+        Error(err) -> {
+          process.send(reply, Error(err))
+          actor.continue(state)
+        }
+        Ok(Nil) -> {
+          let stored = case dict.get(state.mcp_servers, server.name) {
+            Error(_) ->
+              store.StoredMcpServer(..server, updated_at: server.created_at)
+            Ok(existing) ->
+              store.StoredMcpServer(
+                ..server,
+                created_at: existing.created_at,
+                updated_at: timing.wall_now_s(),
+              )
+          }
+          process.send(reply, Ok(Nil))
+          actor.continue(
+            State(
+              ..state,
+              mcp_servers: dict.insert(state.mcp_servers, server.name, stored),
+              events: [EvUpsertMcpServer(server.name), ..state.events],
+            ),
+          )
+        }
+      }
     }
 
     DeleteMcpServer(name, reply) -> {

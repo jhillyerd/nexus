@@ -47,26 +47,30 @@ import gleam/result
 import gleam/string
 import nexus/tools/tool_provider.{type ToolDef, ToolDef, ToolErr, ToolOk}
 
+/// How nexus reaches an MCP server.
+/// - `Stdio`: a local child process speaking newline-delimited JSON-RPC on
+///   stdin/stdout. `env` entries override/add to the child's ALLOWLISTED
+///   environment: the child receives `PATH`, `HOME`, `TMPDIR`, `TZ` and the
+///   CA paths from the host plus these pairs, and NOTHING else the BEAM holds
+///   (`DATABASE_URL`, `NEXUS_ENCRYPTION_KEY`, API keys… are explicitly unset —
+///   see `nexus_mcp_ffi:child_env/1`; a server needing another host variable
+///   must name it here).
+/// - `Http`: a Streamable HTTP MCP endpoint (MCP 2025-06-18, GitHub #258).
+///   `headers` are extra request headers sent on every HTTP request (e.g.
+///   `Authorization`).
+pub type McpTransport {
+  Stdio(command: String, args: List(String), env: List(#(String, String)))
+  Http(url: String, headers: List(#(String, String)))
+}
+
 /// One configured MCP server (plugin-api plan Phase 2; DB-backed in
-/// plugin-config plan Phase 4): a stdio child process speaking
-/// newline-delimited JSON-RPC on stdin/stdout, adapted into the provider
-/// protocol by `nexus/tools/mcp_adapter`. `name` is the provider half of
-/// the qualified wire name (`<name>__<tool>`) — same rules as a plugin name.
-/// `env` entries override/add to the server child's ALLOWLISTED environment:
-/// the child receives `PATH`, `HOME`, `TMPDIR`, `TZ` and the CA paths from
-/// the host plus these pairs, and NOTHING else the BEAM holds (`DATABASE_URL`,
-/// `NEXUS_ENCRYPTION_KEY`, API keys… are explicitly unset — see
-/// `nexus_mcp_ffi:child_env/1`; a server needing another host variable must
-/// name it here). `timeout_ms` overrides the per-call deadline the same way
-/// a plugin's does (same floor).
+/// plugin-config plan Phase 4; Streamable HTTP in #258), adapted into the
+/// provider protocol by `nexus/tools/mcp_adapter`. `name` is the provider half
+/// of the qualified wire name (`<name>__<tool>`) — same rules as a plugin name.
+/// `timeout_ms` overrides the per-call deadline the same way a plugin's does
+/// (same floor).
 pub type McpServer {
-  McpServer(
-    name: String,
-    command: String,
-    args: List(String),
-    env: List(#(String, String)),
-    timeout_ms: Option(Int),
-  )
+  McpServer(name: String, transport: McpTransport, timeout_ms: Option(Int))
 }
 
 /// The protocol version nexus requests. The server replies with the
@@ -800,11 +804,14 @@ fn take_lines(buf: BitArray) -> #(List(BitArray), BitArray)
 
 /// One transport event the adapter's selector receives.
 pub type TransportEvent {
-  /// Raw stdin bytes from the child (framing happens in the adapter,
+  /// Raw inbound bytes (framing happens in the adapter,
   /// through `Feed`, so tests can feed bytes directly).
   Chunk(BitArray)
   /// The child process exited with this status code.
   Exited(Int)
+  /// The transport closed or lost its session with a diagnosable reason
+  /// (e.g. HTTP 404 session expired).
+  Closed(reason: String)
 }
 
 /// How the adapter actor talks to its server. `arm` contributes the
@@ -813,11 +820,10 @@ pub type TransportEvent {
 /// subject-owner rule: only the actor may receive on it, so a fake
 /// transport gets it handed over exactly like the `gated_runner` gate —
 /// the test asks for it via `start_probing` and answers through it) —
-/// and `wrap` lifts each event into the actor's message type. The real
-/// transport wraps a BEAM port (see `nexus_mcp_ffi`) and ignores
-/// `events` (port records arrive in the mailbox directly); tests
-/// substitute an in-memory fake, so the actor's whole state machine —
-/// handshake, calls, cancellation, death — is offline-provable.
+/// and `wrap` lifts each event into the actor's message type. `close`
+/// runs best-effort graceful teardown when the adapter stops (e.g. HTTP
+/// `DELETE` for an active MCP session; a no-op for stdio where BEAM
+/// closes the owned port on actor exit).
 pub type Transport(msg) {
   Transport(
     send_line: fn(String) -> Result(Nil, String),
@@ -826,6 +832,7 @@ pub type Transport(msg) {
       process.Selector(msg),
       fn(TransportEvent) -> msg,
     ) -> process.Selector(msg),
+    close: fn() -> Nil,
   )
 }
 
@@ -853,14 +860,18 @@ pub fn stdio(
         }
       }
       Ok(
-        Transport(send_line: send, arm: fn(_events, selector, wrap) {
-          process.select_record(
-            selector,
-            tag: p,
-            fields: 1,
-            mapping: fn(message) { wrap(decode_message(message)) },
-          )
-        }),
+        Transport(
+          send_line: send,
+          arm: fn(_events, selector, wrap) {
+            process.select_record(
+              selector,
+              tag: p,
+              fields: 1,
+              mapping: fn(message) { wrap(decode_message(message)) },
+            )
+          },
+          close: fn() { Nil },
+        ),
       )
     }
   }

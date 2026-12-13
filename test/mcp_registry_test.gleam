@@ -69,7 +69,11 @@ fn fake_starter(
 ) -> fn(mcp_registry.ChildArgument) ->
   actor.StartResult(process.Subject(mcp_adapter.Msg)) {
   fn(arg: mcp_registry.ChildArgument) {
-    process.send(seen_envs, #(arg.server.name, arg.server.env))
+    let env = case arg.server.transport {
+      mcp.Stdio(env:, ..) -> env
+      mcp.Http(headers:, ..) -> headers
+    }
+    process.send(seen_envs, #(arg.server.name, env))
     // Spawn the responder FIRST so IT owns `to_server` (Gleam's subject-owner
     // rule: only the process that creates a Subject may receive on it).
     let ready = process.new_subject()
@@ -94,6 +98,7 @@ fn fake_starter(
         arm: fn(events, selector, wrap) {
           process.select_map(selector, events, wrap)
         },
+        close: fn() { Nil },
       )
     let started =
       mcp_adapter.start_probing(
@@ -171,6 +176,7 @@ fn failing_starter() -> fn(mcp_registry.ChildArgument) ->
         arm: fn(events, selector, wrap) {
           process.select_map(selector, events, wrap)
         },
+        close: fn() { Nil },
       )
     let started =
       mcp_adapter.start_probing(
@@ -222,9 +228,12 @@ pub fn boot_empty_and_disabled_row_test() {
     seam.upsert_mcp_server(store.StoredMcpServer(
       name: "disabled_srv",
       enabled: False,
-      command: "./disabled",
+      transport: "stdio",
+      command: Some("./disabled"),
       args_json: "[\"--flag\"]",
       env_encrypted: Some(<<1, 2, 3>>),
+      url: None,
+      headers_encrypted: None,
       timeout_ms: None,
       key_version: 1,
       created_at: 1_700_000_000,
@@ -260,9 +269,12 @@ pub fn boot_enabled_row_starts_and_probes_tools_test() {
     seam.upsert_mcp_server(store.StoredMcpServer(
       name: "github",
       enabled: True,
-      command: "npx",
+      transport: "stdio",
+      command: Some("npx"),
       args_json: "[\"-y\",\"server-github\"]",
       env_encrypted: Some(env_ct),
+      url: None,
+      headers_encrypted: None,
       timeout_ms: Some(15_000),
       key_version: 1,
       created_at: 1_700_000_000,
@@ -299,9 +311,12 @@ pub fn boot_corrupted_enabled_row_degrades_to_errored_test() {
     seam.upsert_mcp_server(store.StoredMcpServer(
       name: "broken",
       enabled: True,
-      command: "./broken",
+      transport: "stdio",
+      command: Some("./broken"),
       args_json: "[]",
       env_encrypted: Some(<<9, 9, 9>>),
+      url: None,
+      headers_encrypted: None,
       timeout_ms: None,
       key_version: 1,
       created_at: 1_700_000_000,
@@ -327,9 +342,12 @@ pub fn boot_probe_failure_degrades_to_errored_but_stays_mounted_test() {
     seam.upsert_mcp_server(store.StoredMcpServer(
       name: "flaky",
       enabled: True,
-      command: "./missing",
+      transport: "stdio",
+      command: Some("./missing"),
       args_json: "[]",
       env_encrypted: None,
+      url: None,
+      headers_encrypted: None,
       timeout_ms: None,
       key_version: 1,
       created_at: 1_700_000_000,
@@ -722,7 +740,7 @@ fn collect_env_stdout(
 ) -> String {
   case process.selector_receive(selector, 5000) {
     Ok(mcp.Chunk(bytes)) -> collect_env_stdout(selector, [bytes, ..acc])
-    Ok(mcp.Exited(_)) ->
+    Ok(mcp.Exited(_)) | Ok(mcp.Closed(_)) ->
       acc
       |> list.reverse
       |> bit_array.concat
