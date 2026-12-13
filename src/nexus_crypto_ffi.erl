@@ -4,7 +4,7 @@
 %% this file only moves bytes and never inspects them.
 -module(nexus_crypto_ffi).
 
--export([strong_rand_bytes/1, aead_encrypt/4, aead_decrypt/5]).
+-export([strong_rand_bytes/1, aead_encrypt/4, aead_decrypt/5, pbkdf2_hmac_sha256/4]).
 
 %% N fresh random bytes for the per-encryption nonce. Always from the
 %% strong source, never derived from the key, and never a weaker fallback:
@@ -42,6 +42,17 @@ aead_decrypt(Key, Iv, Aad, CipherText, Tag) ->
             PlainText when is_binary(PlainText) -> {ok, PlainText};
             _ -> {error, nil}
         end
+    catch
+        _:_ -> {error, nil}
+    end.
+
+%% PBKDF2-HMAC-SHA256 password derivation (docs/plans/auth.md §1.2).
+%% Requires OTP >= 24.2 (crypto:pbkdf2_hmac/5). On older runtimes this
+%% returns {error, nil} for every call, which surfaces as "password hashing
+%% failed" on /setup and silent login rejections.
+pbkdf2_hmac_sha256(Password, Salt, Iterations, KeyLen) ->
+    try
+        {ok, crypto:pbkdf2_hmac(sha256, Password, Salt, Iterations, KeyLen)}
     catch
         _:_ -> {error, nil}
     end.

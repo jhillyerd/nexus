@@ -26,8 +26,11 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import gleam/uri
 import glopenai/chat
 import mist
+import nexus/auth
+import nexus/auth/rate_limit
 import nexus/bot
 import nexus/bot_registry
 import nexus/config.{type Config}
@@ -43,6 +46,7 @@ import nexus/thread/thread_registry
 import nexus/thread/transcript
 import nexus/tools/mcp_registry
 import nexus/tools/plugin_registry
+import nexus/ui/auth_page
 import nexus/ui/page
 import nexus/ui/runtime as ui_runtime
 
@@ -67,80 +71,45 @@ pub fn handler(
   let bots = process.named_subject(bots_name)
   let plugins = process.named_subject(plugins_name)
   let mcp = process.named_subject(mcp_name)
+  let limiter =
+    rate_limit.start(
+      rate_limit.default_max_attempts,
+      rate_limit.default_window_s,
+    )
+  let ip_limiter = rate_limit.start(30, rate_limit.default_window_s)
   fn(req: Request(mist.Connection)) -> Response(mist.ResponseData) {
     case req.method, request.path_segments(req) {
-      Get, [] -> protected(cfg, req, fn() { page_response(cfg.ui_token) })
-      // The thread app view: the same page shell as `/`, at a RESTful
-      // member path so a thread has a shareable URL (`/threads/<id>`).
-      // The shell is thread-agnostic — it carries no thread data — so
-      // the id is unread here; the page's static script reads it from
-      // location.pathname and re-supplies it on the /ws route. If a JSON
-      // member GET is ever added, negotiate on Accept there.
-      Get, ["threads", _id] ->
-        protected(cfg, req, fn() { page_response(cfg.ui_token) })
-      Get, ["threads"] ->
-        protected(cfg, req, fn() { threads_response(registry, req) })
-      Post, ["threads"] ->
-        protected(cfg, req, fn() {
-          create_thread_response(req, registry, providers, bots)
-        })
-      Patch, ["threads", id] ->
-        protected(cfg, req, fn() { patch_thread_response(req, registry, id) })
-      Delete, ["threads", id] ->
-        protected(cfg, req, fn() { delete_thread_response(registry, id) })
-      Get, ["providers"] ->
-        protected(cfg, req, fn() { providers_response(providers) })
-      Post, ["providers"] ->
-        protected(cfg, req, fn() { create_provider_response(req, providers) })
-      Get, ["providers", id, "models"] ->
-        protected(cfg, req, fn() {
-          provider_models_response(cfg, providers, id)
-        })
-      Patch, ["providers", id] ->
-        protected(cfg, req, fn() { patch_provider_response(req, providers, id) })
-      Delete, ["providers", id] ->
-        protected(cfg, req, fn() { delete_provider_response(providers, id) })
-      Get, ["bots"] -> protected(cfg, req, fn() { bots_response(bots) })
-      Post, ["bots"] ->
-        protected(cfg, req, fn() { create_bot_response(req, bots, providers) })
-      Patch, ["bots", id] ->
-        protected(cfg, req, fn() {
-          patch_bot_response(req, bots, id, providers)
-        })
-      Delete, ["bots", id] ->
-        protected(cfg, req, fn() { delete_bot_response(registry, bots, id) })
-      Post, ["threads", id, "send"] ->
-        protected(cfg, req, fn() {
-          with_thread(registry, id, fn(_summary, subject) {
-            send_response(req, registry, id, subject)
-          })
-        })
-      Post, ["threads", id, "stop"] ->
-        protected(cfg, req, fn() {
-          with_thread(registry, id, fn(_summary, subject) {
-            stop_response(subject)
-          })
-        })
-      // Debug dump: the server's complete point-in-time view of a thread
-      // (committed transcript, status, live-turn mirror) as JSON. A
-      // read-only side channel for humans, curl, and tests — never a UI
-      // data source; the browser's truth path stays the /ws event stream.
-      // Like every per-thread route it resolves the live actor, so a
-      // dormant thread lazy-starts here.
-      Get, ["threads", id, "state"] ->
-        protected(cfg, req, fn() {
-          with_thread(registry, id, thread_state_response)
-        })
+      // Public auth & health & stylesheet routes (docs/plans/auth.md §1.3–1.4).
       Get, ["healthz"] ->
         json_response(200, json.object([#("ok", json.bool(True))]))
+      Get, ["css", "pico.min.css"] -> pico_asset_response()
+      Get, ["setup"] -> setup_get_response(store)
+      Post, ["setup"] -> setup_post_response(cfg, req, store)
+      Get, ["login"] -> login_get_response(cfg, req, store)
+      Post, ["login"] ->
+        login_post_response(cfg, req, store, limiter, ip_limiter)
+      Post, ["logout"] -> logout_post_response(cfg, req, store)
+
+      // Browser HTML routes: 303 redirect to /setup or /login when unauthenticated.
+      Get, [] -> protected_browser(cfg, store, req, fn(_) { page_response() })
+      // The thread app view: the same page shell as `/`, at a RESTful
+      // member path so a thread has a shareable URL (`/threads/<id>`).
+      Get, ["threads", _id] ->
+        protected_browser(cfg, store, req, fn(_) { page_response() })
+
+      // Read-level authenticated routes (admin, member, readonly).
       Get, ["lustre", "runtime.mjs"] ->
-        protected(cfg, req, fn() { runtime_asset_response() })
-      Get, ["css", "pico.min.css"] ->
-        protected(cfg, req, fn() { pico_asset_response() })
+        protected_api(cfg, store, req, NeedRead, fn(_) {
+          runtime_asset_response()
+        })
       Get, ["ws"] ->
-        protected(cfg, req, fn() {
+        protected_ws(cfg, store, req, fn(principal) {
+          let token_hash =
+            session_cookie_token(req) |> option.map(auth.hash_token)
           ui_runtime.websocket(
             req,
+            principal,
+            token_hash,
             registry,
             providers,
             bots,
@@ -151,50 +120,174 @@ pub fn handler(
             pair_base(cfg),
           )
         })
-      // The node WebSocket (environments plan Phase 2b-3): NODE-token
-      // auth against the `node` table, not the UI token — it does its
-      // own `protected` (a node is not a browser).
-      Get, ["node", "ws"] -> node_adapter.websocket(req, cfg, store, registry)
-      // Node pairing rows (environments plan Phase 2b-3): the minimal
-      // scripting surface over the 2b-1 table — list (no token hash on
-      // the wire), pair (the plaintext token answers ONCE, at create),
-      // revoke (a row delete; a live connection is not retroactively
-      // killed — reconnects fail). The settings-surface pairing UX is
-      // still plan-deferred; these routes are the curl/e2e path.
-      Get, ["nodes"] -> protected(cfg, req, fn() { nodes_response(store) })
+      Get, ["threads"] ->
+        protected_api(cfg, store, req, NeedRead, fn(_) {
+          threads_response(registry, req)
+        })
+      Get, ["threads", id, "state"] ->
+        protected_api(cfg, store, req, NeedRead, fn(_) {
+          with_thread(registry, id, thread_state_response)
+        })
+      Get, ["providers"] ->
+        protected_api(cfg, store, req, NeedRead, fn(_) {
+          providers_response(providers)
+        })
+      Get, ["providers", id, "models"] ->
+        protected_api(cfg, store, req, NeedRead, fn(_) {
+          provider_models_response(cfg, providers, id)
+        })
+      Get, ["bots"] ->
+        protected_api(cfg, store, req, NeedRead, fn(_) { bots_response(bots) })
+
+      // Member-level authenticated routes (admin, member).
+      Post, ["threads"] ->
+        protected_api(cfg, store, req, NeedMember, fn(_) {
+          create_thread_response(req, registry, providers, bots)
+        })
+      Patch, ["threads", id] ->
+        protected_api(cfg, store, req, NeedMember, fn(_) {
+          patch_thread_response(req, registry, id)
+        })
+      Delete, ["threads", id] ->
+        protected_api(cfg, store, req, NeedMember, fn(_) {
+          delete_thread_response(registry, id)
+        })
+      Post, ["threads", id, "send"] ->
+        protected_api(cfg, store, req, NeedMember, fn(_) {
+          with_thread(registry, id, fn(_summary, subject) {
+            send_response(req, registry, id, subject)
+          })
+        })
+      Post, ["threads", id, "stop"] ->
+        protected_api(cfg, store, req, NeedMember, fn(_) {
+          with_thread(registry, id, fn(_summary, subject) {
+            stop_response(subject)
+          })
+        })
+      Get, ["nodes"] ->
+        protected_api(cfg, store, req, NeedMember, fn(_) {
+          nodes_response(store)
+        })
       Post, ["nodes"] ->
-        protected(cfg, req, fn() { create_node_response(req, store, registry) })
-      // The pairing exchange (tui-pairing plan Phase A): PUBLIC — its
-      // auth is the pairing code itself (the /node/ws precedent: a
-      // TUI host is not a browser and holds no UI token). It mints a
-      // node credential and answers its effective thread.
-      Post, ["nodes", "pair"] -> node_pair_response(req, store, registry)
+        protected_api(cfg, store, req, NeedMember, fn(_) {
+          create_node_response(req, store, registry)
+        })
       Delete, ["nodes", id] ->
-        protected(cfg, req, fn() { delete_node_response(store, id) })
+        protected_api(cfg, store, req, NeedMember, fn(_) {
+          delete_node_response(store, id)
+        })
+
+      // Admin-only routes.
+      Post, ["providers"] ->
+        protected_api(cfg, store, req, NeedAdmin, fn(_) {
+          create_provider_response(req, providers)
+        })
+      Patch, ["providers", id] ->
+        protected_api(cfg, store, req, NeedAdmin, fn(_) {
+          patch_provider_response(req, providers, id)
+        })
+      Delete, ["providers", id] ->
+        protected_api(cfg, store, req, NeedAdmin, fn(_) {
+          delete_provider_response(providers, id)
+        })
+      Post, ["bots"] ->
+        protected_api(cfg, store, req, NeedAdmin, fn(_) {
+          create_bot_response(req, bots, providers)
+        })
+      Patch, ["bots", id] ->
+        protected_api(cfg, store, req, NeedAdmin, fn(_) {
+          patch_bot_response(req, bots, id, providers)
+        })
+      Delete, ["bots", id] ->
+        protected_api(cfg, store, req, NeedAdmin, fn(_) {
+          delete_bot_response(registry, bots, id)
+        })
+
+      // Node WebSocket and pairing exchange: own credential auth (public here).
+      Get, ["node", "ws"] -> node_adapter.websocket(req, cfg, store, registry)
+      Post, ["nodes", "pair"] -> node_pair_response(req, store, registry)
+
       _, _ -> json_response(404, err_json("not found"))
     }
   }
 }
 
 // ---------------------------------------------------------------------------
-// Routes
+// Routes & Auth Enforcement
 // ---------------------------------------------------------------------------
 
-fn protected(
-  cfg: Config,
-  req: Request(mist.Connection),
-  run: fn() -> Response(mist.ResponseData),
-) -> Response(mist.ResponseData) {
-  case authorized(req, cfg.ui_token) {
-    False -> unauthorized()
-    True -> run()
+type RequiredPerm {
+  NeedRead
+  NeedMember
+  NeedAdmin
+}
+
+fn role_allows(role: auth.Role, perm: RequiredPerm) -> Bool {
+  case perm {
+    NeedRead -> auth.can_read(role)
+    NeedMember -> auth.can_mutate_threads(role)
+    NeedAdmin -> auth.can_admin(role)
   }
 }
 
-fn page_response(token: Option(String)) -> Response(mist.ResponseData) {
+fn protected_browser(
+  cfg: Config,
+  store: store.Store,
+  req: Request(mist.Connection),
+  run: fn(auth.Principal) -> Response(mist.ResponseData),
+) -> Response(mist.ResponseData) {
+  case authenticate_request(cfg, store, req) {
+    Ok(principal) -> run(principal)
+    Error(Nil) ->
+      case store.count_accounts() {
+        Ok(0) -> redirect_303("/setup")
+        Ok(_) -> redirect_303(login_redirect_location(req))
+        Error(_) -> json_response(503, err_json("store unavailable"))
+      }
+  }
+}
+
+fn protected_api(
+  cfg: Config,
+  store: store.Store,
+  req: Request(mist.Connection),
+  perm: RequiredPerm,
+  run: fn(auth.Principal) -> Response(mist.ResponseData),
+) -> Response(mist.ResponseData) {
+  case authenticate_request(cfg, store, req) {
+    Error(Nil) -> unauthorized()
+    Ok(principal) ->
+      case csrf_origin_ok(cfg, req, principal) {
+        False -> forbidden()
+        True ->
+          case role_allows(principal.role, perm) {
+            False -> forbidden()
+            True -> run(principal)
+          }
+      }
+  }
+}
+
+fn protected_ws(
+  cfg: Config,
+  store: store.Store,
+  req: Request(mist.Connection),
+  run: fn(auth.Principal) -> Response(mist.ResponseData),
+) -> Response(mist.ResponseData) {
+  case authenticate_request(cfg, store, req) {
+    Error(Nil) -> unauthorized()
+    Ok(principal) ->
+      case ws_origin_ok(cfg, req, principal) {
+        False -> forbidden()
+        True -> run(principal)
+      }
+  }
+}
+
+fn page_response() -> Response(mist.ResponseData) {
   response.new(200)
   |> response.set_header("content-type", "text/html; charset=utf-8")
-  |> response.set_body(mist.Bytes(bytes_tree.from_string(page.html(token))))
+  |> response.set_body(mist.Bytes(bytes_tree.from_string(page.html())))
 }
 
 fn runtime_asset_response() -> Response(mist.ResponseData) {
@@ -1799,18 +1892,565 @@ fn delete_node_response(
 // Pure helpers (offline-testable)
 // ---------------------------------------------------------------------------
 
-/// Single-token auth (PRD hard req. 5). `None` disables auth. A plain
-/// `<script src>` (the Lustre runtime asset) cannot set headers, so the
-/// token may also arrive as `?token=` — the page passes it through from
-/// its own query string into the runtime asset URL and the `/ws` route.
-pub fn authorized(req: Request(a), token: Option(String)) -> Bool {
-  case token {
-    None -> True
-    Some(expected) -> {
-      let header_ok =
-        request.get_header(req, "authorization") == Ok("Bearer " <> expected)
-      let query_ok = query_param(req, "token") == Ok(expected)
-      header_ok || query_ok
+/// Session cookie name over HTTP.
+pub const session_cookie_name = "nexus_session"
+
+/// Host-prefixed session cookie name when `Secure` is enabled.
+pub const secure_session_cookie_name = "__Host-nexus_session"
+
+/// Minimum interval (seconds) between sliding `last_seen_at` writes on a
+/// session so normal browsing does not write on every request.
+const session_touch_interval_s = 300
+
+/// Maximum form body bytes for `/setup` and `/login`.
+const max_auth_form_bytes = 16_384
+
+/// Check optional static `NEXUS_UI_TOKEN` via `Authorization: Bearer` header
+/// (constant-time). `?token=` query-string auth is removed (docs/plans/auth.md
+/// §1.4).
+pub fn bearer_authorized(req: Request(a), token: Option(String)) -> Bool {
+  case token, request.get_header(req, "authorization") {
+    Some(expected), Ok(header) ->
+      case string.split_once(header, " ") {
+        Ok(#(scheme, presented)) ->
+          string.lowercase(scheme) == "bearer"
+          && crypto.secure_compare(<<presented:utf8>>, <<expected:utf8>>)
+        Error(_) -> False
+      }
+    _, _ -> False
+  }
+}
+
+/// Extract a named cookie value from the request's `Cookie` header(s).
+pub fn cookie_value(req: Request(a), name: String) -> Option(String) {
+  req.headers
+  |> list.filter(fn(h) { string.lowercase(h.0) == "cookie" })
+  |> list.find_map(fn(h) {
+    h.1
+    |> string.split(";")
+    |> list.find_map(fn(part) {
+      case string.split_once(string.trim(part), "=") {
+        Ok(#(k, v)) if k == name && v != "" -> Ok(v)
+        _ -> Error(Nil)
+      }
+    })
+  })
+  |> option.from_result
+}
+
+/// Extract the session token from `__Host-nexus_session` (preferred) or
+/// `nexus_session`.
+pub fn session_cookie_token(req: Request(a)) -> Option(String) {
+  case cookie_value(req, secure_session_cookie_name) {
+    Some(tok) -> Some(tok)
+    None -> cookie_value(req, session_cookie_name)
+  }
+}
+
+/// Authenticate an incoming request via either:
+/// 1. `Authorization: Bearer <NEXUS_UI_TOKEN>` (optional Phase 1 admin token), or
+/// 2. `HttpOnly` session cookie backed by `account_session` + active `account`.
+pub fn authenticate_request(
+  cfg: Config,
+  store: store.Store,
+  req: Request(a),
+) -> Result(auth.Principal, Nil) {
+  case bearer_authorized(req, cfg.ui_token) {
+    True ->
+      Ok(auth.Principal(
+        account_id: None,
+        username: "token",
+        role: auth.Admin,
+        method: auth.StaticToken,
+      ))
+    False ->
+      case session_cookie_token(req) {
+        None -> Error(Nil)
+        Some(raw_token) -> {
+          let token_hash = auth.hash_token(raw_token)
+          case store.get_account_session_by_token_hash(token_hash) {
+            Ok(Some(resolved)) -> {
+              let now_s = timing.wall_now_s()
+              case
+                auth.session_live(resolved.session, now_s)
+                && auth.account_active(resolved.account)
+              {
+                False -> Error(Nil)
+                True -> {
+                  case
+                    now_s - resolved.session.last_seen_at
+                    >= session_touch_interval_s
+                  {
+                    True -> {
+                      let _ =
+                        store.touch_account_session(resolved.session.id, now_s)
+                      Nil
+                    }
+                    False -> Nil
+                  }
+                  Ok(auth.Principal(
+                    account_id: Some(resolved.account.id),
+                    username: resolved.account.username,
+                    role: resolved.account.role,
+                    method: auth.SessionCookie(resolved.session.id),
+                  ))
+                }
+              }
+            }
+            _ -> Error(Nil)
+          }
+        }
+      }
+  }
+}
+
+fn is_secure_cookie_request(cfg: Config, req: Request(a)) -> Bool {
+  case cfg.secure_cookies {
+    True -> True
+    False ->
+      case request.get_header(req, "x-forwarded-proto") {
+        Ok(proto) -> string.lowercase(string.trim(proto)) == "https"
+        Error(_) -> False
+      }
+  }
+}
+
+fn set_session_cookie_header(
+  cfg: Config,
+  req: Request(a),
+  token: String,
+  ttl_s: Int,
+) -> String {
+  let secure = is_secure_cookie_request(cfg, req)
+  let name = case secure {
+    True -> secure_session_cookie_name
+    False -> session_cookie_name
+  }
+  let base =
+    name
+    <> "="
+    <> token
+    <> "; HttpOnly; SameSite=Lax; Path=/; Max-Age="
+    <> int.to_string(ttl_s)
+  case secure {
+    True -> base <> "; Secure"
+    False -> base
+  }
+}
+
+fn clear_session_cookie_headers(cfg: Config, req: Request(a)) -> List(String) {
+  let secure = is_secure_cookie_request(cfg, req)
+  let plain =
+    session_cookie_name <> "=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"
+  case secure {
+    True -> [
+      secure_session_cookie_name
+        <> "=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0; Secure",
+      plain,
+    ]
+    False -> [plain]
+  }
+}
+
+fn request_host(req: Request(a)) -> String {
+  case request.get_header(req, "host") {
+    Ok(h) if h != "" -> h
+    _ ->
+      case req.port {
+        Some(p) -> req.host <> ":" <> int.to_string(p)
+        None -> req.host
+      }
+  }
+}
+
+fn origin_header_matches(cfg: Config, req: Request(a), origin: String) -> Bool {
+  auth.origin_matches(origin, request_host(req), cfg.public_url)
+}
+
+fn ws_origin_ok(
+  cfg: Config,
+  req: Request(a),
+  principal: auth.Principal,
+) -> Bool {
+  case principal.method {
+    auth.StaticToken -> True
+    auth.SessionCookie(_) ->
+      case request.get_header(req, "origin") {
+        Ok(origin) -> origin_header_matches(cfg, req, origin)
+        Error(_) -> False
+      }
+  }
+}
+
+fn csrf_origin_ok(
+  cfg: Config,
+  req: Request(a),
+  principal: auth.Principal,
+) -> Bool {
+  case principal.method, req.method {
+    auth.SessionCookie(_), Post
+    | auth.SessionCookie(_), Patch
+    | auth.SessionCookie(_), Delete
+    ->
+      case request.get_header(req, "origin") {
+        Ok(origin) -> origin_header_matches(cfg, req, origin)
+        // Browsers always attach Origin to POST/PATCH/DELETE, and non-browser
+        // automation uses Authorization: Bearer (StaticToken), so a missing
+        // Origin on a cookie-authenticated mutation is rejected like /ws.
+        Error(_) -> False
+      }
+    _, _ -> True
+  }
+}
+
+fn form_origin_ok(cfg: Config, req: Request(a)) -> Bool {
+  case request.get_header(req, "origin") {
+    Ok(origin) -> origin_header_matches(cfg, req, origin)
+    Error(_) -> True
+  }
+}
+
+fn login_redirect_location(req: Request(a)) -> String {
+  let path = case req.path {
+    "" -> "/"
+    p -> p
+  }
+  let full = case req.query {
+    Some(q) if q != "" -> path <> "?" <> q
+    _ -> path
+  }
+  case full == "/" {
+    True -> "/login"
+    False -> "/login?next=" <> uri.percent_encode(full)
+  }
+}
+
+fn redirect_303(location: String) -> Response(mist.ResponseData) {
+  response.new(303)
+  |> response.set_header("location", location)
+  |> response.set_body(mist.Bytes(bytes_tree.new()))
+}
+
+fn html_response(status: Int, body: String) -> Response(mist.ResponseData) {
+  response.new(status)
+  |> response.set_header("content-type", "text/html; charset=utf-8")
+  |> response.set_header("cache-control", "no-store")
+  |> response.set_body(mist.Bytes(bytes_tree.from_string(body)))
+}
+
+fn parse_form_body(
+  req: Request(mist.Connection),
+) -> Result(List(#(String, String)), Nil) {
+  use req <- result.try(
+    mist.read_body(req, max_auth_form_bytes) |> result.replace_error(Nil),
+  )
+  use raw <- result.try(bit_array.to_string(req.body))
+  // application/x-www-form-urlencoded encodes spaces as '+'
+  let normalized = string.replace(raw, "+", "%20")
+  uri.parse_query(normalized)
+}
+
+fn form_field(fields: List(#(String, String)), key: String) -> String {
+  case list.key_find(fields, key) {
+    Ok(v) -> v
+    Error(_) -> ""
+  }
+}
+
+fn client_ip_key(req: Request(mist.Connection)) -> String {
+  // Always use the server-observed peer address from mist rather than trusting
+  // client-spoofable X-Forwarded-For headers.
+  case mist.get_connection_info(req.body) {
+    Ok(info) -> mist.ip_address_to_string(info.ip_address)
+    Error(Nil) -> "direct"
+  }
+}
+
+fn setup_get_response(store: store.Store) -> Response(mist.ResponseData) {
+  case store.count_accounts() {
+    Ok(0) -> html_response(200, auth_page.setup_html("", None))
+    Ok(_) -> redirect_303("/login")
+    Error(_) -> json_response(503, err_json("store unavailable"))
+  }
+}
+
+fn setup_post_response(
+  cfg: Config,
+  req: Request(mist.Connection),
+  store: store.Store,
+) -> Response(mist.ResponseData) {
+  case form_origin_ok(cfg, req) {
+    False -> forbidden()
+    True ->
+      case store.count_accounts() {
+        Error(_) -> json_response(503, err_json("store unavailable"))
+        Ok(n) if n > 0 -> redirect_303("/login")
+        Ok(_) ->
+          case parse_form_body(req) {
+            Error(Nil) ->
+              html_response(
+                400,
+                auth_page.setup_html("", Some("Invalid form submission.")),
+              )
+            Ok(fields) -> {
+              let raw_username = form_field(fields, "username")
+              let password = form_field(fields, "password")
+              let confirm = form_field(fields, "confirm_password")
+              case
+                auth.valid_username(raw_username),
+                auth.valid_password(password),
+                password == confirm
+              {
+                Error(msg), _, _ ->
+                  html_response(
+                    400,
+                    auth_page.setup_html(raw_username, Some(msg)),
+                  )
+                Ok(username), Error(msg), _ ->
+                  html_response(400, auth_page.setup_html(username, Some(msg)))
+                Ok(username), Ok(Nil), False ->
+                  html_response(
+                    400,
+                    auth_page.setup_html(
+                      username,
+                      Some("Passwords do not match."),
+                    ),
+                  )
+                Ok(username), Ok(Nil), True ->
+                  case auth.hash_password(password) {
+                    Error(msg) ->
+                      html_response(
+                        500,
+                        auth_page.setup_html(username, Some(msg)),
+                      )
+                    Ok(password_hash) -> {
+                      let now_s = timing.wall_now_s()
+                      let account =
+                        auth.Account(
+                          id: auth.mint_account_id(),
+                          username: username,
+                          password_hash: password_hash,
+                          role: auth.Admin,
+                          disabled_at: None,
+                          created_at: now_s,
+                          updated_at: now_s,
+                        )
+                      case store.insert_initial_admin(account) {
+                        Error(_) ->
+                          html_response(
+                            503,
+                            auth_page.setup_html(
+                              username,
+                              Some("Failed to create account; please retry."),
+                            ),
+                          )
+                        Ok(False) -> redirect_303("/login")
+                        Ok(True) -> {
+                          let ttl_s = cfg.session_ttl_days * 86_400
+                          let #(token, session) =
+                            auth.mint_session(account.id, now_s, ttl_s)
+                          case store.insert_account_session(session) {
+                            Error(_) -> redirect_303("/login")
+                            Ok(Nil) ->
+                              redirect_303("/")
+                              |> response.set_header(
+                                "set-cookie",
+                                set_session_cookie_header(
+                                  cfg,
+                                  req,
+                                  token,
+                                  ttl_s,
+                                ),
+                              )
+                          }
+                        }
+                      }
+                    }
+                  }
+              }
+            }
+          }
+      }
+  }
+}
+
+fn login_get_response(
+  cfg: Config,
+  req: Request(mist.Connection),
+  store: store.Store,
+) -> Response(mist.ResponseData) {
+  case store.count_accounts() {
+    Error(_) -> json_response(503, err_json("store unavailable"))
+    Ok(0) -> redirect_303("/setup")
+    Ok(_) -> {
+      let next =
+        query_param(req, "next")
+        |> option.from_result
+        |> auth.sanitize_next_path
+      case authenticate_request(cfg, store, req) {
+        Ok(_) -> redirect_303(next)
+        Error(Nil) -> html_response(200, auth_page.login_html("", next, None))
+      }
+    }
+  }
+}
+
+fn login_post_response(
+  cfg: Config,
+  req: Request(mist.Connection),
+  store: store.Store,
+  limiter: process.Subject(rate_limit.Msg),
+  ip_limiter: process.Subject(rate_limit.Msg),
+) -> Response(mist.ResponseData) {
+  case form_origin_ok(cfg, req) {
+    False -> forbidden()
+    True ->
+      case store.count_accounts() {
+        Error(_) -> json_response(503, err_json("store unavailable"))
+        Ok(0) -> redirect_303("/setup")
+        Ok(_) ->
+          case parse_form_body(req) {
+            Error(Nil) ->
+              html_response(
+                400,
+                auth_page.login_html("", "/", Some("Invalid form submission.")),
+              )
+            Ok(fields) -> {
+              let raw_username = string.trim(form_field(fields, "username"))
+              let password = form_field(fields, "password")
+              let next =
+                case form_field(fields, "next") {
+                  "" -> None
+                  p -> Some(p)
+                }
+                |> auth.sanitize_next_path
+              let now_s = timing.wall_now_s()
+              let ip = client_ip_key(req)
+              let lower_user = string.lowercase(raw_username)
+              let ip_key = "ip:" <> ip
+              let pair_key = ip <> ":" <> lower_user
+              let user_key = "u:" <> lower_user
+              // Short-circuit per-IP limit BEFORE charging the pair or
+              // username buckets so a blocked peer cannot exhaust a victim's
+              // username budget or grow username buckets.
+              let allowed = case rate_limit.allow(ip_limiter, ip_key, now_s) {
+                False -> False
+                True ->
+                  case rate_limit.allow(limiter, pair_key, now_s) {
+                    False -> False
+                    True -> rate_limit.allow(limiter, user_key, now_s)
+                  }
+              }
+              case allowed {
+                False ->
+                  html_response(
+                    429,
+                    auth_page.login_html(
+                      raw_username,
+                      next,
+                      Some(
+                        "Too many login attempts. Please wait and try again.",
+                      ),
+                    ),
+                  )
+                True -> {
+                  case store.get_account_by_username(raw_username) {
+                    Error(_) ->
+                      html_response(
+                        503,
+                        auth_page.login_html(
+                          raw_username,
+                          next,
+                          Some("Store unavailable; please retry."),
+                        ),
+                      )
+                    Ok(None) -> {
+                      auth.dummy_verify(password)
+                      html_response(
+                        401,
+                        auth_page.login_html(
+                          raw_username,
+                          next,
+                          Some("Invalid username or password."),
+                        ),
+                      )
+                    }
+                    Ok(Some(account)) -> {
+                      let pw_ok =
+                        auth.verify_password(password, account.password_hash)
+                      case pw_ok && auth.account_active(account) {
+                        False ->
+                          html_response(
+                            401,
+                            auth_page.login_html(
+                              raw_username,
+                              next,
+                              Some("Invalid username or password."),
+                            ),
+                          )
+                        True -> {
+                          rate_limit.clear(limiter, pair_key)
+                          rate_limit.clear(limiter, user_key)
+                          let ttl_s = cfg.session_ttl_days * 86_400
+                          let #(token, session) =
+                            auth.mint_session(account.id, now_s, ttl_s)
+                          case store.insert_account_session(session) {
+                            Error(_) ->
+                              html_response(
+                                503,
+                                auth_page.login_html(
+                                  raw_username,
+                                  next,
+                                  Some("Failed to start session; please retry."),
+                                ),
+                              )
+                            Ok(Nil) ->
+                              redirect_303(next)
+                              |> response.set_header(
+                                "set-cookie",
+                                set_session_cookie_header(
+                                  cfg,
+                                  req,
+                                  token,
+                                  ttl_s,
+                                ),
+                              )
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+      }
+  }
+}
+
+fn logout_post_response(
+  cfg: Config,
+  req: Request(mist.Connection),
+  store: store.Store,
+) -> Response(mist.ResponseData) {
+  case form_origin_ok(cfg, req) {
+    False -> forbidden()
+    True -> {
+      case session_cookie_token(req) {
+        Some(raw_token) -> {
+          let _ =
+            store.delete_account_session_by_token_hash(auth.hash_token(
+              raw_token,
+            ))
+          Nil
+        }
+        None -> Nil
+      }
+      list.fold(
+        clear_session_cookie_headers(cfg, req),
+        redirect_303("/login"),
+        fn(res, hdr) { response.prepend_header(res, "set-cookie", hdr) },
+      )
     }
   }
 }
@@ -2229,6 +2869,10 @@ fn unauthorized() -> Response(mist.ResponseData) {
   json_response(401, err_json("unauthorized"))
 }
 
+fn forbidden() -> Response(mist.ResponseData) {
+  json_response(403, err_json("forbidden"))
+}
+
 fn text_decoder() -> decode.Decoder(String) {
   use text <- decode.field("text", decode.string)
   decode.success(text)
@@ -2244,7 +2888,6 @@ pub fn requires_auth(method: Method, segments: List(String)) -> Bool {
     | Get, ["providers", _, "models"]
     | Get, ["bots"]
     | Get, ["lustre", "runtime.mjs"]
-    | Get, ["css", "pico.min.css"]
     | Get, ["ws"]
     | Get, ["nodes"]
     -> True

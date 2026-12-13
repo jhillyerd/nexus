@@ -32,9 +32,11 @@ import lustre
 import lustre/component
 import lustre/server_component.{type ClientMessage}
 import mist
+import nexus/auth
 import nexus/bot_registry
 import nexus/llm/provider_registry
 import nexus/store
+import nexus/support/timing
 import nexus/thread/thread_registry
 import nexus/tools/mcp_registry
 import nexus/tools/plugin_registry
@@ -61,10 +63,29 @@ pub fn app() -> lustre.App(Flags, ui.Model, ui.Msg) {
 // WebSocket glue
 // ---------------------------------------------------------------------------
 
+/// Periodic session re-validation interval in milliseconds (30 seconds) so
+/// revoked sessions (password reset, disable, sign-out-others) close active
+/// WebSockets promptly even when idle.
+const session_check_interval_ms = 30_000
+
+/// Minimum interval (seconds) between store re-checks on active client frames.
+const session_recheck_throttle_s = 5
+
+type SocketMsg {
+  LustreClient(ClientMessage(ui.Msg))
+  SessionTick
+}
+
 type SocketState {
   SocketState(
     runtime: lustre.Runtime(ui.Msg),
     client: Subject(ClientMessage(ui.Msg)),
+    tick: Subject(Nil),
+    principal: auth.Principal,
+    session_token_hash: Option(String),
+    session_expires_at: Option(Int),
+    store: store.Store,
+    last_checked_s: Int,
   )
 }
 
@@ -73,6 +94,8 @@ type SocketState {
 /// from `/lustre/runtime.mjs`) connects here.
 pub fn websocket(
   req: Request(mist.Connection),
+  principal: auth.Principal,
+  session_token_hash: Option(String),
   registry: Subject(thread_registry.Msg),
   providers: Subject(provider_registry.Msg),
   bots: Subject(bot_registry.Msg),
@@ -85,32 +108,38 @@ pub fn websocket(
   mist.websocket(
     request: req,
     on_init: fn(_conn) {
-      init_socket(runtime_flags(
-        req,
-        registry,
-        providers,
-        bots,
-        plugins,
-        mcp,
-        models_timeout_ms,
-        store,
-        pair_base,
-      ))
+      init_socket(
+        runtime_flags(
+          req,
+          principal,
+          registry,
+          providers,
+          bots,
+          plugins,
+          mcp,
+          models_timeout_ms,
+          store,
+          pair_base,
+        ),
+        session_token_hash,
+      )
     },
     handler: loop_socket,
     on_close: close_socket,
   )
 }
 
-/// The per-connection flags: the registry/provider/bot subjects, the
-/// shared live-model budget (the ONE `list_models` timeout rule — the
-/// UI's picker and its create path both use it), plus the
-/// client-supplied last-selected thread from the route's query string
-/// (the page shell persists it; see `nexus/ui/page`). The store seam and
-/// the mint URL's base ride along for the info pane's Environments
-/// section (tui-pairing plan Phase C).
+/// The per-connection flags: the authenticated principal, the
+/// registry/provider/bot subjects, the shared live-model budget (the ONE
+/// `list_models` timeout rule — the UI's picker and its create path both
+/// use it), plus the client-supplied last-selected thread from the route's
+/// query string (the page shell persists it; see `nexus/ui/page`). The
+/// store seam and the mint URL's base ride along for the info pane's
+/// Environments section (tui-pairing plan Phase C) and Account/Users
+/// Settings (auth plan Phase 1).
 fn runtime_flags(
   req: Request(mist.Connection),
+  principal: auth.Principal,
   registry: Subject(thread_registry.Msg),
   providers: Subject(provider_registry.Msg),
   bots: Subject(bot_registry.Msg),
@@ -121,6 +150,7 @@ fn runtime_flags(
   pair_base: String,
 ) -> Flags {
   ui.Flags(
+    principal: principal,
     registry: registry,
     providers: providers,
     bots: bots,
@@ -146,39 +176,128 @@ fn query_param(req: Request(mist.Connection), key: String) -> Option(String) {
 
 fn init_socket(
   flags: Flags,
-) -> #(SocketState, option.Option(process.Selector(ClientMessage(ui.Msg)))) {
+  session_token_hash: Option(String),
+) -> #(SocketState, option.Option(process.Selector(SocketMsg))) {
   // One runtime per connection, linked to this socket process (see the
   // module doc). `start_server_component` only fails if the actor cannot
   // start at all; crashing here drops the socket and the client runtime
   // reconnects to try again.
   let assert Ok(runtime) = lustre.start_server_component(app(), flags)
   let client = process.new_subject()
+  let tick = process.new_subject()
+  case flags.principal.method, session_token_hash {
+    auth.SessionCookie(_), Some(_) -> {
+      let _ = process.send_after(tick, session_check_interval_ms, Nil)
+      Nil
+    }
+    _, _ -> Nil
+  }
   let selector =
     process.new_selector()
-    |> process.select(client)
+    |> process.select_map(client, LustreClient)
+    |> process.select_map(tick, fn(_) { SessionTick })
   server_component.register_subject(client)
   |> lustre.send(to: runtime)
-  #(SocketState(runtime:, client:), Some(selector))
+  let initial_expires_at = case flags.principal.method, session_token_hash {
+    auth.SessionCookie(_), Some(hash) ->
+      case flags.store.get_account_session_by_token_hash(hash) {
+        Ok(Some(resolved)) -> Some(resolved.session.expires_at)
+        _ -> None
+      }
+    _, _ -> None
+  }
+  #(
+    SocketState(
+      runtime:,
+      client:,
+      tick:,
+      principal: flags.principal,
+      session_token_hash:,
+      session_expires_at: initial_expires_at,
+      store: flags.store,
+      last_checked_s: timing.wall_now_s(),
+    ),
+    Some(selector),
+  )
+}
+
+fn revalidate_session(state: SocketState, now_s: Int) -> #(Bool, SocketState) {
+  case state.principal.method, state.session_token_hash {
+    auth.SessionCookie(_), Some(hash) ->
+      case state.store.get_account_session_by_token_hash(hash) {
+        Ok(Some(resolved)) -> {
+          let ok =
+            auth.session_live(resolved.session, now_s)
+            && auth.account_active(resolved.account)
+            && resolved.account.role == state.principal.role
+          #(
+            ok,
+            SocketState(
+              ..state,
+              session_expires_at: Some(resolved.session.expires_at),
+              last_checked_s: now_s,
+            ),
+          )
+        }
+        Ok(None) -> #(False, SocketState(..state, last_checked_s: now_s))
+        // Keep the socket alive across a brief transient store hiccup, while
+        // still enforcing the last-known session expiry deadline locally.
+        Error(_) -> {
+          let ok = case state.session_expires_at {
+            Some(exp) -> now_s < exp
+            None -> False
+          }
+          #(ok, SocketState(..state, last_checked_s: now_s))
+        }
+      }
+    _, _ -> #(True, state)
+  }
 }
 
 fn loop_socket(
   state: SocketState,
-  message: mist.WebsocketMessage(ClientMessage(ui.Msg)),
+  message: mist.WebsocketMessage(SocketMsg),
   connection: mist.WebsocketConnection,
-) -> mist.Next(SocketState, ClientMessage(ui.Msg)) {
+) -> mist.Next(SocketState, SocketMsg) {
   case message {
     mist.Text(text) -> {
-      case json.parse(text, server_component.runtime_message_decoder()) {
-        Ok(runtime_message) -> lustre.send(state.runtime, runtime_message)
-        Error(_) -> Nil
+      let now_s = timing.wall_now_s()
+      let #(ok, next_state) = case
+        now_s - state.last_checked_s >= session_recheck_throttle_s
+      {
+        False -> #(True, state)
+        True -> revalidate_session(state, now_s)
       }
-      mist.continue(state)
+      case ok {
+        False -> mist.stop()
+        True -> {
+          case json.parse(text, server_component.runtime_message_decoder()) {
+            Ok(runtime_message) ->
+              lustre.send(next_state.runtime, runtime_message)
+            Error(_) -> Nil
+          }
+          mist.continue(next_state)
+        }
+      }
     }
 
-    mist.Custom(client_message) -> {
+    mist.Custom(LustreClient(client_message)) -> {
       let payload = server_component.client_message_to_json(client_message)
       let _ = mist.send_text_frame(connection, json.to_string(payload))
       mist.continue(state)
+    }
+
+    mist.Custom(SessionTick) -> {
+      let now_s = timing.wall_now_s()
+      let #(ok, next_state) = revalidate_session(state, now_s)
+      case ok {
+        False -> mist.stop()
+        True -> {
+          let _ =
+            process.send_after(next_state.tick, session_check_interval_ms, Nil)
+          mist.continue(next_state)
+        }
+      }
     }
 
     mist.Binary(_) -> mist.continue(state)
@@ -218,11 +337,9 @@ pub fn runtime_asset_response() -> Result(Response(mist.ResponseData), Nil) {
 }
 
 /// The vendored Pico stylesheet (`priv/pico.min.css`), the UI's default
-/// styling baseline. Served exactly like the runtime asset: from this
-/// package's own priv directory, behind the token gate — never a public
-/// CDN, so the UI works with no internet access. The client runtime
-/// awaits pending stylesheet loads before adopting them into the shadow
-/// root, so the `<link>` in the page shell cannot flash unstyled content.
+/// styling baseline. Served as a public route from this package's own priv
+/// directory so unauthenticated `/setup` and `/login` pages render offline
+/// with the same styling — never a public CDN.
 pub fn pico_asset_response() -> Result(Response(mist.ResponseData), Nil) {
   case application.priv_directory("nexus") {
     Error(_) -> Error(Nil)
@@ -233,8 +350,7 @@ pub fn pico_asset_response() -> Result(Response(mist.ResponseData), Nil) {
           response.new(200)
           |> response.prepend_header("content-type", "text/css; charset=utf-8")
           // The file changes only when the vendored copy is replaced, so a
-          // day of client caching is safe; `private` because the URL is
-          // token-gated per user.
+          // day of client caching is safe.
           |> response.prepend_header("cache-control", "private, max-age=86400")
           |> response.set_body(sent)
           |> Ok

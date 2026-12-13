@@ -10,6 +10,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import gleam/uri
 import nexus/support/crypto
 import nexus/support/log
 
@@ -195,6 +196,16 @@ pub type Config {
     /// invalidated by fire-time re-checks (dropped, or owed and re-armed
     /// after the turn), and a running worker is cancelled outright.
     compaction_delay_ms: Int,
+    /// Browser cookie session lifetime in days (`NEXUS_SESSION_TTL_DAYS`,
+    /// `1..365`, default `30`; docs/plans/auth.md §1.1).
+    session_ttl_days: Int,
+    /// Force `Secure` attribute on session cookies (`NEXUS_SECURE_COOKIES`,
+    /// default `False`; `X-Forwarded-Proto: https` also sets `Secure`).
+    secure_cookies: Bool,
+    /// Optional public origin URL (`NEXUS_PUBLIC_URL`, e.g.
+    /// `https://nexus.example.com`) accepted by `Origin` checks behind a
+    /// reverse proxy.
+    public_url: Option(String),
   )
 }
 
@@ -591,6 +602,19 @@ fn parse_env(
     "NEXUS_COMPACTION_DELAY_MS",
     1500,
   ))
+  use session_ttl_days <- result.try(optional_int_range(
+    get,
+    "NEXUS_SESSION_TTL_DAYS",
+    30,
+    min: 1,
+    max: 365,
+  ))
+  use secure_cookies <- result.try(optional_bool(
+    get,
+    "NEXUS_SECURE_COOKIES",
+    False,
+  ))
+  use public_url <- result.try(optional_public_url(get, "NEXUS_PUBLIC_URL"))
   // The ASCII note rides the DEFAULT prompt only, and only while
   // codemode is enabled: an explicitly set NEXUS_SYSTEM_PROMPT is the
   // operator's own text and is never amended (enable codemode with a
@@ -652,6 +676,9 @@ fn parse_env(
     compaction_enabled: compaction_enabled,
     compaction_threshold_pct: compaction_threshold_pct,
     compaction_delay_ms: compaction_delay_ms,
+    session_ttl_days: session_ttl_days,
+    secure_cookies: secure_cookies,
+    public_url: public_url,
   ))
 }
 
@@ -1043,4 +1070,47 @@ fn validate_abs_path(name: String, path: String) -> Result(String, String) {
 /// filesystem I/O / symlink resolution).
 fn paths_overlap(a: String, b: String) -> Bool {
   a == b || string.starts_with(a, b <> "/") || string.starts_with(b, a <> "/")
+}
+
+fn optional_public_url(
+  get: fn(String) -> Result(String, Nil),
+  name: String,
+) -> Result(Option(String), String) {
+  case optional_string(get, name) {
+    None -> Ok(None)
+    Some(raw) ->
+      case uri.parse(raw) {
+        Ok(u) ->
+          case u.scheme, u.host, u.query, u.fragment {
+            Some(scheme), Some(host), None, None if host != "" -> {
+              let s = string.lowercase(scheme)
+              let path_ok = u.path == "" || u.path == "/"
+              case { s == "http" || s == "https" } && path_ok {
+                True -> Ok(Some(raw))
+                False ->
+                  Error(
+                    "environment variable "
+                    <> name
+                    <> " must be an absolute http(s) origin URL (e.g. https://nexus.example.com): "
+                    <> raw,
+                  )
+              }
+            }
+            _, _, _, _ ->
+              Error(
+                "environment variable "
+                <> name
+                <> " must be an absolute http(s) origin URL (e.g. https://nexus.example.com): "
+                <> raw,
+              )
+          }
+        Error(Nil) ->
+          Error(
+            "environment variable "
+            <> name
+            <> " must be an absolute http(s) origin URL (e.g. https://nexus.example.com): "
+            <> raw,
+          )
+      }
+  }
 }

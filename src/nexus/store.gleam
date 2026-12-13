@@ -44,6 +44,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import glopenai/chat.{type ChatMessage}
+import nexus/auth
 import nexus/bot
 import nexus/node
 import nexus/thread
@@ -273,6 +274,20 @@ pub type StoredNode =
 /// verbatim like `StoredNode`.
 pub type StoredGrant =
   node.Grant
+
+/// A stored user account row (docs/plans/auth.md, Phase 1) — password hash
+/// only, never plaintext. Shared verbatim like `StoredNode`.
+pub type StoredAccount =
+  auth.Account
+
+/// A stored browser cookie session row (docs/plans/auth.md, Phase 1) —
+/// SHA-256 token hash only, never plaintext.
+pub type StoredAccountSession =
+  auth.AccountSession
+
+/// Joined session + account lookup result for cookie authentication.
+pub type StoredResolvedSession =
+  auth.ResolvedSession
 
 /// A stored compiled-in plugin row — **ciphertext only**
 /// (`docs/plans/plugin-config.md`, Phase 1). `secrets_encrypted` is the
@@ -516,6 +531,52 @@ pub type Store {
     upsert_mcp_server: fn(StoredMcpServer) -> Result(Nil, StoreError),
     /// Hard delete one MCP server row by name (write-through).
     delete_mcp_server: fn(String) -> Result(Nil, StoreError),
+    // ---- account & session rows (docs/plans/auth.md, Phase 1) ----
+    /// Total number of user accounts (`0` means first-run `/setup` is open).
+    count_accounts: fn() -> Result(Int, StoreError),
+    /// Every stored account, oldest first.
+    list_accounts: fn() -> Result(List(StoredAccount), StoreError),
+    /// One stored account by id (`Ok(None)` if not found).
+    get_account: fn(String) -> Result(Option(StoredAccount), StoreError),
+    /// One stored account by case-insensitive username (`Ok(None)` if not found).
+    get_account_by_username: fn(String) ->
+      Result(Option(StoredAccount), StoreError),
+    /// Atomically insert the first `admin` account during `/setup`.
+    /// Returns `Ok(True)` if inserted, `Ok(False)` if an account already existed.
+    insert_initial_admin: fn(StoredAccount) -> Result(Bool, StoreError),
+    /// Insert a new user account (errors on duplicate id or username).
+    insert_account: fn(StoredAccount) -> Result(Nil, StoreError),
+    /// Update an account's role at `updated_at`. Returns `Ok(True)` if updated,
+    /// `Ok(False)` if missing or refused by the last-active-admin guard.
+    update_account_role: fn(String, auth.Role, Int) -> Result(Bool, StoreError),
+    /// Disable an account at `disabled_at` and delete all its active sessions.
+    /// Returns `Ok(True)` if disabled, `Ok(False)` if missing or refused by the
+    /// last-active-admin guard.
+    disable_account: fn(String, Int) -> Result(Bool, StoreError),
+    /// Re-enable a disabled account at `updated_at`.
+    enable_account: fn(String, Int) -> Result(Bool, StoreError),
+    /// Update an account's password hash at `updated_at`.
+    update_account_password: fn(String, String, Int) -> Result(Bool, StoreError),
+    /// Hard-delete an account (cascades to sessions). Returns `Ok(True)` if
+    /// deleted, `Ok(False)` if missing or refused by the last-active-admin guard.
+    delete_account: fn(String) -> Result(Bool, StoreError),
+    /// Insert a new browser cookie session (SHA-256 token hash only).
+    insert_account_session: fn(StoredAccountSession) -> Result(Nil, StoreError),
+    /// Resolve a session and its owning account by SHA-256 token hash.
+    get_account_session_by_token_hash: fn(String) ->
+      Result(Option(StoredResolvedSession), StoreError),
+    /// Update a session's `last_seen_at` timestamp (epoch seconds).
+    touch_account_session: fn(String, Int) -> Result(Nil, StoreError),
+    /// Delete one session by id.
+    delete_account_session: fn(String) -> Result(Nil, StoreError),
+    /// Delete one session by its SHA-256 token hash.
+    delete_account_session_by_token_hash: fn(String) -> Result(Nil, StoreError),
+    /// Delete all sessions for an account.
+    delete_account_sessions_for_account: fn(String) -> Result(Nil, StoreError),
+    /// Delete all sessions for an account except `keep_session_id`.
+    delete_other_account_sessions: fn(String, String) -> Result(Nil, StoreError),
+    /// Sweep all sessions with `expires_at <= now_s`.
+    delete_expired_account_sessions: fn(Int) -> Result(Nil, StoreError),
   )
 }
 

@@ -54,6 +54,32 @@ import { startServices, REASONING_LONG_STEPS, UTILITY_REPLY_DELAY_MS } from "./s
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const TOKEN = "e2e-token";
+const E2E_USER = "e2e-admin";
+const E2E_PASS = "e2e-admin-password";
+
+/// Ensure a Playwright page/context has a valid session cookie for `origin`.
+/// Completes `/setup` if the database has zero accounts, or signs in via
+/// `/login` if an account already exists.
+async function ensureLoggedIn(targetPage, origin) {
+  await targetPage.goto(`${origin}/`);
+  const path = new URL(targetPage.url()).pathname;
+  if (path === "/setup") {
+    await targetPage.fill("#username", E2E_USER);
+    await targetPage.fill("#password", E2E_PASS);
+    await targetPage.fill("#confirm_password", E2E_PASS);
+    await Promise.all([
+      targetPage.waitForURL((u) => new URL(u).pathname === "/"),
+      targetPage.click('button[type="submit"]'),
+    ]);
+  } else if (path === "/login") {
+    await targetPage.fill("#username", E2E_USER);
+    await targetPage.fill("#password", E2E_PASS);
+    await Promise.all([
+      targetPage.waitForURL((u) => new URL(u).pathname === "/"),
+      targetPage.click('button[type="submit"]'),
+    ]);
+  }
+}
 // The main instance's address — module-level so shared rig helpers (relayRig)
 // reach it without threading a parameter (the guard instance uses its own).
 const base = "http://127.0.0.1:18081";
@@ -623,29 +649,53 @@ async function main() {
     });
 
     // -- 1. auth ------------------------------------------------------------
-    await test("auth: page without token is 401", async () => {
-      const res = await page.request.get(base + "/");
-      eq(res.status(), 401, "unauthenticated status");
+    await test("auth: unauthenticated / redirects to /setup; API is 401", async () => {
+      const res = await page.request.get(base + "/", { maxRedirects: 0 });
+      eq(res.status(), 303, "unauthenticated browser status");
+      eq(res.headers()["location"], "/setup", "redirects to /setup");
+      const api = await page.request.get(base + "/threads");
+      eq(api.status(), 401, "unauthenticated API status");
     });
-    await test("auth: page with token is 200 html", async () => {
-      const res = await page.request.get(`${base}/?token=${TOKEN}`);
-      eq(res.status(), 200, "authenticated status");
-      assert((await res.text()).includes("lustre-server-component"), "component host element");
+    await test("auth: /setup creates admin, sets cookie, /logout and /login roundtrip", async () => {
+      await ensureLoggedIn(page, base);
+      await connected(page);
+      assert(!page.url().includes("token="), "no ?token= in browser URL");
+      // /setup is now permanently closed.
+      const closed = await page.request.get(`${base}/setup`, { maxRedirects: 0 });
+      eq(closed.status(), 303, "/setup closed after first admin");
+      eq(closed.headers()["location"], "/login", "/setup redirects to /login");
+      // Sign out via Settings -> Account -> Sign out, then sign back in via /login.
+      await page.click("#settings");
+      await page.click("#tab-account");
+      await Promise.all([
+        page.waitForURL((u) => new URL(u).pathname === "/login"),
+        page.click("#account-logout"),
+      ]);
+      await page.fill("#username", E2E_USER);
+      await page.fill("#password", E2E_PASS);
+      await Promise.all([
+        page.waitForURL((u) => new URL(u).pathname === "/"),
+        page.click('button[type="submit"]'),
+      ]);
+      await connected(page);
     });
     await test("auth: thread create requires a bot (no token → 401)", async () => {
-      // GET /models is gone (P3 hard cut: no default provider); the
-      // create shape is bot-only now, so a provider/model body answers
-      // the honest bot-required 400 — gated by the token like every
-      // route, and the bot shape still needs the token.
-      const noToken = await page.request.post(`${base}/threads`, {
-        data: { provider: "fake", model: "smart" },
-      });
-      eq(noToken.status(), 401, "no token → 401");
-      const denied = await page.request.post(`${base}/threads`, {
-        data: { provider: "fake", model: "smart" },
-        headers: { authorization: "Bearer wrong" },
-      });
-      eq(denied.status(), 401, "wrong token → 401");
+      // Run the unauthenticated / invalid-token checks in a cookie-free
+      // context so the session cookie minted above is not attached.
+      const anonCtx = await browser.newContext();
+      try {
+        const noToken = await anonCtx.request.post(`${base}/threads`, {
+          data: { provider: "fake", model: "smart" },
+        });
+        eq(noToken.status(), 401, "no token → 401");
+        const denied = await anonCtx.request.post(`${base}/threads`, {
+          data: { provider: "fake", model: "smart" },
+          headers: { authorization: "Bearer wrong" },
+        });
+        eq(denied.status(), 401, "wrong token → 401");
+      } finally {
+        await anonCtx.close();
+      }
       const shape = await page.request.post(`${base}/threads`, {
         data: { provider: "fake", model: "smart" },
         headers: { authorization: `Bearer ${TOKEN}` },
@@ -682,7 +732,7 @@ async function main() {
 
     // -- 2. page load: shell, websocket, empty thread list ----------------
     await test("page: loads, connects websocket, composes against nothing", async () => {
-      await page.goto(`${base}/?token=${TOKEN}`);
+      await page.goto(`${base}/`);
       await connected(page);
       // The create panel is GONE: threads are bot-only, and the bot is
       // picked beside the composer in compose-new mode.
@@ -1643,7 +1693,8 @@ async function main() {
 
     // -- 10. iteration guard (max=2 instance) -------------------------------------
     await test("guard: max-iteration turn renders terminal state", async () => {
-      await page.goto(`${guardBase}/?token=${TOKEN}`);
+      await ensureLoggedIn(page, guardBase);
+      await page.goto(`${guardBase}/`);
       await connected(page);
       // No thread is minted at boot, and threads are born from bots now:
       // compose-new — pick a bot beside the composer and send; the send
@@ -1771,14 +1822,16 @@ async function main() {
       const desktop = await browser.newContext({ viewport: { width: 1280, height: 900 } });
       const dpage = await desktop.newPage();
       track(dpage);
-      await dpage.goto(`${base}/?token=${TOKEN}`);
+      await ensureLoggedIn(dpage, base);
+      await dpage.goto(`${base}/`);
       await connected(dpage);
       await dpage.waitForSelector("#thread-list .thread-main", { timeout: 30_000 });
 
       const mobile = await browser.newContext({ viewport: { width: 390, height: 844 } });
       const mpage = await mobile.newPage();
       track(mpage);
-      await mpage.goto(`${base}/?token=${TOKEN}`);
+      await ensureLoggedIn(mpage, base);
+      await mpage.goto(`${base}/`);
       await connected(mpage);
       // Fresh runtime, fresh model: the thread re-opens through this
       // connection's own auto-selection and Hello replay, not an
@@ -2033,7 +2086,8 @@ async function main() {
       });
       const tpage = await touch.newPage();
       track(tpage);
-      await tpage.goto(`${base}/?token=${TOKEN}`);
+      await ensureLoggedIn(tpage, base);
+      await tpage.goto(`${base}/`);
       await connected(tpage);
       await tpage.locator("#drawer-toggle").tap();
       await tpage.waitForSelector("#layout.drawer-open .thread-row", { timeout: 15_000 });
@@ -2105,7 +2159,8 @@ async function main() {
       const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
       const ipage = await ctx.newPage();
       track(ipage);
-      await ipage.goto(`${guardBase}/?token=${TOKEN}`);
+      await ensureLoggedIn(ipage, guardBase);
+      await ipage.goto(`${guardBase}/`);
       await connected(ipage);
 
       await guard.stop();
@@ -2152,7 +2207,7 @@ async function main() {
     await test("providers: create in UI, pick, pin a thread, stream a turn", async () => {
       // Back on the MAIN instance: test 10 navigated `page` to the guard
       // instance, and the indicator test used its own context.
-      await page.goto(`${base}/?token=${TOKEN}`);
+      await page.goto(`${base}/`);
       await connected(page);
       const fakeUrl = `http://127.0.0.1:${services.bifrostPort}/v1`;
 
@@ -2432,7 +2487,7 @@ async function main() {
     // frozen pin (bots plan P1) -----------------------------------------
     await test("bots: create in Settings, start a thread from it, delete unorphan", async () => {
       const headers = { authorization: `Bearer ${TOKEN}` };
-      await page.goto(`${base}/?token=${TOKEN}`);
+      await page.goto(`${base}/`);
       await connected(page);
 
       // Bots comes first in the settings rail and is the default tab once
@@ -2586,7 +2641,7 @@ async function main() {
       // leaves behind; a reload guarantees a fresh thread list with
       // every existing row's chips, regardless of what this test's
       // create/delete churn touched).
-      await page.goto(`${base}/?token=${TOKEN}`);
+      await page.goto(`${base}/`);
       await connected(page);
     });
 
@@ -2678,7 +2733,7 @@ async function main() {
         // (nexus/ui bot_turn, pinned offline in ui_test). Collapsed by
         // default, the summary names the sender, the body carries the
         // note, and no plain user bubble renders for it.
-        await page.goto(`${base}/?token=${TOKEN}`);
+        await page.goto(`${base}/`);
         await connected(page);
         await page
           .locator(
@@ -2746,7 +2801,7 @@ async function main() {
 
         // The UI, on the parent: select Alpha's thread and wait for the
         // badge — proof the Channels ask rode the connect cascade.
-        await page.goto(`${base}/?token=${TOKEN}`);
+        await page.goto(`${base}/`);
         await connected(page);
         await page
           .locator(
@@ -2912,7 +2967,8 @@ async function main() {
       const thread = await created.json();
 
       try {
-        await page.goto(`${pairBase}/?token=${TOKEN}`);
+        await ensureLoggedIn(page, pairBase);
+        await page.goto(`${pairBase}/`);
         await connected(page);
         await page
           .locator(
@@ -3063,7 +3119,7 @@ async function main() {
       // (the branch was still held when it re-read the list), so re-load
       // now that the API confirms it and read the chips from a list that
       // cannot be stale.
-      await page.goto(`${base}/?token=${TOKEN}`);
+      await page.goto(`${base}/`);
       await connected(page);
       // Chips render as text nodes: textContent carries the payload
       // verbatim, innerHTML carries it ESCAPED (no markup was parsed),
@@ -3110,7 +3166,7 @@ async function main() {
         // to fetch a fresh list. The boot restores this tab's stored
         // selection and rewrites the load entry — exactly the baseline
         // the assertions below start from.
-        await page.goto(`${base}/?token=${TOKEN}`);
+        await page.goto(`${base}/`);
         await connected(page);
         const row1 = page.locator(
           `#thread-list .thread-row[data-thread-id="${t1.id}"] .thread-main`,
@@ -3202,14 +3258,15 @@ async function main() {
           // for its auto-selection to settle into storage, then overwrite
           // it with t2. The /threads/t1 navigation below may only open t1
           // if the url beats storage.
-          await ppage.goto(`${base}/?token=${TOKEN}`);
+          await ensureLoggedIn(ppage, base);
+          await ppage.goto(`${base}/`);
           await connected(ppage);
           await poll(async () => {
             const sel = await selectedId(ppage);
             return sel !== "" && (await ppage.evaluate(() => sessionStorage.getItem("nexus.thread"))) === sel;
           }, { timeout: 15_000, message: "peer context selection settled into storage" });
           await ppage.evaluate((id) => sessionStorage.setItem("nexus.thread", id), t2.id);
-          await ppage.goto(`${base}/threads/${t1.id}?token=${TOKEN}`);
+          await ppage.goto(`${base}/threads/${t1.id}`);
           await connected(ppage);
           await poll(async () => (await selectedId(ppage)) === t1.id, {
             timeout: 15_000,
@@ -3219,7 +3276,8 @@ async function main() {
 
           // Legacy link: opens the same thread, and the first url write
           // (the stamp-clearing in-place rewrite) upgrades the address.
-          await lpage.goto(`${base}/?token=${TOKEN}&thread=${t1.id}`);
+          await ensureLoggedIn(lpage, base);
+          await lpage.goto(`${base}/?thread=${t1.id}`);
           await connected(lpage);
           await poll(async () => (await selectedId(lpage)) === t1.id, {
             timeout: 15_000,
@@ -3268,7 +3326,7 @@ async function main() {
       const faultThread = made.thread;
       services.setRateLimitFail(true);
       try {
-        await page.goto(`${base}/threads/${faultThread.id}?token=${TOKEN}`);
+        await page.goto(`${base}/threads/${faultThread.id}`);
         await connected(page);
         await poll(async () => (await selectedId(page)) === faultThread.id, {
           timeout: 15_000,
@@ -3436,7 +3494,7 @@ async function main() {
       });
       const compactThread = made.thread;
       try {
-        await page.goto(`${base}/threads/${compactThread.id}?token=${TOKEN}`);
+        await page.goto(`${base}/threads/${compactThread.id}`);
         await connected(page);
         await poll(async () => (await selectedId(page)) === compactThread.id, {
           timeout: 15_000,
@@ -3731,7 +3789,7 @@ async function main() {
       try {
         // Part A: post-turn auto-compaction + `.usage-pill.warn`.
         const autoThread = await mkThread();
-        await page.goto(`${base}/threads/${autoThread.id}?token=${TOKEN}`);
+        await page.goto(`${base}/threads/${autoThread.id}`);
         await connected(page);
         await poll(async () => (await selectedId(page)) === autoThread.id, {
           timeout: 15_000,
@@ -3785,7 +3843,7 @@ async function main() {
 
         // Part B: reactive HTTP 400 overflow recovery.
         const overflowThread = await mkThread();
-        await page.goto(`${base}/threads/${overflowThread.id}?token=${TOKEN}`);
+        await page.goto(`${base}/threads/${overflowThread.id}`);
         await connected(page);
         await poll(async () => (await selectedId(page)) === overflowThread.id, {
           timeout: 15_000,

@@ -8,6 +8,7 @@ import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/http.{Delete, Get, Patch, Post}
 import gleam/http/request.{type Request}
+import gleam/http/response
 import gleam/int
 import gleam/json
 import gleam/list
@@ -18,6 +19,7 @@ import gleam/result
 import gleam/string
 import gleeunit/should
 import mist
+import nexus/auth
 import nexus/bot
 import nexus/bot_registry
 import nexus/config.{type Config}
@@ -92,6 +94,9 @@ fn test_config() -> Config {
     compaction_enabled: False,
     compaction_threshold_pct: 80,
     compaction_delay_ms: 1500,
+    session_ttl_days: 30,
+    secure_cookies: False,
+    public_url: None,
   )
 }
 
@@ -606,9 +611,11 @@ pub fn models_route_removed_test() {
 pub fn thread_page_route_test() {
   let #(_registry, port) = start_server()
 
-  // The token gate covers the app view like every other route.
+  // Unauthenticated browser HTML routes redirect to /setup (when empty) or
+  // /login (once an account exists).
   let assert Ok(denied) = hackney.send(req(port, Get, "/threads/s-1", ""))
-  should.equal(denied.status, 401)
+  should.equal(denied.status, 303)
+  response.get_header(denied, "location") |> should.equal(Ok("/setup"))
 
   let #(status, body) = send_authorized(req(port, Get, "/threads/s-1", ""))
   should.equal(status, 200)
@@ -1924,4 +1931,304 @@ pub fn bots_mcp_servers_route_round_trip_test() {
   let #(list_status, list_body) = send_authorized(req(port, Get, "/bots", ""))
   should.equal(list_status, 200)
   should.be_true(string.contains(list_body, "\"mcp_servers\":[]"))
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1b: /setup, /login, /logout, cookie sessions, role matrix, Origin
+// ---------------------------------------------------------------------------
+
+fn first_cookie_pair(res: response.Response(String)) -> String {
+  let assert Ok(set_cookie) = response.get_header(res, "set-cookie")
+  case string.split_once(set_cookie, ";") {
+    Ok(#(pair, _)) -> pair
+    Error(_) -> set_cookie
+  }
+}
+
+fn seed_account_and_cookie(
+  db: store.Store,
+  id: String,
+  username: String,
+  role: auth.Role,
+) -> String {
+  let assert Ok(pw_hash) =
+    auth.hash_password_with_iterations("test-password-1234", 1000)
+  let now_s = timing.wall_now_s()
+  let account =
+    auth.Account(
+      id: id,
+      username: username,
+      password_hash: pw_hash,
+      role: role,
+      disabled_at: None,
+      created_at: now_s,
+      updated_at: now_s,
+    )
+  let assert Ok(Nil) = db.insert_account(account)
+  let #(tok, session) = auth.mint_session(id, now_s, 3600)
+  let assert Ok(Nil) = db.insert_account_session(session)
+  "nexus_session=" <> tok
+}
+
+pub fn auth_setup_login_logout_flow_test() {
+  let #(_registry, port, _db) = start_server_with_store()
+
+  // 1. Zero accounts: browser HTML routes redirect 303 -> /setup, API gets 401,
+  //    and /css/pico.min.css is public.
+  let assert Ok(root_res) = hackney.send(req(port, Get, "/", ""))
+  root_res.status |> should.equal(303)
+  response.get_header(root_res, "location") |> should.equal(Ok("/setup"))
+
+  let assert Ok(api_res) = hackney.send(req(port, Get, "/threads", ""))
+  api_res.status |> should.equal(401)
+
+  // ?token= query param is rejected on both browser and API routes.
+  let assert Ok(q_api) =
+    hackney.send(req(port, Get, "/threads?token=" <> token, ""))
+  q_api.status |> should.equal(401)
+
+  let assert Ok(pico_res) =
+    hackney.send(req(port, Get, "/css/pico.min.css", ""))
+  pico_res.status |> should.equal(200)
+
+  // 2. GET /setup renders the form; POST /setup creates the first admin and
+  //    sets an HttpOnly SameSite=Lax cookie.
+  let assert Ok(setup_get) = hackney.send(req(port, Get, "/setup", ""))
+  setup_get.status |> should.equal(200)
+  string.contains(setup_get.body, "action=\"/setup\"") |> should.be_true
+
+  let setup_form =
+    "username=alice&password=super-secret-pw&confirm_password=super-secret-pw"
+  let assert Ok(setup_post) =
+    hackney.send(
+      req(port, Post, "/setup", setup_form)
+      |> request.set_header("content-type", "application/x-www-form-urlencoded"),
+    )
+  setup_post.status |> should.equal(303)
+  response.get_header(setup_post, "location") |> should.equal(Ok("/"))
+  let assert Ok(set_cookie) = response.get_header(setup_post, "set-cookie")
+  string.contains(set_cookie, "HttpOnly") |> should.be_true
+  string.contains(set_cookie, "SameSite=Lax") |> should.be_true
+  let cookie = first_cookie_pair(setup_post)
+
+  // 3. Setup is now permanently closed on both GET and POST.
+  let assert Ok(setup_closed_get) = hackney.send(req(port, Get, "/setup", ""))
+  setup_closed_get.status |> should.equal(303)
+  response.get_header(setup_closed_get, "location")
+  |> should.equal(Ok("/login"))
+
+  let assert Ok(setup_closed_post) =
+    hackney.send(req(port, Post, "/setup", setup_form))
+  setup_closed_post.status |> should.equal(303)
+  response.get_header(setup_closed_post, "location")
+  |> should.equal(Ok("/login"))
+
+  // 4. Unauthenticated browser route now redirects to /login?next=...
+  let assert Ok(thread_redir) =
+    hackney.send(req(port, Get, "/threads/t-42", ""))
+  thread_redir.status |> should.equal(303)
+  response.get_header(thread_redir, "location")
+  |> should.equal(Ok("/login?next=%2Fthreads%2Ft-42"))
+
+  // 5. Cookie authenticates GET / and GET /threads.
+  let assert Ok(authed_root) =
+    hackney.send(
+      req(port, Get, "/", "") |> request.set_header("cookie", cookie),
+    )
+  authed_root.status |> should.equal(200)
+  string.contains(authed_root.body, "route=\"/ws\"") |> should.be_true
+  string.contains(authed_root.body, "?token=") |> should.be_false
+
+  let assert Ok(authed_api) =
+    hackney.send(
+      req(port, Get, "/threads", "") |> request.set_header("cookie", cookie),
+    )
+  authed_api.status |> should.equal(200)
+
+  // 6. POST /logout revokes the session so the old cookie is rejected.
+  let assert Ok(logout_res) =
+    hackney.send(
+      req(port, Post, "/logout", "") |> request.set_header("cookie", cookie),
+    )
+  logout_res.status |> should.equal(303)
+  response.get_header(logout_res, "location") |> should.equal(Ok("/login"))
+
+  let assert Ok(after_logout) =
+    hackney.send(
+      req(port, Get, "/threads", "") |> request.set_header("cookie", cookie),
+    )
+  after_logout.status |> should.equal(401)
+
+  // 7. POST /login rejects wrong password (401) and accepts right password.
+  let assert Ok(bad_login) =
+    hackney.send(
+      req(port, Post, "/login", "username=alice&password=wrong-password-1")
+      |> request.set_header("content-type", "application/x-www-form-urlencoded"),
+    )
+  bad_login.status |> should.equal(401)
+
+  let assert Ok(good_login) =
+    hackney.send(
+      req(
+        port,
+        Post,
+        "/login",
+        "username=alice&password=super-secret-pw&next=%2Fthreads%2Ft-42",
+      )
+      |> request.set_header("content-type", "application/x-www-form-urlencoded"),
+    )
+  good_login.status |> should.equal(303)
+  response.get_header(good_login, "location")
+  |> should.equal(Ok("/threads/t-42"))
+  let login_cookie = first_cookie_pair(good_login)
+  let assert Ok(after_login) =
+    hackney.send(
+      req(port, Get, "/threads", "")
+      |> request.set_header("cookie", login_cookie),
+    )
+  after_login.status |> should.equal(200)
+}
+
+pub fn auth_role_matrix_and_origin_enforcement_test() {
+  let #(_registry, port, db) = start_server_with_store()
+  let same_origin = "http://127.0.0.1:" <> int.to_string(port)
+
+  let admin_cookie =
+    seed_account_and_cookie(db, "acct_admin", "admin_u", auth.Admin)
+  let member_cookie =
+    seed_account_and_cookie(db, "acct_member", "member_u", auth.Member)
+  let readonly_cookie =
+    seed_account_and_cookie(db, "acct_ro", "ro_u", auth.ReadOnly)
+
+  // ReadOnly: can GET read routes, forbidden (403) on thread mutations, nodes,
+  // providers/bots writes.
+  let assert Ok(ro_threads) =
+    hackney.send(
+      req(port, Get, "/threads", "")
+      |> request.set_header("cookie", readonly_cookie),
+    )
+  ro_threads.status |> should.equal(200)
+
+  let assert Ok(ro_bots) =
+    hackney.send(
+      req(port, Get, "/bots", "")
+      |> request.set_header("cookie", readonly_cookie),
+    )
+  ro_bots.status |> should.equal(200)
+
+  let assert Ok(ro_create_thread) =
+    hackney.send(
+      req(port, Post, "/threads", "{\"bot\":\"b-fixture\"}")
+      |> request.set_header("cookie", readonly_cookie)
+      |> request.set_header("origin", same_origin),
+    )
+  ro_create_thread.status |> should.equal(403)
+
+  let assert Ok(ro_nodes) =
+    hackney.send(
+      req(port, Get, "/nodes", "")
+      |> request.set_header("cookie", readonly_cookie),
+    )
+  ro_nodes.status |> should.equal(403)
+
+  let assert Ok(ro_create_bot) =
+    hackney.send(
+      req(
+        port,
+        Post,
+        "/bots",
+        "{\"name\":\"RoBot\",\"provider\":\"p-test\",\"model\":\"alias-a\"}",
+      )
+      |> request.set_header("cookie", readonly_cookie)
+      |> request.set_header("origin", same_origin),
+    )
+  ro_create_bot.status |> should.equal(403)
+
+  // Member: can create threads and manage nodes, forbidden (403) on bots/providers writes.
+  let assert Ok(mem_create_thread) =
+    hackney.send(
+      req(port, Post, "/threads", "{\"bot\":\"b-fixture\"}")
+      |> request.set_header("cookie", member_cookie)
+      |> request.set_header("origin", same_origin),
+    )
+  mem_create_thread.status |> should.equal(201)
+
+  let assert Ok(mem_nodes) =
+    hackney.send(
+      req(port, Get, "/nodes", "")
+      |> request.set_header("cookie", member_cookie),
+    )
+  mem_nodes.status |> should.equal(200)
+
+  let assert Ok(mem_create_bot) =
+    hackney.send(
+      req(
+        port,
+        Post,
+        "/bots",
+        "{\"name\":\"MemBot\",\"provider\":\"p-test\",\"model\":\"alias-a\"}",
+      )
+      |> request.set_header("cookie", member_cookie)
+      |> request.set_header("origin", same_origin),
+    )
+  mem_create_bot.status |> should.equal(403)
+
+  let assert Ok(mem_create_prov) =
+    hackney.send(
+      req(
+        port,
+        Post,
+        "/providers",
+        "{\"name\":\"MemProv\",\"base_url\":\"http://127.0.0.1:9999/v1\"}",
+      )
+      |> request.set_header("cookie", member_cookie)
+      |> request.set_header("origin", same_origin),
+    )
+  mem_create_prov.status |> should.equal(403)
+
+  // Admin: can create bots.
+  let assert Ok(adm_create_bot) =
+    hackney.send(
+      req(
+        port,
+        Post,
+        "/bots",
+        "{\"name\":\"AdmBot\",\"provider\":\"p-test\",\"model\":\"alias-a\"}",
+      )
+      |> request.set_header("cookie", admin_cookie)
+      |> request.set_header("origin", same_origin),
+    )
+  adm_create_bot.status |> should.equal(201)
+
+  // Origin check: cookie-authed /ws without Origin or with foreign Origin -> 403.
+  let assert Ok(ws_no_origin) =
+    hackney.send(
+      req(port, Get, "/ws", "")
+      |> request.set_header("cookie", member_cookie),
+    )
+  ws_no_origin.status |> should.equal(403)
+
+  let assert Ok(ws_bad_origin) =
+    hackney.send(
+      req(port, Get, "/ws", "")
+      |> request.set_header("cookie", member_cookie)
+      |> request.set_header("origin", "https://evil.example"),
+    )
+  ws_bad_origin.status |> should.equal(403)
+
+  // Cookie-authed mutation without Origin or with foreign Origin -> 403.
+  let assert Ok(csrf_missing_origin) =
+    hackney.send(
+      req(port, Post, "/threads", "{\"bot\":\"b-fixture\"}")
+      |> request.set_header("cookie", member_cookie),
+    )
+  csrf_missing_origin.status |> should.equal(403)
+
+  let assert Ok(csrf_post) =
+    hackney.send(
+      req(port, Post, "/threads", "{\"bot\":\"b-fixture\"}")
+      |> request.set_header("cookie", member_cookie)
+      |> request.set_header("origin", "https://evil.example"),
+    )
+  csrf_post.status |> should.equal(403)
 }

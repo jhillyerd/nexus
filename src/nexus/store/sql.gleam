@@ -9,6 +9,46 @@ import gleam/json.{type Json}
 import gleam/option.{type Option}
 import pog
 
+/// A row you get from running the `advisory_xact_lock` query
+/// defined in `./src/nexus/store/sql/advisory_xact_lock.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type AdvisoryXactLockRow {
+  AdvisoryXactLockRow(locked: Int)
+}
+
+/// Acquire a transaction-scoped advisory lock as its own statement before a
+/// guarded write so the subsequent statement takes a fresh READ COMMITTED
+/// snapshot after waiting on the lock.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn advisory_xact_lock(
+  db: pog.Connection,
+  arg_1: Int,
+) -> Result(pog.Returned(AdvisoryXactLockRow), pog.QueryError) {
+  let decoder = {
+    use locked <- decode.field(0, decode.int)
+    decode.success(AdvisoryXactLockRow(locked:))
+  }
+
+  "-- Acquire a transaction-scoped advisory lock as its own statement before a
+-- guarded write so the subsequent statement takes a fresh READ COMMITTED
+-- snapshot after waiting on the lock.
+with lock as (
+  select pg_advisory_xact_lock($1::bigint)
+)
+select 1::int4 as locked from lock
+"
+  |> pog.query
+  |> pog.parameter(pog.int(arg_1))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// Append a user or plain-assistant row. Idempotent on replay.
 /// reasoning is display-only chain-of-thought; the '' sentinel inserts
 /// NULL — Postgres exposes no parameter nullability, so squirrel
@@ -282,6 +322,38 @@ where id = $2
   |> pog.execute(db)
 }
 
+/// A row you get from running the `count_accounts` query
+/// defined in `./src/nexus/store/sql/count_accounts.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type CountAccountsRow {
+  CountAccountsRow(account_count: Int)
+}
+
+/// Total number of user accounts (0 means first-run /setup is still open).
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn count_accounts(
+  db: pog.Connection,
+) -> Result(pog.Returned(CountAccountsRow), pog.QueryError) {
+  let decoder = {
+    use account_count <- decode.field(0, decode.int)
+    decode.success(CountAccountsRow(account_count:))
+  }
+
+  "-- Total number of user accounts (0 means first-run /setup is still open).
+select count(*)::int8 as account_count
+from account
+"
+  |> pog.query
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `count_bots_for_provider` query
 /// defined in `./src/nexus/store/sql/count_bots_for_provider.sql`.
 ///
@@ -358,6 +430,120 @@ where provider_id = $1
   |> pog.execute(db)
 }
 
+/// A row you get from running the `delete_account` query
+/// defined in `./src/nexus/store/sql/delete_account.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type DeleteAccountRow {
+  DeleteAccountRow(id: String)
+}
+
+/// Hard-delete an account (cascades to account_session), refusing to delete
+/// the last active admin (returns 0 rows).
+/// Must run inside a transaction that acquired advisory lock 783910422 in an
+/// earlier statement so this statement sees a fresh post-lock snapshot.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn delete_account(
+  db: pog.Connection,
+  account_id: String,
+) -> Result(pog.Returned(DeleteAccountRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    decode.success(DeleteAccountRow(id:))
+  }
+
+  "-- Hard-delete an account (cascades to account_session), refusing to delete
+-- the last active admin (returns 0 rows).
+-- Must run inside a transaction that acquired advisory lock 783910422 in an
+-- earlier statement so this statement sees a fresh post-lock snapshot.
+delete from account
+where account.id = $1
+  and (
+    account.role <> 'admin'
+    or account.disabled_at is not null
+    or exists (
+      select 1 from account other
+      where other.role = 'admin'
+        and other.disabled_at is null
+        and other.id <> $1
+    )
+  )
+returning account.id
+"
+  |> pog.query
+  |> pog.parameter(pog.text(account_id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Delete one session by id.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn delete_account_session(
+  db: pog.Connection,
+  id: String,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Delete one session by id.
+delete from account_session
+where id = $1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Delete one session by its SHA-256 token hash (POST /logout).
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn delete_account_session_by_token_hash(
+  db: pog.Connection,
+  token_hash: String,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Delete one session by its SHA-256 token hash (POST /logout).
+delete from account_session
+where token_hash = $1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(token_hash))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Delete every session belonging to an account (admin password reset / revoke).
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn delete_account_sessions_for_account(
+  db: pog.Connection,
+  account_id: String,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Delete every session belonging to an account (admin password reset / revoke).
+delete from account_session
+where account_id = $1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(account_id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// Hard delete. No guard: `thread.bot_id` is ON DELETE SET NULL
 /// (provenance only — a bot's threads are self-contained frozen columns),
 /// so deleting a bot orphans nothing. The provider RESTRICT is the other
@@ -382,6 +568,27 @@ delete from bot where id = $1
 "
   |> pog.query
   |> pog.parameter(pog.text(id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Sweep expired sessions (boot / login hygiene).
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn delete_expired_account_sessions(
+  db: pog.Connection,
+  arg_1: Float,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Sweep expired sessions (boot / login hygiene).
+delete from account_session
+where expires_at <= to_timestamp($1)
+"
+  |> pog.query
+  |> pog.parameter(pog.float(arg_1))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -539,6 +746,31 @@ delete from node_grant where id = $1
   |> pog.execute(db)
 }
 
+/// Delete all sessions for an account except the current session (self password
+/// change / "Sign out other sessions").
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn delete_other_account_sessions(
+  db: pog.Connection,
+  account_id: String,
+  arg_2: String,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Delete all sessions for an account except the current session (self password
+-- change / \"Sign out other sessions\").
+delete from account_session
+where account_id = $1 and id <> $2
+"
+  |> pog.query
+  |> pog.parameter(pog.text(account_id))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// Hard delete of an unreferenced provider. While any thread or bot
 /// pins it, the thread_provider_id / bot.provider_id FKs (ON DELETE
 /// RESTRICT) refuse the delete — the registry's count-based 409
@@ -617,6 +849,105 @@ where id = $1
   |> pog.execute(db)
 }
 
+/// A row you get from running the `disable_account` query
+/// defined in `./src/nexus/store/sql/disable_account.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type DisableAccountRow {
+  DisableAccountRow(id: String)
+}
+
+/// Disable an account and immediately delete all of its active sessions.
+/// Refuses to disable the last active admin (returns 0 rows).
+/// Must run inside a transaction that acquired advisory lock 783910422 in an
+/// earlier statement so this statement sees a fresh post-lock snapshot.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn disable_account(
+  db: pog.Connection,
+  account_id: String,
+  arg_2: Float,
+) -> Result(pog.Returned(DisableAccountRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    decode.success(DisableAccountRow(id:))
+  }
+
+  "-- Disable an account and immediately delete all of its active sessions.
+-- Refuses to disable the last active admin (returns 0 rows).
+-- Must run inside a transaction that acquired advisory lock 783910422 in an
+-- earlier statement so this statement sees a fresh post-lock snapshot.
+with disabled as (
+  update account
+  set disabled_at = to_timestamp($2), updated_at = to_timestamp($2)
+  where account.id = $1
+    and (
+      account.role <> 'admin'
+      or account.disabled_at is not null
+      or exists (
+        select 1 from account other
+        where other.role = 'admin'
+          and other.disabled_at is null
+          and other.id <> $1
+      )
+    )
+  returning account.id
+),
+revoked as (
+  delete from account_session
+  where account_id in (select id from disabled)
+)
+select id from disabled
+"
+  |> pog.query
+  |> pog.parameter(pog.text(account_id))
+  |> pog.parameter(pog.float(arg_2))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `enable_account` query
+/// defined in `./src/nexus/store/sql/enable_account.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type EnableAccountRow {
+  EnableAccountRow(id: String)
+}
+
+/// Re-enable a disabled account.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn enable_account(
+  db: pog.Connection,
+  id: String,
+  arg_2: Float,
+) -> Result(pog.Returned(EnableAccountRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    decode.success(EnableAccountRow(id:))
+  }
+
+  "-- Re-enable a disabled account.
+update account
+set disabled_at = null, updated_at = to_timestamp($2)
+where id = $1
+returning id
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.parameter(pog.float(arg_2))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `find_channel` query
 /// defined in `./src/nexus/store/sql/find_channel.sql`.
 ///
@@ -665,6 +996,221 @@ where parent_thread_id = $1
   |> pog.query
   |> pog.parameter(pog.text(parent_thread_id))
   |> pog.parameter(pog.text(bot_id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `get_account` query
+/// defined in `./src/nexus/store/sql/get_account.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type GetAccountRow {
+  GetAccountRow(
+    id: String,
+    username: String,
+    password_hash: String,
+    role: String,
+    disabled_s: Int,
+    created_s: Int,
+    updated_s: Int,
+  )
+}
+
+/// Fetch one user account by id.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn get_account(
+  db: pog.Connection,
+  id: String,
+) -> Result(pog.Returned(GetAccountRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    use username <- decode.field(1, decode.string)
+    use password_hash <- decode.field(2, decode.string)
+    use role <- decode.field(3, decode.string)
+    use disabled_s <- decode.field(4, decode.int)
+    use created_s <- decode.field(5, decode.int)
+    use updated_s <- decode.field(6, decode.int)
+    decode.success(GetAccountRow(
+      id:,
+      username:,
+      password_hash:,
+      role:,
+      disabled_s:,
+      created_s:,
+      updated_s:,
+    ))
+  }
+
+  "-- Fetch one user account by id.
+select
+  id,
+  username,
+  password_hash,
+  role,
+  coalesce(extract(epoch from disabled_at)::int8, 0) as disabled_s,
+  extract(epoch from created_at)::int8 as created_s,
+  extract(epoch from updated_at)::int8 as updated_s
+from account
+where id = $1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `get_account_by_username` query
+/// defined in `./src/nexus/store/sql/get_account_by_username.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type GetAccountByUsernameRow {
+  GetAccountByUsernameRow(
+    id: String,
+    username: String,
+    password_hash: String,
+    role: String,
+    disabled_s: Int,
+    created_s: Int,
+    updated_s: Int,
+  )
+}
+
+/// Fetch one user account by case-insensitive username (login lookup).
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn get_account_by_username(
+  db: pog.Connection,
+  arg_1: String,
+) -> Result(pog.Returned(GetAccountByUsernameRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    use username <- decode.field(1, decode.string)
+    use password_hash <- decode.field(2, decode.string)
+    use role <- decode.field(3, decode.string)
+    use disabled_s <- decode.field(4, decode.int)
+    use created_s <- decode.field(5, decode.int)
+    use updated_s <- decode.field(6, decode.int)
+    decode.success(GetAccountByUsernameRow(
+      id:,
+      username:,
+      password_hash:,
+      role:,
+      disabled_s:,
+      created_s:,
+      updated_s:,
+    ))
+  }
+
+  "-- Fetch one user account by case-insensitive username (login lookup).
+select
+  id,
+  username,
+  password_hash,
+  role,
+  coalesce(extract(epoch from disabled_at)::int8, 0) as disabled_s,
+  extract(epoch from created_at)::int8 as created_s,
+  extract(epoch from updated_at)::int8 as updated_s
+from account
+where lower(username) = lower($1)
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `get_account_session_by_token_hash` query
+/// defined in `./src/nexus/store/sql/get_account_session_by_token_hash.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type GetAccountSessionByTokenHashRow {
+  GetAccountSessionByTokenHashRow(
+    session_id: String,
+    account_id: String,
+    token_hash: String,
+    session_created_s: Int,
+    session_expires_s: Int,
+    session_last_seen_s: Int,
+    username: String,
+    password_hash: String,
+    role: String,
+    account_disabled_s: Int,
+    account_created_s: Int,
+    account_updated_s: Int,
+  )
+}
+
+/// Resolve a browser cookie session by its SHA-256 token hash, joined with
+/// its owning account in one round-trip.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn get_account_session_by_token_hash(
+  db: pog.Connection,
+  s_token_hash: String,
+) -> Result(pog.Returned(GetAccountSessionByTokenHashRow), pog.QueryError) {
+  let decoder = {
+    use session_id <- decode.field(0, decode.string)
+    use account_id <- decode.field(1, decode.string)
+    use token_hash <- decode.field(2, decode.string)
+    use session_created_s <- decode.field(3, decode.int)
+    use session_expires_s <- decode.field(4, decode.int)
+    use session_last_seen_s <- decode.field(5, decode.int)
+    use username <- decode.field(6, decode.string)
+    use password_hash <- decode.field(7, decode.string)
+    use role <- decode.field(8, decode.string)
+    use account_disabled_s <- decode.field(9, decode.int)
+    use account_created_s <- decode.field(10, decode.int)
+    use account_updated_s <- decode.field(11, decode.int)
+    decode.success(GetAccountSessionByTokenHashRow(
+      session_id:,
+      account_id:,
+      token_hash:,
+      session_created_s:,
+      session_expires_s:,
+      session_last_seen_s:,
+      username:,
+      password_hash:,
+      role:,
+      account_disabled_s:,
+      account_created_s:,
+      account_updated_s:,
+    ))
+  }
+
+  "-- Resolve a browser cookie session by its SHA-256 token hash, joined with
+-- its owning account in one round-trip.
+select
+  s.id as session_id,
+  s.account_id,
+  s.token_hash,
+  extract(epoch from s.created_at)::int8 as session_created_s,
+  extract(epoch from s.expires_at)::int8 as session_expires_s,
+  extract(epoch from s.last_seen_at)::int8 as session_last_seen_s,
+  a.username,
+  a.password_hash,
+  a.role,
+  coalesce(extract(epoch from a.disabled_at)::int8, 0) as account_disabled_s,
+  extract(epoch from a.created_at)::int8 as account_created_s,
+  extract(epoch from a.updated_at)::int8 as account_updated_s
+from account_session s
+join account a on a.id = s.account_id
+where s.token_hash = $1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(s_token_hash))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -1119,6 +1665,72 @@ where thread_id = $1 and name = $2
   |> pog.execute(db)
 }
 
+/// Insert a new user account (admin creation via Settings -> Users).
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn insert_account(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: String,
+  arg_3: String,
+  arg_4: String,
+  arg_5: Float,
+  arg_6: Float,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Insert a new user account (admin creation via Settings -> Users).
+insert into account (id, username, password_hash, role, created_at, updated_at)
+values ($1, $2, $3, $4, to_timestamp($5), to_timestamp($6))
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.text(arg_3))
+  |> pog.parameter(pog.text(arg_4))
+  |> pog.parameter(pog.float(arg_5))
+  |> pog.parameter(pog.float(arg_6))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Insert a new browser cookie session (SHA-256 token hash only).
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn insert_account_session(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: String,
+  arg_3: String,
+  arg_4: Float,
+  arg_5: Float,
+  arg_6: Float,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Insert a new browser cookie session (SHA-256 token hash only).
+insert into account_session (
+  id, account_id, token_hash, created_at, expires_at, last_seen_at
+)
+values (
+  $1, $2, $3, to_timestamp($4), to_timestamp($5), to_timestamp($6)
+)
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.text(arg_3))
+  |> pog.parameter(pog.float(arg_4))
+  |> pog.parameter(pog.float(arg_5))
+  |> pog.parameter(pog.float(arg_6))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A new bot row. `system_prompt` is NULL = global default (resolved at
 /// thread creation, never at request time); the '' sentinel inserts NULL —
 /// Postgres exposes no parameter nullability, so squirrel parameters cannot
@@ -1300,6 +1912,52 @@ insert into thread_compaction (
   |> pog.parameter(pog.int(arg_7))
   |> pog.parameter(pog.int(arg_8))
   |> pog.parameter(pog.int(arg_9))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `insert_initial_admin` query
+/// defined in `./src/nexus/store/sql/insert_initial_admin.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type InsertInitialAdminRow {
+  InsertInitialAdminRow(id: String)
+}
+
+/// Insert the first admin account during /setup.
+/// Must run inside a transaction that acquired advisory lock 783910421 in an
+/// earlier statement so this statement sees a fresh post-lock snapshot.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn insert_initial_admin(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: String,
+  arg_3: String,
+  arg_4: Float,
+) -> Result(pog.Returned(InsertInitialAdminRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    decode.success(InsertInitialAdminRow(id:))
+  }
+
+  "-- Insert the first admin account during /setup.
+-- Must run inside a transaction that acquired advisory lock 783910421 in an
+-- earlier statement so this statement sees a fresh post-lock snapshot.
+insert into account (id, username, password_hash, role, created_at, updated_at)
+select $1, $2, $3, 'admin', to_timestamp($4), to_timestamp($4)
+where not exists (select 1 from account)
+returning id
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.text(arg_3))
+  |> pog.parameter(pog.float(arg_4))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -1656,6 +2314,68 @@ values (
   |> pog.parameter(pog.float(arg_7))
   |> pog.parameter(pog.int(arg_8))
   |> pog.parameter(pog.int(arg_9))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `list_accounts` query
+/// defined in `./src/nexus/store/sql/list_accounts.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type ListAccountsRow {
+  ListAccountsRow(
+    id: String,
+    username: String,
+    password_hash: String,
+    role: String,
+    disabled_s: Int,
+    created_s: Int,
+    updated_s: Int,
+  )
+}
+
+/// Every stored user account, oldest first (Settings -> Users).
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn list_accounts(
+  db: pog.Connection,
+) -> Result(pog.Returned(ListAccountsRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    use username <- decode.field(1, decode.string)
+    use password_hash <- decode.field(2, decode.string)
+    use role <- decode.field(3, decode.string)
+    use disabled_s <- decode.field(4, decode.int)
+    use created_s <- decode.field(5, decode.int)
+    use updated_s <- decode.field(6, decode.int)
+    decode.success(ListAccountsRow(
+      id:,
+      username:,
+      password_hash:,
+      role:,
+      disabled_s:,
+      created_s:,
+      updated_s:,
+    ))
+  }
+
+  "-- Every stored user account, oldest first (Settings -> Users).
+select
+  id,
+  username,
+  password_hash,
+  role,
+  coalesce(extract(epoch from disabled_at)::int8, 0) as disabled_s,
+  extract(epoch from created_at)::int8 as created_s,
+  extract(epoch from updated_at)::int8 as updated_s
+from account
+order by created_at asc, id asc
+"
+  |> pog.query
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -2837,6 +3557,30 @@ returning w.id, w.root, w.rel_path
   |> pog.execute(db)
 }
 
+/// Update a session's last_seen_at timestamp (throttled by caller).
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn touch_account_session(
+  db: pog.Connection,
+  id: String,
+  arg_2: Float,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Update a session's last_seen_at timestamp (throttled by caller).
+update account_session
+set last_seen_at = to_timestamp($2)
+where id = $1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.parameter(pog.float(arg_2))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// Bump a node's last-seen stamp on an authenticated connect.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
@@ -2915,6 +3659,101 @@ where id in (select id from tree)
 "
   |> pog.query
   |> pog.parameter(pog.text(id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `update_account_password` query
+/// defined in `./src/nexus/store/sql/update_account_password.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type UpdateAccountPasswordRow {
+  UpdateAccountPasswordRow(id: String)
+}
+
+/// Update an account's password hash.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn update_account_password(
+  db: pog.Connection,
+  id: String,
+  arg_2: String,
+  arg_3: Float,
+) -> Result(pog.Returned(UpdateAccountPasswordRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    decode.success(UpdateAccountPasswordRow(id:))
+  }
+
+  "-- Update an account's password hash.
+update account
+set password_hash = $2, updated_at = to_timestamp($3)
+where id = $1
+returning id
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.float(arg_3))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `update_account_role` query
+/// defined in `./src/nexus/store/sql/update_account_role.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type UpdateAccountRoleRow {
+  UpdateAccountRoleRow(id: String)
+}
+
+/// Update an account's role, refusing to demote the last active admin.
+/// Must run inside a transaction that acquired advisory lock 783910422 in an
+/// earlier statement so this statement sees a fresh post-lock snapshot.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn update_account_role(
+  db: pog.Connection,
+  account_id: String,
+  arg_2: String,
+  arg_3: Float,
+) -> Result(pog.Returned(UpdateAccountRoleRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    decode.success(UpdateAccountRoleRow(id:))
+  }
+
+  "-- Update an account's role, refusing to demote the last active admin.
+-- Must run inside a transaction that acquired advisory lock 783910422 in an
+-- earlier statement so this statement sees a fresh post-lock snapshot.
+update account
+set role = $2, updated_at = to_timestamp($3)
+where account.id = $1
+  and (
+    $2 = 'admin'
+    or account.role <> 'admin'
+    or account.disabled_at is not null
+    or exists (
+      select 1 from account other
+      where other.role = 'admin'
+        and other.disabled_at is null
+        and other.id <> $1
+    )
+  )
+returning account.id
+"
+  |> pog.query
+  |> pog.parameter(pog.text(account_id))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.float(arg_3))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }

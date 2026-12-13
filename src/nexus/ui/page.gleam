@@ -16,56 +16,42 @@
 //// shareable RESTful URL, and walks back/forward through the thread
 //// history on `popstate` — see its doc comment.
 
-import gleam/option.{type Option, None, Some}
 import gleam/string
-import gleam/uri
 
-/// `route` attribute for the component element. The token rides the query
-/// string (the WebSocket handshake cannot set headers), exactly like M2.
-pub fn ws_route(token: Option(String)) -> String {
-  case token {
-    None -> "/ws"
-    Some(t) -> "/ws?token=" <> uri.percent_encode(t)
-  }
+/// `route` attribute for the component element. Browser auth rides the
+/// `HttpOnly` session cookie (docs/plans/auth.md §1.4), never a URL token.
+pub fn ws_route() -> String {
+  "/ws"
 }
 
-/// `src` for the Lustre client runtime. A plain `<script>` cannot send an
-/// Authorization header, so (like the ws route) the token rides the query
-/// string — otherwise the asset 401s and the whole UI dies under auth.
-pub fn runtime_src(token: Option(String)) -> String {
-  case token {
-    None -> "/lustre/runtime.mjs"
-    Some(t) -> "/lustre/runtime.mjs?token=" <> uri.percent_encode(t)
-  }
+/// `src` for the Lustre client runtime.
+pub fn runtime_src() -> String {
+  "/lustre/runtime.mjs"
 }
 
-/// `href` for the vendored Pico stylesheet. Like the runtime asset, a plain
-/// `<link>` cannot send an Authorization header, so the token rides the
-/// query string. The stylesheet sits before the inline `<style>` in the
-/// head: the client runtime adopts document stylesheets in document order
-/// into the shadow root, so Pico is the baseline and `css()` overrides it.
-pub fn pico_href(token: Option(String)) -> String {
-  case token {
-    None -> "/css/pico.min.css"
-    Some(t) -> "/css/pico.min.css?token=" <> uri.percent_encode(t)
-  }
+/// `href` for the vendored Pico stylesheet. The stylesheet sits before the
+/// inline `<style>` in the head: the client runtime adopts document
+/// stylesheets in document order into the shadow root, so Pico is the
+/// baseline and `css()` overrides it.
+pub fn pico_href() -> String {
+  "/css/pico.min.css"
 }
 
-pub fn html(token: Option(String)) -> String {
+pub fn html() -> String {
   string.concat([
     "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
       <> "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
       <> "<title>nexus</title>\n"
       <> "<link rel=\"stylesheet\" href=\""
-      <> pico_href(token),
+      <> pico_href(),
     "\">\n<style>\n",
     css(),
     "</style>\n<script type=\"module\" src=\"",
-    runtime_src(token),
+    runtime_src(),
     "\"></script>\n"
       <> "</head>\n<body>\n"
       <> "<lustre-server-component route=\"",
-    ws_route(token),
+    ws_route(),
     "\"></lustre-server-component>\n<script>\n",
     indicator_js(),
     "\n",
@@ -2393,6 +2379,44 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 .settings-page section { display: flex; flex-direction: column; gap: .7rem; width: 100%;
   max-width: 46rem; margin-inline: auto; }
 #app .settings-page h2 { margin: 0; font-size: 1.3rem; }
+#app .settings-page h3 { margin: 0; font-size: 1rem; }
+.settings-sec-head { display: flex; align-items: flex-start; justify-content: space-between;
+  gap: .75rem; flex-wrap: wrap; border: none; padding: 0; }
+.settings-sec-sub { margin: .15rem 0 0; font-size: var(--nexus-text-sm);
+  color: var(--pico-muted-color); }
+.account-summary, .account-password-box { display: flex; flex-direction: column; gap: .75rem;
+  border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  border-radius: 10px; padding: .85rem 1rem; }
+.account-summary p { margin: 0; display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
+#account-password-form > div, .user-add-fields { display: flex; flex-direction: column; gap: .75rem; }
+.user-add-fields { border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  border-radius: 10px; padding: .85rem 1rem; }
+#app #account-panel label, #app #users-panel label { display: flex; flex-direction: column;
+  gap: .3rem; margin: 0; font-size: var(--nexus-text-sm); }
+#app #account-panel input, #app #users-panel input, #app #users-panel select { margin: 0; }
+#app #account-pw-submit, #app #user-add-submit { align-self: flex-start; margin-top: .15rem; }
+.account-sessions-actions { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.account-sessions-actions form { margin: 0; }
+#app #users-list { list-style: none; margin: 0; padding: 0;
+  display: flex; flex-direction: column; gap: .6rem; }
+#app .user-row { list-style: none; margin: 0; display: flex; flex-direction: column; gap: .55rem;
+  border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  border-radius: 10px; padding: .65rem .85rem; }
+.settings-row-main { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
+.settings-row-actions { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
+#app .settings-row-actions select { width: auto; font-size: var(--nexus-text-sm);
+  padding: .22rem 1.8rem .22rem .55rem; }
+.user-reset-pw-form > div { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap;
+  margin-top: .25rem; }
+#app .user-reset-pw-form input { width: auto; flex: 1 1 12rem; max-width: 18rem; }
+.confirm-inline { display: inline-flex; align-items: center; gap: .4rem; }
+#app .settings-page .badge { font-size: var(--nexus-text-label); padding: .08rem .45rem;
+  border-radius: 999px; background: color-mix(in srgb, currentColor 9%, transparent);
+  color: var(--pico-muted-color); }
+#app .settings-page .form-error { margin: 0; padding: .5rem .75rem; border-radius: 8px;
+  font-size: var(--nexus-text-sm); color: var(--nexus-status-err);
+  border: 1px solid color-mix(in srgb, var(--nexus-status-err) 45%, transparent);
+  background: color-mix(in srgb, var(--nexus-status-err) 8%, transparent); }
 /* Wave 5 (F26): quiet counts beside each rail label — the same mono
    tabular pill the dialogs' tablist carries (.dlg-tab-count), so the
    two tablists read as one language. */
