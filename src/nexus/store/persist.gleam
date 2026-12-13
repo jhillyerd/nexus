@@ -1555,7 +1555,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
       actor.continue(state)
     }
 
-    // ---- mcp_server rows (docs/plans/completed/plugin-config.md, Phase 4) ----
+    // ---- mcp_server rows (docs/plans/completed/plugin-config.md, Phase 4; #258) ----
     ListMcpServers(reply) -> {
       let result =
         sql.list_mcp_servers(state.db)
@@ -1565,9 +1565,12 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
             store.StoredMcpServer(
               name: row.name,
               enabled: row.enabled,
+              transport: row.transport,
               command: row.command,
               args_json: row.args_json,
               env_encrypted: row.env_encrypted,
+              url: row.url,
+              headers_encrypted: row.headers_encrypted,
               timeout_ms: row.timeout_ms,
               key_version: row.key_version,
               created_at: row.created_s,
@@ -1586,9 +1589,12 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           state.db,
           server.name,
           server.enabled,
-          server.command,
+          server.transport,
+          option.unwrap(server.command, ""),
           server.args_json,
           key_param(server.env_encrypted),
+          option.unwrap(server.url, ""),
+          key_param(server.headers_encrypted),
           option.unwrap(server.timeout_ms, 0),
           server.key_version,
           int.to_float(server.created_at),

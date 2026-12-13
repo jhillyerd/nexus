@@ -2898,9 +2898,12 @@ pub type ListMcpServersRow {
   ListMcpServersRow(
     name: String,
     enabled: Bool,
-    command: String,
+    transport: String,
+    command: Option(String),
     args_json: String,
     env_encrypted: Option(BitArray),
+    url: Option(String),
+    headers_encrypted: Option(BitArray),
     timeout_ms: Option(Int),
     key_version: Int,
     created_s: Int,
@@ -2920,19 +2923,25 @@ pub fn list_mcp_servers(
   let decoder = {
     use name <- decode.field(0, decode.string)
     use enabled <- decode.field(1, decode.bool)
-    use command <- decode.field(2, decode.string)
-    use args_json <- decode.field(3, decode.string)
-    use env_encrypted <- decode.field(4, decode.optional(decode.bit_array))
-    use timeout_ms <- decode.field(5, decode.optional(decode.int))
-    use key_version <- decode.field(6, decode.int)
-    use created_s <- decode.field(7, decode.int)
-    use updated_s <- decode.field(8, decode.int)
+    use transport <- decode.field(2, decode.string)
+    use command <- decode.field(3, decode.optional(decode.string))
+    use args_json <- decode.field(4, decode.string)
+    use env_encrypted <- decode.field(5, decode.optional(decode.bit_array))
+    use url <- decode.field(6, decode.optional(decode.string))
+    use headers_encrypted <- decode.field(7, decode.optional(decode.bit_array))
+    use timeout_ms <- decode.field(8, decode.optional(decode.int))
+    use key_version <- decode.field(9, decode.int)
+    use created_s <- decode.field(10, decode.int)
+    use updated_s <- decode.field(11, decode.int)
     decode.success(ListMcpServersRow(
       name:,
       enabled:,
+      transport:,
       command:,
       args_json:,
       env_encrypted:,
+      url:,
+      headers_encrypted:,
       timeout_ms:,
       key_version:,
       created_s:,
@@ -2945,9 +2954,12 @@ pub fn list_mcp_servers(
 select
   name,
   enabled,
+  transport,
   command,
   args_json,
   env_encrypted,
+  url,
+  headers_encrypted,
   timeout_ms,
   key_version,
   extract(epoch from created_at)::int8 as created_s,
@@ -4287,9 +4299,9 @@ where id = $1
 }
 
 /// Insert or update an MCP server configuration row.
-/// `env_encrypted` uses the '' bytea sentinel to write NULL, and `timeout_ms`
-/// uses the 0 int sentinel to write NULL (squirrel parameters cannot be
-/// nullable — same pattern as upsert_plugin.sql).
+/// Nullable columns use empty sentinels (`''` for text, `''::bytea` for bytea,
+/// `0` for int) because squirrel parameters cannot be nullable (same pattern
+/// as upsert_plugin.sql).
 /// `created_at` is set on insert and preserved on conflict; `updated_at` is
 /// server-side now() on update.
 ///
@@ -4302,25 +4314,31 @@ pub fn upsert_mcp_server(
   arg_2: Bool,
   arg_3: String,
   arg_4: String,
-  arg_5: BitArray,
-  arg_6: Int,
-  arg_7: Int,
-  arg_8: Float,
+  arg_5: String,
+  arg_6: BitArray,
+  arg_7: String,
+  arg_8: BitArray,
+  arg_9: Int,
+  arg_10: Int,
+  arg_11: Float,
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
   "-- Insert or update an MCP server configuration row.
--- `env_encrypted` uses the '' bytea sentinel to write NULL, and `timeout_ms`
--- uses the 0 int sentinel to write NULL (squirrel parameters cannot be
--- nullable — same pattern as upsert_plugin.sql).
+-- Nullable columns use empty sentinels (`''` for text, `''::bytea` for bytea,
+-- `0` for int) because squirrel parameters cannot be nullable (same pattern
+-- as upsert_plugin.sql).
 -- `created_at` is set on insert and preserved on conflict; `updated_at` is
 -- server-side now() on update.
 insert into mcp_server (
   name,
   enabled,
+  transport,
   command,
   args_json,
   env_encrypted,
+  url,
+  headers_encrypted,
   timeout_ms,
   key_version,
   created_at,
@@ -4330,18 +4348,24 @@ values (
   $1,
   $2,
   $3,
-  $4,
-  nullif($5, ''::bytea),
-  nullif($6, 0),
-  $7,
-  to_timestamp($8),
-  to_timestamp($8)
+  nullif($4, ''),
+  $5,
+  nullif($6, ''::bytea),
+  nullif($7, ''),
+  nullif($8, ''::bytea),
+  nullif($9, 0),
+  $10,
+  to_timestamp($11),
+  to_timestamp($11)
 )
 on conflict (name) do update set
   enabled = excluded.enabled,
+  transport = excluded.transport,
   command = excluded.command,
   args_json = excluded.args_json,
   env_encrypted = excluded.env_encrypted,
+  url = excluded.url,
+  headers_encrypted = excluded.headers_encrypted,
   timeout_ms = excluded.timeout_ms,
   key_version = excluded.key_version,
   updated_at = now()
@@ -4351,10 +4375,13 @@ on conflict (name) do update set
   |> pog.parameter(pog.bool(arg_2))
   |> pog.parameter(pog.text(arg_3))
   |> pog.parameter(pog.text(arg_4))
-  |> pog.parameter(pog.bytea(arg_5))
-  |> pog.parameter(pog.int(arg_6))
-  |> pog.parameter(pog.int(arg_7))
-  |> pog.parameter(pog.float(arg_8))
+  |> pog.parameter(pog.text(arg_5))
+  |> pog.parameter(pog.bytea(arg_6))
+  |> pog.parameter(pog.text(arg_7))
+  |> pog.parameter(pog.bytea(arg_8))
+  |> pog.parameter(pog.int(arg_9))
+  |> pog.parameter(pog.int(arg_10))
+  |> pog.parameter(pog.float(arg_11))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }

@@ -3,9 +3,12 @@
 select
   name,
   enabled,
+  transport,
   command,
   args_json,
   env_encrypted,
+  url,
+  headers_encrypted,
   timeout_ms,
   key_version,
   extract(epoch from created_at)::int8 as created_s,

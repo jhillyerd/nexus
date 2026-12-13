@@ -12,10 +12,11 @@ import gleam/dict
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/erlang/reference
+import gleam/http
 import gleam/int
 import gleam/json
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/otp/factory_supervisor
 import gleam/result
 import gleam/string
@@ -28,6 +29,7 @@ import nexus/thread/thread_registry
 import nexus/tools
 import nexus/tools/mcp
 import nexus/tools/mcp_adapter
+import nexus/tools/mcp_http
 import nexus/tools/tool_provider
 import store_mock
 
@@ -60,6 +62,7 @@ fn fake_transport(
     arm: fn(events, selector, wrap) {
       process.select_map(selector, events, wrap)
     },
+    close: fn() { Nil },
   )
 }
 
@@ -83,9 +86,7 @@ fn start_fake(tag: String, deadline_ms: Int) -> Fake {
     mcp_adapter.start_probing(
       server: mcp.McpServer(
         name: tag,
-        command: "./unused",
-        args: [],
-        env: [],
+        transport: mcp.Stdio(command: "./unused", args: [], env: []),
         timeout_ms: None,
       ),
       name: name,
@@ -728,7 +729,7 @@ fn collect_env_output(
 ) -> Result(String, String) {
   case process.selector_receive(selector, 5000) {
     Ok(mcp.Chunk(bytes)) -> collect_env_output(selector, [bytes, ..acc])
-    Ok(mcp.Exited(_)) ->
+    Ok(mcp.Exited(_)) | Ok(mcp.Closed(_)) ->
       case bit_array.concat(list.reverse(acc)) |> bit_array.to_string {
         Ok(out) -> Ok(out)
         Error(Nil) -> Error("child printed non-UTF-8 output")
@@ -1344,6 +1345,7 @@ pub fn busy_stdin_is_not_diagnosed_as_dead_test() {
       arm: fn(events, selector, wrap) {
         process.select_map(selector, events, wrap)
       },
+      close: fn() { Nil },
     )
   let name = adapter_name("busy")
   let probe = process.new_subject()
@@ -1351,9 +1353,7 @@ pub fn busy_stdin_is_not_diagnosed_as_dead_test() {
     mcp_adapter.start_probing(
       server: mcp.McpServer(
         name: "busy",
-        command: "./unused",
-        args: [],
-        env: [],
+        transport: mcp.Stdio(command: "./unused", args: [], env: []),
         timeout_ms: None,
       ),
       name: name,
@@ -1377,4 +1377,671 @@ pub fn busy_stdin_is_not_diagnosed_as_dead_test() {
   let assert Ok(tool_provider.ToolErr(message)) = process.receive(reply, 5000)
   should.be_true(string.contains(message, "busy"))
   should.equal(string.contains(message, "closed"), False)
+}
+
+// ---------------------------------------------------------------------------
+// Streamable HTTP transport tests (MCP 2025-06-18, #258 Phase 2)
+// ---------------------------------------------------------------------------
+
+/// Build an offline `mcp_http.HttpStream` that yields `chunks` in order and
+/// optionally notifies `closed` when `stream.close()` is called.
+fn scripted_http_stream(
+  chunks: List(mcp_http.StreamChunk),
+  closed: Option(process.Subject(Nil)),
+) -> mcp_http.HttpStream {
+  // Spawn a tiny state-holder process so `next()` is a pure pull closure.
+  let ready = process.new_subject()
+  let _ =
+    process.spawn_unlinked(fn() {
+      let reqs = process.new_subject()
+      process.send(ready, reqs)
+      scripted_stream_loop(reqs, chunks)
+    })
+  let assert Ok(reqs) = process.receive(ready, 2000)
+  mcp_http.HttpStream(
+    next: fn() {
+      let reply = process.new_subject()
+      process.send(reqs, Some(reply))
+      case process.receive(reply, 2000) {
+        Ok(chunk) -> chunk
+        Error(Nil) -> panic as "scripted_http_stream: no chunk within 2s (stall)"
+      }
+    },
+    close: fn() {
+      process.send(reqs, None)
+      case closed {
+        Some(sub) -> process.send(sub, Nil)
+        None -> Nil
+      }
+    },
+  )
+}
+
+fn scripted_stream_loop(
+  reqs: process.Subject(Option(process.Subject(mcp_http.StreamChunk))),
+  remaining: List(mcp_http.StreamChunk),
+) -> Nil {
+  case process.receive(reqs, 5000) {
+    Error(Nil) | Ok(None) -> Nil
+    Ok(Some(reply)) ->
+      case remaining {
+        [] -> {
+          process.send(reply, mcp_http.Done)
+          scripted_stream_loop(reqs, [])
+        }
+        [first, ..rest] -> {
+          process.send(reply, first)
+          scripted_stream_loop(reqs, rest)
+        }
+      }
+  }
+}
+
+fn call_when_ready(
+  name: process.Name(tool_provider.Msg),
+  tool: String,
+  arguments: String,
+  budget_ms: Int,
+) -> tool_provider.ToolReply {
+  let reply = process.new_subject()
+  process.send(
+    process.named_subject(name),
+    tool_provider.Call(
+      ref: make_ref(),
+      tool: tool,
+      arguments: arguments,
+      reply: reply,
+    ),
+  )
+  case process.receive(reply, 2000) {
+    Ok(tool_provider.ToolErr(err)) ->
+      case string.contains(err, "server not ready") && budget_ms > 20 {
+        True -> {
+          process.sleep(20)
+          call_when_ready(name, tool, arguments, budget_ms - 20)
+        }
+        False -> tool_provider.ToolErr(err)
+      }
+    Ok(other) -> other
+    Error(Nil) -> tool_provider.ToolErr("no reply within budget")
+  }
+}
+
+fn has_header(
+  headers: List(#(String, String)),
+  name: String,
+  value: String,
+) -> Bool {
+  let lower = string.lowercase(name)
+  list.any(headers, fn(pair) {
+    string.lowercase(pair.0) == lower && pair.1 == value
+  })
+}
+
+pub fn http_post_headers_and_reserved_filtering_test() {
+  let headers =
+    mcp_http.build_post_headers(
+      [
+        #("Authorization", "Bearer tok_123"),
+        #("X-Custom", "yes"),
+        // Reserved headers must be stripped even if supplied.
+        #("Content-Type", "text/plain"),
+        #("Mcp-Session-Id", "spoofed"),
+        #("MCP-Protocol-Version", "1999-01-01"),
+        #("Host", "evil.example"),
+      ],
+      Some("sess-42"),
+    )
+  should.be_true(has_header(headers, "content-type", "application/json"))
+  should.be_true(has_header(
+    headers,
+    "accept",
+    "application/json, text/event-stream",
+  ))
+  should.be_true(has_header(
+    headers,
+    "mcp-protocol-version",
+    mcp.protocol_version,
+  ))
+  should.be_true(has_header(headers, "mcp-session-id", "sess-42"))
+  should.be_true(has_header(headers, "authorization", "Bearer tok_123"))
+  should.be_true(has_header(headers, "x-custom", "yes"))
+  should.equal(has_header(headers, "content-type", "text/plain"), False)
+  should.equal(has_header(headers, "mcp-session-id", "spoofed"), False)
+  should.equal(has_header(headers, "host", "evil.example"), False)
+}
+
+pub fn http_json_lifecycle_session_id_and_delete_test() {
+  let seen = process.new_subject()
+  let url = "https://mcp.example.com/mcp"
+  let custom = [#("Authorization", "Bearer secret")]
+
+  let client = fn(req: mcp_http.HttpRequest) {
+    process.send(seen, req)
+    case req.method {
+      http.Delete ->
+        Ok(scripted_http_stream([mcp_http.Status(204), mcp_http.Done], None))
+      _ ->
+        case string.contains(req.body, "\"initialize\"") {
+          True ->
+            Ok(scripted_http_stream(
+              [
+                mcp_http.Status(200),
+                mcp_http.Headers([
+                  #("content-type", "application/json; charset=utf-8"),
+                  #("mcp-session-id", "sess-abc-123"),
+                ]),
+                // Pretty-printed multi-line JSON body split across chunks.
+                mcp_http.BodyChunk(bit_array.from_string(
+                  "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n",
+                )),
+                mcp_http.BodyChunk(bit_array.from_string(
+                  "  \"result\": {\"protocolVersion\": \""
+                  <> mcp.protocol_version
+                  <> "\", \"capabilities\": {\"tools\": {}}, \"serverInfo\": {\"name\": \"http-srv\", \"version\": \"1\"}}\n}",
+                )),
+                mcp_http.Done,
+              ],
+              None,
+            ))
+          False ->
+            case string.contains(req.body, "\"notifications/initialized\"") {
+              True ->
+                Ok(scripted_http_stream(
+                  [
+                    mcp_http.Status(202),
+                    mcp_http.Headers([]),
+                    mcp_http.Done,
+                  ],
+                  None,
+                ))
+              False ->
+                case string.contains(req.body, "\"tools/list\"") {
+                  True ->
+                    Ok(scripted_http_stream(
+                      [
+                        mcp_http.Status(200),
+                        mcp_http.Headers([
+                          #("content-type", "application/json"),
+                        ]),
+                        mcp_http.BodyChunk(bit_array.from_string(
+                          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"echo\",\"description\":\"Echo text\",\"inputSchema\":{\"type\":\"object\"}}]}}",
+                        )),
+                        mcp_http.Done,
+                      ],
+                      None,
+                    ))
+                  False ->
+                    Ok(scripted_http_stream(
+                      [
+                        mcp_http.Status(200),
+                        mcp_http.Headers([
+                          #("content-type", "application/json"),
+                        ]),
+                        mcp_http.BodyChunk(bit_array.from_string(
+                          "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"hello from http\"}]}}",
+                        )),
+                        mcp_http.Done,
+                      ],
+                      None,
+                    ))
+                }
+            }
+        }
+    }
+  }
+
+  let name = adapter_name("http_json")
+  let assert Ok(started) =
+    mcp_adapter.start_with_opener(
+      server: mcp.McpServer(
+        name: "http_json",
+        transport: mcp.Http(url: url, headers: custom),
+        timeout_ms: None,
+      ),
+      name: name,
+      deadline_ms: 5000,
+      open: fn(events) {
+        mcp_http.open_with_client(
+          url: url,
+          headers: custom,
+          deadline_ms: 5000,
+          events: events,
+          max_frame_bytes: mcp.max_frame_bytes,
+          client: client,
+        )
+      },
+    )
+
+  // 1. initialize POST (no Mcp-Session-Id yet)
+  let assert Ok(init_req) = process.receive(seen, 2000)
+  init_req.method |> should.equal(http.Post)
+  init_req.url |> should.equal(url)
+  should.be_true(has_header(init_req.headers, "authorization", "Bearer secret"))
+  should.equal(
+    has_header(init_req.headers, "mcp-session-id", "sess-abc-123"),
+    False,
+  )
+
+  // 2. notifications/initialized POST carries negotiated Mcp-Session-Id
+  let assert Ok(notif_req) = process.receive(seen, 2000)
+  should.be_true(string.contains(notif_req.body, "notifications/initialized"))
+  should.be_true(has_header(notif_req.headers, "mcp-session-id", "sess-abc-123"))
+
+  // 3. tools/list succeeds over HTTP with Mcp-Session-Id
+  let assert Ok([tool_def]) = tool_provider.list_tools(name, 5000)
+  tool_def.name |> should.equal("echo")
+  let assert Ok(list_req) = process.receive(seen, 2000)
+  should.be_true(has_header(list_req.headers, "mcp-session-id", "sess-abc-123"))
+
+  // 4. tools/call succeeds over HTTP with Mcp-Session-Id
+  let reply = process.new_subject()
+  process.send(
+    process.named_subject(name),
+    tool_provider.Call(
+      ref: make_ref(),
+      tool: "echo",
+      arguments: "{\"text\":\"hi\"}",
+      reply: reply,
+    ),
+  )
+  let assert Ok(tool_provider.ToolOk("hello from http")) =
+    process.receive(reply, 2000)
+  let assert Ok(call_req) = process.receive(seen, 2000)
+  should.be_true(has_header(call_req.headers, "mcp-session-id", "sess-abc-123"))
+
+  // 5. Graceful stop sends best-effort DELETE with Mcp-Session-Id
+  mcp_adapter.stop(started.data)
+  let assert Ok(del_req) = process.receive(seen, 2000)
+  del_req.method |> should.equal(http.Delete)
+  del_req.url |> should.equal(url)
+  should.be_true(has_header(del_req.headers, "mcp-session-id", "sess-abc-123"))
+  should.be_true(has_header(del_req.headers, "authorization", "Bearer secret"))
+}
+
+pub fn http_sse_streaming_utf8_bom_crlf_and_multi_event_test() {
+  let url = "https://mcp.example.com/sse"
+
+  let client = fn(req: mcp_http.HttpRequest) {
+    case string.contains(req.body, "\"initialize\"") {
+      True ->
+        Ok(scripted_http_stream(
+          [
+            mcp_http.Status(200),
+            mcp_http.Headers([
+              #("content-type", "text/event-stream"),
+              #("mcp-session-id", "sse-sess-1"),
+            ]),
+            // Leading UTF-8 BOM + CRLF + comment + event header + split data
+            mcp_http.BodyChunk(bit_array.from_string(
+              "\u{FEFF}: keepalive\r\nevent: message\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\""
+              <> mcp.protocol_version
+              <> "\",\"capabilities\":{}}}\r\n\r\n",
+            )),
+            mcp_http.Done,
+          ],
+          None,
+        ))
+      False ->
+        case string.contains(req.body, "\"notifications/initialized\"") {
+          True ->
+            Ok(scripted_http_stream(
+              [mcp_http.Status(202), mcp_http.Headers([]), mcp_http.Done],
+              None,
+            ))
+          False -> {
+            // Split a 4-byte UTF-8 emoji (🚀 = F0 9F 9A 80) across two chunks,
+            // preceded by a server notification event in the same SSE stream.
+            let prefix =
+              bit_array.from_string(
+                "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}\n\n"
+                <> "data: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"ok ",
+              )
+            let chunk1 = bit_array.append(prefix, <<0xF0, 0x9F>>)
+            let chunk2 =
+              bit_array.append(
+                <<0x9A, 0x80>>,
+                bit_array.from_string("\"}]}}\n\n"),
+              )
+            Ok(scripted_http_stream(
+              [
+                mcp_http.Status(200),
+                mcp_http.Headers([#("content-type", "text/event-stream")]),
+                mcp_http.BodyChunk(chunk1),
+                mcp_http.BodyChunk(chunk2),
+                mcp_http.Done,
+              ],
+              None,
+            ))
+          }
+        }
+    }
+  }
+
+  let name = adapter_name("http_sse")
+  let assert Ok(started) =
+    mcp_adapter.start_with_opener(
+      server: mcp.McpServer(
+        name: "http_sse",
+        transport: mcp.Http(url: url, headers: []),
+        timeout_ms: None,
+      ),
+      name: name,
+      deadline_ms: 5000,
+      open: fn(events) {
+        mcp_http.open_with_client(
+          url: url,
+          headers: [],
+          deadline_ms: 5000,
+          events: events,
+          max_frame_bytes: mcp.max_frame_bytes,
+          client: client,
+        )
+      },
+    )
+
+  // Poll until the async initialize handshake finishes.
+  let assert tool_provider.ToolOk("ok 🚀") =
+    call_when_ready(name, "launch", "{}", 5000)
+  mcp_adapter.stop(started.data)
+}
+
+pub fn http_404_session_expired_degrades_adapter_test() {
+  let seen = process.new_subject()
+  let url = "https://mcp.example.com/mcp"
+
+  let client = fn(req: mcp_http.HttpRequest) {
+    process.send(seen, req.method)
+    case string.contains(req.body, "\"initialize\"") {
+      True ->
+        Ok(scripted_http_stream(
+          [
+            mcp_http.Status(200),
+            mcp_http.Headers([
+              #("content-type", "application/json"),
+              #("mcp-session-id", "expired-sess"),
+            ]),
+            mcp_http.BodyChunk(bit_array.from_string(
+              "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\""
+              <> mcp.protocol_version
+              <> "\",\"capabilities\":{}}}",
+            )),
+            mcp_http.Done,
+          ],
+          None,
+        ))
+      False ->
+        case string.contains(req.body, "\"notifications/initialized\"") {
+          True ->
+            Ok(scripted_http_stream(
+              [mcp_http.Status(202), mcp_http.Headers([]), mcp_http.Done],
+              None,
+            ))
+          False ->
+            // Session expired -> HTTP 404
+            Ok(scripted_http_stream(
+              [mcp_http.Status(404), mcp_http.Headers([]), mcp_http.Done],
+              None,
+            ))
+        }
+    }
+  }
+
+  let name = adapter_name("http_404")
+  let assert Ok(started) =
+    mcp_adapter.start_with_opener(
+      server: mcp.McpServer(
+        name: "http_404",
+        transport: mcp.Http(url: url, headers: []),
+        timeout_ms: None,
+      ),
+      name: name,
+      deadline_ms: 5000,
+      open: fn(events) {
+        mcp_http.open_with_client(
+          url: url,
+          headers: [],
+          deadline_ms: 5000,
+          events: events,
+          max_frame_bytes: mcp.max_frame_bytes,
+          client: client,
+        )
+      },
+    )
+
+  // Consume initialize + notifications/initialized
+  let assert Ok(http.Post) = process.receive(seen, 2000)
+  let assert Ok(http.Post) = process.receive(seen, 2000)
+
+  // tools/list triggers 404 -> adapter degrades with session expired reason
+  let assert Error(reason) = tool_provider.list_tools(name, 5000)
+  should.be_true(string.contains(reason, "404"))
+  should.be_true(string.contains(reason, "session expired"))
+  let assert Ok(http.Post) = process.receive(seen, 2000)
+
+  // Stopping after session expired should NOT send a redundant DELETE
+  mcp_adapter.stop(started.data)
+  process.receive(seen, 100) |> should.equal(Error(Nil))
+}
+
+pub fn http_error_500_on_call_and_401_on_init_test() {
+  let url = "https://mcp.example.com/mcp"
+
+  // Part A: HTTP 401 on initialize degrades the adapter cleanly.
+  let unauth_client = fn(_req: mcp_http.HttpRequest) {
+    Ok(scripted_http_stream(
+      [
+        mcp_http.Status(401),
+        mcp_http.Headers([#("content-type", "text/plain")]),
+        mcp_http.BodyChunk(bit_array.from_string("invalid bearer token")),
+        mcp_http.Done,
+      ],
+      None,
+    ))
+  }
+  let name_unauth = adapter_name("http_401")
+  let assert Ok(started_unauth) =
+    mcp_adapter.start_with_opener(
+      server: mcp.McpServer(
+        name: "http_401",
+        transport: mcp.Http(url: url, headers: []),
+        timeout_ms: None,
+      ),
+      name: name_unauth,
+      deadline_ms: 5000,
+      open: fn(events) {
+        mcp_http.open_with_client(
+          url: url,
+          headers: [],
+          deadline_ms: 5000,
+          events: events,
+          max_frame_bytes: mcp.max_frame_bytes,
+          client: unauth_client,
+        )
+      },
+    )
+  let assert Error(init_err) = tool_provider.list_tools(name_unauth, 5000)
+  should.be_true(string.contains(init_err, "401"))
+  should.be_true(string.contains(init_err, "invalid bearer token"))
+  mcp_adapter.stop(started_unauth.data)
+
+  // Part B: HTTP 500 on one tools/call fails that call without killing the session.
+  let flaky_client = fn(req: mcp_http.HttpRequest) {
+    case string.contains(req.body, "\"initialize\"") {
+      True ->
+        Ok(scripted_http_stream(
+          [
+            mcp_http.Status(200),
+            mcp_http.Headers([#("content-type", "application/json")]),
+            mcp_http.BodyChunk(bit_array.from_string(
+              "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\""
+              <> mcp.protocol_version
+              <> "\",\"capabilities\":{}}}",
+            )),
+            mcp_http.Done,
+          ],
+          None,
+        ))
+      False ->
+        case string.contains(req.body, "\"notifications/initialized\"") {
+          True ->
+            Ok(scripted_http_stream(
+              [mcp_http.Status(202), mcp_http.Headers([]), mcp_http.Done],
+              None,
+            ))
+          False ->
+            case string.contains(req.body, "\"boom\"") {
+              True ->
+                Ok(scripted_http_stream(
+                  [
+                    mcp_http.Status(500),
+                    mcp_http.Headers([#("content-type", "text/plain")]),
+                    mcp_http.BodyChunk(bit_array.from_string("upstream oops")),
+                    mcp_http.Done,
+                  ],
+                  None,
+                ))
+              False ->
+                Ok(scripted_http_stream(
+                  [
+                    mcp_http.Status(200),
+                    mcp_http.Headers([#("content-type", "application/json")]),
+                    mcp_http.BodyChunk(bit_array.from_string(
+                      "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"still alive\"}]}}",
+                    )),
+                    mcp_http.Done,
+                  ],
+                  None,
+                ))
+            }
+        }
+    }
+  }
+  let name_flaky = adapter_name("http_500")
+  let assert Ok(started_flaky) =
+    mcp_adapter.start_with_opener(
+      server: mcp.McpServer(
+        name: "http_500",
+        transport: mcp.Http(url: url, headers: []),
+        timeout_ms: None,
+      ),
+      name: name_flaky,
+      deadline_ms: 5000,
+      open: fn(events) {
+        mcp_http.open_with_client(
+          url: url,
+          headers: [],
+          deadline_ms: 5000,
+          events: events,
+          max_frame_bytes: mcp.max_frame_bytes,
+          client: flaky_client,
+        )
+      },
+    )
+  let assert tool_provider.ToolErr(err500) =
+    call_when_ready(name_flaky, "boom", "{}", 5000)
+  should.be_true(string.contains(err500, "HTTP 500"))
+  should.be_true(string.contains(err500, "upstream oops"))
+
+  let assert tool_provider.ToolOk("still alive") =
+    call_when_ready(name_flaky, "ok", "{}", 5000)
+  mcp_adapter.stop(started_flaky.data)
+}
+
+pub fn http_max_frame_bytes_cap_json_and_sse_test() {
+  let url = "https://mcp.example.com/mcp"
+  let json_closed = process.new_subject()
+  let sse_closed = process.new_subject()
+  // Tight cap (256 bytes) so test stays fast while proving bounded reads.
+  let small_cap = 256
+  let big_chunk = bit_array.from_string(string.repeat("x", 300))
+
+  let client = fn(req: mcp_http.HttpRequest) {
+    case string.contains(req.body, "\"initialize\"") {
+      True ->
+        Ok(scripted_http_stream(
+          [
+            mcp_http.Status(200),
+            mcp_http.Headers([#("content-type", "application/json")]),
+            mcp_http.BodyChunk(bit_array.from_string(
+              "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\""
+              <> mcp.protocol_version
+              <> "\",\"capabilities\":{}}}",
+            )),
+            mcp_http.Done,
+          ],
+          None,
+        ))
+      False ->
+        case string.contains(req.body, "\"notifications/initialized\"") {
+          True ->
+            Ok(scripted_http_stream(
+              [mcp_http.Status(202), mcp_http.Headers([]), mcp_http.Done],
+              None,
+            ))
+          False ->
+            case string.contains(req.body, "\"big_json\"") {
+              True ->
+                Ok(scripted_http_stream(
+                  [
+                    mcp_http.Status(200),
+                    mcp_http.Headers([#("content-type", "application/json")]),
+                    mcp_http.BodyChunk(big_chunk),
+                    mcp_http.BodyChunk(big_chunk),
+                    mcp_http.Done,
+                  ],
+                  Some(json_closed),
+                ))
+              False ->
+                Ok(scripted_http_stream(
+                  [
+                    mcp_http.Status(200),
+                    mcp_http.Headers([#("content-type", "text/event-stream")]),
+                    mcp_http.BodyChunk(bit_array.append(
+                      bit_array.from_string("data: "),
+                      big_chunk,
+                    )),
+                    mcp_http.Done,
+                  ],
+                  Some(sse_closed),
+                ))
+            }
+        }
+    }
+  }
+
+  let name = adapter_name("http_cap")
+  let assert Ok(started) =
+    mcp_adapter.start_with_opener(
+      server: mcp.McpServer(
+        name: "http_cap",
+        transport: mcp.Http(url: url, headers: []),
+        timeout_ms: None,
+      ),
+      name: name,
+      deadline_ms: 5000,
+      open: fn(events) {
+        mcp_http.open_with_client(
+          url: url,
+          headers: [],
+          deadline_ms: 5000,
+          events: events,
+          max_frame_bytes: small_cap,
+          client: client,
+        )
+      },
+    )
+  // Oversized application/json body aborts and closes the stream immediately.
+  let assert tool_provider.ToolErr(json_err) =
+    call_when_ready(name, "big_json", "{}", 5000)
+  should.be_true(string.contains(json_err, "max_frame_bytes"))
+  let assert Ok(Nil) = process.receive(json_closed, 2000)
+
+  // Oversized text/event-stream event aborts and closes the stream immediately.
+  let assert tool_provider.ToolErr(sse_err) =
+    call_when_ready(name, "big_sse", "{}", 5000)
+  should.be_true(string.contains(sse_err, "max_frame_bytes"))
+  let assert Ok(Nil) = process.receive(sse_closed, 2000)
+
+  mcp_adapter.stop(started.data)
 }

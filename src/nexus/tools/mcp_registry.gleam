@@ -510,6 +510,11 @@ fn boot_enabled_row(
     parsed_args
     |> result.replace_error(#("stored args_json is invalid JSON", [], [])),
   )
+  use Nil <- result.try(case row.transport {
+    "stdio" -> Ok(Nil)
+    "http" -> Error(#("HTTP MCP transport is not supported yet", args, []))
+    other -> Error(#("unsupported MCP transport: " <> other, args, []))
+  })
   use env_dict <- result.try(
     decrypt_env(key, row.name, row.env_encrypted)
     |> result.map_error(fn(r) { #(r, args, []) }),
@@ -518,7 +523,7 @@ fn boot_enabled_row(
   use server <- result.try(
     validate_server_config(
       row.name,
-      row.command,
+      option.unwrap(row.command, ""),
       args,
       env_dict,
       row.timeout_ms,
@@ -649,14 +654,22 @@ fn handle_add(
               case encrypt_env(state.key, name, params.env) {
                 Error(err) -> #(state, Error(err))
                 Ok(env_encrypted) -> {
+                  let #(cmd, args) = case server.transport {
+                    mcp.Stdio(command:, args:, ..) -> #(command, args)
+                    mcp.Http(..) ->
+                      panic as "HTTP transport cannot be persisted yet"
+                  }
                   let now = timing.wall_now_s()
                   let row =
                     StoredMcpServer(
                       name: name,
                       enabled: params.enabled,
-                      command: server.command,
-                      args_json: encode_string_list(server.args),
+                      transport: "stdio",
+                      command: Some(cmd),
+                      args_json: encode_string_list(args),
                       env_encrypted: env_encrypted,
+                      url: None,
+                      headers_encrypted: None,
                       timeout_ms: server.timeout_ms,
                       key_version: 1,
                       created_at: now,
@@ -738,13 +751,21 @@ fn handle_update(
               case encrypt_env(state.key, name, merged_env) {
                 Error(err) -> #(state, Error(err))
                 Ok(env_encrypted) -> {
+                  let #(cmd, args) = case server.transport {
+                    mcp.Stdio(command:, args:, ..) -> #(command, args)
+                    mcp.Http(..) ->
+                      panic as "HTTP transport cannot be persisted yet"
+                  }
                   let new_row =
                     StoredMcpServer(
                       ..rec.row,
                       enabled: params.enabled,
-                      command: server.command,
-                      args_json: encode_string_list(server.args),
+                      transport: "stdio",
+                      command: Some(cmd),
+                      args_json: encode_string_list(args),
                       env_encrypted: env_encrypted,
+                      url: None,
+                      headers_encrypted: None,
                       timeout_ms: server.timeout_ms,
                       key_version: 1,
                       updated_at: timing.wall_now_s(),
@@ -848,50 +869,68 @@ fn handle_set_enabled(
           }
         }
         True ->
-          case decrypt_env(state.key, name, rec.row.env_encrypted) {
-            Error(_) -> #(state, Error(DecryptFailed))
-            Ok(env_dict) ->
-              case
-                validate_server_config(
-                  name,
-                  rec.row.command,
-                  rec.args,
-                  env_dict,
-                  rec.row.timeout_ms,
-                )
-              {
-                Error(reason) -> #(state, Error(ValidationError(reason)))
-                Ok(server) -> {
-                  let new_row =
-                    StoredMcpServer(
-                      ..rec.row,
-                      enabled: True,
-                      updated_at: timing.wall_now_s(),
+          case rec.row.transport {
+            "stdio" ->
+              case decrypt_env(state.key, name, rec.row.env_encrypted) {
+                Error(_) -> #(state, Error(DecryptFailed))
+                Ok(env_dict) ->
+                  case
+                    validate_server_config(
+                      name,
+                      option.unwrap(rec.row.command, ""),
+                      rec.args,
+                      env_dict,
+                      rec.row.timeout_ms,
                     )
-                  case state.store.upsert_mcp_server(new_row) {
-                    Error(err) -> #(state, Error(StoreFailed(err)))
-                    Ok(Nil) -> {
-                      let env_keys = sorted_keys(env_dict)
-                      let updated_rec =
-                        reconcile_after_persist(
-                          state,
-                          new_row,
-                          rec.proc_name,
-                          server,
-                          env_keys,
-                          rec.running,
+                  {
+                    Error(reason) -> #(state, Error(ValidationError(reason)))
+                    Ok(server) -> {
+                      let new_row =
+                        StoredMcpServer(
+                          ..rec.row,
+                          enabled: True,
+                          updated_at: timing.wall_now_s(),
                         )
-                      let next_state =
-                        State(
-                          ..state,
-                          records: dict.insert(state.records, name, updated_rec),
-                        )
-                      notify_change(next_state)
-                      #(next_state, Ok(to_info(next_state.key, updated_rec)))
+                      case state.store.upsert_mcp_server(new_row) {
+                        Error(err) -> #(state, Error(StoreFailed(err)))
+                        Ok(Nil) -> {
+                          let env_keys = sorted_keys(env_dict)
+                          let updated_rec =
+                            reconcile_after_persist(
+                              state,
+                              new_row,
+                              rec.proc_name,
+                              server,
+                              env_keys,
+                              rec.running,
+                            )
+                          let next_state =
+                            State(
+                              ..state,
+                              records: dict.insert(
+                                state.records,
+                                name,
+                                updated_rec,
+                              ),
+                            )
+                          notify_change(next_state)
+                          #(
+                            next_state,
+                            Ok(to_info(next_state.key, updated_rec)),
+                          )
+                        }
+                      }
                     }
                   }
-                }
               }
+            "http" -> #(
+              state,
+              Error(ValidationError("HTTP MCP transport is not supported yet")),
+            )
+            other -> #(
+              state,
+              Error(ValidationError("unsupported MCP transport: " <> other)),
+            )
           }
       }
   }
@@ -947,6 +986,10 @@ fn reconcile_after_persist(
   env_keys: List(String),
   existing_running: Option(RunningActor),
 ) -> ServerRecord {
+  let args = case server.transport {
+    mcp.Stdio(args:, ..) -> args
+    mcp.Http(..) -> []
+  }
   let stop_res = case existing_running {
     Some(running) -> stop_actor(running)
     None -> Ok(Nil)
@@ -960,7 +1003,7 @@ fn reconcile_after_persist(
       ServerRecord(
         row: row,
         proc_name: proc_name,
-        args: server.args,
+        args: args,
         configured_env_keys: env_keys,
         status: Errored(reason),
         tools: [],
@@ -972,7 +1015,7 @@ fn reconcile_after_persist(
       ServerRecord(
         row: row,
         proc_name: proc_name,
-        args: server.args,
+        args: args,
         configured_env_keys: env_keys,
         status: Disabled,
         tools: [],
@@ -999,7 +1042,7 @@ fn reconcile_after_persist(
           ServerRecord(
             row: row,
             proc_name: proc_name,
-            args: server.args,
+            args: args,
             configured_env_keys: env_keys,
             status: Errored(reason),
             tools: [],
@@ -1012,7 +1055,7 @@ fn reconcile_after_persist(
               ServerRecord(
                 row: row,
                 proc_name: proc_name,
-                args: server.args,
+                args: args,
                 configured_env_keys: env_keys,
                 status: Running,
                 tools: defs,
@@ -1026,7 +1069,7 @@ fn reconcile_after_persist(
               ServerRecord(
                 row: row,
                 proc_name: proc_name,
-                args: server.args,
+                args: args,
                 configured_env_keys: env_keys,
                 status: Errored(reason),
                 tools: [],
@@ -1169,9 +1212,7 @@ pub fn validate_server_config(
   })
   Ok(mcp.McpServer(
     name: name,
-    command: cmd,
-    args: args,
-    env: env_pairs,
+    transport: mcp.Stdio(command: cmd, args: args, env: env_pairs),
     timeout_ms: timeout_ms,
   ))
 }
@@ -1263,7 +1304,7 @@ fn to_info(key: BitArray, rec: ServerRecord) -> McpServerInfo {
     name: rec.row.name,
     enabled: rec.row.enabled,
     status: rec.status,
-    command: rec.row.command,
+    command: option.unwrap(rec.row.command, ""),
     args: rec.args,
     configured_env_keys: configured_env_keys,
     timeout_ms: rec.row.timeout_ms,

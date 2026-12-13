@@ -44,6 +44,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import nexus/support/log
 import nexus/tools/mcp
+import nexus/tools/mcp_http
 import nexus/tools/tool_provider.{type ToolDef, type ToolReply}
 
 /// The handshake budget: how long `initialize` may take before the
@@ -136,11 +137,12 @@ pub fn start(
   name name: Name(tool_provider.Msg),
   deadline_ms deadline_ms: Int,
 ) -> actor.StartResult(Subject(Msg)) {
-  do_start(server, name, deadline_ms, None)
+  do_start(server, name, deadline_ms, Production)
 }
 
 /// Gracefully stop a running MCP adapter actor (normal exit so a `Transient`
-/// factory supervisor does not restart it; BEAM closes the owned stdio port).
+/// factory supervisor does not restart it; runs best-effort transport close
+/// such as HTTP `DELETE` session teardown, and BEAM closes any owned stdio port).
 pub fn stop(subject: Subject(Msg)) -> Nil {
   process.send(subject, Internal(Stop))
 }
@@ -158,14 +160,34 @@ pub fn start_probing(
   transport transport: mcp.Transport(Msg),
   probe probe: Subject(Subject(mcp.TransportEvent)),
 ) -> actor.StartResult(Subject(Msg)) {
-  do_start(server, name, deadline_ms, Some(#(transport, probe)))
+  do_start(server, name, deadline_ms, Probing(transport, probe))
+}
+
+/// Test seam for transports that need the actor-owned `events` subject at
+/// open time (such as `mcp_http.open_with_client`).
+pub fn start_with_opener(
+  server server: mcp.McpServer,
+  name name: Name(tool_provider.Msg),
+  deadline_ms deadline_ms: Int,
+  open open: fn(Subject(mcp.TransportEvent)) ->
+    Result(mcp.Transport(Msg), String),
+) -> actor.StartResult(Subject(Msg)) {
+  do_start(server, name, deadline_ms, CustomOpener(open))
+}
+
+type StartMode {
+  Production
+  Probing(mcp.Transport(Msg), Subject(Subject(mcp.TransportEvent)))
+  CustomOpener(
+    fn(Subject(mcp.TransportEvent)) -> Result(mcp.Transport(Msg), String),
+  )
 }
 
 fn do_start(
   server: mcp.McpServer,
   name: Name(tool_provider.Msg),
   deadline_ms: Int,
-  injected: Option(#(mcp.Transport(Msg), Subject(Subject(mcp.TransportEvent)))),
+  mode: StartMode,
 ) -> actor.StartResult(Subject(Msg)) {
   actor.new_with_initialiser(5000, fn(self) {
     // Register HERE, not via `actor.named` — the superset-message rule
@@ -179,33 +201,36 @@ fn do_start(
         // subject-owner rule): a fake gets it handed over through the
         // probe (see `start_probing`) and answers through it.
         let events = process.new_subject()
-        let opened = case injected {
-          Some(#(transport, probe)) -> {
+        let open_result = case mode {
+          Probing(transport, probe) -> {
             // Hand the gate over before any traffic: the test plays
             // the server from now on.
             process.send(probe, events)
+            Ok(transport)
+          }
+          CustomOpener(open) -> open(events)
+          Production ->
+            case server.transport {
+              mcp.Stdio(command:, args:, env:) ->
+                mcp.stdio(command: command, args: args, env: env)
+              mcp.Http(url:, headers:) ->
+                mcp_http.open(
+                  url: url,
+                  headers: headers,
+                  deadline_ms: deadline_ms,
+                  events: events,
+                )
+            }
+        }
+        let opened = case open_result {
+          Error(reason) -> Ok(#(None, 2, 0, Down(reason)))
+          Ok(transport) ->
             case transport.send_line(mcp.initialize_request(1)) {
               Ok(Nil) -> {
                 let _ = process.send_after(internal, handshake_ms, BootTimeout)
                 Ok(#(Some(transport), 2, 1, Handshaking))
               }
               Error(reason) -> Ok(#(Some(transport), 2, 0, Down(reason)))
-            }
-          }
-          None ->
-            case
-              mcp.stdio(
-                command: server.command,
-                args: server.args,
-                env: server.env,
-              )
-            {
-              Error(reason) -> Ok(#(None, 2, 0, Down(reason)))
-              Ok(transport) -> {
-                let _ = transport.send_line(mcp.initialize_request(1))
-                let _ = process.send_after(internal, handshake_ms, BootTimeout)
-                Ok(#(Some(transport), 2, 1, Handshaking))
-              }
             }
         }
         case opened {
@@ -288,6 +313,10 @@ fn initial(
 fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
   case msg {
     Internal(Stop) -> {
+      case state.transport {
+        Some(t) -> t.close()
+        None -> Nil
+      }
       let _ = degrade(state, "server stopped")
       actor.stop()
     }
@@ -341,6 +370,8 @@ fn step(state: State, msg: Msg) -> State {
 
     Internal(Event(mcp.Exited(code))) ->
       degrade(state, "server exited with status " <> int.to_string(code))
+
+    Internal(Event(mcp.Closed(reason))) -> degrade(state, reason)
 
     Internal(BootTimeout) ->
       case state.phase {
