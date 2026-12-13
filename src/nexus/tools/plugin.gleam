@@ -40,6 +40,7 @@ import gleam/result
 import gleam/string
 import nexus/config
 import nexus/tools
+import nexus/tools/plugin_exa
 import nexus/tools/plugin_example
 import nexus/tools/plugin_searxng
 import nexus/tools/tool_provider.{
@@ -264,7 +265,11 @@ fn handle(state: SdkState, msg: SdkMsg) -> actor.Next(SdkState, SdkMsg) {
 /// `plugin_registry` merges this list with persisted `plugin` rows (row
 /// absence = disabled with schema defaults).
 pub fn definitions() -> List(PluginDefinition) {
-  [plugin_searxng.definition(), plugin_example.definition()]
+  [
+    plugin_searxng.definition(),
+    plugin_exa.definition(),
+    plugin_example.definition(),
+  ]
 }
 
 /// True when `name` matches a compiled-in plugin name (regardless of

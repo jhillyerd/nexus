@@ -11,6 +11,14 @@ output. Track tasks, bugs, and multi-step work in `.beans/` (config in
 `.beans.yml`, prefix `nexus-`), and include updated bean files in the same
 commit as the code changes.
 
+## Formatting (`gleam format`)
+
+CI runs `gleam format --check src test` (`.github/workflows/test.yml`), so
+anything you commit must already be formatter-clean. Run `gleam format` on
+the files you touch before committing — a missing trailing newline alone
+fails the gate, which is cheap to hit and annoying to debug from a red CI
+run.
+
 ## Code review (`open-code-review`)
 
 When running `ocr review` on this repo, pass `--concurrency 3` (or `2`) to

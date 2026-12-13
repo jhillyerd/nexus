@@ -191,6 +191,7 @@ pub fn fresh_boot_lists_all_compiled_plugins_disabled_test() {
   list.map(infos, fn(i) { #(i.name, i.enabled, i.status) })
   |> should.equal([
     #("searxng", False, plugin_registry.Disabled),
+    #("exa", False, plugin_registry.Disabled),
     #("example", False, plugin_registry.Disabled),
   ])
   plugin_registry.provider_table(reg) |> dict.size |> should.equal(0)
