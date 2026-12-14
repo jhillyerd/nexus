@@ -12409,6 +12409,8 @@ pub fn settings_mcp_tab_renders_crud_dialogs_and_hostile_text_test() {
   let html = view_string(base)
   should_contain(html, "id=\"mcp-panel\"")
   should_contain(html, "github")
+  should_contain(html, ">stdio</span>")
+  should_contain(html, ">http</span>")
   should_contain(html, "npx -y @modelcontextprotocol/server-github")
   should_contain(html, "Tools: github__get_issue")
   should_contain(html, "Env keys: GITHUB_TOKEN")
@@ -12418,7 +12420,6 @@ pub fn settings_mcp_tab_renders_crud_dialogs_and_hostile_text_test() {
     "https://mcp.example.com/v1?q=&lt;script&gt;x&lt;/script&gt;",
   )
   should_contain(html, "Headers: Authorization, X-Api-Key")
-  should_contain(html, "HTTP MCP editing is not yet available")
   should_contain(html, "enabled")
   should_contain(html, "error")
   // Hostile text must be escaped as text nodes, never raw <script>.
@@ -12427,33 +12428,84 @@ pub fn settings_mcp_tab_renders_crud_dialogs_and_hostile_text_test() {
   should_not_contain(html, "<script>x</script>")
   should_contain(html, "&lt;script&gt;alert(1)&lt;/script&gt;")
 
-  // Opening Add dialog renders the add form.
-  let add_html =
-    base
-    |> step(ui.Settings(ui_settings.McpAddToggled))
-    |> view_string
+  // Opening Add dialog renders the add form with transport selector (stdio default).
+  let add_open = base |> step(ui.Settings(ui_settings.McpAddToggled))
+  let add_html = view_string(add_open)
   should_contain(add_html, "id=\"add-mcp-dialog\"")
   should_contain(add_html, "id=\"add-mcp-name\"")
+  should_contain(add_html, "id=\"add-mcp-transport\"")
   should_contain(add_html, "id=\"add-mcp-command\"")
   should_contain(add_html, "id=\"add-mcp-env\"")
+  should_not_contain(add_html, "id=\"add-mcp-url\"")
+  should_not_contain(add_html, "id=\"add-mcp-headers\"")
+
+  // Switching Add dialog transport to HTTP conditionally renders URL & headers.
+  let add_http =
+    add_open
+    |> step(
+      ui.Settings(ui_settings.McpAddTransportChanged(mcp_registry.HttpTransport)),
+    )
+  add_http.settings.dialog_dirty |> should.equal(True)
+  let add_http_html = view_string(add_http)
+  should_contain(add_http_html, "id=\"add-mcp-url\"")
+  should_contain(add_http_html, "id=\"add-mcp-headers\"")
+  should_not_contain(add_http_html, "id=\"add-mcp-command\"")
+  should_not_contain(add_http_html, "id=\"add-mcp-env\"")
 
   // Opening Edit dialog renders existing command/args, per-key Clear checkbox,
   // and blank env textarea (no secret values).
   let edit_html =
     base
-    |> step(ui.Settings(ui_settings.McpEditToggled("github")))
+    |> step(
+      ui.Settings(ui_settings.McpEditToggled(
+        "github",
+        mcp_registry.StdioTransport,
+      )),
+    )
     |> view_string
   should_contain(edit_html, "id=\"edit-mcp-github-dialog\"")
+  should_contain(edit_html, "id=\"edit-mcp-github-transport\"")
   should_contain(edit_html, "name=\"clear_env:GITHUB_TOKEN\"")
   should_contain(edit_html, "Leave blank to keep existing values")
 
-  // Interim Phase 3 guard: toggling edit on an HTTP row never renders a stdio
-  // edit dialog (prevents accidental UpdateStdio transport-switch data loss).
-  let http_edit_html =
+  // Opening Edit dialog on an HTTP row renders endpoint URL, per-header Clear
+  // checkboxes, and blank headers textarea (no secret values), escaping hostile
+  // text in URL.
+  let http_edit_open =
     base
-    |> step(ui.Settings(ui_settings.McpEditToggled("remote_http")))
+    |> step(
+      ui.Settings(ui_settings.McpEditToggled(
+        "remote_http",
+        mcp_registry.HttpTransport,
+      )),
+    )
+  let http_edit_html = view_string(http_edit_open)
+  should_contain(http_edit_html, "id=\"edit-mcp-remote_http-dialog\"")
+  should_contain(http_edit_html, "id=\"edit-mcp-remote_http-transport\"")
+  should_contain(http_edit_html, "id=\"edit-mcp-remote_http-url\"")
+  should_contain(http_edit_html, "id=\"edit-mcp-remote_http-headers\"")
+  should_contain(http_edit_html, "name=\"clear_header:Authorization\"")
+  should_contain(http_edit_html, "name=\"clear_header:X-Api-Key\"")
+  should_contain(http_edit_html, "Leave blank to keep existing values")
+  should_not_contain(http_edit_html, "id=\"edit-mcp-remote_http-command\"")
+  should_not_contain(http_edit_html, "<script>x</script>")
+
+  // Switching transport on Edit from HTTP to Stdio renders stdio fields and
+  // warns that saved HTTP headers will be cleared.
+  let switched_edit_html =
+    http_edit_open
+    |> step(
+      ui.Settings(ui_settings.McpEditTransportChanged(
+        mcp_registry.StdioTransport,
+      )),
+    )
     |> view_string
-  should_not_contain(http_edit_html, "id=\"edit-mcp-remote_http-dialog\"")
+  should_contain(switched_edit_html, "id=\"edit-mcp-remote_http-command\"")
+  should_not_contain(switched_edit_html, "id=\"edit-mcp-remote_http-url\"")
+  should_contain(
+    switched_edit_html,
+    "Switching to Stdio clears any saved HTTP headers.",
+  )
 
   // Arming Delete shows two-step confirmation strip.
   let del_html =
@@ -12492,6 +12544,261 @@ pub fn settings_mcp_tab_renders_crud_dialogs_and_hostile_text_test() {
     |> view_string
   should_contain(load_failed_html, "MCP servers could not be loaded.")
   should_contain(load_failed_html, "id=\"retry-mcp-load\"")
+}
+
+/// Settings → MCP HTTP form parsing, masked header keep/clear, inline
+/// validation errors, and dialog reset on save.
+pub fn settings_mcp_http_form_parsing_and_validation_test() {
+  // Add HTTP server form parsing.
+  let add_ok =
+    ui_settings.parse_mcp_add_form(
+      [
+        #("name", "docs"),
+        #("enabled", "on"),
+        #("transport", "http"),
+        #("url", "https://mcp.example.com/mcp"),
+        #("headers", "Authorization: Bearer tok_123\r\nX-Org: acme\n\n"),
+        #("timeout_ms", "15000"),
+      ],
+      mcp_registry.StdioTransport,
+    )
+  add_ok
+  |> should.equal(
+    Ok(mcp_registry.AddParams(
+      name: "docs",
+      enabled: True,
+      transport: mcp_registry.AddHttp(
+        url: "https://mcp.example.com/mcp",
+        headers: dict.from_list([
+          #("Authorization", "Bearer tok_123"),
+          #("X-Org", "acme"),
+        ]),
+      ),
+      timeout_ms: Some(15_000),
+    )),
+  )
+
+  // Malformed header lines, empty header names, and case-insensitive duplicates
+  // fail cleanly before reaching the registry.
+  let assert Error(err_missing_colon) =
+    ui_settings.parse_header_lines("Authorization Bearer tok")
+  should_contain(err_missing_colon, "Name: Value")
+
+  let assert Error(err_empty_name) = ui_settings.parse_header_lines(" : val")
+  should_contain(err_empty_name, "must not be empty")
+
+  let assert Error(err_dup) =
+    ui_settings.parse_header_lines("Authorization: a\nauthorization: b")
+  should_contain(err_dup, "duplicate HTTP header name")
+
+  // Edit HTTP server form parsing: keep existing headers (blank textarea, no
+  // clear checkboxes) vs clearing one header and updating another.
+  let edit_keep =
+    ui_settings.parse_mcp_edit_form(
+      [
+        #("enabled", "on"),
+        #("transport", "http"),
+        #("url", "https://mcp.example.com/v2"),
+        #("headers", ""),
+        #("timeout_ms", ""),
+      ],
+      mcp_registry.HttpTransport,
+      mcp_registry.HttpTransport,
+      [],
+      ["Authorization", "X-Api-Key"],
+    )
+  edit_keep
+  |> should.equal(
+    Ok(mcp_registry.UpdateParams(
+      enabled: True,
+      transport: mcp_registry.UpdateHttp(
+        url: "https://mcp.example.com/v2",
+        header_updates: dict.new(),
+        clear_headers: [],
+      ),
+      timeout_ms: None,
+      expected_transport: Some(mcp_registry.HttpTransport),
+    )),
+  )
+
+  let edit_clear_and_update =
+    ui_settings.parse_mcp_edit_form(
+      [
+        #("enabled", "on"),
+        #("transport", "http"),
+        #("url", "https://mcp.example.com/v2"),
+        #("clear_header:X-Api-Key", "on"),
+        #("headers", "Authorization: Bearer rotated"),
+        #("timeout_ms", "20000"),
+      ],
+      mcp_registry.HttpTransport,
+      mcp_registry.HttpTransport,
+      [],
+      ["Authorization", "X-Api-Key"],
+    )
+  edit_clear_and_update
+  |> should.equal(
+    Ok(mcp_registry.UpdateParams(
+      enabled: True,
+      transport: mcp_registry.UpdateHttp(
+        url: "https://mcp.example.com/v2",
+        header_updates: dict.from_list([#("Authorization", "Bearer rotated")]),
+        clear_headers: ["X-Api-Key"],
+      ),
+      timeout_ms: Some(20_000),
+      expected_transport: Some(mcp_registry.HttpTransport),
+    )),
+  )
+
+  // Switching transport on Edit preserves expected_transport = Some(stored).
+  let edit_switch =
+    ui_settings.parse_mcp_edit_form(
+      [
+        #("enabled", "on"),
+        #("transport", "stdio"),
+        #("command", "npx"),
+        #("args", "-y\nsrv"),
+        #("env", ""),
+        #("timeout_ms", ""),
+      ],
+      mcp_registry.HttpTransport,
+      mcp_registry.StdioTransport,
+      [],
+      ["Authorization"],
+    )
+  edit_switch
+  |> should.equal(
+    Ok(mcp_registry.UpdateParams(
+      enabled: True,
+      transport: mcp_registry.UpdateStdio(
+        command: "npx",
+        args: ["-y", "srv"],
+        env_updates: dict.new(),
+        clear_env: [],
+      ),
+      timeout_ms: None,
+      expected_transport: Some(mcp_registry.HttpTransport),
+    )),
+  )
+
+  // Inline validation errors keep the Add/Edit dialogs open, preserve the
+  // selected transport, and escape hostile error text.
+  let remote_http =
+    mcp_registry.McpServerInfo(
+      name: "remote_http",
+      enabled: True,
+      status: mcp_registry.Running,
+      transport: mcp_registry.HttpInfo(
+        url: "https://mcp.example.com/v1",
+        configured_header_names: ["Authorization"],
+      ),
+      timeout_ms: None,
+      tools: [],
+    )
+  let base =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.McpTab)))
+    |> step(ui.McpLoaded(2, [remote_http]))
+
+  let add_err_model =
+    base
+    |> step(ui.Settings(ui_settings.McpAddToggled))
+    |> step(
+      ui.Settings(ui_settings.McpAddTransportChanged(mcp_registry.HttpTransport)),
+    )
+    |> step(
+      ui.Settings(
+        ui_settings.McpAddSubmitted(Error("bad url <script>err</script>")),
+      ),
+    )
+  add_err_model.settings.mcp_open |> should.equal(True)
+  add_err_model.settings.mcp_add_transport
+  |> should.equal(mcp_registry.HttpTransport)
+  let add_err_html = view_string(add_err_model)
+  should_contain(add_err_html, "id=\"add-mcp-error\"")
+  should_contain(add_err_html, "bad url &lt;script&gt;err&lt;/script&gt;")
+  should_not_contain(add_err_html, "<script>err</script>")
+
+  // Successful Add closes dialog and resets transport back to StdioTransport.
+  let #(after_add, _eff, add_signals) =
+    ui_settings.update(
+      add_err_model.settings,
+      ui_settings.McpAdded(Ok(remote_http)),
+      test_admin_principal(),
+      store_mock.seam(store_mock.start()),
+      process.new_subject(),
+      process.new_subject(),
+      process.new_subject(),
+      process.new_subject(),
+      1000,
+    )
+  after_add.mcp_open |> should.equal(False)
+  after_add.mcp_add_transport |> should.equal(mcp_registry.StdioTransport)
+  after_add.add_mcp_form_gen |> should.equal(1)
+  should.be_true(list.contains(add_signals, ui_settings.McpChanged))
+
+  // Inline validation error on Edit keeps dialog open and renders #edit-mcp-...-error.
+  let edit_err_model =
+    base
+    |> step(
+      ui.Settings(ui_settings.McpEditToggled(
+        "remote_http",
+        mcp_registry.HttpTransport,
+      )),
+    )
+    |> step(
+      ui.Settings(ui_settings.McpEditSubmitted(
+        "remote_http",
+        Error("reserved header: host"),
+      )),
+    )
+  edit_err_model.settings.mcp_edit |> should.equal(Some("remote_http"))
+  edit_err_model.settings.mcp_edit_stored_transport
+  |> should.equal(Some(mcp_registry.HttpTransport))
+  // A background McpLoaded refresh switching the server's transport must NOT
+  // overwrite the captured mcp_edit_stored_transport while Edit is open.
+  let refreshed_as_stdio =
+    edit_err_model
+    |> step(
+      ui.McpLoaded(2, [
+        mcp_registry.McpServerInfo(
+          ..remote_http,
+          transport: mcp_registry.StdioInfo(
+            command: "npx",
+            args: [],
+            configured_env_keys: [],
+          ),
+        ),
+      ]),
+    )
+  refreshed_as_stdio.settings.mcp_edit_stored_transport
+  |> should.equal(Some(mcp_registry.HttpTransport))
+  let edit_err_html = view_string(edit_err_model)
+  should_contain(edit_err_html, "id=\"edit-mcp-remote_http-error\"")
+  should_contain(edit_err_html, "reserved header: host")
+
+  // Successful Edit closes dialog and resets mcp_edit_transport.
+  let #(after_edit, _eff, edit_signals) =
+    ui_settings.update(
+      ui_settings.State(
+        ..edit_err_model.settings,
+        mcp_edit_transport: Some(mcp_registry.StdioTransport),
+      ),
+      ui_settings.McpUpdated("remote_http", Ok(remote_http)),
+      test_admin_principal(),
+      store_mock.seam(store_mock.start()),
+      process.new_subject(),
+      process.new_subject(),
+      process.new_subject(),
+      process.new_subject(),
+      1000,
+    )
+  after_edit.mcp_edit |> should.equal(None)
+  after_edit.mcp_edit_transport |> should.equal(None)
+  after_edit.mcp_edit_stored_transport |> should.equal(None)
+  after_edit.edit_mcp_gen |> should.equal(1)
+  should.be_true(list.contains(edit_signals, ui_settings.McpChanged))
 }
 
 /// Per-bot MCP server toggles in Settings → Bots:

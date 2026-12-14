@@ -44,9 +44,12 @@ const UTILITY_MAX_COMPLETION_TOKENS = 512;
 
 export function startServices() {
   return new Promise((resolve, reject) => {
+    const mcpHttpSecretToken = "mcp-e2e-secret-token";
+    const mcpHttpSessionId = "mcp-e2e-session-1";
     const state = {
       requests: [],
       utilityTimeline: [],
+      mcpHttpRequests: [],
       failRateLimit: true,
       utilityDelayMs: UTILITY_REPLY_DELAY_MS,
     };
@@ -119,8 +122,203 @@ export function startServices() {
       res.end("not found");
     });
 
-    const servers = [doc, searx, bifrost];
-    let pending = 3;
+    const mcpHttp = createServer((req, res) => {
+      const url = new URL(req.url, "http://127.0.0.1");
+      if (url.pathname !== "/mcp") {
+        res.writeHead(404);
+        res.end("not found");
+        return;
+      }
+      const sessionId = mcpHttpSessionId;
+      const reqHeaders = { ...req.headers };
+      if (reqHeaders["authorization"] !== `Bearer ${mcpHttpSecretToken}`) {
+        state.mcpHttpRequests.push({
+          method: req.method,
+          headers: reqHeaders,
+          body: null,
+          rejected: 401,
+        });
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "unauthorized" }));
+        return;
+      }
+
+      if (req.method === "DELETE") {
+        state.mcpHttpRequests.push({
+          method: "DELETE",
+          headers: reqHeaders,
+          body: null,
+        });
+        res.writeHead(204, { "mcp-session-id": sessionId });
+        res.end();
+        return;
+      }
+
+      if (req.method !== "POST") {
+        res.writeHead(405);
+        res.end("method not allowed");
+        return;
+      }
+
+      let raw = "";
+      req.on("data", (chunk) => (raw += chunk));
+      req.on("end", () => {
+        let parsed = null;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "invalid json" }));
+          return;
+        }
+        state.mcpHttpRequests.push({
+          method: "POST",
+          rpcMethod: parsed.method ?? null,
+          headers: reqHeaders,
+          body: parsed,
+        });
+
+        if (parsed.method === "initialize") {
+          res.writeHead(200, {
+            "content-type": "application/json",
+            "mcp-session-id": sessionId,
+            "mcp-protocol-version": "2025-06-18",
+          });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: parsed.id,
+              result: {
+                protocolVersion: "2025-06-18",
+                capabilities: { tools: {} },
+                serverInfo: { name: "e2e-http-mcp", version: "1.0.0" },
+              },
+            }),
+          );
+          return;
+        }
+
+        if (parsed.method === "notifications/initialized") {
+          res.writeHead(202, { "mcp-session-id": sessionId });
+          res.end();
+          return;
+        }
+
+        if (parsed.method === "tools/list") {
+          res.writeHead(200, {
+            "content-type": "application/json",
+            "mcp-session-id": sessionId,
+          });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: parsed.id,
+              result: {
+                tools: [
+                  {
+                    name: "echo_json",
+                    description: "Echo a message over application/json",
+                    inputSchema: {
+                      type: "object",
+                      properties: { message: { type: "string" } },
+                      required: ["message"],
+                    },
+                  },
+                  {
+                    name: "echo_sse",
+                    description: "Echo a message over text/event-stream SSE",
+                    inputSchema: {
+                      type: "object",
+                      properties: { message: { type: "string" } },
+                      required: ["message"],
+                    },
+                  },
+                ],
+              },
+            }),
+          );
+          return;
+        }
+
+        if (parsed.method === "tools/call") {
+          const toolName = parsed.params?.name;
+          const message = String(parsed.params?.arguments?.message ?? "");
+          if (toolName === "echo_json") {
+            res.writeHead(200, {
+              "content-type": "application/json",
+              "mcp-session-id": sessionId,
+            });
+            res.end(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: parsed.id,
+                result: {
+                  content: [
+                    {
+                      type: "text",
+                      text: JSON.stringify({
+                        mode: "json",
+                        message,
+                        xss: "<script>alert('mcp-http')</script>",
+                      }),
+                    },
+                  ],
+                  isError: false,
+                },
+              }),
+            );
+            return;
+          }
+          if (toolName === "echo_sse") {
+            res.writeHead(200, {
+              "content-type": "text/event-stream",
+              "cache-control": "no-cache",
+              "mcp-session-id": sessionId,
+            });
+            res.write(": heartbeat\n\n");
+            res.write(
+              `data: ${JSON.stringify({
+                jsonrpc: "2.0",
+                method: "notifications/progress",
+                params: { progress: 1, total: 1 },
+              })}\n\n`,
+            );
+            res.write(
+              `data: ${JSON.stringify({
+                jsonrpc: "2.0",
+                id: parsed.id,
+                result: {
+                  content: [
+                    {
+                      type: "text",
+                      text: JSON.stringify({ mode: "sse", message }),
+                    },
+                  ],
+                  isError: false,
+                },
+              })}\n\n`,
+            );
+            res.end();
+            return;
+          }
+        }
+
+        res.writeHead(200, {
+          "content-type": "application/json",
+          "mcp-session-id": sessionId,
+        });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: parsed.id ?? null,
+            error: { code: -32601, message: `unknown method: ${parsed.method}` },
+          }),
+        );
+      });
+    });
+
+    const servers = [doc, searx, bifrost, mcpHttp];
+    let pending = servers.length;
     const ports = {};
     servers.forEach((server) => {
       server.on("error", reject);
@@ -132,8 +330,12 @@ export function startServices() {
             docPort: doc.address().port,
             searxPort: searx.address().port,
             bifrostPort: bifrost.address().port,
+            mcpHttpPort: mcpHttp.address().port,
+            mcpHttpSecretToken,
+            mcpHttpSessionId,
             requests: state.requests,
             utilityTimeline: state.utilityTimeline,
+            mcpHttpRequests: state.mcpHttpRequests,
             setRateLimitFail: (flag) => {
               state.failRateLimit = Boolean(flag);
             },
@@ -496,6 +698,36 @@ async function playScenario(res, request, state) {
         finish();
       } else {
         await streamText("Relay complete: the receipt came back.");
+        sse(res, chunk({}, "stop"));
+        finish();
+      }
+      return;
+    }
+    case "mcp_json": {
+      if (!hasToolResult) {
+        await streamText("Calling remote HTTP MCP JSON tool.");
+        await streamToolCall(
+          "remote_http__echo_json",
+          JSON.stringify({ message: "hello-json" }),
+        );
+        finish();
+      } else {
+        await streamText("MCP JSON tool complete: hello-json.");
+        sse(res, chunk({}, "stop"));
+        finish();
+      }
+      return;
+    }
+    case "mcp_sse": {
+      if (!hasToolResult) {
+        await streamText("Calling remote HTTP MCP SSE tool.");
+        await streamToolCall(
+          "remote_http__echo_sse",
+          JSON.stringify({ message: "hello-sse" }),
+        );
+        finish();
+      } else {
+        await streamText("MCP SSE tool complete: hello-sse.");
         sse(res, chunk({}, "stop"));
         finish();
       }

@@ -574,6 +574,21 @@ the rules that bite silently:
   variable names it in its `env`; never widen the passthrough for one
   server's convenience. `stdio_child_environment_is_allowlisted_test`
   spawns `env` through the real transport with a planted canary.
+- **Streamable HTTP MCP servers (`nexus/tools/mcp_http`, `mcp_registry`,
+  GitHub #258):** HTTP MCP servers share `mcp_server` (`transport = 'http'`,
+  `url`, AES-256-GCM `headers_encrypted` with `AAD = "mcp_server:" <> name`)
+  and `mcp_adapter`'s `Transport` seam. Validation uses
+  `net.validate_url(url, True)` (allowing loopback/private hosts for
+  self-hosted MCP servers while rejecting non-HTTP schemes and control
+  chars), enforces RFC 9110 header tokens, rejects transport-managed headers
+  (`content-type`, `accept`, `content-length`, `host`, `mcp-session-id`,
+  `mcp-protocol-version`, `transfer-encoding`, `connection`), and never
+  returns plaintext header values in `McpServerInfo` or errors. `Update`
+  carries `expected_transport: Some(stored_transport)` so a stale Settings
+  form cannot silently switch transport and wipe the other secret column.
+  Streamable HTTP reads bound both JSON and SSE responses at
+  `max_frame_bytes` while reading, and graceful adapter stop sends a
+  best-effort `DELETE` with `Mcp-Session-Id` outside the session actor.
 
 ## `web_fetch` invariants (`docs/plans/completed/web-fetch.md`)
 

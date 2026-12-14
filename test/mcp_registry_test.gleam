@@ -1068,6 +1068,8 @@ pub fn http_validation_url_headers_and_timeout_test() {
     "Host",
     "Mcp-Session-Id",
     "MCP-Protocol-Version",
+    "Transfer-Encoding",
+    "Connection",
   ]
   list.each(reserved, fn(res_hdr) {
     let assert Error(mcp_registry.ValidationError(reason)) =

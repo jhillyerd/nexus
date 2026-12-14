@@ -49,8 +49,9 @@ import nexus/support/rescue
 import nexus/support/timing
 import nexus/thread/utility
 import nexus/tools/mcp_registry.{
-  type AddParams, type McpServerInfo, type UpdateParams, AddParams, AddStdio,
-  HttpInfo, StdioInfo, UpdateParams, UpdateStdio,
+  type AddParams, type McpServerInfo, type TransportKind, type UpdateParams,
+  AddHttp, AddParams, AddStdio, HttpInfo, HttpTransport, StdioInfo,
+  StdioTransport, UpdateHttp, UpdateParams, UpdateStdio,
 }
 import nexus/tools/plugin_registry.{
   type ConfigureParams, type PluginInfo, ConfigureParams,
@@ -405,6 +406,15 @@ pub type State {
     /// Key generations for Add / Edit MCP server dialogs' uncontrolled inputs.
     add_mcp_form_gen: Int,
     edit_mcp_gen: Int,
+    /// Selected transport in the Add MCP server dialog.
+    mcp_add_transport: TransportKind,
+    /// Selected transport override in the Edit MCP server dialog (`None` uses
+    /// the stored server's transport).
+    mcp_edit_transport: Option(TransportKind),
+    /// Stored transport captured when the Edit MCP server dialog opened, kept
+    /// fixed for `expected_transport` even if `McpLoaded` refreshes the row
+    /// while the editor is open.
+    mcp_edit_stored_transport: Option(TransportKind),
     // ---- Account & Users (docs/plans/completed/auth.md, Phase 1c) ----
     /// Latest self-service password change error on the Account tab.
     account_pw_error: Option(String),
@@ -691,10 +701,15 @@ pub type Msg {
   McpAddToggled
   /// Footer Cancel: unconditional discard of the Add MCP server dialog.
   McpAddCancelled
-  /// Open or close an MCP server's Edit `<dialog open>` form.
-  McpEditToggled(name: String)
+  /// Transport selector changed inside the Add MCP server dialog.
+  McpAddTransportChanged(transport: TransportKind)
+  /// Open or close an MCP server's Edit `<dialog open>` form, capturing its
+  /// current stored transport for `expected_transport` concurrency checking.
+  McpEditToggled(name: String, stored_transport: TransportKind)
   /// Footer Cancel: unconditional discard of the Edit MCP server dialog.
   McpEditCancelled(name: String)
+  /// Transport selector changed inside the Edit MCP server dialog.
+  McpEditTransportChanged(transport: TransportKind)
   /// Arm or disarm two-step delete confirmation for an MCP server.
   McpDeleteArmed(name: String)
   McpDeleteCancelled
@@ -844,6 +859,9 @@ pub fn init_for(role: auth.Role) -> State {
     mcp_last_error: None,
     add_mcp_form_gen: 0,
     edit_mcp_gen: 0,
+    mcp_add_transport: StdioTransport,
+    mcp_edit_transport: None,
+    mcp_edit_stored_transport: None,
     account_pw_error: None,
     account_pw_form_gen: 0,
     user_add_open: False,
@@ -986,6 +1004,9 @@ fn stand_down_forms(state: State) -> State {
     mcp_last_error: None,
     add_mcp_form_gen: bump_if(state.add_mcp_form_gen, state.mcp_open),
     edit_mcp_gen: bump_if(state.edit_mcp_gen, option.is_some(state.mcp_edit)),
+    mcp_add_transport: StdioTransport,
+    mcp_edit_transport: None,
+    mcp_edit_stored_transport: None,
   )
 }
 
@@ -2727,17 +2748,38 @@ fn update_authorized(
 
     McpAddCancelled -> #(stand_down_forms(state), effect.none(), [])
 
-    McpEditToggled(name) ->
+    McpAddTransportChanged(transport) ->
+      case transport == state.mcp_add_transport {
+        True -> #(state, effect.none(), [])
+        False -> #(
+          State(
+            ..state,
+            mcp_add_transport: transport,
+            dialog_dirty: True,
+            mcp_last_error: None,
+          ),
+          effect.none(),
+          [],
+        )
+      }
+
+    McpEditToggled(name, stored_transport) ->
       case state.pending_op {
         Some(EditingMcp(n)) if n == name -> #(state, effect.none(), [])
         _ ->
           case state.mcp_edit == Some(name) {
             True ->
-              guard_close(state, DiscardClose(McpEditToggled(name)), fn(s) {
-                #(stand_down_forms(s), effect.none(), [])
-              })
+              guard_close(
+                state,
+                DiscardClose(McpEditToggled(name, stored_transport)),
+                fn(s) { #(stand_down_forms(s), effect.none(), []) },
+              )
             False -> #(
-              State(..stand_down_forms(state), mcp_edit: Some(name)),
+              State(
+                ..stand_down_forms(state),
+                mcp_edit: Some(name),
+                mcp_edit_stored_transport: Some(stored_transport),
+              ),
               effect.none(),
               [ErrorCleared],
             )
@@ -2745,6 +2787,21 @@ fn update_authorized(
       }
 
     McpEditCancelled(_name) -> #(stand_down_forms(state), effect.none(), [])
+
+    McpEditTransportChanged(transport) ->
+      case state.mcp_edit_transport == Some(transport) {
+        True -> #(state, effect.none(), [])
+        False -> #(
+          State(
+            ..state,
+            mcp_edit_transport: Some(transport),
+            dialog_dirty: True,
+            mcp_last_error: None,
+          ),
+          effect.none(),
+          [],
+        )
+      }
 
     McpDeleteArmed(name) ->
       case state.pending_op {
@@ -2871,6 +2928,10 @@ fn update_authorized(
           ..state,
           mcp_open: False,
           add_mcp_form_gen: bump_if(state.add_mcp_form_gen, closing_add),
+          mcp_add_transport: case closing_add {
+            True -> StdioTransport
+            False -> state.mcp_add_transport
+          },
           dialog_dirty: case closing_add {
             True -> False
             False -> state.dialog_dirty
@@ -2912,6 +2973,14 @@ fn update_authorized(
             False -> state.mcp_edit
           },
           edit_mcp_gen: bump_if(state.edit_mcp_gen, closing_this),
+          mcp_edit_transport: case closing_this {
+            True -> None
+            False -> state.mcp_edit_transport
+          },
+          mcp_edit_stored_transport: case closing_this {
+            True -> None
+            False -> state.mcp_edit_stored_transport
+          },
           dialog_dirty: case closing_this {
             True -> False
             False -> state.dialog_dirty
@@ -10571,9 +10640,10 @@ fn mcp_section(
       ]),
       html.p([attr.class("muted")], [
         html.text(
-          "Configure stdio MCP servers. Enabled server tools appear in the "
-          <> "Bot tool picker. Environment variables are encrypted at rest "
-          <> "and children run with a scrubbed allowlist environment.",
+          "Configure stdio or Streamable HTTP MCP servers. Enabled server "
+          <> "tools appear in the Bot tool picker. Environment variables and "
+          <> "HTTP headers are encrypted at rest, and stdio children run with "
+          <> "a scrubbed allowlist environment.",
         ),
       ]),
       case state.mcp_open {
@@ -10616,10 +10686,6 @@ fn mcp_row(state: State, s: McpServerInfo) -> Element(Msg) {
   let toggling = state.pending_op == Some(TogglingMcp(s.name))
   let deleting = state.pending_op == Some(DeletingMcp(s.name))
   let busy = option.is_some(state.pending_op)
-  let is_http = case s.transport {
-    HttpInfo(..) -> True
-    StdioInfo(..) -> False
-  }
   let tool_names =
     list.map(s.tools, fn(t) { tool_provider.qualified(s.name, t.name) })
   let cmd_preview = case s.transport {
@@ -10643,6 +10709,10 @@ fn mcp_row(state: State, s: McpServerInfo) -> Element(Msg) {
     html.div([attr.class("provider-main")], [
       html.div([attr.class("provider-head")], [
         html.strong([attr.class("provider-name")], [html.text(s.name)]),
+        case s.transport {
+          StdioInfo(..) -> span_badge("", "stdio")
+          HttpInfo(..) -> span_badge("", "http")
+        },
         case s.status {
           mcp_registry.Running -> span_badge("", "enabled")
           mcp_registry.Disabled -> span_badge("off", "disabled")
@@ -10688,15 +10758,15 @@ fn mcp_row(state: State, s: McpServerInfo) -> Element(Msg) {
       ),
       settings_control(
         "Edit",
-        case is_http {
-          True -> "HTTP MCP editing is not yet available"
-          False -> "Edit this MCP server"
-        },
+        "Edit this MCP server",
         "Edit MCP server " <> s.name,
-        saving || toggling || deleting || is_http,
+        saving || toggling || deleting,
         False,
-        McpEditToggled(s.name),
-        edit_disclosure(is_edit && !is_http, "edit-mcp-" <> s.name <> "-dialog"),
+        McpEditToggled(s.name, case s.transport {
+          StdioInfo(..) -> StdioTransport
+          HttpInfo(..) -> HttpTransport
+        }),
+        edit_disclosure(is_edit, "edit-mcp-" <> s.name <> "-dialog"),
       ),
       settings_control(
         "Delete",
@@ -10757,6 +10827,231 @@ fn mcp_add_dialog(state: State, saving: Bool) -> Element(Msg) {
   let gen = int.to_string(state.add_mcp_form_gen)
   let dialog_id = "add-mcp-dialog"
   let title_id = dialog_id <> "-title"
+  let active_transport = state.mcp_add_transport
+  let transport_fields = case active_transport {
+    StdioTransport -> [
+      #(
+        "command-" <> gen,
+        html.div([attr.class("form-field")], [
+          html.label([attr.for("add-mcp-command")], [
+            html.text("Command"),
+            required_mark(),
+          ]),
+          html.input([
+            attr.id("add-mcp-command"),
+            attr.type_("text"),
+            attr.name("command"),
+            attr.value(""),
+            attr.placeholder("e.g. npx or /usr/local/bin/mcp-server"),
+            attr.aria("required", "true"),
+            touched_input(),
+          ]),
+        ]),
+      ),
+      #(
+        "args-" <> gen,
+        html.div([attr.class("form-field")], [
+          html.label([attr.for("add-mcp-args")], [
+            html.text("Arguments (one per line)"),
+          ]),
+          html.textarea(
+            [
+              attr.id("add-mcp-args"),
+              attr.name("args"),
+              attr.rows(3),
+              attr.placeholder("-y\n@modelcontextprotocol/server-github"),
+              touched_input(),
+            ],
+            "",
+          ),
+        ]),
+      ),
+      #(
+        "env-" <> gen,
+        html.div([attr.class("form-field")], [
+          html.label([attr.for("add-mcp-env")], [
+            html.text("Environment variables (KEY=VALUE, one per line)"),
+          ]),
+          html.textarea(
+            [
+              attr.id("add-mcp-env"),
+              attr.name("env"),
+              attr.rows(3),
+              attr.autocomplete("off"),
+              attr.attribute("spellcheck", "false"),
+              attr.placeholder("GITHUB_PERSONAL_ACCESS_TOKEN=ghp_..."),
+              touched_input(),
+            ],
+            "",
+          ),
+          html.small([attr.class("muted")], [
+            html.text(
+              "Values are encrypted at rest with AES-256-GCM and never "
+              <> "returned after saving.",
+            ),
+          ]),
+        ]),
+      ),
+    ]
+    HttpTransport -> [
+      #(
+        "url-" <> gen,
+        html.div([attr.class("form-field")], [
+          html.label([attr.for("add-mcp-url")], [
+            html.text("Endpoint URL"),
+            required_mark(),
+          ]),
+          html.input([
+            attr.id("add-mcp-url"),
+            attr.type_("text"),
+            attr.name("url"),
+            attr.value(""),
+            attr.autocomplete("off"),
+            attr.attribute("spellcheck", "false"),
+            attr.placeholder("https://mcp.example.com/mcp"),
+            attr.aria("required", "true"),
+            touched_input(),
+          ]),
+        ]),
+      ),
+      #(
+        "headers-" <> gen,
+        html.div([attr.class("form-field")], [
+          html.label([attr.for("add-mcp-headers")], [
+            html.text("HTTP headers (Name: Value, one per line)"),
+          ]),
+          html.textarea(
+            [
+              attr.id("add-mcp-headers"),
+              attr.name("headers"),
+              attr.rows(3),
+              attr.autocomplete("off"),
+              attr.attribute("spellcheck", "false"),
+              attr.placeholder("Authorization: Bearer ..."),
+              touched_input(),
+            ],
+            "",
+          ),
+          html.small([attr.class("muted")], [
+            html.text(
+              "Header values are encrypted at rest with AES-256-GCM and never "
+              <> "returned after saving.",
+            ),
+          ]),
+        ]),
+      ),
+    ]
+  }
+  let body_fields =
+    list.flatten([
+      [
+        #(
+          "name-" <> gen,
+          html.div([attr.class("form-field")], [
+            html.label([attr.for("add-mcp-name")], [
+              html.text("Server name"),
+              required_mark(),
+            ]),
+            html.input([
+              attr.id("add-mcp-name"),
+              attr.type_("text"),
+              attr.name("name"),
+              attr.value(""),
+              attr.placeholder("e.g. github"),
+              attr.aria("required", "true"),
+              touched_input(),
+            ]),
+            html.small([attr.class("muted")], [
+              html.text(
+                "Prefix for qualified tool names (<name>__<tool>). "
+                <> "Letters, digits, '-' or '_' (no '__').",
+              ),
+            ]),
+          ]),
+        ),
+        #(
+          "enabled-" <> gen,
+          html.div([attr.class("form-field")], [
+            html.label(
+              [attr.class("checkbox-field"), attr.for("add-mcp-enabled")],
+              [
+                html.input([
+                  attr.id("add-mcp-enabled"),
+                  attr.type_("checkbox"),
+                  attr.role("switch"),
+                  attr.name("enabled"),
+                  attr.checked(True),
+                  touched_input(),
+                ]),
+                html.text(" Enable immediately"),
+              ],
+            ),
+          ]),
+        ),
+        #(
+          "transport-" <> gen,
+          html.div([attr.class("form-field")], [
+            html.label([attr.for("add-mcp-transport")], [
+              html.text("Transport"),
+            ]),
+            html.select(
+              [
+                attr.id("add-mcp-transport"),
+                attr.name("transport"),
+                mcp_add_transport_change(),
+              ],
+              [
+                html.option(
+                  [
+                    attr.value("stdio"),
+                    attr.selected(active_transport == StdioTransport),
+                  ],
+                  "Stdio (local subprocess)",
+                ),
+                html.option(
+                  [
+                    attr.value("http"),
+                    attr.selected(active_transport == HttpTransport),
+                  ],
+                  "HTTP (Streamable HTTP)",
+                ),
+              ],
+            ),
+          ]),
+        ),
+      ],
+      transport_fields,
+      [
+        #(
+          "timeout-" <> gen,
+          html.div([attr.class("form-field")], [
+            html.label([attr.for("add-mcp-timeout")], [
+              html.text("Timeout override (ms, optional)"),
+            ]),
+            html.input([
+              attr.id("add-mcp-timeout"),
+              attr.type_("number"),
+              attr.name("timeout_ms"),
+              attr.value(""),
+              attr.placeholder("Default"),
+              touched_input(),
+            ]),
+          ]),
+        ),
+        #("mcp-add-err", case state.mcp_last_error {
+          Some(err) ->
+            html.p(
+              [
+                attr.id("add-mcp-error"),
+                attr.class("field-error"),
+                attr.role("alert"),
+              ],
+              [html.text(err)],
+            )
+          None -> element.none()
+        }),
+      ],
+    ])
   html.dialog(
     [
       attr.id(dialog_id),
@@ -10790,146 +11085,10 @@ fn mcp_add_dialog(state: State, saving: Bool) -> Element(Msg) {
             attr.id("add-mcp-form"),
             attr.class("provider-form"),
             attr.action("#"),
-            mcp_add_submitted(),
+            mcp_add_submitted(active_transport),
           ],
           [
-            keyed.element("div", [attr.class("settings-pop-body")], [
-              #(
-                "name-" <> gen,
-                html.div([attr.class("form-field")], [
-                  html.label([attr.for("add-mcp-name")], [
-                    html.text("Server name"),
-                    required_mark(),
-                  ]),
-                  html.input([
-                    attr.id("add-mcp-name"),
-                    attr.type_("text"),
-                    attr.name("name"),
-                    attr.value(""),
-                    attr.placeholder("e.g. github"),
-                    attr.aria("required", "true"),
-                    touched_input(),
-                  ]),
-                  html.small([attr.class("muted")], [
-                    html.text(
-                      "Prefix for qualified tool names (<name>__<tool>). "
-                      <> "Letters, digits, '-' or '_' (no '__').",
-                    ),
-                  ]),
-                ]),
-              ),
-              #(
-                "enabled-" <> gen,
-                html.div([attr.class("form-field")], [
-                  html.label(
-                    [attr.class("checkbox-field"), attr.for("add-mcp-enabled")],
-                    [
-                      html.input([
-                        attr.id("add-mcp-enabled"),
-                        attr.type_("checkbox"),
-                        attr.role("switch"),
-                        attr.name("enabled"),
-                        attr.checked(True),
-                        touched_input(),
-                      ]),
-                      html.text(" Enable immediately"),
-                    ],
-                  ),
-                ]),
-              ),
-              #(
-                "command-" <> gen,
-                html.div([attr.class("form-field")], [
-                  html.label([attr.for("add-mcp-command")], [
-                    html.text("Command"),
-                    required_mark(),
-                  ]),
-                  html.input([
-                    attr.id("add-mcp-command"),
-                    attr.type_("text"),
-                    attr.name("command"),
-                    attr.value(""),
-                    attr.placeholder("e.g. npx or /usr/local/bin/mcp-server"),
-                    attr.aria("required", "true"),
-                    touched_input(),
-                  ]),
-                ]),
-              ),
-              #(
-                "args-" <> gen,
-                html.div([attr.class("form-field")], [
-                  html.label([attr.for("add-mcp-args")], [
-                    html.text("Arguments (one per line)"),
-                  ]),
-                  html.textarea(
-                    [
-                      attr.id("add-mcp-args"),
-                      attr.name("args"),
-                      attr.rows(3),
-                      attr.placeholder(
-                        "-y\n@modelcontextprotocol/server-github",
-                      ),
-                      touched_input(),
-                    ],
-                    "",
-                  ),
-                ]),
-              ),
-              #(
-                "timeout-" <> gen,
-                html.div([attr.class("form-field")], [
-                  html.label([attr.for("add-mcp-timeout")], [
-                    html.text("Timeout override (ms, optional)"),
-                  ]),
-                  html.input([
-                    attr.id("add-mcp-timeout"),
-                    attr.type_("number"),
-                    attr.name("timeout_ms"),
-                    attr.value(""),
-                    attr.placeholder("Default"),
-                    touched_input(),
-                  ]),
-                ]),
-              ),
-              #(
-                "env-" <> gen,
-                html.div([attr.class("form-field")], [
-                  html.label([attr.for("add-mcp-env")], [
-                    html.text("Environment variables (KEY=VALUE, one per line)"),
-                  ]),
-                  html.textarea(
-                    [
-                      attr.id("add-mcp-env"),
-                      attr.name("env"),
-                      attr.rows(3),
-                      attr.autocomplete("off"),
-                      attr.attribute("spellcheck", "false"),
-                      attr.placeholder("GITHUB_PERSONAL_ACCESS_TOKEN=ghp_..."),
-                      touched_input(),
-                    ],
-                    "",
-                  ),
-                  html.small([attr.class("muted")], [
-                    html.text(
-                      "Values are encrypted at rest with AES-256-GCM and never "
-                      <> "returned after saving.",
-                    ),
-                  ]),
-                ]),
-              ),
-              #("mcp-add-err", case state.mcp_last_error {
-                Some(err) ->
-                  html.p(
-                    [
-                      attr.id("add-mcp-error"),
-                      attr.class("field-error"),
-                      attr.role("alert"),
-                    ],
-                    [html.text(err)],
-                  )
-                None -> element.none()
-              }),
-            ]),
+            keyed.element("div", [attr.class("settings-pop-body")], body_fields),
             html.footer([attr.class("settings-pop-foot")], [
               html.div([attr.class("settings-pop-actions")], [
                 html.button(
@@ -10971,35 +11130,6 @@ fn mcp_edit_dialog(
   s: McpServerInfo,
   saving: Bool,
 ) -> Element(Msg) {
-  case s.transport {
-    // Phase 3 interim: HTTP edit form lands in Phase 4 (nexus-w0vv). Never
-    // render/submit the stdio form for an HTTP server, because UpdateStdio
-    // would switch transport and wipe url/headers_encrypted.
-    HttpInfo(..) -> element.none()
-    StdioInfo(
-      command: edit_command,
-      args: edit_args,
-      configured_env_keys: edit_env_keys,
-    ) ->
-      mcp_stdio_edit_dialog(
-        state,
-        s,
-        saving,
-        edit_command,
-        edit_args,
-        edit_env_keys,
-      )
-  }
-}
-
-fn mcp_stdio_edit_dialog(
-  state: State,
-  s: McpServerInfo,
-  saving: Bool,
-  edit_command: String,
-  edit_args: List(String),
-  edit_env_keys: List(String),
-) -> Element(Msg) {
   let gen = int.to_string(state.edit_mcp_gen)
   let dialog_id = "edit-mcp-" <> s.name <> "-dialog"
   let title_id = dialog_id <> "-title"
@@ -11007,6 +11137,283 @@ fn mcp_stdio_edit_dialog(
     Some(ms) -> int.to_string(ms)
     None -> ""
   }
+  let #(
+    row_transport,
+    edit_command,
+    edit_args,
+    edit_env_keys,
+    edit_url,
+    edit_header_names,
+  ) = case s.transport {
+    StdioInfo(command:, args:, configured_env_keys:) -> #(
+      StdioTransport,
+      command,
+      args,
+      configured_env_keys,
+      "",
+      [],
+    )
+    HttpInfo(url:, configured_header_names:) -> #(
+      HttpTransport,
+      "",
+      [],
+      [],
+      url,
+      configured_header_names,
+    )
+  }
+  let stored_transport =
+    option.unwrap(state.mcp_edit_stored_transport, row_transport)
+  let active_transport =
+    option.unwrap(state.mcp_edit_transport, stored_transport)
+  let transport_fields = case active_transport {
+    StdioTransport -> [
+      #(
+        "command-" <> gen,
+        html.div([attr.class("form-field")], [
+          html.label([attr.for("edit-mcp-" <> s.name <> "-command")], [
+            html.text("Command"),
+            required_mark(),
+          ]),
+          html.input([
+            attr.id("edit-mcp-" <> s.name <> "-command"),
+            attr.type_("text"),
+            attr.name("command"),
+            attr.value(edit_command),
+            attr.placeholder("e.g. npx or /usr/local/bin/mcp-server"),
+            attr.aria("required", "true"),
+            touched_input(),
+          ]),
+        ]),
+      ),
+      #(
+        "args-" <> gen,
+        html.div([attr.class("form-field")], [
+          html.label([attr.for("edit-mcp-" <> s.name <> "-args")], [
+            html.text("Arguments (one per line)"),
+          ]),
+          html.textarea(
+            [
+              attr.id("edit-mcp-" <> s.name <> "-args"),
+              attr.name("args"),
+              attr.rows(3),
+              touched_input(),
+            ],
+            string.join(edit_args, "\n"),
+          ),
+        ]),
+      ),
+      #("env-clear-" <> gen, case edit_env_keys {
+        [] -> element.none()
+        keys ->
+          html.div([attr.class("form-field")], [
+            html.label([], [html.text("Saved environment variables")]),
+            ..list.map(keys, fn(k) {
+              let cid = "edit-mcp-" <> s.name <> "-clear-" <> k
+              html.label([attr.for(cid)], [
+                html.input([
+                  attr.id(cid),
+                  attr.type_("checkbox"),
+                  attr.name("clear_env:" <> k),
+                  touched_input(),
+                ]),
+                html.text(" Clear " <> k),
+              ])
+            })
+          ])
+      }),
+      #(
+        "env-updates-" <> gen,
+        html.div([attr.class("form-field")], [
+          html.label([attr.for("edit-mcp-" <> s.name <> "-env")], [
+            html.text(
+              "Add or update environment variables (KEY=VALUE, one per line)",
+            ),
+          ]),
+          html.textarea(
+            [
+              attr.id("edit-mcp-" <> s.name <> "-env"),
+              attr.name("env"),
+              attr.rows(3),
+              attr.autocomplete("off"),
+              attr.attribute("spellcheck", "false"),
+              attr.placeholder("Leave blank to keep existing values"),
+              touched_input(),
+            ],
+            "",
+          ),
+        ]),
+      ),
+    ]
+    HttpTransport -> [
+      #(
+        "url-" <> gen,
+        html.div([attr.class("form-field")], [
+          html.label([attr.for("edit-mcp-" <> s.name <> "-url")], [
+            html.text("Endpoint URL"),
+            required_mark(),
+          ]),
+          html.input([
+            attr.id("edit-mcp-" <> s.name <> "-url"),
+            attr.type_("text"),
+            attr.name("url"),
+            attr.value(edit_url),
+            attr.autocomplete("off"),
+            attr.attribute("spellcheck", "false"),
+            attr.placeholder("https://mcp.example.com/mcp"),
+            attr.aria("required", "true"),
+            touched_input(),
+          ]),
+        ]),
+      ),
+      #("headers-clear-" <> gen, case edit_header_names {
+        [] -> element.none()
+        names ->
+          html.div([attr.class("form-field")], [
+            html.label([], [html.text("Saved HTTP headers")]),
+            ..list.map(names, fn(h) {
+              let cid = "edit-mcp-" <> s.name <> "-clear-header-" <> h
+              html.label([attr.for(cid)], [
+                html.input([
+                  attr.id(cid),
+                  attr.type_("checkbox"),
+                  attr.name("clear_header:" <> h),
+                  touched_input(),
+                ]),
+                html.text(" Clear " <> h),
+              ])
+            })
+          ])
+      }),
+      #(
+        "headers-updates-" <> gen,
+        html.div([attr.class("form-field")], [
+          html.label([attr.for("edit-mcp-" <> s.name <> "-headers")], [
+            html.text("Add or update HTTP headers (Name: Value, one per line)"),
+          ]),
+          html.textarea(
+            [
+              attr.id("edit-mcp-" <> s.name <> "-headers"),
+              attr.name("headers"),
+              attr.rows(3),
+              attr.autocomplete("off"),
+              attr.attribute("spellcheck", "false"),
+              attr.placeholder("Leave blank to keep existing values"),
+              touched_input(),
+            ],
+            "",
+          ),
+          html.small([attr.class("muted")], [
+            html.text(
+              "Header values are encrypted at rest with AES-256-GCM and never "
+              <> "returned after saving.",
+            ),
+          ]),
+        ]),
+      ),
+    ]
+  }
+  let body_fields =
+    list.flatten([
+      [
+        #(
+          "enabled-" <> gen,
+          html.div([attr.class("form-field")], [
+            html.label(
+              [
+                attr.class("checkbox-field"),
+                attr.for("edit-mcp-" <> s.name <> "-enabled"),
+              ],
+              [
+                html.input([
+                  attr.id("edit-mcp-" <> s.name <> "-enabled"),
+                  attr.type_("checkbox"),
+                  attr.role("switch"),
+                  attr.name("enabled"),
+                  attr.checked(s.enabled),
+                  touched_input(),
+                ]),
+                html.text(" Enable " <> s.name),
+              ],
+            ),
+          ]),
+        ),
+        #(
+          "transport-" <> gen,
+          html.div([attr.class("form-field")], [
+            html.label([attr.for("edit-mcp-" <> s.name <> "-transport")], [
+              html.text("Transport"),
+            ]),
+            html.select(
+              [
+                attr.id("edit-mcp-" <> s.name <> "-transport"),
+                attr.name("transport"),
+                mcp_edit_transport_change(),
+              ],
+              [
+                html.option(
+                  [
+                    attr.value("stdio"),
+                    attr.selected(active_transport == StdioTransport),
+                  ],
+                  "Stdio (local subprocess)",
+                ),
+                html.option(
+                  [
+                    attr.value("http"),
+                    attr.selected(active_transport == HttpTransport),
+                  ],
+                  "HTTP (Streamable HTTP)",
+                ),
+              ],
+            ),
+            case active_transport != stored_transport {
+              True ->
+                html.small([attr.class("muted")], [
+                  html.text(case active_transport {
+                    HttpTransport ->
+                      "Switching to HTTP clears any saved stdio environment variables."
+                    StdioTransport ->
+                      "Switching to Stdio clears any saved HTTP headers."
+                  }),
+                ])
+              False -> element.none()
+            },
+          ]),
+        ),
+      ],
+      transport_fields,
+      [
+        #(
+          "timeout-" <> gen,
+          html.div([attr.class("form-field")], [
+            html.label([attr.for("edit-mcp-" <> s.name <> "-timeout")], [
+              html.text("Timeout override (ms, optional)"),
+            ]),
+            html.input([
+              attr.id("edit-mcp-" <> s.name <> "-timeout"),
+              attr.type_("number"),
+              attr.name("timeout_ms"),
+              attr.value(timeout_val),
+              attr.placeholder("Default"),
+              touched_input(),
+            ]),
+          ]),
+        ),
+        #("mcp-edit-err", case state.mcp_last_error {
+          Some(err) ->
+            html.p(
+              [
+                attr.id("edit-mcp-" <> s.name <> "-error"),
+                attr.class("field-error"),
+                attr.role("alert"),
+              ],
+              [html.text(err)],
+            )
+          None -> element.none()
+        }),
+      ],
+    ])
   html.dialog(
     [
       attr.id(dialog_id),
@@ -11019,7 +11426,7 @@ fn mcp_stdio_edit_dialog(
         [
           attr.class("settings-pop-hit"),
           attr.aria("hidden", "true"),
-          event.on_click(McpEditToggled(s.name)),
+          event.on_click(McpEditToggled(s.name, stored_transport)),
         ],
         [],
       ),
@@ -11028,7 +11435,7 @@ fn mcp_stdio_edit_dialog(
           title_id,
           "Edit MCP server",
           Some(s.name),
-          McpEditToggled(s.name),
+          McpEditToggled(s.name, stored_transport),
           saving,
         ),
         case state.discard_pending {
@@ -11040,136 +11447,16 @@ fn mcp_stdio_edit_dialog(
             attr.id("edit-mcp-" <> s.name <> "-form"),
             attr.class("provider-form"),
             attr.action("#"),
-            mcp_edit_submitted(s.name, edit_env_keys),
+            mcp_edit_submitted(
+              s.name,
+              stored_transport,
+              active_transport,
+              edit_env_keys,
+              edit_header_names,
+            ),
           ],
           [
-            keyed.element("div", [attr.class("settings-pop-body")], [
-              #(
-                "enabled-" <> gen,
-                html.div([attr.class("form-field")], [
-                  html.label(
-                    [
-                      attr.class("checkbox-field"),
-                      attr.for("edit-mcp-" <> s.name <> "-enabled"),
-                    ],
-                    [
-                      html.input([
-                        attr.id("edit-mcp-" <> s.name <> "-enabled"),
-                        attr.type_("checkbox"),
-                        attr.role("switch"),
-                        attr.name("enabled"),
-                        attr.checked(s.enabled),
-                        touched_input(),
-                      ]),
-                      html.text(" Enable " <> s.name),
-                    ],
-                  ),
-                ]),
-              ),
-              #(
-                "command-" <> gen,
-                html.div([attr.class("form-field")], [
-                  html.label([attr.for("edit-mcp-" <> s.name <> "-command")], [
-                    html.text("Command"),
-                    required_mark(),
-                  ]),
-                  html.input([
-                    attr.id("edit-mcp-" <> s.name <> "-command"),
-                    attr.type_("text"),
-                    attr.name("command"),
-                    attr.value(edit_command),
-                    attr.aria("required", "true"),
-                    touched_input(),
-                  ]),
-                ]),
-              ),
-              #(
-                "args-" <> gen,
-                html.div([attr.class("form-field")], [
-                  html.label([attr.for("edit-mcp-" <> s.name <> "-args")], [
-                    html.text("Arguments (one per line)"),
-                  ]),
-                  html.textarea(
-                    [
-                      attr.id("edit-mcp-" <> s.name <> "-args"),
-                      attr.name("args"),
-                      attr.rows(3),
-                      touched_input(),
-                    ],
-                    string.join(edit_args, "\n"),
-                  ),
-                ]),
-              ),
-              #(
-                "timeout-" <> gen,
-                html.div([attr.class("form-field")], [
-                  html.label([attr.for("edit-mcp-" <> s.name <> "-timeout")], [
-                    html.text("Timeout override (ms, optional)"),
-                  ]),
-                  html.input([
-                    attr.id("edit-mcp-" <> s.name <> "-timeout"),
-                    attr.type_("number"),
-                    attr.name("timeout_ms"),
-                    attr.value(timeout_val),
-                    attr.placeholder("Default"),
-                    touched_input(),
-                  ]),
-                ]),
-              ),
-              #("env-clear-" <> gen, case edit_env_keys {
-                [] -> element.none()
-                keys ->
-                  html.div([attr.class("form-field")], [
-                    html.label([], [html.text("Saved environment variables")]),
-                    ..list.map(keys, fn(k) {
-                      let cid = "edit-mcp-" <> s.name <> "-clear-" <> k
-                      html.label([attr.for(cid)], [
-                        html.input([
-                          attr.id(cid),
-                          attr.type_("checkbox"),
-                          attr.name("clear_env:" <> k),
-                          touched_input(),
-                        ]),
-                        html.text(" Clear " <> k),
-                      ])
-                    })
-                  ])
-              }),
-              #(
-                "env-updates-" <> gen,
-                html.div([attr.class("form-field")], [
-                  html.label([attr.for("edit-mcp-" <> s.name <> "-env")], [
-                    html.text(
-                      "Add or update environment variables (KEY=VALUE, one per line)",
-                    ),
-                  ]),
-                  html.textarea(
-                    [
-                      attr.id("edit-mcp-" <> s.name <> "-env"),
-                      attr.name("env"),
-                      attr.rows(3),
-                      attr.autocomplete("off"),
-                      attr.attribute("spellcheck", "false"),
-                      attr.placeholder("Leave blank to keep existing values"),
-                      touched_input(),
-                    ],
-                    "",
-                  ),
-                ]),
-              ),
-              #("mcp-edit-err", case state.mcp_last_error {
-                Some(err) ->
-                  html.p(
-                    [
-                      attr.id("edit-mcp-" <> s.name <> "-error"),
-                      attr.class("field-error"),
-                      attr.role("alert"),
-                    ],
-                    [html.text(err)],
-                  )
-                None -> element.none()
-              }),
-            ]),
+            keyed.element("div", [attr.class("settings-pop-body")], body_fields),
             html.footer([attr.class("settings-pop-foot")], [
               html.div([attr.class("settings-pop-actions")], [
                 html.button(
@@ -11206,63 +11493,183 @@ fn mcp_stdio_edit_dialog(
   )
 }
 
-fn mcp_add_submitted() -> attr.Attribute(Msg) {
+fn mcp_add_transport_change() -> attr.Attribute(Msg) {
+  event.on_change(fn(raw) {
+    McpAddTransportChanged(parse_transport_kind(raw, StdioTransport))
+  })
+}
+
+fn mcp_edit_transport_change() -> attr.Attribute(Msg) {
+  event.on_change(fn(raw) {
+    McpEditTransportChanged(parse_transport_kind(raw, StdioTransport))
+  })
+}
+
+fn parse_transport_kind(raw: String, fallback: TransportKind) -> TransportKind {
+  case string.trim(raw) {
+    "stdio" -> StdioTransport
+    "http" -> HttpTransport
+    _ -> fallback
+  }
+}
+
+fn mcp_add_submitted(active_transport: TransportKind) -> attr.Attribute(Msg) {
   event.on_submit(fn(entries) {
-    let name = form_field(entries, "name") |> result.unwrap("")
-    let enabled = result.is_ok(form_field(entries, "enabled"))
-    let command = form_field(entries, "command") |> result.unwrap("")
-    let args =
-      form_field(entries, "args") |> result.unwrap("") |> parse_args_lines
-    let timeout_raw = form_field(entries, "timeout_ms") |> result.unwrap("")
-    let env_raw = form_field(entries, "env") |> result.unwrap("")
-    let parsed = {
-      use timeout_ms <- result.try(parse_optional_timeout(timeout_raw))
-      use env <- result.try(parse_env_lines(env_raw))
-      Ok(AddParams(
-        name: name,
-        enabled: enabled,
-        transport: AddStdio(command: command, args: args, env: env),
-        timeout_ms: timeout_ms,
-      ))
-    }
-    McpAddSubmitted(parsed)
+    McpAddSubmitted(parse_mcp_add_form(entries, active_transport))
   })
   |> server_component.include(["detail.formData"])
 }
 
+/// Pure form-data parser for the Add MCP server dialog (exported for tests).
+pub fn parse_mcp_add_form(
+  entries: List(#(String, String)),
+  fallback_transport: TransportKind,
+) -> Result(AddParams, String) {
+  let name = form_field(entries, "name") |> result.unwrap("")
+  let enabled = result.is_ok(form_field(entries, "enabled"))
+  let timeout_raw = form_field(entries, "timeout_ms") |> result.unwrap("")
+  let transport_kind =
+    form_field(entries, "transport")
+    |> result.map(parse_transport_kind(_, fallback_transport))
+    |> result.unwrap(fallback_transport)
+  use timeout_ms <- result.try(parse_optional_timeout(timeout_raw))
+  use transport <- result.try(case transport_kind {
+    StdioTransport -> {
+      let command = form_field(entries, "command") |> result.unwrap("")
+      let args =
+        form_field(entries, "args") |> result.unwrap("") |> parse_args_lines
+      let env_raw = form_field(entries, "env") |> result.unwrap("")
+      use env <- result.try(parse_env_lines(env_raw))
+      Ok(AddStdio(command: command, args: args, env: env))
+    }
+    HttpTransport -> {
+      let url = form_field(entries, "url") |> result.unwrap("")
+      let headers_raw = form_field(entries, "headers") |> result.unwrap("")
+      use headers <- result.try(parse_header_lines(headers_raw))
+      Ok(AddHttp(url: url, headers: headers))
+    }
+  })
+  Ok(AddParams(
+    name: name,
+    enabled: enabled,
+    transport: transport,
+    timeout_ms: timeout_ms,
+  ))
+}
+
 fn mcp_edit_submitted(
   name: String,
-  existing_keys: List(String),
+  stored_transport: TransportKind,
+  active_transport: TransportKind,
+  existing_env_keys: List(String),
+  existing_header_names: List(String),
 ) -> attr.Attribute(Msg) {
   event.on_submit(fn(entries) {
-    let enabled = result.is_ok(form_field(entries, "enabled"))
-    let command = form_field(entries, "command") |> result.unwrap("")
-    let args =
-      form_field(entries, "args") |> result.unwrap("") |> parse_args_lines
-    let timeout_raw = form_field(entries, "timeout_ms") |> result.unwrap("")
-    let env_raw = form_field(entries, "env") |> result.unwrap("")
-    let clear_env =
-      list.filter(existing_keys, fn(k) {
-        result.is_ok(form_field(entries, "clear_env:" <> k))
-      })
-    let parsed = {
-      use timeout_ms <- result.try(parse_optional_timeout(timeout_raw))
-      use env_updates <- result.try(parse_env_lines(env_raw))
-      Ok(UpdateParams(
-        enabled: enabled,
-        transport: UpdateStdio(
-          command: command,
-          args: args,
-          env_updates: env_updates,
-          clear_env: clear_env,
-        ),
-        timeout_ms: timeout_ms,
-        expected_transport: Some(mcp_registry.StdioTransport),
-      ))
-    }
-    McpEditSubmitted(name, parsed)
+    McpEditSubmitted(
+      name,
+      parse_mcp_edit_form(
+        entries,
+        stored_transport,
+        active_transport,
+        existing_env_keys,
+        existing_header_names,
+      ),
+    )
   })
   |> server_component.include(["detail.formData"])
+}
+
+/// Pure form-data parser for the Edit MCP server dialog (exported for tests).
+pub fn parse_mcp_edit_form(
+  entries: List(#(String, String)),
+  stored_transport: TransportKind,
+  active_transport: TransportKind,
+  existing_env_keys: List(String),
+  existing_header_names: List(String),
+) -> Result(UpdateParams, String) {
+  let enabled = result.is_ok(form_field(entries, "enabled"))
+  let timeout_raw = form_field(entries, "timeout_ms") |> result.unwrap("")
+  let target_transport =
+    form_field(entries, "transport")
+    |> result.map(parse_transport_kind(_, active_transport))
+    |> result.unwrap(active_transport)
+  use timeout_ms <- result.try(parse_optional_timeout(timeout_raw))
+  use transport <- result.try(case target_transport {
+    StdioTransport -> {
+      let command = form_field(entries, "command") |> result.unwrap("")
+      let args =
+        form_field(entries, "args") |> result.unwrap("") |> parse_args_lines
+      let env_raw = form_field(entries, "env") |> result.unwrap("")
+      let clear_env =
+        list.filter(existing_env_keys, fn(k) {
+          result.is_ok(form_field(entries, "clear_env:" <> k))
+        })
+      use env_updates <- result.try(parse_env_lines(env_raw))
+      Ok(UpdateStdio(
+        command: command,
+        args: args,
+        env_updates: env_updates,
+        clear_env: clear_env,
+      ))
+    }
+    HttpTransport -> {
+      let url = form_field(entries, "url") |> result.unwrap("")
+      let headers_raw = form_field(entries, "headers") |> result.unwrap("")
+      let clear_headers =
+        list.filter(existing_header_names, fn(h) {
+          result.is_ok(form_field(entries, "clear_header:" <> h))
+        })
+      use header_updates <- result.try(parse_header_lines(headers_raw))
+      Ok(UpdateHttp(
+        url: url,
+        header_updates: header_updates,
+        clear_headers: clear_headers,
+      ))
+    }
+  })
+  Ok(UpdateParams(
+    enabled: enabled,
+    transport: transport,
+    timeout_ms: timeout_ms,
+    expected_transport: Some(stored_transport),
+  ))
+}
+
+/// Parse `Name: Value` HTTP header lines for the MCP HTTP add/edit forms.
+pub fn parse_header_lines(raw: String) -> Result(Dict(String, String), String) {
+  raw
+  |> string.split("\n")
+  |> list.try_fold(dict.new(), fn(acc, line) {
+    let stripped = case string.ends_with(line, "\r") {
+      True -> string.drop_end(line, 1)
+      False -> line
+    }
+    case string.trim(stripped) {
+      "" -> Ok(acc)
+      _ ->
+        case string.split_once(stripped, ":") {
+          Error(Nil) -> Error("each HTTP header line must be Name: Value")
+          Ok(#(raw_name, raw_val)) -> {
+            let name = string.trim(raw_name)
+            let val = string.trim(raw_val)
+            case name {
+              "" -> Error("HTTP header name must not be empty")
+              _ -> {
+                let lower = string.lowercase(name)
+                let duplicate =
+                  list.any(dict.keys(acc), fn(k) {
+                    string.lowercase(k) == lower
+                  })
+                case duplicate {
+                  True -> Error("duplicate HTTP header name: " <> name)
+                  False -> Ok(dict.insert(acc, name, val))
+                }
+              }
+            }
+          }
+        }
+    }
+  })
 }
 
 fn parse_args_lines(raw: String) -> List(String) {
