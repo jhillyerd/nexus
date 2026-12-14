@@ -3915,8 +3915,10 @@ async function main() {
         "content-type": "application/json",
       };
       const mcpUrl = `http://127.0.0.1:${services.mcpHttpPort}/mcp`;
-      const secretToken = "mcp-e2e-secret-token";
+      const secretToken = services.mcpHttpSecretToken;
+      const mcpSessionId = services.mcpHttpSessionId;
       const customTrace = "trace-42";
+      const row = page.locator('.provider-row[data-mcp-name="remote_http"]');
       let made = null;
       try {
         await page.goto(`${base}/`);
@@ -3948,7 +3950,6 @@ async function main() {
 
         // Wait for the server card to appear enabled with discovered tools,
         // transport badge, URL, and masked header names.
-        const row = page.locator('.provider-row[data-mcp-name="remote_http"]');
         await poll(
           async () => {
             if ((await row.count()) !== 1) return false;
@@ -3961,8 +3962,16 @@ async function main() {
           { timeout: 20_000, message: "HTTP MCP server registered and probed" },
         );
         const rowText = (await row.textContent()) ?? "";
-        assert(rowText.includes("http"), `HTTP transport badge rendered: ${rowText}`);
-        assert(rowText.includes("enabled"), `enabled badge rendered: ${rowText}`);
+        eq(
+          await row.locator(".provider-head .badge", { hasText: /^http$/ }).count(),
+          1,
+          `HTTP transport badge rendered: ${rowText}`,
+        );
+        eq(
+          await row.locator(".provider-head .badge", { hasText: /^enabled$/ }).count(),
+          1,
+          `enabled badge rendered: ${rowText}`,
+        );
         assert(rowText.includes(mcpUrl), `endpoint URL rendered: ${rowText}`);
         assert(
           rowText.includes("Headers: Authorization, X-Custom-Trace"),
@@ -4000,7 +4009,7 @@ async function main() {
         assert(initializedReq, "mock HTTP MCP received notifications/initialized");
         eq(
           initializedReq.headers["mcp-session-id"],
-          "mcp-e2e-session-1",
+          mcpSessionId,
           "notifications/initialized carried Mcp-Session-Id",
         );
 
@@ -4084,7 +4093,7 @@ async function main() {
           );
           eq(
             callReq.headers["mcp-session-id"],
-            "mcp-e2e-session-1",
+            mcpSessionId,
             "tools/call carried Mcp-Session-Id",
           );
           eq(
@@ -4107,7 +4116,7 @@ async function main() {
               .some(
                 (r) =>
                   r.method === "DELETE" &&
-                  r.headers["mcp-session-id"] === "mcp-e2e-session-1" &&
+                  r.headers["mcp-session-id"] === mcpSessionId &&
                   r.headers["authorization"] === `Bearer ${secretToken}`,
               ),
           { timeout: 15_000, message: "DELETE session teardown received on disable" },
@@ -4123,6 +4132,15 @@ async function main() {
             .delete(`${base}/bots/${made.botId}`, { headers })
             .catch(() => null);
         }
+        // Best-effort UI cleanup of the MCP server so no residual row remains.
+        await row
+          .locator('button[aria-label="Delete MCP server remote_http"]')
+          .click()
+          .catch(() => null);
+        await row
+          .locator(".confirm-strip button.danger-btn")
+          .click()
+          .catch(() => null);
       }
     });
 

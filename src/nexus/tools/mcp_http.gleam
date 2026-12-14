@@ -888,7 +888,9 @@ pub fn is_reserved_header(name: String) -> Bool {
     | "content-length"
     | "host"
     | "mcp-session-id"
-    | "mcp-protocol-version" -> True
+    | "mcp-protocol-version"
+    | "transfer-encoding"
+    | "connection" -> True
     _ -> False
   }
 }

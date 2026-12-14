@@ -44,11 +44,12 @@ const UTILITY_MAX_COMPLETION_TOKENS = 512;
 
 export function startServices() {
   return new Promise((resolve, reject) => {
+    const mcpHttpSecretToken = "mcp-e2e-secret-token";
+    const mcpHttpSessionId = "mcp-e2e-session-1";
     const state = {
       requests: [],
       utilityTimeline: [],
       mcpHttpRequests: [],
-      mcpHttpExpectedAuth: "Bearer mcp-e2e-secret-token",
       failRateLimit: true,
       utilityDelayMs: UTILITY_REPLY_DELAY_MS,
     };
@@ -128,12 +129,9 @@ export function startServices() {
         res.end("not found");
         return;
       }
-      const sessionId = "mcp-e2e-session-1";
+      const sessionId = mcpHttpSessionId;
       const reqHeaders = { ...req.headers };
-      if (
-        state.mcpHttpExpectedAuth &&
-        reqHeaders["authorization"] !== state.mcpHttpExpectedAuth
-      ) {
+      if (reqHeaders["authorization"] !== `Bearer ${mcpHttpSecretToken}`) {
         state.mcpHttpRequests.push({
           method: req.method,
           headers: reqHeaders,
@@ -333,6 +331,8 @@ export function startServices() {
             searxPort: searx.address().port,
             bifrostPort: bifrost.address().port,
             mcpHttpPort: mcpHttp.address().port,
+            mcpHttpSecretToken,
+            mcpHttpSessionId,
             requests: state.requests,
             utilityTimeline: state.utilityTimeline,
             mcpHttpRequests: state.mcpHttpRequests,
