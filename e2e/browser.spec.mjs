@@ -4065,11 +4065,37 @@ async function main() {
           jsonReply.includes("MCP JSON tool complete: hello-json."),
           `JSON MCP tool reply: ${jsonReply}`,
         );
-        // Verify tool result preview is inert (no <script> injected).
-        eq(
-          await page.locator("#log script").count(),
-          0,
-          "no <script> elements injected from MCP JSON tool output",
+        // Open the JSON tool popup to assert completed status, decoded JSON
+        // result content, literal hostile markup, and zero injected scripts
+        // across the component shadow root (where the popup mounts).
+        const jsonChip = page.locator('.turn.tool[data-tool="remote_http__echo_json"]');
+        eq(await jsonChip.count(), 1, "JSON MCP tool chip rendered");
+        await jsonChip.first().click();
+        const jsonPop = page.locator("dialog[open] article.tool-pop");
+        await jsonPop.waitFor({ timeout: 10_000 });
+        const jsonInfo = await jsonPop.evaluate((el) => ({
+          status: el.querySelector(".tool-status")?.textContent?.trim() ?? "",
+          pres: [...el.querySelectorAll("pre")].map((p) => p.textContent ?? ""),
+        }));
+        eq(jsonInfo.status, "completed", "JSON MCP tool completed");
+        const jsonResult = jsonInfo.pres[jsonInfo.pres.length - 1] ?? "";
+        assert(
+          jsonResult.includes('"mode":"json"') &&
+            jsonResult.includes('"message":"hello-json"') &&
+            jsonResult.includes("<script>alert('mcp-http')</script>"),
+          `JSON MCP tool result popup: ${jsonResult}`,
+        );
+        const mcpScripts = await page.evaluate(() => ({
+          shadow:
+            document
+              .querySelector("lustre-server-component")
+              ?.shadowRoot?.querySelectorAll("script").length ?? -1,
+        }));
+        eq(mcpScripts.shadow, 0, "no <script> elements injected in shadow root");
+        await page.mouse.click(10, 10);
+        await poll(
+          () => page.locator("dialog[open]").count().then((c) => c === 0),
+          { timeout: 10_000, message: "JSON MCP tool popup dismissed" },
         );
 
         await sendAndWaitIdle(page, "case:mcp_sse exercise text/event-stream MCP tool");
@@ -4077,6 +4103,27 @@ async function main() {
         assert(
           sseReply.includes("MCP SSE tool complete: hello-sse."),
           `SSE MCP tool reply: ${sseReply}`,
+        );
+        const sseChip = page.locator('.turn.tool[data-tool="remote_http__echo_sse"]');
+        eq(await sseChip.count(), 1, "SSE MCP tool chip rendered");
+        await sseChip.first().click();
+        const ssePop = page.locator("dialog[open] article.tool-pop");
+        await ssePop.waitFor({ timeout: 10_000 });
+        const sseInfo = await ssePop.evaluate((el) => ({
+          status: el.querySelector(".tool-status")?.textContent?.trim() ?? "",
+          pres: [...el.querySelectorAll("pre")].map((p) => p.textContent ?? ""),
+        }));
+        eq(sseInfo.status, "completed", "SSE MCP tool completed");
+        const sseResult = sseInfo.pres[sseInfo.pres.length - 1] ?? "";
+        assert(
+          sseResult.includes('"mode":"sse"') &&
+            sseResult.includes('"message":"hello-sse"'),
+          `SSE MCP tool result popup: ${sseResult}`,
+        );
+        await page.mouse.click(10, 10);
+        await poll(
+          () => page.locator("dialog[open]").count().then((c) => c === 0),
+          { timeout: 10_000, message: "SSE MCP tool popup dismissed" },
         );
 
         // Verify both tools/call requests carried Authorization + Mcp-Session-Id

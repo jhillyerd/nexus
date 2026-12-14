@@ -12456,7 +12456,12 @@ pub fn settings_mcp_tab_renders_crud_dialogs_and_hostile_text_test() {
   // and blank env textarea (no secret values).
   let edit_html =
     base
-    |> step(ui.Settings(ui_settings.McpEditToggled("github")))
+    |> step(
+      ui.Settings(ui_settings.McpEditToggled(
+        "github",
+        mcp_registry.StdioTransport,
+      )),
+    )
     |> view_string
   should_contain(edit_html, "id=\"edit-mcp-github-dialog\"")
   should_contain(edit_html, "id=\"edit-mcp-github-transport\"")
@@ -12468,7 +12473,12 @@ pub fn settings_mcp_tab_renders_crud_dialogs_and_hostile_text_test() {
   // text in URL.
   let http_edit_open =
     base
-    |> step(ui.Settings(ui_settings.McpEditToggled("remote_http")))
+    |> step(
+      ui.Settings(ui_settings.McpEditToggled(
+        "remote_http",
+        mcp_registry.HttpTransport,
+      )),
+    )
   let http_edit_html = view_string(http_edit_open)
   should_contain(http_edit_html, "id=\"edit-mcp-remote_http-dialog\"")
   should_contain(http_edit_html, "id=\"edit-mcp-remote_http-transport\"")
@@ -12731,7 +12741,12 @@ pub fn settings_mcp_http_form_parsing_and_validation_test() {
   // Inline validation error on Edit keeps dialog open and renders #edit-mcp-...-error.
   let edit_err_model =
     base
-    |> step(ui.Settings(ui_settings.McpEditToggled("remote_http")))
+    |> step(
+      ui.Settings(ui_settings.McpEditToggled(
+        "remote_http",
+        mcp_registry.HttpTransport,
+      )),
+    )
     |> step(
       ui.Settings(ui_settings.McpEditSubmitted(
         "remote_http",
@@ -12739,6 +12754,26 @@ pub fn settings_mcp_http_form_parsing_and_validation_test() {
       )),
     )
   edit_err_model.settings.mcp_edit |> should.equal(Some("remote_http"))
+  edit_err_model.settings.mcp_edit_stored_transport
+  |> should.equal(Some(mcp_registry.HttpTransport))
+  // A background McpLoaded refresh switching the server's transport must NOT
+  // overwrite the captured mcp_edit_stored_transport while Edit is open.
+  let refreshed_as_stdio =
+    edit_err_model
+    |> step(
+      ui.McpLoaded(2, [
+        mcp_registry.McpServerInfo(
+          ..remote_http,
+          transport: mcp_registry.StdioInfo(
+            command: "npx",
+            args: [],
+            configured_env_keys: [],
+          ),
+        ),
+      ]),
+    )
+  refreshed_as_stdio.settings.mcp_edit_stored_transport
+  |> should.equal(Some(mcp_registry.HttpTransport))
   let edit_err_html = view_string(edit_err_model)
   should_contain(edit_err_html, "id=\"edit-mcp-remote_http-error\"")
   should_contain(edit_err_html, "reserved header: host")
@@ -12761,6 +12796,7 @@ pub fn settings_mcp_http_form_parsing_and_validation_test() {
     )
   after_edit.mcp_edit |> should.equal(None)
   after_edit.mcp_edit_transport |> should.equal(None)
+  after_edit.mcp_edit_stored_transport |> should.equal(None)
   after_edit.edit_mcp_gen |> should.equal(1)
   should.be_true(list.contains(edit_signals, ui_settings.McpChanged))
 }

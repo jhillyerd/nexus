@@ -411,6 +411,10 @@ pub type State {
     /// Selected transport override in the Edit MCP server dialog (`None` uses
     /// the stored server's transport).
     mcp_edit_transport: Option(TransportKind),
+    /// Stored transport captured when the Edit MCP server dialog opened, kept
+    /// fixed for `expected_transport` even if `McpLoaded` refreshes the row
+    /// while the editor is open.
+    mcp_edit_stored_transport: Option(TransportKind),
     // ---- Account & Users (docs/plans/completed/auth.md, Phase 1c) ----
     /// Latest self-service password change error on the Account tab.
     account_pw_error: Option(String),
@@ -699,8 +703,9 @@ pub type Msg {
   McpAddCancelled
   /// Transport selector changed inside the Add MCP server dialog.
   McpAddTransportChanged(transport: TransportKind)
-  /// Open or close an MCP server's Edit `<dialog open>` form.
-  McpEditToggled(name: String)
+  /// Open or close an MCP server's Edit `<dialog open>` form, capturing its
+  /// current stored transport for `expected_transport` concurrency checking.
+  McpEditToggled(name: String, stored_transport: TransportKind)
   /// Footer Cancel: unconditional discard of the Edit MCP server dialog.
   McpEditCancelled(name: String)
   /// Transport selector changed inside the Edit MCP server dialog.
@@ -856,6 +861,7 @@ pub fn init_for(role: auth.Role) -> State {
     edit_mcp_gen: 0,
     mcp_add_transport: StdioTransport,
     mcp_edit_transport: None,
+    mcp_edit_stored_transport: None,
     account_pw_error: None,
     account_pw_form_gen: 0,
     user_add_open: False,
@@ -1000,6 +1006,7 @@ fn stand_down_forms(state: State) -> State {
     edit_mcp_gen: bump_if(state.edit_mcp_gen, option.is_some(state.mcp_edit)),
     mcp_add_transport: StdioTransport,
     mcp_edit_transport: None,
+    mcp_edit_stored_transport: None,
   )
 }
 
@@ -2756,17 +2763,23 @@ fn update_authorized(
         )
       }
 
-    McpEditToggled(name) ->
+    McpEditToggled(name, stored_transport) ->
       case state.pending_op {
         Some(EditingMcp(n)) if n == name -> #(state, effect.none(), [])
         _ ->
           case state.mcp_edit == Some(name) {
             True ->
-              guard_close(state, DiscardClose(McpEditToggled(name)), fn(s) {
-                #(stand_down_forms(s), effect.none(), [])
-              })
+              guard_close(
+                state,
+                DiscardClose(McpEditToggled(name, stored_transport)),
+                fn(s) { #(stand_down_forms(s), effect.none(), []) },
+              )
             False -> #(
-              State(..stand_down_forms(state), mcp_edit: Some(name)),
+              State(
+                ..stand_down_forms(state),
+                mcp_edit: Some(name),
+                mcp_edit_stored_transport: Some(stored_transport),
+              ),
               effect.none(),
               [ErrorCleared],
             )
@@ -2963,6 +2976,10 @@ fn update_authorized(
           mcp_edit_transport: case closing_this {
             True -> None
             False -> state.mcp_edit_transport
+          },
+          mcp_edit_stored_transport: case closing_this {
+            True -> None
+            False -> state.mcp_edit_stored_transport
           },
           dialog_dirty: case closing_this {
             True -> False
@@ -10745,7 +10762,10 @@ fn mcp_row(state: State, s: McpServerInfo) -> Element(Msg) {
         "Edit MCP server " <> s.name,
         saving || toggling || deleting,
         False,
-        McpEditToggled(s.name),
+        McpEditToggled(s.name, case s.transport {
+          StdioInfo(..) -> StdioTransport
+          HttpInfo(..) -> HttpTransport
+        }),
         edit_disclosure(is_edit, "edit-mcp-" <> s.name <> "-dialog"),
       ),
       settings_control(
@@ -11118,7 +11138,7 @@ fn mcp_edit_dialog(
     None -> ""
   }
   let #(
-    stored_transport,
+    row_transport,
     edit_command,
     edit_args,
     edit_env_keys,
@@ -11142,6 +11162,8 @@ fn mcp_edit_dialog(
       configured_header_names,
     )
   }
+  let stored_transport =
+    option.unwrap(state.mcp_edit_stored_transport, row_transport)
   let active_transport =
     option.unwrap(state.mcp_edit_transport, stored_transport)
   let transport_fields = case active_transport {
@@ -11404,7 +11426,7 @@ fn mcp_edit_dialog(
         [
           attr.class("settings-pop-hit"),
           attr.aria("hidden", "true"),
-          event.on_click(McpEditToggled(s.name)),
+          event.on_click(McpEditToggled(s.name, stored_transport)),
         ],
         [],
       ),
@@ -11413,7 +11435,7 @@ fn mcp_edit_dialog(
           title_id,
           "Edit MCP server",
           Some(s.name),
-          McpEditToggled(s.name),
+          McpEditToggled(s.name, stored_transport),
           saving,
         ),
         case state.discard_pending {
