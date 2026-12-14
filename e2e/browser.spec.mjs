@@ -3904,6 +3904,228 @@ async function main() {
       }
     });
 
+    // -- 18f. MCP Streamable HTTP end-to-end (GitHub #258) ------------------
+    // Configure an HTTP MCP server through Settings → MCP (with encrypted
+    // auth + custom headers), verify masked headers and header clearing,
+    // attach it to a bot, run live JSON and SSE tool calls, verify inert
+    // hostile-text rendering, and verify DELETE session teardown on disable.
+    await test("mcp-http: Settings UI, masked headers, JSON + SSE tool calls, DELETE teardown", async () => {
+      const headers = {
+        authorization: `Bearer ${TOKEN}`,
+        "content-type": "application/json",
+      };
+      const mcpUrl = `http://127.0.0.1:${services.mcpHttpPort}/mcp`;
+      const secretToken = "mcp-e2e-secret-token";
+      const customTrace = "trace-42";
+      let made = null;
+      try {
+        await page.goto(`${base}/`);
+        await connected(page);
+        await openSettings(page);
+        await settingsTab(page, "mcp");
+
+        // Add HTTP MCP server via Settings → MCP dialog.
+        await page.click("#add-mcp-btn");
+        await poll(async () => (await page.locator("#add-mcp-dialog").count()) === 1, {
+          timeout: 10_000,
+          message: "add MCP dialog opened",
+        });
+        await page.selectOption("#add-mcp-transport", "http");
+        await poll(
+          async () =>
+            (await page.locator("#add-mcp-url").count()) === 1 &&
+            (await page.locator("#add-mcp-headers").count()) === 1 &&
+            (await page.locator("#add-mcp-command").count()) === 0,
+          { timeout: 10_000, message: "HTTP transport fields rendered" },
+        );
+        await page.fill("#add-mcp-name", "remote_http");
+        await page.fill("#add-mcp-url", mcpUrl);
+        await page.fill(
+          "#add-mcp-headers",
+          `Authorization: Bearer ${secretToken}\nX-Custom-Trace: ${customTrace}`,
+        );
+        await page.click('#add-mcp-form button[type="submit"]');
+
+        // Wait for the server card to appear enabled with discovered tools,
+        // transport badge, URL, and masked header names.
+        const row = page.locator('.provider-row[data-mcp-name="remote_http"]');
+        await poll(
+          async () => {
+            if ((await row.count()) !== 1) return false;
+            const txt = (await row.textContent()) ?? "";
+            return (
+              txt.includes("remote_http__echo_json") &&
+              txt.includes("remote_http__echo_sse")
+            );
+          },
+          { timeout: 20_000, message: "HTTP MCP server registered and probed" },
+        );
+        const rowText = (await row.textContent()) ?? "";
+        assert(rowText.includes("http"), `HTTP transport badge rendered: ${rowText}`);
+        assert(rowText.includes("enabled"), `enabled badge rendered: ${rowText}`);
+        assert(rowText.includes(mcpUrl), `endpoint URL rendered: ${rowText}`);
+        assert(
+          rowText.includes("Headers: Authorization, X-Custom-Trace"),
+          `masked header names rendered: ${rowText}`,
+        );
+        assert(
+          !rowText.includes(secretToken) && !rowText.includes(customTrace),
+          "plaintext HTTP header values never leak into MCP card",
+        );
+
+        // Verify initialize + notifications/initialized + tools/list carried
+        // both custom headers and Mcp-Session-Id.
+        const initReq = services.mcpHttpRequests.find(
+          (r) => r.rpcMethod === "initialize",
+        );
+        assert(initReq, "mock HTTP MCP received initialize");
+        eq(
+          initReq.headers["authorization"],
+          `Bearer ${secretToken}`,
+          "initialize carried Authorization header",
+        );
+        eq(
+          initReq.headers["x-custom-trace"],
+          customTrace,
+          "initialize carried X-Custom-Trace header",
+        );
+        eq(
+          initReq.headers["mcp-protocol-version"],
+          "2025-06-18",
+          "initialize carried MCP-Protocol-Version header",
+        );
+        const initializedReq = services.mcpHttpRequests.find(
+          (r) => r.rpcMethod === "notifications/initialized",
+        );
+        assert(initializedReq, "mock HTTP MCP received notifications/initialized");
+        eq(
+          initializedReq.headers["mcp-session-id"],
+          "mcp-e2e-session-1",
+          "notifications/initialized carried Mcp-Session-Id",
+        );
+
+        // Edit HTTP server: verify headers stay masked, clear X-Custom-Trace,
+        // keep Authorization intact.
+        await row.locator('button[aria-label="Edit MCP server remote_http"]').click();
+        await poll(
+          async () => (await page.locator("#edit-mcp-remote_http-dialog").count()) === 1,
+          { timeout: 10_000, message: "HTTP MCP edit dialog opened" },
+        );
+        const editDialogText =
+          (await page.locator("#edit-mcp-remote_http-dialog").textContent()) ?? "";
+        assert(
+          !editDialogText.includes(secretToken) && !editDialogText.includes(customTrace),
+          "plaintext HTTP header values never leak into Edit dialog",
+        );
+        eq(
+          await page.locator("#edit-mcp-remote_http-headers").inputValue(),
+          "",
+          "Edit headers textarea starts blank",
+        );
+        await page.check('input[name="clear_header:X-Custom-Trace"]');
+        await page.click('#edit-mcp-remote_http-form button[type="submit"]');
+        await poll(
+          async () => {
+            if ((await page.locator("#edit-mcp-remote_http-dialog").count()) !== 0) {
+              return false;
+            }
+            const txt = (await row.textContent()) ?? "";
+            return (
+              txt.includes("Headers: Authorization") &&
+              !txt.includes("X-Custom-Trace")
+            );
+          },
+          { timeout: 20_000, message: "cleared X-Custom-Trace header and kept Authorization" },
+        );
+
+        // Attach remote_http to a bot and run live JSON + SSE tool calls.
+        made = await createBotThread("smart", "mcp-http-bot", {
+          mcp_servers: ["remote_http"],
+        });
+        await page.goto(`${base}/threads/${made.thread.id}`);
+        await connected(page);
+        await poll(async () => (await selectedId(page)) === made.thread.id, {
+          timeout: 15_000,
+          message: "MCP HTTP thread selected",
+        });
+
+        const reqIdxBeforeCalls = services.mcpHttpRequests.length;
+        await sendAndWaitIdle(page, "case:mcp_json exercise application/json MCP tool");
+        const jsonReply = (await page.locator(".turn.assistant").last().textContent()) ?? "";
+        assert(
+          jsonReply.includes("MCP JSON tool complete: hello-json."),
+          `JSON MCP tool reply: ${jsonReply}`,
+        );
+        // Verify tool result preview is inert (no <script> injected).
+        eq(
+          await page.locator("#log script").count(),
+          0,
+          "no <script> elements injected from MCP JSON tool output",
+        );
+
+        await sendAndWaitIdle(page, "case:mcp_sse exercise text/event-stream MCP tool");
+        const sseReply = (await page.locator(".turn.assistant").last().textContent()) ?? "";
+        assert(
+          sseReply.includes("MCP SSE tool complete: hello-sse."),
+          `SSE MCP tool reply: ${sseReply}`,
+        );
+
+        // Verify both tools/call requests carried Authorization + Mcp-Session-Id
+        // and did NOT carry the cleared X-Custom-Trace header.
+        const postEditCalls = services.mcpHttpRequests
+          .slice(reqIdxBeforeCalls)
+          .filter((r) => r.rpcMethod === "tools/call");
+        eq(postEditCalls.length, 2, "two live tools/call requests recorded");
+        for (const callReq of postEditCalls) {
+          eq(
+            callReq.headers["authorization"],
+            `Bearer ${secretToken}`,
+            "tools/call carried kept Authorization header",
+          );
+          eq(
+            callReq.headers["mcp-session-id"],
+            "mcp-e2e-session-1",
+            "tools/call carried Mcp-Session-Id",
+          );
+          eq(
+            callReq.headers["x-custom-trace"],
+            undefined,
+            "cleared X-Custom-Trace header omitted after edit",
+          );
+        }
+
+        // Disable the HTTP MCP server in Settings → MCP and verify DELETE
+        // session teardown reaches the mock server.
+        const reqIdxBeforeDisable = services.mcpHttpRequests.length;
+        await openSettings(page);
+        await settingsTab(page, "mcp");
+        await row.locator('button[aria-label="Disable MCP server remote_http"]').click();
+        await poll(
+          async () =>
+            services.mcpHttpRequests
+              .slice(reqIdxBeforeDisable)
+              .some(
+                (r) =>
+                  r.method === "DELETE" &&
+                  r.headers["mcp-session-id"] === "mcp-e2e-session-1" &&
+                  r.headers["authorization"] === `Bearer ${secretToken}`,
+              ),
+          { timeout: 15_000, message: "DELETE session teardown received on disable" },
+        );
+      } finally {
+        if (made?.thread?.id) {
+          await page.request
+            .delete(`${base}/threads/${made.thread.id}`, { headers })
+            .catch(() => null);
+        }
+        if (made?.botId) {
+          await page.request
+            .delete(`${base}/bots/${made.botId}`, { headers })
+            .catch(() => null);
+        }
+      }
+    });
+
     // -- 19. no uncaught page errors ----------------------------------------
     // Guards the shell scripts (and the runtime wiring) as a whole: any
     // uncaught exception on any page the suite opened fails the run — a

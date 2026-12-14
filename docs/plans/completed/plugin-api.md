@@ -514,6 +514,19 @@ mechanics discovered mid-build):
   key/value rules, timeout floor) and has no URL form; a `url` variant
   adds its own fields and checks when that transport lands, with
   live-server e2e integration coverage.
+  **As-built update (Streamable HTTP transport, GitHub #258):** Streamable
+  HTTP (MCP 2025-06-18) shipped on the same `mcp_server` Postgres table
+  (`0011_mcp_http_transport.sql`: `transport`, `url`, `headers_encrypted`)
+  and `mcp_adapter`'s `Transport` seam via `src/nexus/tools/mcp_http.gleam`
+  (POST JSON-RPC with `application/json` and `text/event-stream` SSE
+  responses, `MCP-Protocol-Version` / `Mcp-Session-Id` tracking, bounded
+  `max_frame_bytes` streaming reads, and best-effort `DELETE` teardown).
+  `mcp_registry` validates URLs and non-reserved RFC 9110 headers, encrypts
+  headers with AES-256-GCM (`AAD = "mcp_server:" <> name`), exposes only
+  masked `configured_header_names`, and Settings → MCP provides a
+  `Stdio` / `HTTP` transport selector with masked header editing and
+  per-header clear checkboxes, backed by live-server e2e coverage in
+  `e2e/browser.spec.mjs`.
 
 ### Phase 3 — deferred (recorded, not scheduled)
 
