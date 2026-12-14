@@ -579,6 +579,7 @@ pub fn crud_encrypted_env_merge_clear_and_lifecycle_test() {
           clear_env: ["ORG"],
         ),
         timeout_ms: Some(20_000),
+        expected_transport: Some(mcp_registry.StdioTransport),
       ),
     )
   updated.transport
@@ -610,6 +611,7 @@ pub fn crud_encrypted_env_merge_clear_and_lifecycle_test() {
           clear_env: ["API_KEY", "EXTRA"],
         ),
         timeout_ms: None,
+        expected_transport: Some(mcp_registry.StdioTransport),
       ),
     )
   cleared.transport
@@ -972,6 +974,8 @@ pub fn http_validation_url_headers_and_timeout_test() {
     "https://mcp.example.com/with space",
     "https://mcp.example.com/a\u{00A0}b",
     "https://mcp.example.com/a\u{2028}b",
+    "http://127.0.0.1:0/mcp",
+    "http://127.0.0.1:65536/mcp",
   ]
   list.each(bad_urls, fn(bad_url) {
     let assert Error(mcp_registry.ValidationError(_)) =
@@ -1004,6 +1008,28 @@ pub fn http_validation_url_headers_and_timeout_test() {
   |> should.equal(
     mcp_registry.HttpInfo(
       url: "http://127.0.0.1:8080/mcp",
+      configured_header_names: [],
+    ),
+  )
+
+  // Uppercase scheme is normalized to lowercase while preserving path/query case.
+  let assert Ok(mixed_scheme) =
+    mcp_registry.add_server(
+      reg,
+      mcp_registry.AddParams(
+        name: "mixed_scheme_mcp",
+        enabled: False,
+        transport: mcp_registry.AddHttp(
+          url: "HTTPS://mcp.example.com/CasePath?Key=Val",
+          headers: dict.new(),
+        ),
+        timeout_ms: None,
+      ),
+    )
+  mixed_scheme.transport
+  |> should.equal(
+    mcp_registry.HttpInfo(
+      url: "https://mcp.example.com/CasePath?Key=Val",
       configured_header_names: [],
     ),
   )
@@ -1199,6 +1225,7 @@ pub fn http_crud_encrypted_headers_merge_clear_and_lifecycle_test() {
           clear_headers: ["x-tenant"],
         ),
         timeout_ms: Some(18_000),
+        expected_transport: Some(mcp_registry.HttpTransport),
       ),
     )
   updated.transport
@@ -1234,6 +1261,7 @@ pub fn http_crud_encrypted_headers_merge_clear_and_lifecycle_test() {
           clear_headers: [],
         ),
         timeout_ms: Some(18_000),
+        expected_transport: Some(mcp_registry.HttpTransport),
       ),
     )
   overwritten.transport
@@ -1264,6 +1292,7 @@ pub fn http_crud_encrypted_headers_merge_clear_and_lifecycle_test() {
           clear_headers: ["Authorization", "X-Workspace"],
         ),
         timeout_ms: None,
+        expected_transport: Some(mcp_registry.HttpTransport),
       ),
     )
   cleared.transport
@@ -1339,6 +1368,7 @@ pub fn http_update_undecryptable_recovery_and_transport_switch_test() {
           clear_headers: [],
         ),
         timeout_ms: None,
+        expected_transport: Some(mcp_registry.HttpTransport),
       ),
     )
 
@@ -1355,6 +1385,7 @@ pub fn http_update_undecryptable_recovery_and_transport_switch_test() {
           clear_headers: [],
         ),
         timeout_ms: None,
+        expected_transport: Some(mcp_registry.HttpTransport),
       ),
     )
   recovered.status |> should.equal(mcp_registry.Disabled)
@@ -1365,6 +1396,30 @@ pub fn http_update_undecryptable_recovery_and_transport_switch_test() {
       configured_header_names: ["X-Key"],
     ),
   )
+
+  // Stale stdio save against an HTTP server is rejected atomically without
+  // wiping url or headers_encrypted.
+  let assert Error(mcp_registry.ValidationError(stale_reason)) =
+    mcp_registry.update_server(
+      reg,
+      "mig",
+      mcp_registry.UpdateParams(
+        enabled: True,
+        transport: mcp_registry.UpdateStdio(
+          command: "./stale-cli",
+          args: [],
+          env_updates: dict.new(),
+          clear_env: [],
+        ),
+        timeout_ms: None,
+        expected_transport: Some(mcp_registry.StdioTransport),
+      ),
+    )
+  should.be_true(string.contains(stale_reason, "transport changed"))
+  let assert [unchanged_http] = store_mock.mcp_servers(mock)
+  unchanged_http.transport |> should.equal("http")
+  unchanged_http.url |> should.equal(Some("https://mig.example.com/mcp"))
+  should.be_true(option.is_some(unchanged_http.headers_encrypted))
 
   // Switch transport HTTP -> stdio: clears url and headers_encrypted.
   let assert Ok(as_stdio) =
@@ -1380,6 +1435,7 @@ pub fn http_update_undecryptable_recovery_and_transport_switch_test() {
           clear_env: [],
         ),
         timeout_ms: None,
+        expected_transport: Some(mcp_registry.HttpTransport),
       ),
     )
   as_stdio.status |> should.equal(mcp_registry.Running)
@@ -1413,6 +1469,7 @@ pub fn http_update_undecryptable_recovery_and_transport_switch_test() {
           clear_headers: [],
         ),
         timeout_ms: None,
+        expected_transport: Some(mcp_registry.StdioTransport),
       ),
     )
   as_http.status |> should.equal(mcp_registry.Running)

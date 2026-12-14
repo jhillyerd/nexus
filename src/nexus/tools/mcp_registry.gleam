@@ -32,6 +32,7 @@ import gleam/otp/factory_supervisor
 import gleam/otp/supervision
 import gleam/result
 import gleam/string
+import gleam/uri
 import nexus/config.{type Config}
 import nexus/store.{type Store, type StoredMcpServer, StoredMcpServer}
 import nexus/support/crypto
@@ -176,12 +177,24 @@ pub type TransportUpdate {
   )
 }
 
+/// Transport kind discriminator used for optimistic concurrency checks on
+/// `Update` so a stale form cannot silently overwrite a server whose transport
+/// changed concurrently.
+pub type TransportKind {
+  StdioTransport
+  HttpTransport
+}
+
 /// Mutation payload for `Update`.
+/// When `expected_transport` is `Some(kind)`, `Update` fails atomically if the
+/// stored row's transport no longer matches `kind` (preventing stale forms from
+/// accidentally switching transport and clearing the other secret column).
 pub type UpdateParams {
   UpdateParams(
     enabled: Bool,
     transport: TransportUpdate,
     timeout_ms: Option(Int),
+    expected_transport: Option(TransportKind),
   )
 }
 
@@ -789,31 +802,52 @@ fn handle_update(
   case dict.get(state.records, name) {
     Error(Nil) -> #(state, Error(Unknown))
     Ok(rec) ->
-      case params.transport {
-        UpdateStdio(command:, args:, env_updates:, clear_env:) ->
-          handle_stdio_update(
-            state,
-            name,
-            rec,
-            params.enabled,
-            command,
-            args,
-            env_updates,
-            clear_env,
-            params.timeout_ms,
-          )
-        UpdateHttp(url:, header_updates:, clear_headers:) ->
-          handle_http_update(
-            state,
-            name,
-            rec,
-            params.enabled,
-            url,
-            header_updates,
-            clear_headers,
-            params.timeout_ms,
-          )
+      case
+        check_expected_transport(rec.row.transport, params.expected_transport)
+      {
+        Error(reason) -> #(state, Error(ValidationError(reason)))
+        Ok(Nil) ->
+          case params.transport {
+            UpdateStdio(command:, args:, env_updates:, clear_env:) ->
+              handle_stdio_update(
+                state,
+                name,
+                rec,
+                params.enabled,
+                command,
+                args,
+                env_updates,
+                clear_env,
+                params.timeout_ms,
+              )
+            UpdateHttp(url:, header_updates:, clear_headers:) ->
+              handle_http_update(
+                state,
+                name,
+                rec,
+                params.enabled,
+                url,
+                header_updates,
+                clear_headers,
+                params.timeout_ms,
+              )
+          }
       }
+  }
+}
+
+fn check_expected_transport(
+  stored: String,
+  expected: Option(TransportKind),
+) -> Result(Nil, String) {
+  case expected {
+    None -> Ok(Nil)
+    Some(StdioTransport) if stored == "stdio" -> Ok(Nil)
+    Some(HttpTransport) if stored == "http" -> Ok(Nil)
+    Some(_) ->
+      Error(
+        "MCP server transport changed since this form was opened; reload and try again",
+      )
   }
 }
 
@@ -1425,8 +1459,21 @@ fn validate_http_url(url: String) -> Result(String, String) {
     True -> Error("URL must not contain control characters or whitespace")
     False -> Ok(Nil)
   })
+  use parsed <- result.try(
+    uri.parse(clean_url) |> result.replace_error("invalid URL"),
+  )
+  use Nil <- result.try(case parsed.port {
+    Some(port) if port < 1 || port > 65_535 ->
+      Error("URL port must be between 1 and 65535")
+    _ -> Ok(Nil)
+  })
   use validated <- result.try(net.validate_url(clean_url, True))
-  Ok(validated.url)
+  // Normalize only the scheme prefix to lowercase (Hackney requires lowercase
+  // `http://` / `https://`) while preserving authority, path, and query verbatim.
+  case string.split_once(validated.url, "://") {
+    Ok(#(_raw_scheme, rest)) -> Ok(validated.scheme <> "://" <> rest)
+    Error(Nil) -> Error("invalid URL")
+  }
 }
 
 fn validate_http_headers(

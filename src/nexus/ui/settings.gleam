@@ -11257,6 +11257,7 @@ fn mcp_edit_submitted(
           clear_env: clear_env,
         ),
         timeout_ms: timeout_ms,
+        expected_transport: Some(mcp_registry.StdioTransport),
       ))
     }
     McpEditSubmitted(name, parsed)
