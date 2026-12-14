@@ -372,6 +372,9 @@ pub fn repo_migrations_are_valid_test() {
   let assert Ok(MigrationPlan(pending:, already_applied: 0, ahead_in_db: [])) =
     migrate.plan(migrations, [])
   should.equal(list.length(pending), list.length(migrations))
+  let assert Ok(m12) = list.find(migrations, fn(m) { m.version == 12 })
+  should.equal(m12.name, "0012_mcp_oauth.sql")
+  should.equal(list.length(migrate.statements(m12.sql)), 3)
 }
 
 pub fn load_migrations_ignores_non_sql_entries_and_rejects_bad_sql_names_test() {

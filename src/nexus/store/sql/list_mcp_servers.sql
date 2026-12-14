@@ -4,6 +4,7 @@ select
   name,
   enabled,
   transport,
+  auth_mode,
   command,
   args_json,
   env_encrypted,

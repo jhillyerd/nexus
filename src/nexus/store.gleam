@@ -332,6 +332,9 @@ pub type StoredMcpServer {
     enabled: Bool,
     /// Transport kind: `"stdio"` or `"http"`.
     transport: String,
+    /// Auth mode: `"headers"` (static encrypted headers, default) or `"oauth"`
+    /// (OAuth 2.1 browser authorization; HTTP transport only).
+    auth_mode: String,
     /// Stdio executable path (`Some` for `"stdio"`, `None` for `"http"`).
     command: Option(String),
     /// CLI arguments serialized as a JSON string array (`"[]"` when empty).
@@ -349,6 +352,35 @@ pub type StoredMcpServer {
     /// Epoch seconds.
     created_at: Int,
     /// Epoch seconds; bumped on update.
+    updated_at: Int,
+  )
+}
+
+/// Stored OAuth 2.1 metadata and encrypted token/client credentials for one
+/// HTTP MCP server (`docs/plans/mcp-oauth.md`, Phase 1).
+/// `secrets_encrypted` is a `nexus/support/crypto` AES-256-GCM envelope
+/// (AAD = `"mcp_server_oauth:" <> mcp_server_name`) packing
+/// `{"access_token", "refresh_token", "client_secret"}`; the store never sees
+/// plaintext secrets. `None` = no tokens or client secret persisted yet.
+pub type StoredMcpServerOAuth {
+  StoredMcpServerOAuth(
+    /// Foreign key to `mcp_server.name` (ON DELETE CASCADE).
+    mcp_server_name: String,
+    /// OAuth client identifier (manual, CIMD URL, or DCR-issued); `None` before discovery/config.
+    client_id: Option(String),
+    /// Discovered authorization endpoint URL; `None` before discovery.
+    authorization_endpoint: Option(String),
+    /// Discovered token endpoint URL; `None` before discovery.
+    token_endpoint: Option(String),
+    /// Space-delimited OAuth scopes (empty string when default/unset).
+    scopes: String,
+    /// AES-256-GCM envelope of `{access_token, refresh_token, client_secret}`; `None` if unset.
+    secrets_encrypted: Option(BitArray),
+    /// Access token expiry as epoch seconds; `None` if no token or no expiry reported.
+    token_expires_at: Option(Int),
+    /// Envelope key version — 1 today; exists so rotation is additive.
+    key_version: Int,
+    /// Epoch seconds.
     updated_at: Int,
   )
 }
@@ -548,6 +580,15 @@ pub type Store {
     upsert_mcp_server: fn(StoredMcpServer) -> Result(Nil, StoreError),
     /// Hard delete one MCP server row by name (write-through).
     delete_mcp_server: fn(String) -> Result(Nil, StoreError),
+    // ---- mcp_server_oauth rows (docs/plans/mcp-oauth.md, Phase 1) ----
+    /// One stored OAuth metadata/credentials row by MCP server name
+    /// (`Ok(None)` if not yet persisted).
+    get_mcp_server_oauth: fn(String) ->
+      Result(Option(StoredMcpServerOAuth), StoreError),
+    /// Insert or update an MCP server's OAuth row (write-through).
+    upsert_mcp_server_oauth: fn(StoredMcpServerOAuth) -> Result(Nil, StoreError),
+    /// Hard delete one MCP server's OAuth row by server name (write-through).
+    delete_mcp_server_oauth: fn(String) -> Result(Nil, StoreError),
     // ---- account & session rows (docs/plans/completed/auth.md, Phase 1) ----
     /// Total number of user accounts (`0` means first-run `/setup` is open).
     count_accounts: fn() -> Result(Int, StoreError),

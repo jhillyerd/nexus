@@ -36,6 +36,7 @@ pub fn mcp_store_ciphertext_upsert_and_delete_round_trip_test() {
       name: "github",
       enabled: True,
       transport: "stdio",
+      auth_mode: "headers",
       command: Some("npx"),
       args_json: "[\"-y\",\"@modelcontextprotocol/server-github\"]",
       env_encrypted: Some(envelope),
@@ -53,6 +54,7 @@ pub fn mcp_store_ciphertext_upsert_and_delete_round_trip_test() {
       name: "fs",
       enabled: False,
       transport: "stdio",
+      auth_mode: "headers",
       command: Some("./mcp-fs"),
       args_json: "[]",
       env_encrypted: None,
@@ -92,6 +94,7 @@ pub fn mcp_store_ciphertext_upsert_and_delete_round_trip_test() {
       name: "github",
       enabled: False,
       transport: "stdio",
+      auth_mode: "headers",
       command: Some("/usr/bin/npx"),
       args_json: "[\"--version\"]",
       env_encrypted: None,
@@ -146,6 +149,7 @@ pub fn mcp_store_http_transport_and_headers_round_trip_test() {
       name: "linear",
       enabled: True,
       transport: "http",
+      auth_mode: "headers",
       command: None,
       args_json: "[]",
       env_encrypted: None,
@@ -163,6 +167,7 @@ pub fn mcp_store_http_transport_and_headers_round_trip_test() {
       name: "alpha",
       enabled: True,
       transport: "http",
+      auth_mode: "headers",
       command: None,
       args_json: "[]",
       env_encrypted: None,
@@ -217,6 +222,7 @@ pub fn mcp_store_http_transport_and_headers_round_trip_test() {
       name: "linear",
       enabled: True,
       transport: "stdio",
+      auth_mode: "headers",
       command: Some("linear-mcp"),
       args_json: "[\"--stdio\"]",
       env_encrypted: None,
@@ -243,6 +249,7 @@ pub fn mcp_store_http_transport_and_headers_round_trip_test() {
     store.StoredMcpServer(
       ..linear3,
       transport: "http",
+      auth_mode: "headers",
       command: None,
       args_json: "[]",
       env_encrypted: None,
@@ -266,4 +273,143 @@ pub fn mcp_store_http_transport_and_headers_round_trip_test() {
 
   let bad_stdio_without_cmd = store.StoredMcpServer(..linear3, command: None)
   let assert Error(_) = seam.upsert_mcp_server(bad_stdio_without_cmd)
+}
+
+pub fn mcp_store_oauth_round_trip_and_cascade_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+
+  // Missing OAuth row returns Ok(None).
+  seam.get_mcp_server_oauth("ha") |> should.equal(Ok(None))
+
+  // stdio + auth_mode "oauth" violates mcp_server_auth_mode_transport_check.
+  let bad_stdio_oauth =
+    store.StoredMcpServer(
+      name: "bad_stdio",
+      enabled: True,
+      transport: "stdio",
+      auth_mode: "oauth",
+      command: Some("./mcp"),
+      args_json: "[]",
+      env_encrypted: None,
+      url: None,
+      headers_encrypted: None,
+      timeout_ms: None,
+      key_version: 1,
+      created_at: 1_700_000_000,
+      updated_at: 1_700_000_000,
+    )
+  let assert Error(_) = seam.upsert_mcp_server(bad_stdio_oauth)
+
+  // Unknown auth_mode violates CHECK constraint.
+  let bad_mode =
+    store.StoredMcpServer(
+      name: "bad_mode",
+      enabled: True,
+      transport: "http",
+      auth_mode: "mtls",
+      command: None,
+      args_json: "[]",
+      env_encrypted: None,
+      url: Some("https://ha.example.com/api/mcp/assist"),
+      headers_encrypted: None,
+      timeout_ms: None,
+      key_version: 1,
+      created_at: 1_700_000_000,
+      updated_at: 1_700_000_000,
+    )
+  let assert Error(_) = seam.upsert_mcp_server(bad_mode)
+
+  // Upserting OAuth row without parent mcp_server fails FK check.
+  let orphan_oauth =
+    store.StoredMcpServerOAuth(
+      mcp_server_name: "ha",
+      client_id: Some("https://nexus.example.com/oauth/client.json"),
+      authorization_endpoint: Some("https://ha.example.com/auth/authorize"),
+      token_endpoint: Some("https://ha.example.com/auth/token"),
+      scopes: "",
+      secrets_encrypted: None,
+      token_expires_at: None,
+      key_version: 1,
+      updated_at: 1_700_000_100,
+    )
+  let assert Error(_) = seam.upsert_mcp_server_oauth(orphan_oauth)
+
+  // Insert HTTP OAuth MCP server.
+  let ha =
+    store.StoredMcpServer(
+      name: "ha",
+      enabled: True,
+      transport: "http",
+      auth_mode: "oauth",
+      command: None,
+      args_json: "[]",
+      env_encrypted: None,
+      url: Some("https://ha.example.com/api/mcp/assist"),
+      headers_encrypted: None,
+      timeout_ms: Some(20_000),
+      key_version: 1,
+      created_at: 1_700_000_100,
+      updated_at: 1_700_000_100,
+    )
+  let assert Ok(Nil) = seam.upsert_mcp_server(ha)
+  let assert Ok([ha_row]) = seam.list_mcp_servers()
+  ha_row.auth_mode |> should.equal("oauth")
+
+  // Upsert OAuth row with encrypted secrets and expiry.
+  let secrets_json =
+    "{\"access_token\":\"at_1\",\"refresh_token\":\"rt_1\",\"client_secret\":null}"
+  let assert Ok(secrets_ct) =
+    crypto.encrypt(key(), "mcp_server_oauth:ha", secrets_json)
+  let oauth1 =
+    store.StoredMcpServerOAuth(
+      mcp_server_name: "ha",
+      client_id: Some("https://nexus.example.com/oauth/client.json"),
+      authorization_endpoint: Some("https://ha.example.com/auth/authorize"),
+      token_endpoint: Some("https://ha.example.com/auth/token"),
+      scopes: "read write",
+      secrets_encrypted: Some(secrets_ct),
+      token_expires_at: Some(1_700_001_900),
+      key_version: 1,
+      updated_at: 1_700_000_100,
+    )
+  let assert Ok(Nil) = seam.upsert_mcp_server_oauth(oauth1)
+  let assert Ok(Some(got1)) = seam.get_mcp_server_oauth("ha")
+  got1 |> should.equal(oauth1)
+  let assert Some(stored_ct) = got1.secrets_encrypted
+  crypto.decrypt(key(), "mcp_server_oauth:ha", stored_ct)
+  |> should.equal(Ok(secrets_json))
+
+  // Conflict upsert updates tokens, expiry, and can clear optional fields.
+  let oauth2 =
+    store.StoredMcpServerOAuth(
+      mcp_server_name: "ha",
+      client_id: None,
+      authorization_endpoint: None,
+      token_endpoint: Some("https://ha.example.com/auth/token"),
+      scopes: "",
+      secrets_encrypted: None,
+      token_expires_at: None,
+      key_version: 2,
+      updated_at: 1_700_002_000,
+    )
+  let assert Ok(Nil) = seam.upsert_mcp_server_oauth(oauth2)
+  seam.get_mcp_server_oauth("ha") |> should.equal(Ok(Some(oauth2)))
+
+  // Delete OAuth row leaves parent mcp_server intact and is idempotent.
+  let assert Ok(Nil) = seam.delete_mcp_server_oauth("ha")
+  seam.get_mcp_server_oauth("ha") |> should.equal(Ok(None))
+  let assert Ok(Nil) = seam.delete_mcp_server_oauth("ha")
+  let assert Ok([still_ha]) = seam.list_mcp_servers()
+  still_ha.name |> should.equal("ha")
+
+  // Re-insert OAuth row and verify deleting parent mcp_server cascades.
+  let assert Ok(Nil) = seam.upsert_mcp_server_oauth(oauth1)
+  let assert Ok(Some(_)) = seam.get_mcp_server_oauth("ha")
+  let assert Ok(Nil) = seam.delete_mcp_server("ha")
+  seam.get_mcp_server_oauth("ha") |> should.equal(Ok(None))
+
+  let events = store_mock.events(mock)
+  should.be_true(list.contains(events, store_mock.EvUpsertMcpServerOAuth("ha")))
+  should.be_true(list.contains(events, store_mock.EvDeleteMcpServerOAuth("ha")))
 }
