@@ -1,7 +1,8 @@
 //// DB-backed MCP server registry and dynamic supervision
 //// (`docs/plans/completed/plugin-config.md`, Phase 4).
 ////
-//// Owns the persisted `mcp_server` rows, AES-256-GCM env encryption/decryption
+//// Owns the persisted `mcp_server` rows (both `stdio` and Streamable `http`
+//// transports), AES-256-GCM env/header encryption/decryption
 //// (AAD = `"mcp_server:" <> name`), validation, dynamic `mcp_sup`
 //// (`factory_supervisor`) actor lifecycle, masked metadata reads for Settings,
 //// and the live `Dict(String, tools.ForeignServer)` projection consumed by
@@ -31,6 +32,7 @@ import gleam/otp/factory_supervisor
 import gleam/otp/supervision
 import gleam/result
 import gleam/string
+import gleam/uri
 import nexus/config.{type Config}
 import nexus/store.{type Store, type StoredMcpServer, StoredMcpServer}
 import nexus/support/crypto
@@ -40,6 +42,8 @@ import nexus/support/timing
 import nexus/tools
 import nexus/tools/mcp
 import nexus/tools/mcp_adapter
+import nexus/tools/mcp_http
+import nexus/tools/net
 import nexus/tools/plugin
 import nexus/tools/tool_provider.{type ToolDef}
 
@@ -113,20 +117,35 @@ pub type ServerStatus {
   Errored(reason: String)
 }
 
+/// Masked transport metadata for one MCP server — safe for Settings UI and
+/// logs. Never carries plaintext env or header values; only the configured
+/// key/header names are exposed.
+pub type TransportInfo {
+  StdioInfo(
+    command: String,
+    args: List(String),
+    configured_env_keys: List(String),
+  )
+  HttpInfo(url: String, configured_header_names: List(String))
+}
+
 /// Masked metadata for one MCP server — safe for Settings UI and logs.
-/// Never carries plaintext env values; `configured_env_keys` lists the keys
-/// of stored environment variables only.
+/// Never carries plaintext env or header values.
 pub type McpServerInfo {
   McpServerInfo(
     name: String,
     enabled: Bool,
     status: ServerStatus,
-    command: String,
-    args: List(String),
-    configured_env_keys: List(String),
+    transport: TransportInfo,
     timeout_ms: Option(Int),
     tools: List(ToolDef),
   )
+}
+
+/// Transport-specific creation payload for `Add`.
+pub type TransportAdd {
+  AddStdio(command: String, args: List(String), env: Dict(String, String))
+  AddHttp(url: String, headers: Dict(String, String))
 }
 
 /// Mutation payload for `Add`.
@@ -134,24 +153,48 @@ pub type AddParams {
   AddParams(
     name: String,
     enabled: Bool,
-    command: String,
-    args: List(String),
-    env: Dict(String, String),
+    transport: TransportAdd,
     timeout_ms: Option(Int),
   )
 }
 
-/// Mutation payload for `Update`:
-/// - `env_updates`: env keys to set/overwrite (merged into existing stored env).
-/// - `clear_env`: env keys to explicitly remove.
-pub type UpdateParams {
-  UpdateParams(
-    enabled: Bool,
+/// Transport-specific update payload for `Update`:
+/// - `Stdio`: `env_updates` merges into existing env; `clear_env` removes keys.
+/// - `Http`: `header_updates` merges into existing headers (case-insensitive);
+///   `clear_headers` removes header names (case-insensitive).
+/// Switching transport clears the previous transport's secret column.
+pub type TransportUpdate {
+  UpdateStdio(
     command: String,
     args: List(String),
     env_updates: Dict(String, String),
     clear_env: List(String),
+  )
+  UpdateHttp(
+    url: String,
+    header_updates: Dict(String, String),
+    clear_headers: List(String),
+  )
+}
+
+/// Transport kind discriminator used for optimistic concurrency checks on
+/// `Update` so a stale form cannot silently overwrite a server whose transport
+/// changed concurrently.
+pub type TransportKind {
+  StdioTransport
+  HttpTransport
+}
+
+/// Mutation payload for `Update`.
+/// When `expected_transport` is `Some(kind)`, `Update` fails atomically if the
+/// stored row's transport no longer matches `kind` (preventing stale forms from
+/// accidentally switching transport and clearing the other secret column).
+pub type UpdateParams {
+  UpdateParams(
+    enabled: Bool,
+    transport: TransportUpdate,
     timeout_ms: Option(Int),
+    expected_transport: Option(TransportKind),
   )
 }
 
@@ -174,7 +217,7 @@ pub fn describe(error: RegistryError) -> String {
     AlreadyExists -> "an MCP server with that name already exists"
     ValidationError(reason) -> reason
     DecryptFailed -> crypto.describe(crypto.AuthenticationFailed)
-    KeyOperationFailed -> "MCP server env encryption failed"
+    KeyOperationFailed -> "MCP server secret encryption failed"
     StoreFailed(reason) -> reason
     StartFailed(reason) -> reason
   }
@@ -218,7 +261,7 @@ type ServerRecord {
     row: StoredMcpServer,
     proc_name: Name(tool_provider.Msg),
     args: List(String),
-    configured_env_keys: List(String),
+    configured_secret_keys: List(String),
     status: ServerStatus,
     tools: List(ToolDef),
     running: Option(RunningActor),
@@ -455,7 +498,7 @@ fn boot_all(
             row: row,
             proc_name: proc_name,
             args: args,
-            configured_env_keys: [],
+            configured_secret_keys: [],
             status: Disabled,
             tools: [],
             running: None,
@@ -470,7 +513,7 @@ fn boot_all(
             #(row.name, proc_name),
             ..to_probe
           ])
-          Error(#(reason, args, env_keys)) -> {
+          Error(#(reason, args, secret_keys)) -> {
             log.error("mcp_registry", "enabled MCP server failed at boot", [
               log.str("server", row.name),
               log.str("error", reason),
@@ -480,7 +523,7 @@ fn boot_all(
                 row: row,
                 proc_name: proc_name,
                 args: args,
-                configured_env_keys: env_keys,
+                configured_secret_keys: secret_keys,
                 status: Errored(reason),
                 tools: [],
                 running: None,
@@ -501,45 +544,63 @@ fn boot_enabled_row(
   proc_name: Name(tool_provider.Msg),
   parsed_args: Result(List(String), Nil),
 ) -> Result(ServerRecord, #(String, List(String), List(String))) {
-  let args = result.unwrap(parsed_args, [])
+  let fallback_args = result.unwrap(parsed_args, [])
   use Nil <- result.try(
     validate_name(row.name)
-    |> result.map_error(fn(r) { #(r, args, []) }),
+    |> result.map_error(fn(r) { #(r, fallback_args, []) }),
   )
-  use args <- result.try(
-    parsed_args
-    |> result.replace_error(#("stored args_json is invalid JSON", [], [])),
-  )
-  use Nil <- result.try(case row.transport {
-    "stdio" -> Ok(Nil)
-    "http" -> Error(#("HTTP MCP transport is not supported yet", args, []))
-    other -> Error(#("unsupported MCP transport: " <> other, args, []))
+  use #(server, args, secret_keys) <- result.try(case row.transport {
+    "stdio" -> {
+      use args <- result.try(
+        parsed_args
+        |> result.replace_error(#("stored args_json is invalid JSON", [], [])),
+      )
+      use env_dict <- result.try(
+        decrypt_env(key, row.name, row.env_encrypted)
+        |> result.map_error(fn(r) { #(r, args, []) }),
+      )
+      let env_keys = sorted_keys(env_dict)
+      use server <- result.try(
+        validate_server_config(
+          row.name,
+          option.unwrap(row.command, ""),
+          args,
+          env_dict,
+          row.timeout_ms,
+        )
+        |> result.map_error(fn(r) { #(r, args, env_keys) }),
+      )
+      Ok(#(server, args, env_keys))
+    }
+    "http" -> {
+      use headers_dict <- result.try(
+        decrypt_headers(key, row.name, row.headers_encrypted)
+        |> result.map_error(fn(r) { #(r, [], []) }),
+      )
+      let header_names = sorted_keys(headers_dict)
+      use server <- result.try(
+        validate_http_config(
+          row.name,
+          option.unwrap(row.url, ""),
+          headers_dict,
+          row.timeout_ms,
+        )
+        |> result.map_error(fn(r) { #(r, [], header_names) }),
+      )
+      Ok(#(server, [], header_names))
+    }
+    other -> Error(#("unsupported MCP transport: " <> other, fallback_args, []))
   })
-  use env_dict <- result.try(
-    decrypt_env(key, row.name, row.env_encrypted)
-    |> result.map_error(fn(r) { #(r, args, []) }),
-  )
-  let env_keys = sorted_keys(env_dict)
-  use server <- result.try(
-    validate_server_config(
-      row.name,
-      option.unwrap(row.command, ""),
-      args,
-      env_dict,
-      row.timeout_ms,
-    )
-    |> result.map_error(fn(r) { #(r, args, env_keys) }),
-  )
   let deadline_ms = option.unwrap(server.timeout_ms, cfg.plugin_timeout_ms)
   use running <- result.try(
     start_adapter_only(factory, self, server, proc_name, deadline_ms)
-    |> result.map_error(fn(r) { #(r, args, env_keys) }),
+    |> result.map_error(fn(r) { #(r, args, secret_keys) }),
   )
   Ok(ServerRecord(
     row: row,
     proc_name: proc_name,
     args: args,
-    configured_env_keys: env_keys,
+    configured_secret_keys: secret_keys,
     status: Running,
     tools: [],
     running: Some(running),
@@ -639,68 +700,96 @@ fn handle_add(
     Ok(Nil) ->
       case dict.has_key(state.records, name) {
         True -> #(state, Error(AlreadyExists))
-        False ->
-          case
-            validate_server_config(
-              name,
-              params.command,
-              params.args,
-              params.env,
-              params.timeout_ms,
-            )
-          {
-            Error(reason) -> #(state, Error(ValidationError(reason)))
-            Ok(server) ->
-              case encrypt_env(state.key, name, params.env) {
-                Error(err) -> #(state, Error(err))
-                Ok(env_encrypted) -> {
-                  let #(cmd, args) = case server.transport {
-                    mcp.Stdio(command:, args:, ..) -> #(command, args)
-                    mcp.Http(..) ->
-                      panic as "HTTP transport cannot be persisted yet"
-                  }
-                  let now = timing.wall_now_s()
-                  let row =
-                    StoredMcpServer(
-                      name: name,
-                      enabled: params.enabled,
-                      transport: "stdio",
-                      command: Some(cmd),
-                      args_json: encode_string_list(args),
-                      env_encrypted: env_encrypted,
-                      url: None,
-                      headers_encrypted: None,
-                      timeout_ms: server.timeout_ms,
-                      key_version: 1,
-                      created_at: now,
-                      updated_at: now,
+        False -> {
+          let now = timing.wall_now_s()
+          let prepared = case params.transport {
+            AddStdio(command:, args:, env:) -> {
+              use server <- result.try(
+                validate_server_config(
+                  name,
+                  command,
+                  args,
+                  env,
+                  params.timeout_ms,
+                )
+                |> result.map_error(ValidationError),
+              )
+              use env_encrypted <- result.try(encrypt_env(state.key, name, env))
+              let assert mcp.Stdio(command: cmd, args: clean_args, ..) =
+                server.transport
+              let row =
+                StoredMcpServer(
+                  name: name,
+                  enabled: params.enabled,
+                  transport: "stdio",
+                  command: Some(cmd),
+                  args_json: encode_string_list(clean_args),
+                  env_encrypted: env_encrypted,
+                  url: None,
+                  headers_encrypted: None,
+                  timeout_ms: server.timeout_ms,
+                  key_version: 1,
+                  created_at: now,
+                  updated_at: now,
+                )
+              Ok(#(server, row, sorted_keys(env)))
+            }
+            AddHttp(url:, headers:) -> {
+              use server <- result.try(
+                validate_http_config(name, url, headers, params.timeout_ms)
+                |> result.map_error(ValidationError),
+              )
+              use headers_encrypted <- result.try(encrypt_headers(
+                state.key,
+                name,
+                headers,
+              ))
+              let assert mcp.Http(url: clean_url, ..) = server.transport
+              let row =
+                StoredMcpServer(
+                  name: name,
+                  enabled: params.enabled,
+                  transport: "http",
+                  command: None,
+                  args_json: "[]",
+                  env_encrypted: None,
+                  url: Some(clean_url),
+                  headers_encrypted: headers_encrypted,
+                  timeout_ms: server.timeout_ms,
+                  key_version: 1,
+                  created_at: now,
+                  updated_at: now,
+                )
+              Ok(#(server, row, sorted_keys(headers)))
+            }
+          }
+          case prepared {
+            Error(err) -> #(state, Error(err))
+            Ok(#(server, row, secret_keys)) ->
+              case state.store.upsert_mcp_server(row) {
+                Error(err) -> #(state, Error(StoreFailed(err)))
+                Ok(Nil) -> {
+                  let proc_name = tool_provider.name(name)
+                  let rec =
+                    reconcile_after_persist(
+                      state,
+                      row,
+                      proc_name,
+                      server,
+                      secret_keys,
+                      None,
                     )
-                  case state.store.upsert_mcp_server(row) {
-                    Error(err) -> #(state, Error(StoreFailed(err)))
-                    Ok(Nil) -> {
-                      let proc_name = tool_provider.name(name)
-                      let env_keys = sorted_keys(params.env)
-                      let rec =
-                        reconcile_after_persist(
-                          state,
-                          row,
-                          proc_name,
-                          server,
-                          env_keys,
-                          None,
-                        )
-                      let next_state =
-                        State(
-                          ..state,
-                          records: dict.insert(state.records, name, rec),
-                        )
-                      notify_change(next_state)
-                      #(next_state, Ok(to_info(next_state.key, rec)))
-                    }
-                  }
+                  let next_state =
+                    State(
+                      ..state,
+                      records: dict.insert(state.records, name, rec),
+                    )
+                  notify_change(next_state)
+                  #(next_state, Ok(to_info(next_state.key, rec)))
                 }
               }
           }
+        }
       }
   }
 }
@@ -713,17 +802,52 @@ fn handle_update(
   case dict.get(state.records, name) {
     Error(Nil) -> #(state, Error(Unknown))
     Ok(rec) ->
-      case rec.row.transport {
-        "stdio" -> handle_stdio_update(state, name, rec, params)
-        "http" -> #(
-          state,
-          Error(ValidationError("HTTP MCP transport is not supported yet")),
-        )
-        other -> #(
-          state,
-          Error(ValidationError("unsupported MCP transport: " <> other)),
-        )
+      case
+        check_expected_transport(rec.row.transport, params.expected_transport)
+      {
+        Error(reason) -> #(state, Error(ValidationError(reason)))
+        Ok(Nil) ->
+          case params.transport {
+            UpdateStdio(command:, args:, env_updates:, clear_env:) ->
+              handle_stdio_update(
+                state,
+                name,
+                rec,
+                params.enabled,
+                command,
+                args,
+                env_updates,
+                clear_env,
+                params.timeout_ms,
+              )
+            UpdateHttp(url:, header_updates:, clear_headers:) ->
+              handle_http_update(
+                state,
+                name,
+                rec,
+                params.enabled,
+                url,
+                header_updates,
+                clear_headers,
+                params.timeout_ms,
+              )
+          }
       }
+  }
+}
+
+fn check_expected_transport(
+  stored: String,
+  expected: Option(TransportKind),
+) -> Result(Nil, String) {
+  case expected {
+    None -> Ok(Nil)
+    Some(StdioTransport) if stored == "stdio" -> Ok(Nil)
+    Some(HttpTransport) if stored == "http" -> Ok(Nil)
+    Some(_) ->
+      Error(
+        "MCP server transport changed since this form was opened; reload and try again",
+      )
   }
 }
 
@@ -731,55 +855,56 @@ fn handle_stdio_update(
   state: State,
   name: String,
   rec: ServerRecord,
-  params: UpdateParams,
+  enabled: Bool,
+  command: String,
+  args: List(String),
+  env_updates: Dict(String, String),
+  clear_env: List(String),
+  timeout_ms: Option(Int),
 ) -> #(State, Result(McpServerInfo, RegistryError)) {
-  let existing_env_res = decrypt_env(state.key, name, rec.row.env_encrypted)
-  let merged_env_res = case existing_env_res {
-    Ok(existing) -> {
-      let after_clear =
-        list.fold(params.clear_env, existing, fn(acc, k) { dict.delete(acc, k) })
-      let merged =
-        dict.fold(params.env_updates, after_clear, fn(acc, k, v) {
-          dict.insert(acc, k, v)
-        })
-      Ok(merged)
-    }
-    Error(_) ->
-      // Undecryptable existing envelope: allow recovery when disabling or
-      // replacing without relying on old keys.
-      case params.enabled {
-        False -> Ok(params.env_updates)
-        True -> Error(DecryptFailed)
+  let merged_env_res = case rec.row.transport == "stdio" {
+    False ->
+      // Switching transport to stdio: discard old transport's secret column
+      // and start fresh with the submitted env entries.
+      Ok(env_updates)
+    True ->
+      case decrypt_env(state.key, name, rec.row.env_encrypted) {
+        Ok(existing) -> {
+          let after_clear =
+            list.fold(clear_env, existing, fn(acc, k) { dict.delete(acc, k) })
+          let merged =
+            dict.fold(env_updates, after_clear, fn(acc, k, v) {
+              dict.insert(acc, k, v)
+            })
+          Ok(merged)
+        }
+        Error(_) ->
+          // Undecryptable existing envelope: allow recovery when disabling or
+          // replacing without relying on old keys.
+          case enabled {
+            False -> Ok(env_updates)
+            True -> Error(DecryptFailed)
+          }
       }
   }
   case merged_env_res {
     Error(err) -> #(state, Error(err))
     Ok(merged_env) ->
-      case
-        validate_server_config(
-          name,
-          params.command,
-          params.args,
-          merged_env,
-          params.timeout_ms,
-        )
-      {
+      case validate_server_config(name, command, args, merged_env, timeout_ms) {
         Error(reason) -> #(state, Error(ValidationError(reason)))
         Ok(server) ->
           case encrypt_env(state.key, name, merged_env) {
             Error(err) -> #(state, Error(err))
             Ok(env_encrypted) -> {
-              let #(cmd, args) = case server.transport {
-                mcp.Stdio(command:, args:, ..) -> #(command, args)
-                mcp.Http(..) -> panic as "HTTP transport cannot be persisted yet"
-              }
+              let assert mcp.Stdio(command: cmd, args: clean_args, ..) =
+                server.transport
               let new_row =
                 StoredMcpServer(
                   ..rec.row,
-                  enabled: params.enabled,
+                  enabled: enabled,
                   transport: "stdio",
                   command: Some(cmd),
-                  args_json: encode_string_list(args),
+                  args_json: encode_string_list(clean_args),
                   env_encrypted: env_encrypted,
                   url: None,
                   headers_encrypted: None,
@@ -787,31 +912,121 @@ fn handle_stdio_update(
                   key_version: 1,
                   updated_at: timing.wall_now_s(),
                 )
-              case state.store.upsert_mcp_server(new_row) {
-                Error(err) -> #(state, Error(StoreFailed(err)))
-                Ok(Nil) -> {
-                  let env_keys = sorted_keys(merged_env)
-                  let updated_rec =
-                    reconcile_after_persist(
-                      state,
-                      new_row,
-                      rec.proc_name,
-                      server,
-                      env_keys,
-                      rec.running,
-                    )
-                  let next_state =
-                    State(
-                      ..state,
-                      records: dict.insert(state.records, name, updated_rec),
-                    )
-                  notify_change(next_state)
-                  #(next_state, Ok(to_info(next_state.key, updated_rec)))
-                }
-              }
+              persist_and_reconcile_update(
+                state,
+                name,
+                rec,
+                new_row,
+                server,
+                sorted_keys(merged_env),
+              )
             }
           }
       }
+  }
+}
+
+fn handle_http_update(
+  state: State,
+  name: String,
+  rec: ServerRecord,
+  enabled: Bool,
+  url: String,
+  header_updates: Dict(String, String),
+  clear_headers: List(String),
+  timeout_ms: Option(Int),
+) -> #(State, Result(McpServerInfo, RegistryError)) {
+  case has_case_insensitive_duplicate_keys(header_updates) {
+    True -> #(
+      state,
+      Error(ValidationError(
+        "duplicate HTTP header names (header names are case-insensitive)",
+      )),
+    )
+    False -> {
+      let merged_headers_res = case rec.row.transport == "http" {
+        False ->
+          // Switching transport to http: discard old transport's secret column
+          // and start fresh with the submitted headers.
+          Ok(header_updates)
+        True ->
+          case decrypt_headers(state.key, name, rec.row.headers_encrypted) {
+            Ok(existing) ->
+              Ok(merge_headers(existing, header_updates, clear_headers))
+            Error(_) ->
+              // Undecryptable existing envelope: allow recovery when disabling
+              // without relying on old headers.
+              case enabled {
+                False -> Ok(header_updates)
+                True -> Error(DecryptFailed)
+              }
+          }
+      }
+      case merged_headers_res {
+        Error(err) -> #(state, Error(err))
+        Ok(merged_headers) ->
+          case validate_http_config(name, url, merged_headers, timeout_ms) {
+            Error(reason) -> #(state, Error(ValidationError(reason)))
+            Ok(server) ->
+              case encrypt_headers(state.key, name, merged_headers) {
+                Error(err) -> #(state, Error(err))
+                Ok(headers_encrypted) -> {
+                  let assert mcp.Http(url: clean_url, ..) = server.transport
+                  let new_row =
+                    StoredMcpServer(
+                      ..rec.row,
+                      enabled: enabled,
+                      transport: "http",
+                      command: None,
+                      args_json: "[]",
+                      env_encrypted: None,
+                      url: Some(clean_url),
+                      headers_encrypted: headers_encrypted,
+                      timeout_ms: server.timeout_ms,
+                      key_version: 1,
+                      updated_at: timing.wall_now_s(),
+                    )
+                  persist_and_reconcile_update(
+                    state,
+                    name,
+                    rec,
+                    new_row,
+                    server,
+                    sorted_keys(merged_headers),
+                  )
+                }
+              }
+          }
+      }
+    }
+  }
+}
+
+fn persist_and_reconcile_update(
+  state: State,
+  name: String,
+  rec: ServerRecord,
+  new_row: StoredMcpServer,
+  server: mcp.McpServer,
+  secret_keys: List(String),
+) -> #(State, Result(McpServerInfo, RegistryError)) {
+  case state.store.upsert_mcp_server(new_row) {
+    Error(err) -> #(state, Error(StoreFailed(err)))
+    Ok(Nil) -> {
+      let updated_rec =
+        reconcile_after_persist(
+          state,
+          new_row,
+          rec.proc_name,
+          server,
+          secret_keys,
+          rec.running,
+        )
+      let next_state =
+        State(..state, records: dict.insert(state.records, name, updated_rec))
+      notify_change(next_state)
+      #(next_state, Ok(to_info(next_state.key, updated_rec)))
+    }
   }
 }
 
@@ -883,70 +1098,64 @@ fn handle_set_enabled(
             }
           }
         }
-        True ->
-          case rec.row.transport {
-            "stdio" ->
-              case decrypt_env(state.key, name, rec.row.env_encrypted) {
-                Error(_) -> #(state, Error(DecryptFailed))
-                Ok(env_dict) ->
-                  case
-                    validate_server_config(
-                      name,
-                      option.unwrap(rec.row.command, ""),
-                      rec.args,
-                      env_dict,
-                      rec.row.timeout_ms,
-                    )
-                  {
-                    Error(reason) -> #(state, Error(ValidationError(reason)))
-                    Ok(server) -> {
-                      let new_row =
-                        StoredMcpServer(
-                          ..rec.row,
-                          enabled: True,
-                          updated_at: timing.wall_now_s(),
-                        )
-                      case state.store.upsert_mcp_server(new_row) {
-                        Error(err) -> #(state, Error(StoreFailed(err)))
-                        Ok(Nil) -> {
-                          let env_keys = sorted_keys(env_dict)
-                          let updated_rec =
-                            reconcile_after_persist(
-                              state,
-                              new_row,
-                              rec.proc_name,
-                              server,
-                              env_keys,
-                              rec.running,
-                            )
-                          let next_state =
-                            State(
-                              ..state,
-                              records: dict.insert(
-                                state.records,
-                                name,
-                                updated_rec,
-                              ),
-                            )
-                          notify_change(next_state)
-                          #(
-                            next_state,
-                            Ok(to_info(next_state.key, updated_rec)),
-                          )
-                        }
-                      }
-                    }
-                  }
-              }
-            "http" -> #(
-              state,
-              Error(ValidationError("HTTP MCP transport is not supported yet")),
-            )
-            other -> #(
-              state,
-              Error(ValidationError("unsupported MCP transport: " <> other)),
-            )
+        True -> {
+          let enabled_res = case rec.row.transport {
+            "stdio" -> {
+              use env_dict <- result.try(
+                decrypt_env(state.key, name, rec.row.env_encrypted)
+                |> result.replace_error(DecryptFailed),
+              )
+              use server <- result.try(
+                validate_server_config(
+                  name,
+                  option.unwrap(rec.row.command, ""),
+                  rec.args,
+                  env_dict,
+                  rec.row.timeout_ms,
+                )
+                |> result.map_error(ValidationError),
+              )
+              Ok(#(server, sorted_keys(env_dict)))
+            }
+            "http" -> {
+              use headers_dict <- result.try(
+                decrypt_headers(state.key, name, rec.row.headers_encrypted)
+                |> result.replace_error(DecryptFailed),
+              )
+              use server <- result.try(
+                validate_http_config(
+                  name,
+                  option.unwrap(rec.row.url, ""),
+                  headers_dict,
+                  rec.row.timeout_ms,
+                )
+                |> result.map_error(ValidationError),
+              )
+              Ok(#(server, sorted_keys(headers_dict)))
+            }
+            other ->
+              Error(ValidationError("unsupported MCP transport: " <> other))
           }
+          case enabled_res {
+            Error(err) -> #(state, Error(err))
+            Ok(#(server, secret_keys)) -> {
+              let new_row =
+                StoredMcpServer(
+                  ..rec.row,
+                  enabled: True,
+                  updated_at: timing.wall_now_s(),
+                )
+              persist_and_reconcile_update(
+                state,
+                name,
+                rec,
+                new_row,
+                server,
+                secret_keys,
+              )
+            }
+          }
+        }
       }
   }
 }
@@ -998,7 +1207,7 @@ fn reconcile_after_persist(
   row: StoredMcpServer,
   proc_name: Name(tool_provider.Msg),
   server: mcp.McpServer,
-  env_keys: List(String),
+  secret_keys: List(String),
   existing_running: Option(RunningActor),
 ) -> ServerRecord {
   let args = case server.transport {
@@ -1019,7 +1228,7 @@ fn reconcile_after_persist(
         row: row,
         proc_name: proc_name,
         args: args,
-        configured_env_keys: env_keys,
+        configured_secret_keys: secret_keys,
         status: Errored(reason),
         tools: [],
         running: existing_running,
@@ -1031,7 +1240,7 @@ fn reconcile_after_persist(
         row: row,
         proc_name: proc_name,
         args: args,
-        configured_env_keys: env_keys,
+        configured_secret_keys: secret_keys,
         status: Disabled,
         tools: [],
         running: None,
@@ -1058,7 +1267,7 @@ fn reconcile_after_persist(
             row: row,
             proc_name: proc_name,
             args: args,
-            configured_env_keys: env_keys,
+            configured_secret_keys: secret_keys,
             status: Errored(reason),
             tools: [],
             running: None,
@@ -1071,7 +1280,7 @@ fn reconcile_after_persist(
                 row: row,
                 proc_name: proc_name,
                 args: args,
-                configured_env_keys: env_keys,
+                configured_secret_keys: secret_keys,
                 status: Running,
                 tools: defs,
                 running: Some(running),
@@ -1085,7 +1294,7 @@ fn reconcile_after_persist(
                 row: row,
                 proc_name: proc_name,
                 args: args,
-                configured_env_keys: env_keys,
+                configured_secret_keys: secret_keys,
                 status: Errored(reason),
                 tools: [],
                 running: Some(running),
@@ -1215,7 +1424,105 @@ pub fn validate_server_config(
       False -> Ok(Nil)
     },
   )
-  use Nil <- result.try(case timeout_ms {
+  use Nil <- result.try(validate_timeout(timeout_ms))
+  Ok(mcp.McpServer(
+    name: name,
+    transport: mcp.Stdio(command: cmd, args: args, env: env_pairs),
+    timeout_ms: timeout_ms,
+  ))
+}
+
+/// Validate an HTTP MCP server configuration (URL, custom headers, timeout).
+pub fn validate_http_config(
+  name: String,
+  url: String,
+  headers: Dict(String, String),
+  timeout_ms: Option(Int),
+) -> Result(mcp.McpServer, String) {
+  use clean_url <- result.try(validate_http_url(url))
+  use header_pairs <- result.try(validate_http_headers(headers))
+  use Nil <- result.try(validate_timeout(timeout_ms))
+  Ok(mcp.McpServer(
+    name: name,
+    transport: mcp.Http(url: clean_url, headers: header_pairs),
+    timeout_ms: timeout_ms,
+  ))
+}
+
+fn validate_http_url(url: String) -> Result(String, String) {
+  let clean_url = string.trim(url)
+  use Nil <- result.try(case clean_url == "" {
+    True -> Error("URL must be a non-empty http or https URL")
+    False -> Ok(Nil)
+  })
+  use Nil <- result.try(case contains_control_or_space(clean_url) {
+    True -> Error("URL must not contain control characters or whitespace")
+    False -> Ok(Nil)
+  })
+  use parsed <- result.try(
+    uri.parse(clean_url) |> result.replace_error("invalid URL"),
+  )
+  use Nil <- result.try(case parsed.port {
+    Some(port) if port < 1 || port > 65_535 ->
+      Error("URL port must be between 1 and 65535")
+    _ -> Ok(Nil)
+  })
+  use validated <- result.try(net.validate_url(clean_url, True))
+  // Normalize only the scheme prefix to lowercase (Hackney requires lowercase
+  // `http://` / `https://`) while preserving authority, path, and query verbatim.
+  case string.split_once(validated.url, "://") {
+    Ok(#(_raw_scheme, rest)) -> Ok(validated.scheme <> "://" <> rest)
+    Error(Nil) -> Error("invalid URL")
+  }
+}
+
+fn validate_http_headers(
+  headers: Dict(String, String),
+) -> Result(List(#(String, String)), String) {
+  use Nil <- result.try(case has_case_insensitive_duplicate_keys(headers) {
+    True ->
+      Error("duplicate HTTP header names (header names are case-insensitive)")
+    False -> Ok(Nil)
+  })
+  let pairs =
+    headers
+    |> dict.to_list
+    |> list.sort(fn(a, b) { string.compare(a.0, b.0) })
+  use Nil <- result.try(
+    list.try_each(pairs, fn(pair) {
+      let #(header_name, header_value) = pair
+      use Nil <- result.try(case is_http_header_token(header_name) {
+        True -> Ok(Nil)
+        False ->
+          Error(
+            "HTTP header names must be non-empty RFC 9110 tokens (no spaces, ':', or control characters)",
+          )
+      })
+      use Nil <- result.try(case mcp_http.is_reserved_header(header_name) {
+        True ->
+          Error(
+            "HTTP header '"
+            <> header_name
+            <> "' is reserved and managed by the MCP HTTP transport",
+          )
+        False -> Ok(Nil)
+      })
+      case is_valid_header_value(header_value) {
+        True -> Ok(Nil)
+        False ->
+          Error(
+            "HTTP header value for '"
+            <> header_name
+            <> "' must not contain CR, LF, NUL, or control characters",
+          )
+      }
+    }),
+  )
+  Ok(pairs)
+}
+
+fn validate_timeout(timeout_ms: Option(Int)) -> Result(Nil, String) {
+  case timeout_ms {
     Some(ms) if ms >= config.plugin_timeout_floor_ms -> Ok(Nil)
     Some(_) ->
       Error(
@@ -1224,12 +1531,88 @@ pub fn validate_server_config(
         <> " ms",
       )
     None -> Ok(Nil)
+  }
+}
+
+/// True when `s` contains anything outside printable ASCII (`0x21..0x7E`):
+/// ASCII control characters, space, DEL, and non-ASCII whitespace/control
+/// codepoints (e.g. U+00A0, U+2028) that `net.validate_url` does not screen.
+fn contains_control_or_space(s: String) -> Bool {
+  s
+  |> string.to_utf_codepoints
+  |> list.any(fn(cp) {
+    let n = string.utf_codepoint_to_int(cp)
+    n < 0x21 || n > 0x7E
   })
-  Ok(mcp.McpServer(
-    name: name,
-    transport: mcp.Stdio(command: cmd, args: args, env: env_pairs),
-    timeout_ms: timeout_ms,
-  ))
+}
+
+/// RFC 9110 §5.6.2 token: `1*tchar`.
+fn is_http_header_token(name: String) -> Bool {
+  case string.to_utf_codepoints(name) {
+    [] -> False
+    cps -> list.all(cps, is_tchar)
+  }
+}
+
+fn is_tchar(cp: UtfCodepoint) -> Bool {
+  let n = string.utf_codepoint_to_int(cp)
+  // ALPHA / DIGIT
+  { n >= 0x30 && n <= 0x39 }
+  || { n >= 0x41 && n <= 0x5A }
+  || { n >= 0x61 && n <= 0x7A }
+  // ! # $ % & ' * + - . ^ _ ` | ~
+  || n == 0x21
+  || n == 0x23
+  || n == 0x24
+  || n == 0x25
+  || n == 0x26
+  || n == 0x27
+  || n == 0x2A
+  || n == 0x2B
+  || n == 0x2D
+  || n == 0x2E
+  || n == 0x5E
+  || n == 0x5F
+  || n == 0x60
+  || n == 0x7C
+  || n == 0x7E
+}
+
+/// RFC 9110 §5.5 field-value hygiene: reject CR, LF, NUL, DEL, and all other
+/// ASCII control characters except HTAB (0x09).
+fn is_valid_header_value(value: String) -> Bool {
+  value
+  |> string.to_utf_codepoints
+  |> list.all(fn(cp) {
+    let n = string.utf_codepoint_to_int(cp)
+    n == 0x09 || { n >= 0x20 && n != 0x7F }
+  })
+}
+
+fn has_case_insensitive_duplicate_keys(values: Dict(String, String)) -> Bool {
+  let lowered =
+    values
+    |> dict.keys
+    |> list.map(string.lowercase)
+  list.length(lowered) != list.length(list.unique(lowered))
+}
+
+fn merge_headers(
+  existing: Dict(String, String),
+  updates: Dict(String, String),
+  clear: List(String),
+) -> Dict(String, String) {
+  let clear_lower = list.map(clear, string.lowercase)
+  let after_clear =
+    dict.filter(existing, fn(k, _v) {
+      !list.contains(clear_lower, string.lowercase(k))
+    })
+  dict.fold(updates, after_clear, fn(acc, k, v) {
+    let target = string.lowercase(k)
+    let without_same =
+      dict.filter(acc, fn(ek, _ev) { string.lowercase(ek) != target })
+    dict.insert(without_same, k, v)
+  })
 }
 
 fn aad(server_name: String) -> String {
@@ -1241,6 +1624,23 @@ fn decrypt_env(
   server_name: String,
   envelope: Option(BitArray),
 ) -> Result(Dict(String, String), String) {
+  decrypt_secret_dict(key, server_name, "env", envelope)
+}
+
+fn decrypt_headers(
+  key: BitArray,
+  server_name: String,
+  envelope: Option(BitArray),
+) -> Result(Dict(String, String), String) {
+  decrypt_secret_dict(key, server_name, "headers", envelope)
+}
+
+fn decrypt_secret_dict(
+  key: BitArray,
+  server_name: String,
+  label: String,
+  envelope: Option(BitArray),
+) -> Result(Dict(String, String), String) {
   case envelope {
     None -> Ok(dict.new())
     Some(bytes) -> {
@@ -1249,7 +1649,9 @@ fn decrypt_env(
         |> result.map_error(crypto.describe),
       )
       parse_string_dict(plaintext)
-      |> result.map_error(fn(_) { "decrypted env payload is invalid JSON" })
+      |> result.map_error(fn(_) {
+        "decrypted " <> label <> " payload is invalid JSON"
+      })
     }
   }
 }
@@ -1259,10 +1661,26 @@ fn encrypt_env(
   server_name: String,
   env: Dict(String, String),
 ) -> Result(Option(BitArray), RegistryError) {
-  case dict.is_empty(env) {
+  encrypt_secret_dict(key, server_name, env)
+}
+
+fn encrypt_headers(
+  key: BitArray,
+  server_name: String,
+  headers: Dict(String, String),
+) -> Result(Option(BitArray), RegistryError) {
+  encrypt_secret_dict(key, server_name, headers)
+}
+
+fn encrypt_secret_dict(
+  key: BitArray,
+  server_name: String,
+  values: Dict(String, String),
+) -> Result(Option(BitArray), RegistryError) {
+  case dict.is_empty(values) {
     True -> Ok(None)
     False -> {
-      let payload = encode_string_dict(env)
+      let payload = encode_string_dict(values)
       crypto.encrypt(key, aad(server_name), payload)
       |> result.map(Some)
       |> result.replace_error(KeyOperationFailed)
@@ -1301,27 +1719,51 @@ fn sorted_keys(values: Dict(String, a)) -> List(String) {
 }
 
 fn to_info(key: BitArray, rec: ServerRecord) -> McpServerInfo {
-  // For disabled/errored rows whose env was not decrypted at boot, lazily
-  // derive configured env key names (never values) on read; undecryptable
+  // For disabled/errored rows whose secrets were not decrypted at boot, lazily
+  // derive configured key/header names (never values) on read; undecryptable
   // envelopes degrade cleanly to [].
-  let configured_env_keys = case
-    rec.configured_env_keys,
-    rec.row.env_encrypted
-  {
-    [], Some(env) ->
-      case decrypt_env(key, rec.row.name, Some(env)) {
-        Ok(env_dict) -> sorted_keys(env_dict)
-        Error(_) -> []
+  let transport = case rec.row.transport {
+    "http" -> {
+      let configured_header_names = case
+        rec.configured_secret_keys,
+        rec.row.headers_encrypted
+      {
+        [], Some(headers) ->
+          case decrypt_headers(key, rec.row.name, Some(headers)) {
+            Ok(headers_dict) -> sorted_keys(headers_dict)
+            Error(_) -> []
+          }
+        keys, _ -> keys
       }
-    keys, _ -> keys
+      HttpInfo(
+        url: option.unwrap(rec.row.url, ""),
+        configured_header_names: configured_header_names,
+      )
+    }
+    _ -> {
+      let configured_env_keys = case
+        rec.configured_secret_keys,
+        rec.row.env_encrypted
+      {
+        [], Some(env) ->
+          case decrypt_env(key, rec.row.name, Some(env)) {
+            Ok(env_dict) -> sorted_keys(env_dict)
+            Error(_) -> []
+          }
+        keys, _ -> keys
+      }
+      StdioInfo(
+        command: option.unwrap(rec.row.command, ""),
+        args: rec.args,
+        configured_env_keys: configured_env_keys,
+      )
+    }
   }
   McpServerInfo(
     name: rec.row.name,
     enabled: rec.row.enabled,
     status: rec.status,
-    command: option.unwrap(rec.row.command, ""),
-    args: rec.args,
-    configured_env_keys: configured_env_keys,
+    transport: transport,
     timeout_ms: rec.row.timeout_ms,
     tools: rec.tools,
   )

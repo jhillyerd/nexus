@@ -879,7 +879,9 @@ pub fn build_delete_headers(
   list.append(base, safe_custom)
 }
 
-fn is_reserved_header(name: String) -> Bool {
+/// True when `name` is a transport-managed header that custom HTTP MCP headers
+/// must not override (case-insensitive).
+pub fn is_reserved_header(name: String) -> Bool {
   case string.lowercase(string.trim(name)) {
     "content-type"
     | "accept"

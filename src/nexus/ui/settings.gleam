@@ -49,7 +49,8 @@ import nexus/support/rescue
 import nexus/support/timing
 import nexus/thread/utility
 import nexus/tools/mcp_registry.{
-  type AddParams, type McpServerInfo, type UpdateParams, AddParams, UpdateParams,
+  type AddParams, type McpServerInfo, type UpdateParams, AddParams, AddStdio,
+  HttpInfo, StdioInfo, UpdateParams, UpdateStdio,
 }
 import nexus/tools/plugin_registry.{
   type ConfigureParams, type PluginInfo, ConfigureParams,
@@ -7406,7 +7407,11 @@ fn bot_mcp_picker(
             }
             let detail = case s.status {
               mcp_registry.Errored(reason) -> truncate_preview(reason, 120)
-              _ -> s.command
+              _ ->
+                case s.transport {
+                  StdioInfo(command:, ..) -> command
+                  HttpInfo(url:, ..) -> url
+                }
             }
             html.label([attr.class("checkbox-field tool-option")], [
               html.input([
@@ -10611,11 +10616,28 @@ fn mcp_row(state: State, s: McpServerInfo) -> Element(Msg) {
   let toggling = state.pending_op == Some(TogglingMcp(s.name))
   let deleting = state.pending_op == Some(DeletingMcp(s.name))
   let busy = option.is_some(state.pending_op)
+  let is_http = case s.transport {
+    HttpInfo(..) -> True
+    StdioInfo(..) -> False
+  }
   let tool_names =
     list.map(s.tools, fn(t) { tool_provider.qualified(s.name, t.name) })
-  let cmd_preview = case s.args {
-    [] -> s.command
-    args -> s.command <> " " <> string.join(args, " ")
+  let cmd_preview = case s.transport {
+    StdioInfo(command:, args: [], ..) -> command
+    StdioInfo(command:, args:, ..) -> command <> " " <> string.join(args, " ")
+    HttpInfo(url:, ..) -> url
+  }
+  let secret_meta = case s.transport {
+    StdioInfo(configured_env_keys: [], ..) -> element.none()
+    StdioInfo(configured_env_keys: keys, ..) ->
+      html.span([attr.class("provider-sub mono-meta")], [
+        html.text("Env keys: " <> string.join(keys, ", ")),
+      ])
+    HttpInfo(configured_header_names: [], ..) -> element.none()
+    HttpInfo(configured_header_names: names, ..) ->
+      html.span([attr.class("provider-sub mono-meta")], [
+        html.text("Headers: " <> string.join(names, ", ")),
+      ])
   }
   html.div([attr.class("provider-row"), attr.data("mcp-name", s.name)], [
     html.div([attr.class("provider-main")], [
@@ -10642,13 +10664,7 @@ fn mcp_row(state: State, s: McpServerInfo) -> Element(Msg) {
             html.text("Tools: " <> string.join(names, ", ")),
           ])
       },
-      case s.configured_env_keys {
-        [] -> element.none()
-        keys ->
-          html.span([attr.class("provider-sub mono-meta")], [
-            html.text("Env keys: " <> string.join(keys, ", ")),
-          ])
-      },
+      secret_meta,
     ]),
     html.div([attr.class("row-controls")], [
       settings_control(
@@ -10672,12 +10688,15 @@ fn mcp_row(state: State, s: McpServerInfo) -> Element(Msg) {
       ),
       settings_control(
         "Edit",
-        "Edit this MCP server",
+        case is_http {
+          True -> "HTTP MCP editing is not yet available"
+          False -> "Edit this MCP server"
+        },
         "Edit MCP server " <> s.name,
-        saving || toggling || deleting,
+        saving || toggling || deleting || is_http,
         False,
         McpEditToggled(s.name),
-        edit_disclosure(is_edit, "edit-mcp-" <> s.name <> "-dialog"),
+        edit_disclosure(is_edit && !is_http, "edit-mcp-" <> s.name <> "-dialog"),
       ),
       settings_control(
         "Delete",
@@ -10952,6 +10971,35 @@ fn mcp_edit_dialog(
   s: McpServerInfo,
   saving: Bool,
 ) -> Element(Msg) {
+  case s.transport {
+    // Phase 3 interim: HTTP edit form lands in Phase 4 (nexus-w0vv). Never
+    // render/submit the stdio form for an HTTP server, because UpdateStdio
+    // would switch transport and wipe url/headers_encrypted.
+    HttpInfo(..) -> element.none()
+    StdioInfo(
+      command: edit_command,
+      args: edit_args,
+      configured_env_keys: edit_env_keys,
+    ) ->
+      mcp_stdio_edit_dialog(
+        state,
+        s,
+        saving,
+        edit_command,
+        edit_args,
+        edit_env_keys,
+      )
+  }
+}
+
+fn mcp_stdio_edit_dialog(
+  state: State,
+  s: McpServerInfo,
+  saving: Bool,
+  edit_command: String,
+  edit_args: List(String),
+  edit_env_keys: List(String),
+) -> Element(Msg) {
   let gen = int.to_string(state.edit_mcp_gen)
   let dialog_id = "edit-mcp-" <> s.name <> "-dialog"
   let title_id = dialog_id <> "-title"
@@ -10992,7 +11040,7 @@ fn mcp_edit_dialog(
             attr.id("edit-mcp-" <> s.name <> "-form"),
             attr.class("provider-form"),
             attr.action("#"),
-            mcp_edit_submitted(s.name, s.configured_env_keys),
+            mcp_edit_submitted(s.name, edit_env_keys),
           ],
           [
             keyed.element("div", [attr.class("settings-pop-body")], [
@@ -11029,7 +11077,7 @@ fn mcp_edit_dialog(
                     attr.id("edit-mcp-" <> s.name <> "-command"),
                     attr.type_("text"),
                     attr.name("command"),
-                    attr.value(s.command),
+                    attr.value(edit_command),
                     attr.aria("required", "true"),
                     touched_input(),
                   ]),
@@ -11048,7 +11096,7 @@ fn mcp_edit_dialog(
                       attr.rows(3),
                       touched_input(),
                     ],
-                    string.join(s.args, "\n"),
+                    string.join(edit_args, "\n"),
                   ),
                 ]),
               ),
@@ -11068,7 +11116,7 @@ fn mcp_edit_dialog(
                   ]),
                 ]),
               ),
-              #("env-clear-" <> gen, case s.configured_env_keys {
+              #("env-clear-" <> gen, case edit_env_keys {
                 [] -> element.none()
                 keys ->
                   html.div([attr.class("form-field")], [
@@ -11173,9 +11221,7 @@ fn mcp_add_submitted() -> attr.Attribute(Msg) {
       Ok(AddParams(
         name: name,
         enabled: enabled,
-        command: command,
-        args: args,
-        env: env,
+        transport: AddStdio(command: command, args: args, env: env),
         timeout_ms: timeout_ms,
       ))
     }
@@ -11204,11 +11250,14 @@ fn mcp_edit_submitted(
       use env_updates <- result.try(parse_env_lines(env_raw))
       Ok(UpdateParams(
         enabled: enabled,
-        command: command,
-        args: args,
-        env_updates: env_updates,
-        clear_env: clear_env,
+        transport: UpdateStdio(
+          command: command,
+          args: args,
+          env_updates: env_updates,
+          clear_env: clear_env,
+        ),
         timeout_ms: timeout_ms,
+        expected_transport: Some(mcp_registry.StdioTransport),
       ))
     }
     McpEditSubmitted(name, parsed)
