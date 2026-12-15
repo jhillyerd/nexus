@@ -174,6 +174,16 @@ pub type Msg {
     reply: Subject(Result(Nil, String)),
   )
   DeleteMcpServer(name: String, reply: Subject(Result(Nil, String)))
+  // ---- mcp_server_oauth rows (docs/plans/mcp-oauth.md, Phase 1) ----
+  GetMcpServerOAuth(
+    name: String,
+    reply: Subject(Result(option.Option(store.StoredMcpServerOAuth), String)),
+  )
+  UpsertMcpServerOAuth(
+    oauth: store.StoredMcpServerOAuth,
+    reply: Subject(Result(Nil, String)),
+  )
+  DeleteMcpServerOAuth(name: String, reply: Subject(Result(Nil, String)))
   // ---- account & session rows (docs/plans/completed/auth.md, Phase 1) ----
   CountAccounts(reply: Subject(Result(Int, String)))
   ListAccounts(reply: Subject(Result(List(store.StoredAccount), String)))
@@ -567,6 +577,21 @@ pub fn seam(store_actor: Subject(Msg)) -> store.Store {
     delete_mcp_server: fn(name) {
       actor.call(store_actor, call_timeout_ms, fn(reply) {
         DeleteMcpServer(name, reply)
+      })
+    },
+    get_mcp_server_oauth: fn(name) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        GetMcpServerOAuth(name, reply)
+      })
+    },
+    upsert_mcp_server_oauth: fn(oauth) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        UpsertMcpServerOAuth(oauth, reply)
+      })
+    },
+    delete_mcp_server_oauth: fn(name) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        DeleteMcpServerOAuth(name, reply)
       })
     },
     count_accounts: fn() {
@@ -1566,6 +1591,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
               name: row.name,
               enabled: row.enabled,
               transport: row.transport,
+              auth_mode: row.auth_mode,
               command: row.command,
               args_json: row.args_json,
               env_encrypted: row.env_encrypted,
@@ -1590,6 +1616,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           server.name,
           server.enabled,
           server.transport,
+          server.auth_mode,
           option.unwrap(server.command, ""),
           server.args_json,
           key_param(server.env_encrypted),
@@ -1608,6 +1635,66 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
     DeleteMcpServer(name, reply) -> {
       let result =
         sql.delete_mcp_server(state.db, name)
+        |> result.map(fn(_) { Nil })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    // ---- mcp_server_oauth rows (docs/plans/mcp-oauth.md, Phase 1) ----
+    GetMcpServerOAuth(name, reply) -> {
+      let result =
+        sql.get_mcp_server_oauth(state.db, name)
+        |> result.map(fn(returned) {
+          case returned.rows {
+            [row] -> {
+              let token_expires_at = case row.token_expires_s {
+                0 -> None
+                s -> Some(s)
+              }
+              Some(store.StoredMcpServerOAuth(
+                mcp_server_name: row.mcp_server_name,
+                client_id: row.client_id,
+                authorization_endpoint: row.authorization_endpoint,
+                token_endpoint: row.token_endpoint,
+                scopes: row.scopes,
+                secrets_encrypted: row.secrets_encrypted,
+                token_expires_at: token_expires_at,
+                key_version: row.key_version,
+                updated_at: row.updated_s,
+              ))
+            }
+            _ -> None
+          }
+        })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    UpsertMcpServerOAuth(oauth, reply) -> {
+      let result =
+        sql.upsert_mcp_server_oauth(
+          state.db,
+          oauth.mcp_server_name,
+          option.unwrap(oauth.client_id, ""),
+          option.unwrap(oauth.authorization_endpoint, ""),
+          option.unwrap(oauth.token_endpoint, ""),
+          oauth.scopes,
+          key_param(oauth.secrets_encrypted),
+          option.unwrap(oauth.token_expires_at, 0),
+          oauth.key_version,
+          oauth.updated_at,
+        )
+        |> result.map(fn(_) { Nil })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    DeleteMcpServerOAuth(name, reply) -> {
+      let result =
+        sql.delete_mcp_server_oauth(state.db, name)
         |> result.map(fn(_) { Nil })
         |> result.map_error(query_error)
       process.send(reply, result)

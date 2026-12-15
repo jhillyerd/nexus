@@ -772,6 +772,26 @@ delete from mcp_server where name = $1
   |> pog.execute(db)
 }
 
+/// Hard delete one MCP server OAuth row by server name.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn delete_mcp_server_oauth(
+  db: pog.Connection,
+  mcp_server_name: String,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Hard delete one MCP server OAuth row by server name.
+delete from mcp_server_oauth where mcp_server_name = $1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(mcp_server_name))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// Hard delete (token revoke): removing the row removes the node's
 /// authority.
 ///
@@ -1526,6 +1546,87 @@ where kind = 'bot'
 "
   |> pog.query
   |> pog.parameter(pog.text(bot_id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `get_mcp_server_oauth` query
+/// defined in `./src/nexus/store/sql/get_mcp_server_oauth.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type GetMcpServerOauthRow {
+  GetMcpServerOauthRow(
+    mcp_server_name: String,
+    client_id: Option(String),
+    authorization_endpoint: Option(String),
+    token_endpoint: Option(String),
+    scopes: String,
+    secrets_encrypted: Option(BitArray),
+    token_expires_s: Int,
+    key_version: Int,
+    updated_s: Int,
+  )
+}
+
+/// One stored MCP server OAuth row by server name.
+/// Ciphertext rides along untouched: decryption lives in mcp_registry.
+/// `token_expires_at` uses the 0 sentinel when NULL (same pattern as
+/// get_account.sql / list_api_keys_for_account.sql).
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn get_mcp_server_oauth(
+  db: pog.Connection,
+  mcp_server_name: String,
+) -> Result(pog.Returned(GetMcpServerOauthRow), pog.QueryError) {
+  let decoder = {
+    use mcp_server_name <- decode.field(0, decode.string)
+    use client_id <- decode.field(1, decode.optional(decode.string))
+    use authorization_endpoint <- decode.field(
+      2,
+      decode.optional(decode.string),
+    )
+    use token_endpoint <- decode.field(3, decode.optional(decode.string))
+    use scopes <- decode.field(4, decode.string)
+    use secrets_encrypted <- decode.field(5, decode.optional(decode.bit_array))
+    use token_expires_s <- decode.field(6, decode.int)
+    use key_version <- decode.field(7, decode.int)
+    use updated_s <- decode.field(8, decode.int)
+    decode.success(GetMcpServerOauthRow(
+      mcp_server_name:,
+      client_id:,
+      authorization_endpoint:,
+      token_endpoint:,
+      scopes:,
+      secrets_encrypted:,
+      token_expires_s:,
+      key_version:,
+      updated_s:,
+    ))
+  }
+
+  "-- One stored MCP server OAuth row by server name.
+-- Ciphertext rides along untouched: decryption lives in mcp_registry.
+-- `token_expires_at` uses the 0 sentinel when NULL (same pattern as
+-- get_account.sql / list_api_keys_for_account.sql).
+select
+  mcp_server_name,
+  client_id,
+  authorization_endpoint,
+  token_endpoint,
+  scopes,
+  secrets_encrypted,
+  coalesce(extract(epoch from token_expires_at)::int8, 0) as token_expires_s,
+  key_version,
+  extract(epoch from updated_at)::int8 as updated_s
+from mcp_server_oauth
+where mcp_server_name = $1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(mcp_server_name))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -2899,6 +3000,7 @@ pub type ListMcpServersRow {
     name: String,
     enabled: Bool,
     transport: String,
+    auth_mode: String,
     command: Option(String),
     args_json: String,
     env_encrypted: Option(BitArray),
@@ -2924,19 +3026,21 @@ pub fn list_mcp_servers(
     use name <- decode.field(0, decode.string)
     use enabled <- decode.field(1, decode.bool)
     use transport <- decode.field(2, decode.string)
-    use command <- decode.field(3, decode.optional(decode.string))
-    use args_json <- decode.field(4, decode.string)
-    use env_encrypted <- decode.field(5, decode.optional(decode.bit_array))
-    use url <- decode.field(6, decode.optional(decode.string))
-    use headers_encrypted <- decode.field(7, decode.optional(decode.bit_array))
-    use timeout_ms <- decode.field(8, decode.optional(decode.int))
-    use key_version <- decode.field(9, decode.int)
-    use created_s <- decode.field(10, decode.int)
-    use updated_s <- decode.field(11, decode.int)
+    use auth_mode <- decode.field(3, decode.string)
+    use command <- decode.field(4, decode.optional(decode.string))
+    use args_json <- decode.field(5, decode.string)
+    use env_encrypted <- decode.field(6, decode.optional(decode.bit_array))
+    use url <- decode.field(7, decode.optional(decode.string))
+    use headers_encrypted <- decode.field(8, decode.optional(decode.bit_array))
+    use timeout_ms <- decode.field(9, decode.optional(decode.int))
+    use key_version <- decode.field(10, decode.int)
+    use created_s <- decode.field(11, decode.int)
+    use updated_s <- decode.field(12, decode.int)
     decode.success(ListMcpServersRow(
       name:,
       enabled:,
       transport:,
+      auth_mode:,
       command:,
       args_json:,
       env_encrypted:,
@@ -2955,6 +3059,7 @@ select
   name,
   enabled,
   transport,
+  auth_mode,
   command,
   args_json,
   env_encrypted,
@@ -4315,12 +4420,13 @@ pub fn upsert_mcp_server(
   arg_3: String,
   arg_4: String,
   arg_5: String,
-  arg_6: BitArray,
-  arg_7: String,
-  arg_8: BitArray,
-  arg_9: Int,
+  arg_6: String,
+  arg_7: BitArray,
+  arg_8: String,
+  arg_9: BitArray,
   arg_10: Int,
-  arg_11: Float,
+  arg_11: Int,
+  arg_12: Float,
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
@@ -4334,6 +4440,7 @@ insert into mcp_server (
   name,
   enabled,
   transport,
+  auth_mode,
   command,
   args_json,
   env_encrypted,
@@ -4348,19 +4455,21 @@ values (
   $1,
   $2,
   $3,
-  nullif($4, ''),
-  $5,
-  nullif($6, ''::bytea),
-  nullif($7, ''),
-  nullif($8, ''::bytea),
-  nullif($9, 0),
-  $10,
-  to_timestamp($11),
-  to_timestamp($11)
+  $4,
+  nullif($5, ''),
+  $6,
+  nullif($7, ''::bytea),
+  nullif($8, ''),
+  nullif($9, ''::bytea),
+  nullif($10, 0),
+  $11,
+  to_timestamp($12),
+  to_timestamp($12)
 )
 on conflict (name) do update set
   enabled = excluded.enabled,
   transport = excluded.transport,
+  auth_mode = excluded.auth_mode,
   command = excluded.command,
   args_json = excluded.args_json,
   env_encrypted = excluded.env_encrypted,
@@ -4376,12 +4485,85 @@ on conflict (name) do update set
   |> pog.parameter(pog.text(arg_3))
   |> pog.parameter(pog.text(arg_4))
   |> pog.parameter(pog.text(arg_5))
-  |> pog.parameter(pog.bytea(arg_6))
-  |> pog.parameter(pog.text(arg_7))
-  |> pog.parameter(pog.bytea(arg_8))
-  |> pog.parameter(pog.int(arg_9))
+  |> pog.parameter(pog.text(arg_6))
+  |> pog.parameter(pog.bytea(arg_7))
+  |> pog.parameter(pog.text(arg_8))
+  |> pog.parameter(pog.bytea(arg_9))
   |> pog.parameter(pog.int(arg_10))
-  |> pog.parameter(pog.float(arg_11))
+  |> pog.parameter(pog.int(arg_11))
+  |> pog.parameter(pog.float(arg_12))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Insert or update an MCP server's OAuth 2.1 metadata and encrypted secrets.
+/// Nullable columns use empty sentinels (`''` for text, `''::bytea` for bytea,
+/// `0::bigint` for epoch seconds) because squirrel parameters cannot be
+/// nullable (same pattern as upsert_mcp_server.sql / insert_api_key.sql).
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn upsert_mcp_server_oauth(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: String,
+  arg_3: String,
+  arg_4: String,
+  arg_5: String,
+  arg_6: BitArray,
+  arg_7: Int,
+  arg_8: Int,
+  arg_9: Int,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Insert or update an MCP server's OAuth 2.1 metadata and encrypted secrets.
+-- Nullable columns use empty sentinels (`''` for text, `''::bytea` for bytea,
+-- `0::bigint` for epoch seconds) because squirrel parameters cannot be
+-- nullable (same pattern as upsert_mcp_server.sql / insert_api_key.sql).
+insert into mcp_server_oauth (
+  mcp_server_name,
+  client_id,
+  authorization_endpoint,
+  token_endpoint,
+  scopes,
+  secrets_encrypted,
+  token_expires_at,
+  key_version,
+  updated_at
+)
+values (
+  $1,
+  nullif($2, ''),
+  nullif($3, ''),
+  nullif($4, ''),
+  $5,
+  nullif($6, ''::bytea),
+  to_timestamp(nullif($7, 0::bigint)),
+  $8,
+  to_timestamp($9::bigint)
+)
+on conflict (mcp_server_name) do update set
+  client_id = excluded.client_id,
+  authorization_endpoint = excluded.authorization_endpoint,
+  token_endpoint = excluded.token_endpoint,
+  scopes = excluded.scopes,
+  secrets_encrypted = excluded.secrets_encrypted,
+  token_expires_at = excluded.token_expires_at,
+  key_version = excluded.key_version,
+  updated_at = excluded.updated_at
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.text(arg_3))
+  |> pog.parameter(pog.text(arg_4))
+  |> pog.parameter(pog.text(arg_5))
+  |> pog.parameter(pog.bytea(arg_6))
+  |> pog.parameter(pog.int(arg_7))
+  |> pog.parameter(pog.int(arg_8))
+  |> pog.parameter(pog.int(arg_9))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }

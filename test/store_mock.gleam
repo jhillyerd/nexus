@@ -58,6 +58,8 @@ pub type Event {
   EvUpsertPlugin(name: String)
   EvUpsertMcpServer(name: String)
   EvDeleteMcpServer(name: String)
+  EvUpsertMcpServerOAuth(name: String)
+  EvDeleteMcpServerOAuth(name: String)
   EvInsertAccount(id: String)
   EvUpdateAccountRole(id: String, role: auth.Role)
   EvDisableAccount(id: String)
@@ -192,6 +194,16 @@ pub type MockMsg {
     reply: Subject(Result(Nil, String)),
   )
   DeleteMcpServer(name: String, reply: Subject(Result(Nil, String)))
+  // ---- mcp_server_oauth rows (docs/plans/mcp-oauth.md, Phase 1) ----
+  GetMcpServerOAuth(
+    name: String,
+    reply: Subject(Result(option.Option(store.StoredMcpServerOAuth), String)),
+  )
+  UpsertMcpServerOAuth(
+    oauth: store.StoredMcpServerOAuth,
+    reply: Subject(Result(Nil, String)),
+  )
+  DeleteMcpServerOAuth(name: String, reply: Subject(Result(Nil, String)))
   // ---- account & session rows (docs/plans/completed/auth.md, Phase 1) ----
   CountAccounts(reply: Subject(Result(Int, String)))
   ListAccounts(reply: Subject(Result(List(store.StoredAccount), String)))
@@ -344,6 +356,7 @@ type State {
     workspaces: Dict(String, store.StoredWorkspace),
     plugins: Dict(String, store.StoredPlugin),
     mcp_servers: Dict(String, store.StoredMcpServer),
+    mcp_server_oauth: Dict(String, store.StoredMcpServerOAuth),
     accounts: Dict(String, store.StoredAccount),
     sessions: Dict(String, store.StoredAccountSession),
     api_keys: Dict(String, store.StoredApiKey),
@@ -444,6 +457,7 @@ pub fn start() -> Subject(MockMsg) {
           workspaces: dict.new(),
           plugins: dict.new(),
           mcp_servers: dict.new(),
+          mcp_server_oauth: dict.new(),
           accounts: dict.new(),
           sessions: dict.new(),
           api_keys: dict.new(),
@@ -562,6 +576,15 @@ pub fn seam(mock: Subject(MockMsg)) -> Store {
     },
     delete_mcp_server: fn(name) {
       call(mock, 5000, fn(r) { DeleteMcpServer(name, r) })
+    },
+    get_mcp_server_oauth: fn(name) {
+      call(mock, 5000, fn(r) { GetMcpServerOAuth(name, r) })
+    },
+    upsert_mcp_server_oauth: fn(oauth) {
+      call(mock, 5000, fn(r) { UpsertMcpServerOAuth(oauth, r) })
+    },
+    delete_mcp_server_oauth: fn(name) {
+      call(mock, 5000, fn(r) { DeleteMcpServerOAuth(name, r) })
     },
     count_accounts: fn() { call(mock, 5000, CountAccounts) },
     list_accounts: fn() { call(mock, 5000, ListAccounts) },
@@ -2360,8 +2383,8 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
     UpsertMcpServer(server, reply) -> {
       // Mirror Postgres's `mcp_server_transport_columns_check` so offline tests
       // catch transport/column mismatches before hitting a live database.
-      let valid = case server.transport {
-        "stdio" ->
+      let valid = case server.transport, server.auth_mode {
+        "stdio", "headers" ->
           case server.command, server.url, server.headers_encrypted {
             Some(cmd), None, None if cmd != "" -> Ok(Nil)
             _, _, _ ->
@@ -2369,7 +2392,11 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
                 "mcp_server_transport_columns_check violated: stdio requires non-empty command and NULL url/headers_encrypted",
               )
           }
-        "http" ->
+        "stdio", "oauth" ->
+          Error(
+            "mcp_server_auth_mode_transport_check violated: stdio requires auth_mode = 'headers'",
+          )
+        "http", "headers" | "http", "oauth" ->
           case server.url, server.command, server.env_encrypted {
             Some(u), None, None if u != "" -> Ok(Nil)
             _, _, _ ->
@@ -2377,7 +2404,9 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
                 "mcp_server_transport_columns_check violated: http requires non-empty url and NULL command/env_encrypted",
               )
           }
-        other -> Error("mcp_server_transport_check violated: " <> other)
+        "stdio", other | "http", other ->
+          Error("mcp_server_auth_mode_check violated: " <> other)
+        other, _ -> Error("mcp_server_transport_check violated: " <> other)
       }
       case valid {
         Error(err) -> {
@@ -2413,7 +2442,93 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
         State(
           ..state,
           mcp_servers: dict.delete(state.mcp_servers, name),
+          mcp_server_oauth: dict.delete(state.mcp_server_oauth, name),
           events: [EvDeleteMcpServer(name), ..state.events],
+        ),
+      )
+    }
+
+    // ---- mcp_server_oauth rows (docs/plans/mcp-oauth.md, Phase 1) ----
+    GetMcpServerOAuth(name, reply) -> {
+      let found = case dict.get(state.mcp_server_oauth, name) {
+        Ok(row) -> Some(row)
+        Error(_) -> None
+      }
+      process.send(reply, Ok(found))
+      actor.continue(state)
+    }
+
+    UpsertMcpServerOAuth(oauth, reply) -> {
+      case dict.has_key(state.mcp_servers, oauth.mcp_server_name) {
+        False -> {
+          process.send(
+            reply,
+            Error(
+              "mcp_server_oauth_mcp_server_name_fkey violated: unknown mcp_server "
+              <> oauth.mcp_server_name,
+            ),
+          )
+          actor.continue(state)
+        }
+        True -> {
+          let non_empty_str = fn(v) {
+            case v {
+              Some("") -> None
+              other -> other
+            }
+          }
+          let non_empty_bytes = fn(v) {
+            case v {
+              Some(<<>>) -> None
+              other -> other
+            }
+          }
+          let non_zero_epoch = fn(v) {
+            case v {
+              Some(0) -> None
+              other -> other
+            }
+          }
+          let normalized =
+            store.StoredMcpServerOAuth(
+              mcp_server_name: oauth.mcp_server_name,
+              client_id: non_empty_str(oauth.client_id),
+              authorization_endpoint: non_empty_str(
+                oauth.authorization_endpoint,
+              ),
+              token_endpoint: non_empty_str(oauth.token_endpoint),
+              scopes: oauth.scopes,
+              secrets_encrypted: non_empty_bytes(oauth.secrets_encrypted),
+              token_expires_at: non_zero_epoch(oauth.token_expires_at),
+              key_version: oauth.key_version,
+              updated_at: oauth.updated_at,
+            )
+          process.send(reply, Ok(Nil))
+          actor.continue(
+            State(
+              ..state,
+              mcp_server_oauth: dict.insert(
+                state.mcp_server_oauth,
+                oauth.mcp_server_name,
+                normalized,
+              ),
+              events: [
+                EvUpsertMcpServerOAuth(oauth.mcp_server_name),
+                ..state.events
+              ],
+            ),
+          )
+        }
+      }
+    }
+
+    DeleteMcpServerOAuth(name, reply) -> {
+      process.send(reply, Ok(Nil))
+      actor.continue(
+        State(
+          ..state,
+          mcp_server_oauth: dict.delete(state.mcp_server_oauth, name),
+          events: [EvDeleteMcpServerOAuth(name), ..state.events],
         ),
       )
     }

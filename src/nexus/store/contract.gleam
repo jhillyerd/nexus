@@ -52,6 +52,7 @@ pub fn cases() -> List(Case) {
     ),
     Case("accounts_and_sessions", case_accounts_and_sessions),
     Case("api_keys", case_api_keys),
+    Case("mcp_servers_and_oauth", case_mcp_servers_and_oauth),
   ]
 }
 
@@ -2322,4 +2323,178 @@ fn case_api_keys(s: Store) -> Result(Nil, String) {
     s.get_api_key_by_token_hash(key3.token_hash),
   ))
   expect_eq("key3 cascaded", after_cascade, None)
+}
+
+fn case_mcp_servers_and_oauth(s: Store) -> Result(Nil, String) {
+  let key = bit_array.from_string("0123456789abcdef0123456789abcdef")
+  let now = timing.wall_now_s()
+
+  // Missing OAuth row returns Ok(None).
+  use initial <- result.try(expect_ok(
+    "get_mcp_server_oauth missing",
+    s.get_mcp_server_oauth("ha"),
+  ))
+  use _ <- result.try(expect_eq("missing oauth is None", initial, None))
+
+  // CHECK constraint: stdio + oauth is rejected.
+  let bad_stdio_oauth =
+    store.StoredMcpServer(
+      name: "bad_stdio",
+      enabled: True,
+      transport: "stdio",
+      auth_mode: "oauth",
+      command: Some("./mcp"),
+      args_json: "[]",
+      env_encrypted: None,
+      url: None,
+      headers_encrypted: None,
+      timeout_ms: None,
+      key_version: 1,
+      created_at: now,
+      updated_at: now,
+    )
+  use _ <- result.try(expect_err(
+    "stdio with oauth rejected",
+    s.upsert_mcp_server(bad_stdio_oauth),
+  ))
+
+  // CHECK constraint: unknown auth_mode is rejected.
+  let bad_auth_mode =
+    store.StoredMcpServer(
+      name: "bad_mode",
+      enabled: True,
+      transport: "http",
+      auth_mode: "mtls",
+      command: None,
+      args_json: "[]",
+      env_encrypted: None,
+      url: Some("https://ha.example.com/api/mcp/assist"),
+      headers_encrypted: None,
+      timeout_ms: None,
+      key_version: 1,
+      created_at: now,
+      updated_at: now,
+    )
+  use _ <- result.try(expect_err(
+    "unknown auth_mode rejected",
+    s.upsert_mcp_server(bad_auth_mode),
+  ))
+
+  // FK constraint: orphan mcp_server_oauth row is rejected.
+  let orphan =
+    store.StoredMcpServerOAuth(
+      mcp_server_name: "ha",
+      client_id: Some("https://nexus.example.com/oauth/client.json"),
+      authorization_endpoint: Some("https://ha.example.com/auth/authorize"),
+      token_endpoint: Some("https://ha.example.com/auth/token"),
+      scopes: "",
+      secrets_encrypted: None,
+      token_expires_at: None,
+      key_version: 1,
+      updated_at: now,
+    )
+  use _ <- result.try(expect_err(
+    "orphan oauth rejected",
+    s.upsert_mcp_server_oauth(orphan),
+  ))
+
+  // Insert HTTP server with auth_mode = "oauth" and stdio server with "headers".
+  let ha =
+    store.StoredMcpServer(
+      name: "ha",
+      enabled: True,
+      transport: "http",
+      auth_mode: "oauth",
+      command: None,
+      args_json: "[]",
+      env_encrypted: None,
+      url: Some("https://ha.example.com/api/mcp/assist"),
+      headers_encrypted: None,
+      timeout_ms: Some(15_000),
+      key_version: 1,
+      created_at: now,
+      updated_at: now,
+    )
+  use _ <- result.try(expect_ok("upsert ha", s.upsert_mcp_server(ha)))
+
+  use servers <- result.try(expect_ok("list_mcp_servers", s.list_mcp_servers()))
+  use ha_row <- result.try(case servers {
+    [row] -> Ok(row)
+    other ->
+      Error("expected 1 mcp_server, got " <> string.inspect(list.length(other)))
+  })
+  use _ <- result.try(expect_eq("ha auth_mode", ha_row.auth_mode, "oauth"))
+
+  // Upsert OAuth row with ciphertext and expiry, then verify round-trip.
+  let secrets_plain =
+    "{\"access_token\":\"at1\",\"refresh_token\":\"rt1\",\"client_secret\":null}"
+  let assert Ok(secrets_ct) =
+    crypto.encrypt(key, "mcp_server_oauth:ha", secrets_plain)
+  let oauth1 =
+    store.StoredMcpServerOAuth(
+      mcp_server_name: "ha",
+      client_id: Some("https://nexus.example.com/oauth/client.json"),
+      authorization_endpoint: Some("https://ha.example.com/auth/authorize"),
+      token_endpoint: Some("https://ha.example.com/auth/token"),
+      scopes: "read write",
+      secrets_encrypted: Some(secrets_ct),
+      token_expires_at: Some(now + 1800),
+      key_version: 1,
+      updated_at: now,
+    )
+  use _ <- result.try(expect_ok(
+    "upsert_mcp_server_oauth 1",
+    s.upsert_mcp_server_oauth(oauth1),
+  ))
+  use got1 <- result.try(expect_ok(
+    "get_mcp_server_oauth 1",
+    s.get_mcp_server_oauth("ha"),
+  ))
+  use _ <- result.try(expect_eq("oauth1 round-trip", got1, Some(oauth1)))
+
+  // Conflict upsert overwrites and clears optional columns to NULL.
+  let oauth2 =
+    store.StoredMcpServerOAuth(
+      mcp_server_name: "ha",
+      client_id: None,
+      authorization_endpoint: None,
+      token_endpoint: Some("https://ha.example.com/auth/token"),
+      scopes: "",
+      secrets_encrypted: None,
+      token_expires_at: None,
+      key_version: 2,
+      updated_at: now + 60,
+    )
+  use _ <- result.try(expect_ok(
+    "upsert_mcp_server_oauth 2",
+    s.upsert_mcp_server_oauth(oauth2),
+  ))
+  use got2 <- result.try(expect_ok(
+    "get_mcp_server_oauth 2",
+    s.get_mcp_server_oauth("ha"),
+  ))
+  use _ <- result.try(expect_eq("oauth2 round-trip", got2, Some(oauth2)))
+
+  // Explicit delete_mcp_server_oauth removes row but keeps parent server.
+  use _ <- result.try(expect_ok(
+    "delete_mcp_server_oauth",
+    s.delete_mcp_server_oauth("ha"),
+  ))
+  use after_del <- result.try(expect_ok(
+    "get after delete_mcp_server_oauth",
+    s.get_mcp_server_oauth("ha"),
+  ))
+  use _ <- result.try(expect_eq("oauth deleted", after_del, None))
+
+  // Re-insert OAuth row and verify ON DELETE CASCADE from delete_mcp_server.
+  use _ <- result.try(expect_ok(
+    "upsert_mcp_server_oauth for cascade",
+    s.upsert_mcp_server_oauth(oauth1),
+  ))
+  use _ <- result.try(expect_ok("delete_mcp_server", s.delete_mcp_server("ha")))
+  use after_cascade <- result.try(expect_ok(
+    "get after parent delete",
+    s.get_mcp_server_oauth("ha"),
+  ))
+  expect_eq("oauth cascaded on parent delete", after_cascade, None)
 }
