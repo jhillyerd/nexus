@@ -679,3 +679,151 @@ pub fn decode_token_response_rejects_non_bearer_and_empty_token_test() {
       panic as { "expected InvalidResponse, got: " <> string.inspect(other) }
   }
 }
+
+// ---------------------------------------------------------------------------
+// Additional spec-compliance & review regressions
+// ---------------------------------------------------------------------------
+
+pub fn normalize_origin_rejects_query_string_test() {
+  case mcp_oauth.normalize_origin("https://nexus.example.com/?tenant=a") {
+    Error(mcp_oauth.InvalidUrl(_, _)) -> Nil
+    other -> panic as { "expected InvalidUrl, got: " <> string.inspect(other) }
+  }
+}
+
+pub fn parse_www_authenticate_continues_past_bearer_without_param_test() {
+  let headers = [
+    #(
+      "WWW-Authenticate",
+      "Bearer realm=\"first\", Basic realm=\"other\", Bearer resource_metadata=\"https://mcp.example/prm\", scope=\"read\"",
+    ),
+  ]
+  mcp_oauth.parse_www_authenticate_resource_metadata(headers)
+  |> should.equal(Some("https://mcp.example/prm"))
+  mcp_oauth.parse_www_authenticate_scope(headers)
+  |> should.equal(Some("read"))
+}
+
+pub fn protected_resource_well_known_urls_preserve_query_test() {
+  mcp_oauth.protected_resource_well_known_urls(
+    "https://mcp.example/mcp?tenant=a",
+  )
+  |> should.equal(
+    Ok([
+      "https://mcp.example/.well-known/oauth-protected-resource/mcp?tenant=a",
+      "https://mcp.example/.well-known/oauth-protected-resource",
+    ]),
+  )
+}
+
+pub fn discover_rejects_mismatched_prm_resource_and_as_issuer_test() {
+  // Hinted PRM declaring a different resource must be rejected (RFC 9728 §3.3).
+  let bad_prm_client = fn(req: mcp_oauth.HttpRequest) {
+    case req.url {
+      "https://mcp.example/team-a" ->
+        Ok(mcp_oauth.HttpResponse(
+          status: 401,
+          headers: [
+            #(
+              "www-authenticate",
+              "Bearer resource_metadata=\"https://mcp.example/prm\"",
+            ),
+          ],
+          body: "",
+        ))
+      "https://mcp.example/prm" ->
+        Ok(mcp_oauth.HttpResponse(
+          status: 200,
+          headers: [],
+          body: "{\"resource\":\"https://mcp.example/team-b\",\"authorization_servers\":[\"https://auth.example\"]}",
+        ))
+      other -> Error("unexpected: " <> other)
+    }
+  }
+  case
+    mcp_oauth.discover_protected_resource(
+      bad_prm_client,
+      "https://mcp.example/team-a",
+    )
+  {
+    Error(mcp_oauth.InvalidMetadata(_)) -> Nil
+    other ->
+      panic as { "expected InvalidMetadata, got: " <> string.inspect(other) }
+  }
+
+  // AS metadata declaring a different issuer must be rejected (RFC 8414 §3.3).
+  let bad_issuer_client = fn(_req: mcp_oauth.HttpRequest) {
+    Ok(mcp_oauth.HttpResponse(
+      status: 200,
+      headers: [],
+      body: "{\"issuer\":\"https://other.example\",\"authorization_endpoint\":\"https://auth.example/authorize\",\"token_endpoint\":\"https://auth.example/token\"}",
+    ))
+  }
+  case
+    mcp_oauth.discover_authorization_server(
+      bad_issuer_client,
+      "https://auth.example/tenant",
+    )
+  {
+    Error(mcp_oauth.InvalidMetadata(_)) -> Nil
+    other ->
+      panic as { "expected InvalidMetadata, got: " <> string.inspect(other) }
+  }
+}
+
+pub fn decode_as_metadata_rejects_explicit_empty_pkce_methods_test() {
+  let empty_pkce =
+    "{\"authorization_endpoint\":\"https://ha.example.com/auth\",\"token_endpoint\":\"https://ha.example.com/token\",\"code_challenge_methods_supported\":[]}"
+  case mcp_oauth.decode_authorization_server_metadata(empty_pkce) {
+    Error(mcp_oauth.UnsupportedServer(_)) -> Nil
+    other ->
+      panic as { "expected UnsupportedServer, got: " <> string.inspect(other) }
+  }
+}
+
+pub fn register_client_validates_assigned_token_endpoint_auth_method_test() {
+  let post_client = fn(_req: mcp_oauth.HttpRequest) {
+    Ok(mcp_oauth.HttpResponse(
+      status: 201,
+      headers: [],
+      body: "{\"client_id\":\"cid-post\",\"client_secret\":\"sec-post\",\"token_endpoint_auth_method\":\"client_secret_post\"}",
+    ))
+  }
+  let assert Ok(reg) =
+    mcp_oauth.register_client(
+      post_client,
+      "https://auth.example/register",
+      "https://nexus.example.com/mcp/oauth/callback",
+      "nexus",
+    )
+  should.equal(reg.client_id, "cid-post")
+  should.equal(reg.client_secret, Some("sec-post"))
+
+  let basic_client = fn(_req: mcp_oauth.HttpRequest) {
+    Ok(mcp_oauth.HttpResponse(
+      status: 201,
+      headers: [],
+      body: "{\"client_id\":\"cid-basic\",\"client_secret\":\"sec-basic\",\"token_endpoint_auth_method\":\"client_secret_basic\"}",
+    ))
+  }
+  case
+    mcp_oauth.register_client(
+      basic_client,
+      "https://auth.example/register",
+      "https://nexus.example.com/mcp/oauth/callback",
+      "nexus",
+    )
+  {
+    Error(mcp_oauth.UnsupportedServer(_)) -> Nil
+    other ->
+      panic as { "expected UnsupportedServer, got: " <> string.inspect(other) }
+  }
+}
+
+pub fn opaque_credentials_preserve_exact_bytes_test() {
+  let assert Ok(tok) =
+    mcp_oauth.decode_token_response(
+      "{\"access_token\":\"tok-1\",\"token_type\":\"Bearer\",\"refresh_token\":\"ref-with-space \"}",
+    )
+  should.equal(tok.refresh_token, Some("ref-with-space "))
+}

@@ -110,7 +110,7 @@ pub type AuthorizationServerMetadata {
     authorization_endpoint: String,
     token_endpoint: String,
     registration_endpoint: Option(String),
-    code_challenge_methods_supported: List(String),
+    code_challenge_methods_supported: Option(List(String)),
     client_id_metadata_document_supported: Option(Bool),
     scopes_supported: List(String),
   )
@@ -311,11 +311,19 @@ fn has_forbidden_url_chars(s: String) -> Bool {
   })
 }
 
-/// Normalize a nexus public origin (validate + strip trailing `/`).
+/// Normalize a nexus public origin (validate + reject query + strip trailing `/`).
 pub fn normalize_origin(origin: String) -> Result(String, OAuthError) {
   let trimmed = strip_trailing_slashes(string.trim(origin))
   use _ <- result.try(validate_oauth_url(trimmed))
-  Ok(trimmed)
+  use parsed <- result.try(
+    uri.parse(trimmed)
+    |> result.replace_error(InvalidUrl(origin, "invalid URL")),
+  )
+  case parsed.query {
+    Some(_) ->
+      Error(InvalidUrl(origin, "origin must not include a query string"))
+    None -> Ok(trimmed)
+  }
 }
 
 /// Nexus's public Client ID Metadata Document URL (`<origin>/oauth/client.json`).
@@ -476,18 +484,31 @@ fn parse_bearer_param_from_headers(
   |> option.from_result
 }
 
-/// Parse `key=value` / `key="quoted"` auth-params belonging to a `Bearer`
+/// Parse `key=value` / `key="quoted"` auth-params belonging to any `Bearer`
 /// challenge within a `WWW-Authenticate` header value.
 pub fn parse_bearer_params(header_value: String) -> List(#(String, String)) {
-  case find_bearer_challenge_tail(header_value) {
-    None -> []
-    Some(tail) -> parse_auth_params(tail, [])
+  collect_bearer_params(header_value, [])
+}
+
+fn collect_bearer_params(
+  input: String,
+  acc: List(#(String, String)),
+) -> List(#(String, String)) {
+  case find_bearer_challenge_tail(input) {
+    None -> list.reverse(acc)
+    Some(tail) -> {
+      let #(next_acc, rest) = parse_auth_params(tail, acc)
+      case rest {
+        "" -> list.reverse(next_acc)
+        _ -> collect_bearer_params(rest, next_acc)
+      }
+    }
   }
 }
 
 fn find_bearer_challenge_tail(input: String) -> Option(String) {
   let trimmed = string.trim_start(input)
-  let lower = string.lowercase(trimmed)
+  let lower = string.lowercase(string.slice(trimmed, 0, 8))
   case
     string.starts_with(lower, "bearer ")
     || string.starts_with(lower, "bearer\t")
@@ -521,18 +542,19 @@ fn split_after_unquoted_comma(s: String, in_quotes: Bool) -> Option(String) {
 fn parse_auth_params(
   input: String,
   acc: List(#(String, String)),
-) -> List(#(String, String)) {
+) -> #(List(#(String, String)), String) {
   let trimmed = trim_ws_and_commas(input)
   case trimmed {
-    "" -> list.reverse(acc)
+    "" -> #(acc, "")
     _ ->
       case take_token(trimmed, "") {
-        #("", _) -> list.reverse(acc)
+        #("", _) -> #(acc, "")
         #(key, rest) -> {
           let after_key = string.trim_start(rest)
           case string.starts_with(after_key, "=") {
-            // No `=` means a new auth scheme challenge started (e.g. `, Basic ...`).
-            False -> list.reverse(acc)
+            // No `=` means a new auth scheme challenge started (e.g. `, Basic ...`);
+            // hand the remainder back so any subsequent `Bearer` challenge is still scanned.
+            False -> #(acc, trimmed)
             True -> {
               let val_start = string.trim_start(string.drop_start(after_key, 1))
               let #(val, remaining) = case string.starts_with(val_start, "\"") {
@@ -625,14 +647,19 @@ fn well_known_urls(
   use origin <- result.try(origin_from_parsed(target_url, parsed))
   let root = origin <> "/.well-known/" <> suffix
   let clean_path = strip_trailing_slashes(parsed.path)
-  case clean_path {
-    "" | "/" -> Ok([root])
-    path -> {
+  let query_suffix = case suffix == "oauth-protected-resource", parsed.query {
+    True, Some(q) if q != "" -> "?" <> q
+    _, _ -> ""
+  }
+  case clean_path, query_suffix {
+    "", "" | "/", "" -> Ok([root])
+    "", q | "/", q -> Ok([root <> q, root])
+    path, q -> {
       let path_with_slash = case string.starts_with(path, "/") {
         True -> path
         False -> "/" <> path
       }
-      Ok([root <> path_with_slash, root])
+      Ok([root <> path_with_slash <> q, root])
     }
   }
 }
@@ -708,12 +735,16 @@ pub fn discover_protected_resource(
   case hint_url {
     Some(prm_url) -> {
       use _ <- result.try(validate_oauth_url(prm_url))
-      use prm <- result.try(fetch_protected_resource_metadata(client, prm_url))
+      use prm <- result.try(fetch_protected_resource_metadata(
+        client,
+        prm_url,
+        mcp_url,
+      ))
       Ok(#(Some(prm), hint_scope))
     }
     None -> {
       use candidates <- result.try(protected_resource_well_known_urls(mcp_url))
-      use prm_opt <- result.try(fetch_first_prm(client, candidates))
+      use prm_opt <- result.try(fetch_first_prm(client, candidates, mcp_url))
       Ok(#(prm_opt, hint_scope))
     }
   }
@@ -722,6 +753,7 @@ pub fn discover_protected_resource(
 fn fetch_first_prm(
   client: HttpClient,
   candidates: List(String),
+  expected_resource: String,
 ) -> Result(Option(ProtectedResourceMetadata), OAuthError) {
   case candidates {
     [] -> Ok(None)
@@ -737,12 +769,13 @@ fn fetch_first_prm(
       case send_bounded(client, req) {
         Ok(resp) if resp.status == 200 -> {
           use prm <- result.try(decode_protected_resource_metadata(resp.body))
+          use _ <- result.try(verify_prm_resource(prm, expected_resource))
           Ok(Some(prm))
         }
-        Ok(_) -> fetch_first_prm(client, rest)
+        Ok(_) -> fetch_first_prm(client, rest, expected_resource)
         Error(ResponseTooLarge(_) as err) -> Error(err)
         Error(InvalidUrl(_, _) as err) -> Error(err)
-        Error(_) -> fetch_first_prm(client, rest)
+        Error(_) -> fetch_first_prm(client, rest, expected_resource)
       }
     }
   }
@@ -751,6 +784,7 @@ fn fetch_first_prm(
 fn fetch_protected_resource_metadata(
   client: HttpClient,
   url: String,
+  expected_resource: String,
 ) -> Result(ProtectedResourceMetadata, OAuthError) {
   use _ <- result.try(validate_oauth_url(url))
   let req =
@@ -763,8 +797,31 @@ fn fetch_protected_resource_metadata(
     )
   use resp <- result.try(send_bounded(client, req))
   case resp.status {
-    200 -> decode_protected_resource_metadata(resp.body)
+    200 -> {
+      use prm <- result.try(decode_protected_resource_metadata(resp.body))
+      use _ <- result.try(verify_prm_resource(prm, expected_resource))
+      Ok(prm)
+    }
     status -> Error(HttpError(status, body_snippet(resp.body)))
+  }
+}
+
+/// RFC 9728 §3.3: when the PRM document declares a `resource`, it must match
+/// the protected resource identifier the client requested.
+fn verify_prm_resource(
+  prm: ProtectedResourceMetadata,
+  expected_resource: String,
+) -> Result(Nil, OAuthError) {
+  case prm.resource {
+    None -> Ok(Nil)
+    Some(r) if r == expected_resource -> Ok(Nil)
+    Some(other) ->
+      Error(InvalidMetadata(
+        "RFC 9728 resource mismatch: expected "
+        <> expected_resource
+        <> ", got "
+        <> other,
+      ))
   }
 }
 
@@ -811,12 +868,13 @@ pub fn discover_authorization_server(
   auth_server_url: String,
 ) -> Result(AuthorizationServerMetadata, OAuthError) {
   use candidates <- result.try(auth_server_well_known_urls(auth_server_url))
-  fetch_first_as_metadata(client, candidates, None)
+  fetch_first_as_metadata(client, candidates, auth_server_url, None)
 }
 
 fn fetch_first_as_metadata(
   client: HttpClient,
   candidates: List(String),
+  expected_issuer: String,
   last_err: Option(OAuthError),
 ) -> Result(AuthorizationServerMetadata, OAuthError) {
   case candidates {
@@ -835,19 +893,43 @@ fn fetch_first_as_metadata(
           timeout_ms: default_timeout_ms,
         )
       case send_bounded(client, req) {
-        Ok(resp) if resp.status == 200 ->
-          decode_authorization_server_metadata(resp.body)
+        Ok(resp) if resp.status == 200 -> {
+          use meta <- result.try(decode_authorization_server_metadata(resp.body))
+          use _ <- result.try(verify_as_issuer(meta, expected_issuer))
+          Ok(meta)
+        }
         Ok(resp) ->
           fetch_first_as_metadata(
             client,
             rest,
+            expected_issuer,
             Some(HttpError(resp.status, body_snippet(resp.body))),
           )
         Error(ResponseTooLarge(_) as err) -> Error(err)
         Error(InvalidUrl(_, _) as err) -> Error(err)
-        Error(err) -> fetch_first_as_metadata(client, rest, Some(err))
+        Error(err) ->
+          fetch_first_as_metadata(client, rest, expected_issuer, Some(err))
       }
     }
+  }
+}
+
+/// RFC 8414 §3.3: when `issuer` is declared in AS metadata, it must match the
+/// selected authorization server identifier exactly.
+fn verify_as_issuer(
+  meta: AuthorizationServerMetadata,
+  expected_issuer: String,
+) -> Result(Nil, OAuthError) {
+  case meta.issuer {
+    None -> Ok(Nil)
+    Some(iss) if iss == expected_issuer -> Ok(Nil)
+    Some(other) ->
+      Error(InvalidMetadata(
+        "RFC 8414 issuer mismatch: expected "
+        <> expected_issuer
+        <> ", got "
+        <> other,
+      ))
   }
 }
 
@@ -871,8 +953,8 @@ pub fn decode_authorization_server_metadata(
     )
     use code_challenge_methods <- decode.optional_field(
       "code_challenge_methods_supported",
-      [],
-      decode.list(decode.string),
+      None,
+      decode.optional(decode.list(decode.string)),
     )
     use cimd_supported <- decode.optional_field(
       "client_id_metadata_document_supported",
@@ -908,12 +990,12 @@ pub fn decode_authorization_server_metadata(
     Some(reg) -> validate_oauth_url(reg) |> result.replace(Nil)
     None -> Ok(Nil)
   })
-  // OAuth 2.1 requires PKCE S256. If the server advertises supported methods,
-  // S256 must be among them. If omitted (e.g. minimal IndieAuth metadata),
-  // proceed with S256.
+  // OAuth 2.1 requires PKCE S256. If the server advertises supported methods
+  // (including an explicit empty list), S256 must be among them. If omitted
+  // (e.g. minimal IndieAuth metadata), proceed with S256.
   case meta.code_challenge_methods_supported {
-    [] -> Ok(meta)
-    methods ->
+    None -> Ok(meta)
+    Some(methods) ->
       case list.contains(methods, "S256") {
         True -> Ok(meta)
         False ->
@@ -975,19 +1057,36 @@ fn decode_dcr_response(body: String) -> Result(ResolvedClient, OAuthError) {
       None,
       decode.optional(decode.string),
     )
-    decode.success(#(client_id, non_empty_option(client_secret)))
+    use auth_method <- decode.optional_field(
+      "token_endpoint_auth_method",
+      None,
+      decode.optional(decode.string),
+    )
+    decode.success(#(
+      client_id,
+      non_empty_option(client_secret),
+      non_empty_option(auth_method),
+    ))
   }
-  use #(client_id, client_secret) <- result.try(
+  use #(client_id, client_secret, auth_method) <- result.try(
     json.parse(body, decoder)
     |> result.map_error(fn(_) {
       InvalidResponse("invalid RFC 7591 registration response JSON")
     }),
   )
+  use _ <- result.try(case auth_method {
+    None | Some("none") | Some("client_secret_post") -> Ok(Nil)
+    Some(other) ->
+      Error(UnsupportedServer(
+        "RFC 7591 server assigned unsupported token_endpoint_auth_method: "
+        <> other,
+      ))
+  })
   case string.trim(client_id) {
     "" -> Error(InvalidResponse("RFC 7591 response contained empty client_id"))
-    id ->
+    _ ->
       Ok(ResolvedClient(
-        client_id: id,
+        client_id: client_id,
         client_secret: client_secret,
         source: DcrClient,
       ))
@@ -1271,11 +1370,18 @@ fn decode_oauth_http_error(status: Int, body: String) -> OAuthError {
 // Bounded HTTP execution & production hackney client
 // ---------------------------------------------------------------------------
 
+/// Internal sentinel used by `default_http_client()` so `send_bounded`
+/// preserves `ResponseTooLarge` identically across production and injected
+/// `HttpClient` implementations.
+const response_too_large_sentinel = "__nexus_oauth_response_too_large__"
+
 fn send_bounded(
   client: HttpClient,
   req: HttpRequest,
 ) -> Result(HttpResponse, OAuthError) {
   case client(req) {
+    Error(reason) if reason == response_too_large_sentinel ->
+      Error(ResponseTooLarge(max_response_bytes))
     Error(reason) -> Error(TransportError(reason))
     Ok(resp) -> {
       let bytes = bit_array.byte_size(<<resp.body:utf8>>)
@@ -1303,8 +1409,9 @@ fn hackney_stream_start_once(
 fn hackney_stream_next(ref: hackney.ClientRef) -> Nil
 
 /// Production `HttpClient` backed by hackney pull-paced streaming
-/// (`{async, once}`), enforcing `max_response_bytes` (64 KiB) while reading
-/// and never auto-following redirects.
+/// (`{async, once}`), enforcing `max_response_bytes` (64 KiB) while reading,
+/// bounding TCP/TLS setup + body read under one overall deadline via an
+/// isolated worker process, and never auto-following redirects.
 pub fn default_http_client() -> HttpClient {
   fn(req: HttpRequest) { hackney_request(req, max_response_bytes) }
 }
@@ -1317,14 +1424,53 @@ fn hackney_request(
     ensure_hackney_started()
     |> result.map_error(fn(r) { "failed to start hackney: " <> r }),
   )
-  let recv_timeout = int.max(req.timeout_ms, 1000)
+  let total_timeout_ms = int.max(req.timeout_ms, 1000)
+  let deadline_us = timing.now_us() + total_timeout_ms * 1000
+  let reply_subject = process.new_subject()
+  // Run connect + TLS handshake + streaming in a dedicated worker so a stalled
+  // TLS handshake (hackney 1.25's ssl:connect/2 has no timeout) cannot hold
+  // the caller past `total_timeout_ms`; killing the worker closes its socket.
+  let worker_pid =
+    process.spawn_unlinked(fn() {
+      let outcome =
+        hackney_request_worker(req, total_timeout_ms, deadline_us, max_bytes)
+      process.send(reply_subject, outcome)
+    })
+  let monitor = process.monitor(worker_pid)
+  let selector =
+    process.new_selector()
+    |> process.select_map(reply_subject, Ok)
+    |> process.select_specific_monitor(monitor, fn(down) { Error(down) })
+  let res = case process.selector_receive(selector, total_timeout_ms) {
+    Ok(Ok(outcome)) -> outcome
+    Ok(Error(down)) ->
+      Error("HTTP request worker crashed: " <> string.inspect(down.reason))
+    Error(Nil) -> {
+      process.kill(worker_pid)
+      Error(
+        "HTTP response timed out after "
+        <> int.to_string(total_timeout_ms)
+        <> " ms",
+      )
+    }
+  }
+  process.demonitor_process(monitor)
+  res
+}
+
+fn hackney_request_worker(
+  req: HttpRequest,
+  total_timeout_ms: Int,
+  deadline_us: Int,
+  max_bytes: Int,
+) -> Result(HttpResponse, String) {
   case
     hackney_stream_start_once(
       req.method,
       req.url,
       req.headers,
       bytes_tree.from_string(req.body),
-      recv_timeout,
+      total_timeout_ms,
     )
   {
     Error(err) -> Error("HTTP request failed: " <> hackney_error(err))
@@ -1332,11 +1478,10 @@ fn hackney_request(
       let selector =
         process.new_selector()
         |> hackney.selecting_http_message(fn(ref, msg) { #(ref, msg) })
-      let deadline_us = timing.now_us() + recv_timeout * 1000
       collect_hackney_response(
         selector,
         client_ref,
-        recv_timeout,
+        total_timeout_ms,
         deadline_us,
         max_bytes,
         0,
@@ -1412,11 +1557,7 @@ fn collect_hackney_response(
               case next_size > max_bytes {
                 True -> {
                   hackney.close(expected_ref)
-                  Error(
-                    "HTTP response exceeded "
-                    <> int.to_string(max_bytes)
-                    <> " byte limit",
-                  )
+                  Error(response_too_large_sentinel)
                 }
                 False -> {
                   hackney_stream_next(expected_ref)
@@ -1441,6 +1582,11 @@ fn collect_hackney_response(
                     headers: headers,
                     body: body_str,
                   ))
+                // Preserve headers (e.g. `WWW-Authenticate` on a 401 probe) even
+                // when an error response carries a non-UTF-8 body; keep strict
+                // UTF-8 validation for 2xx metadata/token responses.
+                Error(Nil) if status < 200 || status >= 300 ->
+                  Ok(HttpResponse(status: status, headers: headers, body: ""))
                 Error(Nil) -> Error("HTTP response body was not valid UTF-8")
               }
             hackney.Redirect(..) | hackney.SeeOther(..) -> {
@@ -1515,7 +1661,7 @@ fn non_empty_option(opt: Option(String)) -> Option(String) {
     Some(s) ->
       case string.trim(s) {
         "" -> None
-        trimmed -> Some(trimmed)
+        _ -> Some(s)
       }
     None -> None
   }
