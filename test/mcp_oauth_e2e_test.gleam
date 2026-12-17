@@ -104,6 +104,7 @@ type MockOAuthState {
     origin: String,
     version: Int,
     pending_code: Option(PendingCode),
+    active_client_id: Option(String),
     active_access_token: Option(String),
     active_refresh_token: Option(String),
     access_expired: Bool,
@@ -148,6 +149,7 @@ fn start_mock_state() -> Subject(MockMsg) {
       origin: "",
       version: 0,
       pending_code: None,
+      active_client_id: None,
       active_access_token: None,
       active_refresh_token: None,
       access_expired: False,
@@ -220,7 +222,7 @@ fn start_mock_state() -> Subject(MockMsg) {
               {
                 False -> {
                   process.send(reply, Error("pkce_mismatch"))
-                  actor.continue(state)
+                  actor.continue(MockOAuthState(..state, pending_code: None))
                 }
                 True -> {
                   let next_v = state.version + 1
@@ -232,6 +234,7 @@ fn start_mock_state() -> Subject(MockMsg) {
                       ..state,
                       version: next_v,
                       pending_code: None,
+                      active_client_id: Some(client_id),
                       active_access_token: Some(access),
                       active_refresh_token: Some(refresh),
                       access_expired: False,
@@ -245,9 +248,15 @@ fn start_mock_state() -> Subject(MockMsg) {
               actor.continue(state)
             }
           }
-        ExchangeRefresh(refresh_token, _client_id, reply) ->
-          case state.refresh_revoked, state.active_refresh_token {
-            False, Some(active) if active == refresh_token -> {
+        ExchangeRefresh(refresh_token, client_id, reply) ->
+          case
+            state.refresh_revoked,
+            state.active_refresh_token,
+            state.active_client_id
+          {
+            False, Some(active), Some(owner)
+              if active == refresh_token && owner == client_id
+            -> {
               let next_v = state.version + 1
               let access = "tok_v" <> int.to_string(next_v)
               let refresh = "ref_v" <> int.to_string(next_v)
@@ -263,7 +272,7 @@ fn start_mock_state() -> Subject(MockMsg) {
                 ),
               )
             }
-            _, _ -> {
+            _, _, _ -> {
               process.send(reply, Error("invalid_grant"))
               actor.continue(state)
             }
@@ -960,7 +969,7 @@ pub fn mcp_oauth_loopback_full_lifecycle_e2e_test() {
 
   // Wait briefly for the async OAuthNeedsAuth notification from oauth_manager.
   let assert Ok(after_revoke) =
-    wait_for_status(mcp, "ha", mcp_registry.NeedsAuth, 20)
+    wait_for_status(mcp, "ha", mcp_registry.NeedsAuth, 80)
   after_revoke.status |> should.equal(mcp_registry.NeedsAuth)
   case after_revoke.transport {
     mcp_registry.HttpInfo(oauth: Some(info), ..) ->

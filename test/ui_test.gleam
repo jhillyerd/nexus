@@ -12993,6 +12993,10 @@ pub fn settings_mcp_oauth_ui_flows_and_no_secret_leak_test() {
   let edit_oauth_html = view_string(edit_oauth)
   should_contain(edit_oauth_html, "id=\"edit-mcp-linear-auth-mode\"")
   should_contain(edit_oauth_html, "id=\"edit-mcp-linear-oauth-advanced\"")
+  should_contain(
+    edit_oauth_html,
+    "Leave blank to keep / auto-resolve (CIMD / DCR)",
+  )
   should_contain(edit_oauth_html, "name=\"clear_oauth_client_secret\"")
   should_contain(edit_oauth_html, "Leave blank to keep saved client secret")
   should_contain(edit_oauth_html, "value=\"read write\"")

@@ -1742,7 +1742,14 @@ fn prepare_oauth_update(
     )
     _, _ -> #(None, None, None, None, None)
   }
-  let base_client_id = option.then(existing_row, fn(o) { o.client_id })
+  let base_client_id = case url_changed {
+    True -> None
+    False -> option.then(existing_row, fn(o) { o.client_id })
+  }
+  let has_discovered_endpoints = case existing_row {
+    Some(o) -> option.is_some(o.authorization_endpoint)
+    None -> False
+  }
   let base_scopes = case existing_row {
     Some(o) -> o.scopes
     None -> ""
@@ -1754,12 +1761,21 @@ fn prepare_oauth_update(
         validate_oauth_fields(upd.client_id, upd.client_secret, upd.scopes)
         |> result.map_error(ValidationError),
       )
+      // On an already-authorized server (same URL), leaving the Advanced
+      // Client ID input blank preserves the active client_id so refresh tokens
+      // keep working; changing the URL clears base_client_id above so the next
+      // Connect re-discovers via CIMD/DCR unless a new manual ID is supplied.
+      let merged_cid = case clean_cid, url_changed, has_discovered_endpoints {
+        Some(cid), _, _ -> Some(cid)
+        None, False, True -> base_client_id
+        None, _, _ -> None
+      }
       let merged_secret = case upd.clear_client_secret, clean_csec {
         True, _ -> None
         False, Some(s) -> Some(s)
         False, None -> existing_secrets.client_secret
       }
-      Ok(#(clean_cid, merged_secret, clean_scopes))
+      Ok(#(merged_cid, merged_secret, clean_scopes))
     }
   })
   let secrets =

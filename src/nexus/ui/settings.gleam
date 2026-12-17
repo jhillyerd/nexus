@@ -11492,8 +11492,16 @@ fn mcp_edit_dialog(
     option.unwrap(state.mcp_edit_transport, stored_transport)
   let active_auth_mode =
     option.unwrap(state.mcp_edit_auth_mode, existing_auth_mode)
+  // Only prefill genuine pre-connect manual overrides; once authorized,
+  // `OAuthInfo.client_id` may hold a CIMD/DCR-discovered id, and prefilling
+  // it would re-pin a stale discovered id across a URL change.
+  let edit_oauth_has_endpoints = case existing_oauth {
+    Some(OAuthInfo(authorization_endpoint: Some(_), ..)) -> True
+    _ -> False
+  }
   let edit_oauth_client_id = case existing_oauth {
-    Some(OAuthInfo(client_id: Some(cid), ..)) -> cid
+    Some(OAuthInfo(client_id: Some(cid), authorization_endpoint: None, ..)) ->
+      cid
     _ -> ""
   }
   let edit_oauth_has_secret = case existing_oauth {
@@ -11734,7 +11742,11 @@ fn mcp_edit_dialog(
                       attr.value(edit_oauth_client_id),
                       attr.autocomplete("off"),
                       attr.attribute("spellcheck", "false"),
-                      attr.placeholder("Auto (CIMD / DCR)"),
+                      attr.placeholder(case edit_oauth_has_endpoints {
+                        True ->
+                          "Leave blank to keep / auto-resolve (CIMD / DCR)"
+                        False -> "Auto (CIMD / DCR)"
+                      }),
                       touched_input(),
                     ]),
                   ]),
