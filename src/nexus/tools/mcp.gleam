@@ -47,6 +47,16 @@ import gleam/result
 import gleam/string
 import nexus/tools/tool_provider.{type ToolDef, ToolDef, ToolErr, ToolOk}
 
+/// Dynamic bearer token provider for OAuth-authenticated Streamable HTTP MCP
+/// servers (`docs/plans/mcp-oauth.md`, Phase 3).
+///
+/// Called with `force_refresh: False` before each outbound HTTP request, and
+/// with `force_refresh: True` once on a reactive `HTTP 401` retry. Returns the
+/// raw OAuth bearer access token (never the `"Bearer "` prefix) or a sanitized
+/// error reason.
+pub type AuthProvider =
+  fn(Bool) -> Result(String, String)
+
 /// How nexus reaches an MCP server.
 /// - `Stdio`: a local child process speaking newline-delimited JSON-RPC on
 ///   stdin/stdout. `env` entries override/add to the child's ALLOWLISTED
@@ -57,10 +67,16 @@ import nexus/tools/tool_provider.{type ToolDef, ToolDef, ToolErr, ToolOk}
 ///   must name it here).
 /// - `Http`: a Streamable HTTP MCP endpoint (MCP 2025-06-18, GitHub #258).
 ///   `headers` are extra request headers sent on every HTTP request (e.g.
-///   `Authorization`).
+///   static `Authorization`). When `auth_provider` is `Some`, each request
+///   resolves a dynamic `Authorization: Bearer <token>` header from it and
+///   retries once on HTTP 401.
 pub type McpTransport {
   Stdio(command: String, args: List(String), env: List(#(String, String)))
-  Http(url: String, headers: List(#(String, String)))
+  Http(
+    url: String,
+    headers: List(#(String, String)),
+    auth_provider: Option(AuthProvider),
+  )
 }
 
 /// One configured MCP server (plugin-api plan Phase 2; DB-backed in

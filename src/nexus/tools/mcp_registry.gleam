@@ -34,7 +34,10 @@ import gleam/result
 import gleam/string
 import gleam/uri
 import nexus/config.{type Config}
-import nexus/store.{type Store, type StoredMcpServer, StoredMcpServer}
+import nexus/store.{
+  type Store, type StoredMcpServer, type StoredMcpServerOAuth, StoredMcpServer,
+  StoredMcpServerOAuth,
+}
 import nexus/support/crypto
 import nexus/support/log
 import nexus/support/rescue
@@ -43,6 +46,7 @@ import nexus/tools
 import nexus/tools/mcp
 import nexus/tools/mcp_adapter
 import nexus/tools/mcp_http
+import nexus/tools/mcp_oauth
 import nexus/tools/net
 import nexus/tools/plugin
 import nexus/tools/tool_provider.{type ToolDef}
@@ -56,6 +60,20 @@ const boot_ask_ms = 10_000
 
 const stop_timeout_ms = 2000
 
+/// Proactive OAuth token refresh leeway (seconds before `token_expires_at`).
+pub const oauth_refresh_leeway_s = 60
+
+/// Call budget for `oauth_manager` (above `mcp_oauth.default_timeout_ms`).
+const oauth_call_timeout_ms = 20_000
+
+/// Honest error surfaced to callers / threads when an enabled OAuth MCP server
+/// has no tokens or its refresh token was rejected (`invalid_grant`).
+pub fn needs_auth_message(name: String) -> String {
+  "MCP server '"
+  <> name
+  <> "' requires OAuth re-authorization in Settings → MCP"
+}
+
 /// Argument passed to the `mcp_sup` factory supervisor when starting one
 /// MCP adapter actor under its pre-minted registered name.
 pub type ChildArgument {
@@ -64,6 +82,7 @@ pub type ChildArgument {
     name: Name(tool_provider.Msg),
     deadline_ms: Int,
     on_start: fn(Pid, Subject(mcp_adapter.Msg)) -> Nil,
+    degraded_reason: Option(String),
   )
 }
 
@@ -97,7 +116,17 @@ pub fn factory_builder_with_starter(
   starter: fn(ChildArgument) -> actor.StartResult(Subject(mcp_adapter.Msg)),
 ) -> factory_supervisor.Builder(ChildArgument, Subject(mcp_adapter.Msg)) {
   factory_supervisor.worker_child(fn(arg: ChildArgument) {
-    case starter(arg) {
+    let start_res = case arg.degraded_reason {
+      Some(reason) ->
+        mcp_adapter.start_degraded(
+          server: arg.server,
+          name: arg.name,
+          deadline_ms: arg.deadline_ms,
+          reason: reason,
+        )
+      None -> starter(arg)
+    }
+    case start_res {
       Ok(started) -> {
         let _ = rescue.rescue(fn() { arg.on_start(started.pid, started.data) })
         Ok(started)
@@ -114,23 +143,50 @@ pub fn factory_builder_with_starter(
 pub type ServerStatus {
   Disabled
   Running
+  NeedsAuth
   Errored(reason: String)
 }
 
+/// Authentication mode for a Streamable HTTP MCP server.
+pub type HttpAuthMode {
+  StaticHeaders
+  OAuth
+}
+
+/// Masked OAuth metadata for an HTTP MCP server in `OAuth` mode — safe for
+/// Settings UI and logs. Never exposes `access_token`, `refresh_token`, or
+/// `client_secret`.
+pub type OAuthInfo {
+  OAuthInfo(
+    connected: Bool,
+    token_expires_at: Option(Int),
+    client_id: Option(String),
+    has_client_secret: Bool,
+    scopes: String,
+    authorization_endpoint: Option(String),
+    token_endpoint: Option(String),
+  )
+}
+
 /// Masked transport metadata for one MCP server — safe for Settings UI and
-/// logs. Never carries plaintext env or header values; only the configured
-/// key/header names are exposed.
+/// logs. Never carries plaintext env, header, token, or client_secret values;
+/// only configured key/header names and masked OAuth metadata are exposed.
 pub type TransportInfo {
   StdioInfo(
     command: String,
     args: List(String),
     configured_env_keys: List(String),
   )
-  HttpInfo(url: String, configured_header_names: List(String))
+  HttpInfo(
+    url: String,
+    configured_header_names: List(String),
+    auth_mode: HttpAuthMode,
+    oauth: Option(OAuthInfo),
+  )
 }
 
 /// Masked metadata for one MCP server — safe for Settings UI and logs.
-/// Never carries plaintext env or header values.
+/// Never carries plaintext env, header, or OAuth secret values.
 pub type McpServerInfo {
   McpServerInfo(
     name: String,
@@ -142,10 +198,73 @@ pub type McpServerInfo {
   )
 }
 
+/// Optional manual OAuth client overrides submitted when adding an HTTP MCP
+/// server in `OAuth` mode.
+pub type OAuthConfigAdd {
+  OAuthConfigAdd(
+    client_id: Option(String),
+    client_secret: Option(String),
+    scopes: String,
+  )
+}
+
+/// Optional manual OAuth client overrides submitted when updating an HTTP MCP
+/// server in `OAuth` mode.
+pub type OAuthConfigUpdate {
+  OAuthConfigUpdate(
+    client_id: Option(String),
+    client_secret: Option(String),
+    clear_client_secret: Bool,
+    scopes: String,
+  )
+}
+
+/// Payload passed by the OAuth callback handler (P4) to persist discovered
+/// endpoints, client credentials, and freshly exchanged tokens.
+pub type CompleteOAuthParams {
+  CompleteOAuthParams(
+    client_id: String,
+    client_secret: Option(String),
+    authorization_endpoint: String,
+    token_endpoint: String,
+    scopes: String,
+    access_token: String,
+    refresh_token: Option(String),
+    token_expires_at: Option(Int),
+  )
+}
+
+/// Decrypted OAuth start configuration returned to the Mist `/oauth/start`
+/// route (P4). Never expose this to the Lustre UI or logs.
+pub type OAuthStartConfig {
+  OAuthStartConfig(
+    url: String,
+    client_id: Option(String),
+    client_secret: Option(String),
+    scopes: String,
+    authorization_endpoint: Option(String),
+    token_endpoint: Option(String),
+  )
+}
+
+/// Encrypted JSON envelope payload stored in `mcp_server_oauth.secrets_encrypted`.
+pub type OAuthSecrets {
+  OAuthSecrets(
+    access_token: Option(String),
+    refresh_token: Option(String),
+    client_secret: Option(String),
+  )
+}
+
 /// Transport-specific creation payload for `Add`.
 pub type TransportAdd {
   AddStdio(command: String, args: List(String), env: Dict(String, String))
-  AddHttp(url: String, headers: Dict(String, String))
+  AddHttp(
+    url: String,
+    headers: Dict(String, String),
+    auth_mode: HttpAuthMode,
+    oauth: Option(OAuthConfigAdd),
+  )
 }
 
 /// Mutation payload for `Add`.
@@ -162,7 +281,8 @@ pub type AddParams {
 /// - `Stdio`: `env_updates` merges into existing env; `clear_env` removes keys.
 /// - `Http`: `header_updates` merges into existing headers (case-insensitive);
 ///   `clear_headers` removes header names (case-insensitive).
-/// Switching transport clears the previous transport's secret column.
+/// Switching transport clears the previous transport's secret column; switching
+/// away from OAuth deletes the child `mcp_server_oauth` row.
 pub type TransportUpdate {
   UpdateStdio(
     command: String,
@@ -174,6 +294,8 @@ pub type TransportUpdate {
     url: String,
     header_updates: Dict(String, String),
     clear_headers: List(String),
+    auth_mode: HttpAuthMode,
+    oauth: Option(OAuthConfigUpdate),
   )
 }
 
@@ -246,10 +368,41 @@ pub type Msg {
   )
   /// Hard delete from Postgres, stop running actor, and notify subscribers.
   Delete(name: String, reply: Subject(Result(Nil, RegistryError)))
+  /// Persist newly authorized OAuth endpoints & tokens (P4 callback) and
+  /// reconcile the adapter actor into `Running` (if enabled).
+  CompleteOAuth(
+    name: String,
+    params: CompleteOAuthParams,
+    reply: Subject(Result(McpServerInfo, RegistryError)),
+  )
+  /// Clear stored OAuth tokens (preserving manual client overrides),
+  /// transition an enabled server to `NeedsAuth`, and keep its `ForeignServer`
+  /// registration mounted.
+  DisconnectOAuth(
+    name: String,
+    reply: Subject(Result(McpServerInfo, RegistryError)),
+  )
+  /// Fetch decrypted OAuth start configuration for the Mist `/oauth/start`
+  /// route (P4). Never exposed to Settings UI.
+  GetOAuthStartConfig(
+    name: String,
+    reply: Subject(Result(OAuthStartConfig, RegistryError)),
+  )
   /// Internal: fired by `mcp_sup` on every actor start/restart so
   /// `rec.running` never holds a stale `(pid, subject)` after a `Transient`
   /// crash-restart.
   ActorStarted(name: String, pid: Pid, subject: Subject(mcp_adapter.Msg))
+  /// Internal: fired asynchronously by `oauth_manager` when a refresh token is
+  /// rejected (`invalid_grant`) or missing on a reactive 401.
+  OAuthNeedsAuth(name: String, oauth_row: StoredMcpServerOAuth)
+  /// Internal: fired asynchronously by `oauth_manager` after a successful
+  /// single-flight refresh so `McpServerInfo` reflects the new expiry.
+  OAuthRowUpdated(
+    name: String,
+    oauth_row: StoredMcpServerOAuth,
+    has_client_secret: Bool,
+    connected: Bool,
+  )
 }
 
 type RunningActor {
@@ -259,6 +412,8 @@ type RunningActor {
 type ServerRecord {
   ServerRecord(
     row: StoredMcpServer,
+    oauth_row: Option(StoredMcpServerOAuth),
+    oauth_info: Option(OAuthInfo),
     proc_name: Name(tool_provider.Msg),
     args: List(String),
     configured_secret_keys: List(String),
@@ -275,6 +430,8 @@ type State {
     factory: Factory,
     store: Store,
     self: Subject(Msg),
+    oauth: Subject(OAuthManagerMsg),
+    now_s: fn() -> Int,
     records: Dict(String, ServerRecord),
     probe_timeout_ms: Int,
     on_change: fn(Dict(String, tools.ForeignServer)) -> Nil,
@@ -313,6 +470,31 @@ pub fn start_with_probe_timeout(
   probe_timeout_ms: Int,
   on_change: fn(Dict(String, tools.ForeignServer)) -> Nil,
 ) -> actor.StartResult(Subject(Msg)) {
+  start_with_options(
+    cfg,
+    factory,
+    persistence,
+    name,
+    probe_timeout_ms,
+    mcp_oauth.default_http_client(),
+    timing.wall_now_s,
+    on_change,
+  )
+}
+
+/// Full test seam: inject `probe_timeout_ms`, an offline OAuth `HttpClient`,
+/// and a deterministic `now_s` clock for testing proactive/reactive token
+/// refreshes without wall-clock sleeps or live network calls.
+pub fn start_with_options(
+  cfg: Config,
+  factory: Factory,
+  persistence: Store,
+  name: Name(Msg),
+  probe_timeout_ms: Int,
+  oauth_http: mcp_oauth.HttpClient,
+  now_s: fn() -> Int,
+  on_change: fn(Dict(String, tools.ForeignServer)) -> Nil,
+) -> actor.StartResult(Subject(Msg)) {
   let init_budget_ms = 10_000 + probe_timeout_ms + 2000
   actor.new_with_initialiser(init_budget_ms, fn(self) {
     case crypto.decode_key(cfg.encryption_key) {
@@ -320,24 +502,59 @@ pub fn start_with_probe_timeout(
       Ok(key) ->
         case persistence.list_mcp_servers() {
           Error(error) -> Error("mcp_server store unreachable: " <> error)
-          Ok(rows) -> {
-            let #(records, to_probe) = boot_all(cfg, key, factory, self, rows)
-            let probed_records =
-              probe_boot_servers(records, to_probe, probe_timeout_ms)
-            actor.initialised(State(
-              cfg: cfg,
-              key: key,
-              factory: factory,
-              store: persistence,
-              self: self,
-              records: probed_records,
-              probe_timeout_ms: probe_timeout_ms,
-              on_change: on_change,
-            ))
-            |> actor.returning(self)
-            |> actor.selecting(process.new_selector() |> process.select(self))
-            |> Ok
-          }
+          Ok(rows) ->
+            case
+              start_oauth_manager(
+                process.self(),
+                self,
+                key,
+                persistence,
+                oauth_http,
+                now_s,
+              )
+            {
+              Error(err) ->
+                Error(
+                  "failed to start MCP OAuth manager: " <> string.inspect(err),
+                )
+              Ok(oauth_started) -> {
+                let oauth_mgr = oauth_started.data
+                let #(records, to_probe) =
+                  boot_all(
+                    cfg,
+                    key,
+                    factory,
+                    persistence,
+                    self,
+                    oauth_mgr,
+                    rows,
+                  )
+                let probed_records =
+                  probe_boot_servers(
+                    records,
+                    to_probe,
+                    probe_timeout_ms,
+                    oauth_mgr,
+                  )
+                actor.initialised(State(
+                  cfg: cfg,
+                  key: key,
+                  factory: factory,
+                  store: persistence,
+                  self: self,
+                  oauth: oauth_mgr,
+                  now_s: now_s,
+                  records: probed_records,
+                  probe_timeout_ms: probe_timeout_ms,
+                  on_change: on_change,
+                ))
+                |> actor.returning(self)
+                |> actor.selecting(
+                  process.new_selector() |> process.select(self),
+                )
+                |> Ok
+              }
+            }
         }
     }
   })
@@ -404,6 +621,40 @@ pub fn delete_server(
   actor.call(registry, call_timeout_ms, fn(reply) { Delete(name, reply) })
 }
 
+/// Complete an OAuth 2.1 browser authorization flow by persisting encrypted
+/// tokens and discovered endpoints, then reconciling the server's adapter.
+pub fn complete_oauth(
+  registry: Subject(Msg),
+  name: String,
+  params: CompleteOAuthParams,
+) -> Result(McpServerInfo, RegistryError) {
+  actor.call(registry, call_timeout_ms, fn(reply) {
+    CompleteOAuth(name, params, reply)
+  })
+}
+
+/// Disconnect an OAuth MCP server by clearing its stored access and refresh
+/// tokens (preserving manual client overrides) and transitioning it to
+/// `NeedsAuth` while keeping its `ForeignServer` registration mounted.
+pub fn disconnect_oauth(
+  registry: Subject(Msg),
+  name: String,
+) -> Result(McpServerInfo, RegistryError) {
+  actor.call(registry, call_timeout_ms, fn(reply) {
+    DisconnectOAuth(name, reply)
+  })
+}
+
+/// Fetch decrypted OAuth start configuration for the Mist `/oauth/start` route.
+pub fn get_oauth_start_config(
+  registry: Subject(Msg),
+  name: String,
+) -> Result(OAuthStartConfig, RegistryError) {
+  actor.call(registry, call_timeout_ms, fn(reply) {
+    GetOAuthStartConfig(name, reply)
+  })
+}
+
 // ---------------------------------------------------------------------------
 // Message loop
 // ---------------------------------------------------------------------------
@@ -458,6 +709,24 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
       actor.continue(next_state)
     }
 
+    CompleteOAuth(name, params, reply) -> {
+      let #(next_state, res) = handle_complete_oauth(state, name, params)
+      process.send(reply, res)
+      actor.continue(next_state)
+    }
+
+    DisconnectOAuth(name, reply) -> {
+      let #(next_state, res) = handle_disconnect_oauth(state, name)
+      process.send(reply, res)
+      actor.continue(next_state)
+    }
+
+    GetOAuthStartConfig(name, reply) -> {
+      let res = handle_get_oauth_start_config(state, name)
+      process.send(reply, res)
+      actor.continue(state)
+    }
+
     ActorStarted(name, pid, subject) ->
       case dict.get(state.records, name) {
         Ok(ServerRecord(running: Some(running), ..) as rec) -> {
@@ -465,6 +734,56 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
             ServerRecord(
               ..rec,
               running: Some(RunningActor(..running, pid: pid, subject: subject)),
+            )
+          actor.continue(
+            State(..state, records: dict.insert(state.records, name, updated)),
+          )
+        }
+        _ -> actor.continue(state)
+      }
+
+    OAuthNeedsAuth(name, oauth_row) ->
+      case dict.get(state.records, name) {
+        Ok(rec) if rec.row.auth_mode == "oauth" -> {
+          let has_client_secret = case rec.oauth_info {
+            Some(info) -> info.has_client_secret
+            None -> False
+          }
+          let next_status = case rec.row.enabled {
+            True -> NeedsAuth
+            False -> Disabled
+          }
+          let updated =
+            ServerRecord(
+              ..rec,
+              oauth_row: Some(oauth_row),
+              oauth_info: Some(oauth_info_from_row(
+                oauth_row,
+                False,
+                has_client_secret,
+              )),
+              status: next_status,
+              tools: [],
+            )
+          actor.continue(
+            State(..state, records: dict.insert(state.records, name, updated)),
+          )
+        }
+        _ -> actor.continue(state)
+      }
+
+    OAuthRowUpdated(name, oauth_row, has_client_secret, connected) ->
+      case dict.get(state.records, name) {
+        Ok(rec) if rec.row.auth_mode == "oauth" -> {
+          let updated =
+            ServerRecord(
+              ..rec,
+              oauth_row: Some(oauth_row),
+              oauth_info: Some(oauth_info_from_row(
+                oauth_row,
+                connected,
+                has_client_secret,
+              )),
             )
           actor.continue(
             State(..state, records: dict.insert(state.records, name, updated)),
@@ -483,7 +802,9 @@ fn boot_all(
   cfg: Config,
   key: BitArray,
   factory: Factory,
+  persistence: Store,
   self: Subject(Msg),
+  oauth_mgr: Subject(OAuthManagerMsg),
   rows: List(StoredMcpServer),
 ) -> #(Dict(String, ServerRecord), List(#(String, Name(tool_provider.Msg)))) {
   list.fold(rows, #(dict.new(), []), fn(acc, row) {
@@ -493,9 +814,19 @@ fn boot_all(
     case row.enabled {
       False -> {
         let args = result.unwrap(parsed_args, [])
+        let oauth_row = case row.transport, row.auth_mode {
+          "http", "oauth" ->
+            case persistence.get_mcp_server_oauth(row.name) {
+              Ok(opt) -> opt
+              Error(_) -> None
+            }
+          _, _ -> None
+        }
         let rec =
           ServerRecord(
             row: row,
+            oauth_row: oauth_row,
+            oauth_info: None,
             proc_name: proc_name,
             args: args,
             configured_secret_keys: [],
@@ -507,13 +838,26 @@ fn boot_all(
       }
       True ->
         case
-          boot_enabled_row(cfg, key, factory, self, row, proc_name, parsed_args)
+          boot_enabled_row(
+            cfg,
+            key,
+            factory,
+            persistence,
+            self,
+            oauth_mgr,
+            row,
+            proc_name,
+            parsed_args,
+          )
         {
-          Ok(rec) -> #(dict.insert(recs, row.name, rec), [
-            #(row.name, proc_name),
-            ..to_probe
-          ])
-          Error(#(reason, args, secret_keys)) -> {
+          Ok(#(rec, should_probe)) -> {
+            let next_probe = case should_probe {
+              True -> [#(row.name, proc_name), ..to_probe]
+              False -> to_probe
+            }
+            #(dict.insert(recs, row.name, rec), next_probe)
+          }
+          Error(#(reason, args, secret_keys, oauth_row, oauth_info)) -> {
             log.error("mcp_registry", "enabled MCP server failed at boot", [
               log.str("server", row.name),
               log.str("error", reason),
@@ -521,6 +865,8 @@ fn boot_all(
             let rec =
               ServerRecord(
                 row: row,
+                oauth_row: oauth_row,
+                oauth_info: oauth_info,
                 proc_name: proc_name,
                 args: args,
                 configured_secret_keys: secret_keys,
@@ -539,71 +885,180 @@ fn boot_enabled_row(
   cfg: Config,
   key: BitArray,
   factory: Factory,
+  persistence: Store,
   self: Subject(Msg),
+  oauth_mgr: Subject(OAuthManagerMsg),
   row: StoredMcpServer,
   proc_name: Name(tool_provider.Msg),
   parsed_args: Result(List(String), Nil),
-) -> Result(ServerRecord, #(String, List(String), List(String))) {
+) -> Result(
+  #(ServerRecord, Bool),
+  #(
+    String,
+    List(String),
+    List(String),
+    Option(StoredMcpServerOAuth),
+    Option(OAuthInfo),
+  ),
+) {
   let fallback_args = result.unwrap(parsed_args, [])
   use Nil <- result.try(
     validate_name(row.name)
-    |> result.map_error(fn(r) { #(r, fallback_args, []) }),
+    |> result.map_error(fn(r) { #(r, fallback_args, [], None, None) }),
   )
-  use #(server, args, secret_keys) <- result.try(case row.transport {
-    "stdio" -> {
-      use args <- result.try(
-        parsed_args
-        |> result.replace_error(#("stored args_json is invalid JSON", [], [])),
-      )
-      use env_dict <- result.try(
-        decrypt_env(key, row.name, row.env_encrypted)
-        |> result.map_error(fn(r) { #(r, args, []) }),
-      )
-      let env_keys = sorted_keys(env_dict)
-      use server <- result.try(
-        validate_server_config(
-          row.name,
-          option.unwrap(row.command, ""),
-          args,
-          env_dict,
-          row.timeout_ms,
+  use #(server, args, secret_keys, oauth_row, oauth_info, needs_auth) <- result.try(
+    case row.transport {
+      "stdio" -> {
+        use args <- result.try(
+          parsed_args
+          |> result.replace_error(#(
+            "stored args_json is invalid JSON",
+            [],
+            [],
+            None,
+            None,
+          )),
         )
-        |> result.map_error(fn(r) { #(r, args, env_keys) }),
-      )
-      Ok(#(server, args, env_keys))
-    }
-    "http" -> {
-      use headers_dict <- result.try(
-        decrypt_headers(key, row.name, row.headers_encrypted)
-        |> result.map_error(fn(r) { #(r, [], []) }),
-      )
-      let header_names = sorted_keys(headers_dict)
-      use server <- result.try(
-        validate_http_config(
-          row.name,
-          option.unwrap(row.url, ""),
-          headers_dict,
-          row.timeout_ms,
+        use env_dict <- result.try(
+          decrypt_env(key, row.name, row.env_encrypted)
+          |> result.map_error(fn(r) { #(r, args, [], None, None) }),
         )
-        |> result.map_error(fn(r) { #(r, [], header_names) }),
-      )
-      Ok(#(server, [], header_names))
-    }
-    other -> Error(#("unsupported MCP transport: " <> other, fallback_args, []))
-  })
+        let env_keys = sorted_keys(env_dict)
+        use server <- result.try(
+          validate_server_config(
+            row.name,
+            option.unwrap(row.command, ""),
+            args,
+            env_dict,
+            row.timeout_ms,
+          )
+          |> result.map_error(fn(r) { #(r, args, env_keys, None, None) }),
+        )
+        Ok(#(server, args, env_keys, None, None, False))
+      }
+      "http" -> {
+        use headers_dict <- result.try(
+          decrypt_headers(key, row.name, row.headers_encrypted)
+          |> result.map_error(fn(r) { #(r, [], [], None, None) }),
+        )
+        let header_names = sorted_keys(headers_dict)
+        case row.auth_mode {
+          "oauth" -> {
+            use oauth_row <- result.try(
+              persistence.get_mcp_server_oauth(row.name)
+              |> result.map_error(fn(r) {
+                #(
+                  "mcp_server_oauth store read failed: " <> r,
+                  [],
+                  header_names,
+                  None,
+                  None,
+                )
+              }),
+            )
+            let enc = option.then(oauth_row, fn(o) { o.secrets_encrypted })
+            use secrets <- result.try(
+              decrypt_oauth_secrets(key, row.name, enc)
+              |> result.map_error(fn(r) {
+                #(r, [], header_names, oauth_row, None)
+              }),
+            )
+            let has_tokens = has_oauth_tokens(secrets)
+            let oauth_info = Some(build_oauth_info(oauth_row, secrets))
+            use base_server <- result.try(
+              validate_http_config_for_mode(
+                row.name,
+                option.unwrap(row.url, ""),
+                headers_dict,
+                row.timeout_ms,
+                OAuth,
+              )
+              |> result.map_error(fn(r) {
+                #(r, [], header_names, oauth_row, oauth_info)
+              }),
+            )
+            let assert mcp.Http(url: clean_url, headers: header_pairs, ..) =
+              base_server.transport
+            let effective_row = case oauth_row {
+              Some(existing) -> existing
+              None -> empty_oauth_row(row.name, row.updated_at)
+            }
+            oauth_put_entry(
+              oauth_mgr,
+              row.name,
+              clean_url,
+              effective_row,
+              secrets,
+              !has_tokens,
+            )
+            let server =
+              mcp.McpServer(
+                ..base_server,
+                transport: mcp.Http(
+                  url: clean_url,
+                  headers: header_pairs,
+                  auth_provider: Some(make_auth_provider(oauth_mgr, row.name)),
+                ),
+              )
+            Ok(#(server, [], header_names, oauth_row, oauth_info, !has_tokens))
+          }
+          _ -> {
+            use server <- result.try(
+              validate_http_config(
+                row.name,
+                option.unwrap(row.url, ""),
+                headers_dict,
+                row.timeout_ms,
+              )
+              |> result.map_error(fn(r) { #(r, [], header_names, None, None) }),
+            )
+            Ok(#(server, [], header_names, None, None, False))
+          }
+        }
+      }
+      other ->
+        Error(#(
+          "unsupported MCP transport: " <> other,
+          fallback_args,
+          [],
+          None,
+          None,
+        ))
+    },
+  )
   let deadline_ms = option.unwrap(server.timeout_ms, cfg.plugin_timeout_ms)
+  let degraded_reason = case needs_auth {
+    True -> Some(needs_auth_message(row.name))
+    False -> None
+  }
   use running <- result.try(
-    start_adapter_only(factory, self, server, proc_name, deadline_ms)
-    |> result.map_error(fn(r) { #(r, args, secret_keys) }),
+    start_adapter_only(
+      factory,
+      self,
+      server,
+      proc_name,
+      deadline_ms,
+      degraded_reason,
+    )
+    |> result.map_error(fn(r) { #(r, args, secret_keys, oauth_row, oauth_info) }),
   )
-  Ok(ServerRecord(
-    row: row,
-    proc_name: proc_name,
-    args: args,
-    configured_secret_keys: secret_keys,
-    status: Running,
-    tools: [],
-    running: Some(running),
+  let status = case needs_auth {
+    True -> NeedsAuth
+    False -> Running
+  }
+  Ok(#(
+    ServerRecord(
+      row: row,
+      oauth_row: oauth_row,
+      oauth_info: oauth_info,
+      proc_name: proc_name,
+      args: args,
+      configured_secret_keys: secret_keys,
+      status: status,
+      tools: [],
+      running: Some(running),
+    ),
+    !needs_auth,
   ))
 }
 
@@ -611,6 +1066,7 @@ fn probe_boot_servers(
   records: Dict(String, ServerRecord),
   to_probe: List(#(String, Name(tool_provider.Msg))),
   probe_timeout_ms: Int,
+  oauth_mgr: Subject(OAuthManagerMsg),
 ) -> Dict(String, ServerRecord) {
   case to_probe {
     [] -> records
@@ -647,15 +1103,28 @@ fn probe_boot_servers(
                   Ok(Error(r)) -> r
                   _ -> "no probe reply within the boot budget"
                 }
-                log.warn("mcp", "catalog probe failed", [
-                  log.str("server", name),
-                  log.str("reason", reason),
-                ])
-                dict.insert(
-                  acc,
-                  name,
-                  ServerRecord(..rec, status: Errored(reason), tools: []),
-                )
+                case
+                  rec.row.auth_mode == "oauth"
+                  && oauth_is_needs_auth(oauth_mgr, name)
+                {
+                  True ->
+                    dict.insert(
+                      acc,
+                      name,
+                      ServerRecord(..rec, status: NeedsAuth, tools: []),
+                    )
+                  False -> {
+                    log.warn("mcp", "catalog probe failed", [
+                      log.str("server", name),
+                      log.str("reason", reason),
+                    ])
+                    dict.insert(
+                      acc,
+                      name,
+                      ServerRecord(..rec, status: Errored(reason), tools: []),
+                    )
+                  }
+                }
               }
             }
         }
@@ -701,7 +1170,7 @@ fn handle_add(
       case dict.has_key(state.records, name) {
         True -> #(state, Error(AlreadyExists))
         False -> {
-          let now = timing.wall_now_s()
+          let now = state.now_s()
           let prepared = case params.transport {
             AddStdio(command:, args:, env:) -> {
               use server <- result.try(
@@ -733,11 +1202,17 @@ fn handle_add(
                   created_at: now,
                   updated_at: now,
                 )
-              Ok(#(server, row, sorted_keys(env)))
+              Ok(#(server, row, sorted_keys(env), None, None, False))
             }
-            AddHttp(url:, headers:) -> {
-              use server <- result.try(
-                validate_http_config(name, url, headers, params.timeout_ms)
+            AddHttp(url:, headers:, auth_mode:, oauth:) -> {
+              use base_server <- result.try(
+                validate_http_config_for_mode(
+                  name,
+                  url,
+                  headers,
+                  params.timeout_ms,
+                  auth_mode,
+                )
                 |> result.map_error(ValidationError),
               )
               use headers_encrypted <- result.try(encrypt_headers(
@@ -745,49 +1220,159 @@ fn handle_add(
                 name,
                 headers,
               ))
-              let assert mcp.Http(url: clean_url, ..) = server.transport
-              let row =
-                StoredMcpServer(
-                  name: name,
-                  enabled: params.enabled,
-                  transport: "http",
-                  auth_mode: "headers",
-                  command: None,
-                  args_json: "[]",
-                  env_encrypted: None,
-                  url: Some(clean_url),
-                  headers_encrypted: headers_encrypted,
-                  timeout_ms: server.timeout_ms,
-                  key_version: 1,
-                  created_at: now,
-                  updated_at: now,
-                )
-              Ok(#(server, row, sorted_keys(headers)))
+              let assert mcp.Http(url: clean_url, headers: header_pairs, ..) =
+                base_server.transport
+              case auth_mode {
+                StaticHeaders -> {
+                  let row =
+                    StoredMcpServer(
+                      name: name,
+                      enabled: params.enabled,
+                      transport: "http",
+                      auth_mode: "headers",
+                      command: None,
+                      args_json: "[]",
+                      env_encrypted: None,
+                      url: Some(clean_url),
+                      headers_encrypted: headers_encrypted,
+                      timeout_ms: base_server.timeout_ms,
+                      key_version: 1,
+                      created_at: now,
+                      updated_at: now,
+                    )
+                  Ok(#(
+                    base_server,
+                    row,
+                    sorted_keys(headers),
+                    None,
+                    None,
+                    False,
+                  ))
+                }
+                OAuth -> {
+                  use #(client_id, client_secret, scopes) <- result.try(
+                    validate_oauth_add(oauth)
+                    |> result.map_error(ValidationError),
+                  )
+                  let secrets =
+                    OAuthSecrets(
+                      access_token: None,
+                      refresh_token: None,
+                      client_secret: client_secret,
+                    )
+                  use secrets_encrypted <- result.try(encrypt_oauth_secrets(
+                    state.key,
+                    name,
+                    secrets,
+                  ))
+                  let oauth_row =
+                    StoredMcpServerOAuth(
+                      mcp_server_name: name,
+                      client_id: client_id,
+                      authorization_endpoint: None,
+                      token_endpoint: None,
+                      scopes: scopes,
+                      secrets_encrypted: secrets_encrypted,
+                      token_expires_at: None,
+                      key_version: 1,
+                      updated_at: now,
+                    )
+                  let oauth_info =
+                    Some(build_oauth_info(Some(oauth_row), secrets))
+                  let row =
+                    StoredMcpServer(
+                      name: name,
+                      enabled: params.enabled,
+                      transport: "http",
+                      auth_mode: "oauth",
+                      command: None,
+                      args_json: "[]",
+                      env_encrypted: None,
+                      url: Some(clean_url),
+                      headers_encrypted: headers_encrypted,
+                      timeout_ms: base_server.timeout_ms,
+                      key_version: 1,
+                      created_at: now,
+                      updated_at: now,
+                    )
+                  let server =
+                    mcp.McpServer(
+                      ..base_server,
+                      transport: mcp.Http(
+                        url: clean_url,
+                        headers: header_pairs,
+                        auth_provider: Some(make_auth_provider(
+                          state.oauth,
+                          name,
+                        )),
+                      ),
+                    )
+                  Ok(#(
+                    server,
+                    row,
+                    sorted_keys(headers),
+                    Some(#(oauth_row, secrets, clean_url)),
+                    oauth_info,
+                    True,
+                  ))
+                }
+              }
             }
           }
           case prepared {
             Error(err) -> #(state, Error(err))
-            Ok(#(server, row, secret_keys)) ->
+            Ok(#(server, row, secret_keys, oauth_data, oauth_info, needs_auth)) ->
               case state.store.upsert_mcp_server(row) {
                 Error(err) -> #(state, Error(StoreFailed(err)))
                 Ok(Nil) -> {
-                  let proc_name = tool_provider.name(name)
-                  let rec =
-                    reconcile_after_persist(
-                      state,
-                      row,
-                      proc_name,
-                      server,
-                      secret_keys,
-                      None,
-                    )
-                  let next_state =
-                    State(
-                      ..state,
-                      records: dict.insert(state.records, name, rec),
-                    )
-                  notify_change(next_state)
-                  #(next_state, Ok(to_info(next_state.key, rec)))
+                  let oauth_persist = case oauth_data {
+                    None -> Ok(None)
+                    Some(#(oauth_row, secrets, clean_url)) ->
+                      case state.store.upsert_mcp_server_oauth(oauth_row) {
+                        Error(err) -> {
+                          // Compensate: remove the just-inserted parent row so
+                          // DB never holds an untracked OAuth server.
+                          let _ = state.store.delete_mcp_server(name)
+                          Error(StoreFailed(err))
+                        }
+                        Ok(Nil) -> {
+                          oauth_put_entry(
+                            state.oauth,
+                            name,
+                            clean_url,
+                            oauth_row,
+                            secrets,
+                            needs_auth,
+                          )
+                          Ok(Some(oauth_row))
+                        }
+                      }
+                  }
+                  case oauth_persist {
+                    Error(err) -> #(state, Error(err))
+                    Ok(oauth_row_opt) -> {
+                      let proc_name = tool_provider.name(name)
+                      let rec =
+                        reconcile_after_persist(
+                          state,
+                          row,
+                          oauth_row_opt,
+                          oauth_info,
+                          proc_name,
+                          server,
+                          secret_keys,
+                          None,
+                          needs_auth,
+                        )
+                      let next_state =
+                        State(
+                          ..state,
+                          records: dict.insert(state.records, name, rec),
+                        )
+                      notify_change(next_state)
+                      #(next_state, Ok(to_info(next_state.key, rec)))
+                    }
+                  }
                 }
               }
           }
@@ -822,7 +1407,13 @@ fn handle_update(
                 clear_env,
                 params.timeout_ms,
               )
-            UpdateHttp(url:, header_updates:, clear_headers:) ->
+            UpdateHttp(
+              url:,
+              header_updates:,
+              clear_headers:,
+              auth_mode:,
+              oauth:,
+            ) ->
               handle_http_update(
                 state,
                 name,
@@ -831,6 +1422,8 @@ fn handle_update(
                 url,
                 header_updates,
                 clear_headers,
+                auth_mode,
+                oauth,
                 params.timeout_ms,
               )
           }
@@ -913,8 +1506,9 @@ fn handle_stdio_update(
                   headers_encrypted: None,
                   timeout_ms: server.timeout_ms,
                   key_version: 1,
-                  updated_at: timing.wall_now_s(),
+                  updated_at: state.now_s(),
                 )
+              let delete_oauth = rec.row.auth_mode == "oauth"
               persist_and_reconcile_update(
                 state,
                 name,
@@ -922,6 +1516,10 @@ fn handle_stdio_update(
                 new_row,
                 server,
                 sorted_keys(merged_env),
+                delete_oauth,
+                None,
+                None,
+                False,
               )
             }
           }
@@ -937,6 +1535,8 @@ fn handle_http_update(
   url: String,
   header_updates: Dict(String, String),
   clear_headers: List(String),
+  auth_mode: HttpAuthMode,
+  oauth_update: Option(OAuthConfigUpdate),
   timeout_ms: Option(Int),
 ) -> #(State, Result(McpServerInfo, RegistryError)) {
   case has_case_insensitive_duplicate_keys(header_updates) {
@@ -968,41 +1568,214 @@ fn handle_http_update(
       case merged_headers_res {
         Error(err) -> #(state, Error(err))
         Ok(merged_headers) ->
-          case validate_http_config(name, url, merged_headers, timeout_ms) {
+          case
+            validate_http_config_for_mode(
+              name,
+              url,
+              merged_headers,
+              timeout_ms,
+              auth_mode,
+            )
+          {
             Error(reason) -> #(state, Error(ValidationError(reason)))
-            Ok(server) ->
+            Ok(base_server) ->
               case encrypt_headers(state.key, name, merged_headers) {
                 Error(err) -> #(state, Error(err))
                 Ok(headers_encrypted) -> {
-                  let assert mcp.Http(url: clean_url, ..) = server.transport
-                  let new_row =
-                    StoredMcpServer(
-                      ..rec.row,
-                      enabled: enabled,
-                      transport: "http",
-                      command: None,
-                      args_json: "[]",
-                      env_encrypted: None,
-                      url: Some(clean_url),
-                      headers_encrypted: headers_encrypted,
-                      timeout_ms: server.timeout_ms,
-                      key_version: 1,
-                      updated_at: timing.wall_now_s(),
-                    )
-                  persist_and_reconcile_update(
-                    state,
-                    name,
-                    rec,
-                    new_row,
-                    server,
-                    sorted_keys(merged_headers),
-                  )
+                  let assert mcp.Http(url: clean_url, headers: header_pairs, ..) =
+                    base_server.transport
+                  let now = state.now_s()
+                  case auth_mode {
+                    StaticHeaders -> {
+                      let new_row =
+                        StoredMcpServer(
+                          ..rec.row,
+                          enabled: enabled,
+                          transport: "http",
+                          auth_mode: "headers",
+                          command: None,
+                          args_json: "[]",
+                          env_encrypted: None,
+                          url: Some(clean_url),
+                          headers_encrypted: headers_encrypted,
+                          timeout_ms: base_server.timeout_ms,
+                          key_version: 1,
+                          updated_at: now,
+                        )
+                      let delete_oauth = rec.row.auth_mode == "oauth"
+                      persist_and_reconcile_update(
+                        state,
+                        name,
+                        rec,
+                        new_row,
+                        base_server,
+                        sorted_keys(merged_headers),
+                        delete_oauth,
+                        None,
+                        None,
+                        False,
+                      )
+                    }
+                    OAuth -> {
+                      let oauth_prep =
+                        prepare_oauth_update(
+                          state,
+                          name,
+                          rec,
+                          enabled,
+                          clean_url,
+                          oauth_update,
+                          now,
+                        )
+                      case oauth_prep {
+                        Error(err) -> #(state, Error(err))
+                        Ok(#(oauth_row, secrets, oauth_info, needs_auth)) -> {
+                          let new_row =
+                            StoredMcpServer(
+                              ..rec.row,
+                              enabled: enabled,
+                              transport: "http",
+                              auth_mode: "oauth",
+                              command: None,
+                              args_json: "[]",
+                              env_encrypted: None,
+                              url: Some(clean_url),
+                              headers_encrypted: headers_encrypted,
+                              timeout_ms: base_server.timeout_ms,
+                              key_version: 1,
+                              updated_at: now,
+                            )
+                          let server =
+                            mcp.McpServer(
+                              ..base_server,
+                              transport: mcp.Http(
+                                url: clean_url,
+                                headers: header_pairs,
+                                auth_provider: Some(make_auth_provider(
+                                  state.oauth,
+                                  name,
+                                )),
+                              ),
+                            )
+                          persist_and_reconcile_update(
+                            state,
+                            name,
+                            rec,
+                            new_row,
+                            server,
+                            sorted_keys(merged_headers),
+                            False,
+                            Some(#(oauth_row, secrets, clean_url)),
+                            Some(oauth_info),
+                            needs_auth,
+                          )
+                        }
+                      }
+                    }
+                  }
                 }
               }
           }
       }
     }
   }
+}
+
+fn prepare_oauth_update(
+  state: State,
+  name: String,
+  rec: ServerRecord,
+  enabled: Bool,
+  clean_url: String,
+  oauth_update: Option(OAuthConfigUpdate),
+  now: Int,
+) -> Result(
+  #(StoredMcpServerOAuth, OAuthSecrets, OAuthInfo, Bool),
+  RegistryError,
+) {
+  let existing_row = case
+    rec.row.transport == "http" && rec.row.auth_mode == "oauth"
+  {
+    True -> rec.oauth_row
+    False -> None
+  }
+  use existing_secrets <- result.try(case existing_row {
+    None -> Ok(OAuthSecrets(None, None, None))
+    Some(o) ->
+      case decrypt_oauth_secrets(state.key, name, o.secrets_encrypted) {
+        Ok(s) -> Ok(s)
+        Error(_) ->
+          case enabled {
+            False -> Ok(OAuthSecrets(None, None, None))
+            True -> Error(DecryptFailed)
+          }
+      }
+  })
+  // If the MCP URL changed, invalidate tokens and discovered endpoints because
+  // OAuth tokens are bound to the previous RFC 8707 resource URL.
+  let url_changed =
+    rec.row.transport != "http"
+    || rec.row.auth_mode != "oauth"
+    || option.unwrap(rec.row.url, "") != clean_url
+  let #(base_access, base_refresh, base_expires, base_auth_ep, base_token_ep) = case
+    url_changed,
+    existing_row
+  {
+    False, Some(o) -> #(
+      existing_secrets.access_token,
+      existing_secrets.refresh_token,
+      o.token_expires_at,
+      o.authorization_endpoint,
+      o.token_endpoint,
+    )
+    _, _ -> #(None, None, None, None, None)
+  }
+  let base_client_id = option.then(existing_row, fn(o) { o.client_id })
+  let base_scopes = case existing_row {
+    Some(o) -> o.scopes
+    None -> ""
+  }
+  use #(client_id, client_secret, scopes) <- result.try(case oauth_update {
+    None -> Ok(#(base_client_id, existing_secrets.client_secret, base_scopes))
+    Some(upd) -> {
+      use #(clean_cid, clean_csec, clean_scopes) <- result.try(
+        validate_oauth_fields(upd.client_id, upd.client_secret, upd.scopes)
+        |> result.map_error(ValidationError),
+      )
+      let merged_secret = case upd.clear_client_secret, clean_csec {
+        True, _ -> None
+        False, Some(s) -> Some(s)
+        False, None -> existing_secrets.client_secret
+      }
+      Ok(#(clean_cid, merged_secret, clean_scopes))
+    }
+  })
+  let secrets =
+    OAuthSecrets(
+      access_token: base_access,
+      refresh_token: base_refresh,
+      client_secret: client_secret,
+    )
+  use secrets_encrypted <- result.try(encrypt_oauth_secrets(
+    state.key,
+    name,
+    secrets,
+  ))
+  let oauth_row =
+    StoredMcpServerOAuth(
+      mcp_server_name: name,
+      client_id: client_id,
+      authorization_endpoint: base_auth_ep,
+      token_endpoint: base_token_ep,
+      scopes: scopes,
+      secrets_encrypted: secrets_encrypted,
+      token_expires_at: base_expires,
+      key_version: 1,
+      updated_at: now,
+    )
+  let oauth_info = build_oauth_info(Some(oauth_row), secrets)
+  let needs_auth = !has_oauth_tokens(secrets)
+  Ok(#(oauth_row, secrets, oauth_info, needs_auth))
 }
 
 fn persist_and_reconcile_update(
@@ -1012,23 +1785,72 @@ fn persist_and_reconcile_update(
   new_row: StoredMcpServer,
   server: mcp.McpServer,
   secret_keys: List(String),
+  delete_oauth: Bool,
+  oauth_data: Option(#(StoredMcpServerOAuth, OAuthSecrets, String)),
+  oauth_info: Option(OAuthInfo),
+  needs_auth: Bool,
 ) -> #(State, Result(McpServerInfo, RegistryError)) {
   case state.store.upsert_mcp_server(new_row) {
     Error(err) -> #(state, Error(StoreFailed(err)))
     Ok(Nil) -> {
-      let updated_rec =
-        reconcile_after_persist(
-          state,
-          new_row,
-          rec.proc_name,
-          server,
-          secret_keys,
-          rec.running,
-        )
-      let next_state =
-        State(..state, records: dict.insert(state.records, name, updated_rec))
-      notify_change(next_state)
-      #(next_state, Ok(to_info(next_state.key, updated_rec)))
+      let oauth_res = case delete_oauth, oauth_data {
+        True, _ ->
+          case state.store.delete_mcp_server_oauth(name) {
+            Error(err) -> {
+              // Compensate: restore previous parent row so DB and in-memory
+              // state stay consistent if child cleanup fails.
+              let _ = state.store.upsert_mcp_server(rec.row)
+              Error(StoreFailed(err))
+            }
+            Ok(Nil) -> {
+              oauth_remove_entry(state.oauth, name)
+              Ok(None)
+            }
+          }
+        False, Some(#(oauth_row, secrets, clean_url)) ->
+          case state.store.upsert_mcp_server_oauth(oauth_row) {
+            Error(err) -> {
+              let _ = state.store.upsert_mcp_server(rec.row)
+              Error(StoreFailed(err))
+            }
+            Ok(Nil) -> {
+              oauth_put_entry(
+                state.oauth,
+                name,
+                clean_url,
+                oauth_row,
+                secrets,
+                needs_auth,
+              )
+              Ok(Some(oauth_row))
+            }
+          }
+        False, None -> Ok(None)
+      }
+      case oauth_res {
+        Error(err) -> #(state, Error(err))
+        Ok(oauth_row_opt) -> {
+          let updated_rec =
+            reconcile_after_persist(
+              state,
+              new_row,
+              oauth_row_opt,
+              oauth_info,
+              rec.proc_name,
+              server,
+              secret_keys,
+              rec.running,
+              needs_auth,
+            )
+          let next_state =
+            State(
+              ..state,
+              records: dict.insert(state.records, name, updated_rec),
+            )
+          notify_change(next_state)
+          #(next_state, Ok(to_info(next_state.key, updated_rec)))
+        }
+      }
     }
   }
 }
@@ -1047,7 +1869,7 @@ fn handle_set_enabled(
             StoredMcpServer(
               ..rec.row,
               enabled: False,
-              updated_at: timing.wall_now_s(),
+              updated_at: state.now_s(),
             )
           case state.store.upsert_mcp_server(new_row) {
             Error(err) -> #(state, Error(StoreFailed(err)))
@@ -1118,44 +1940,127 @@ fn handle_set_enabled(
                 )
                 |> result.map_error(ValidationError),
               )
-              Ok(#(server, sorted_keys(env_dict)))
+              Ok(#(server, sorted_keys(env_dict), None, None, False))
             }
             "http" -> {
               use headers_dict <- result.try(
                 decrypt_headers(state.key, name, rec.row.headers_encrypted)
                 |> result.replace_error(DecryptFailed),
               )
-              use server <- result.try(
-                validate_http_config(
-                  name,
-                  option.unwrap(rec.row.url, ""),
-                  headers_dict,
-                  rec.row.timeout_ms,
-                )
-                |> result.map_error(ValidationError),
-              )
-              Ok(#(server, sorted_keys(headers_dict)))
+              case rec.row.auth_mode {
+                "oauth" -> {
+                  use oauth_row <- result.try(case rec.oauth_row {
+                    Some(o) -> Ok(Some(o))
+                    None ->
+                      state.store.get_mcp_server_oauth(name)
+                      |> result.map_error(StoreFailed)
+                  })
+                  let enc =
+                    option.then(oauth_row, fn(o) { o.secrets_encrypted })
+                  use secrets <- result.try(
+                    decrypt_oauth_secrets(state.key, name, enc)
+                    |> result.replace_error(DecryptFailed),
+                  )
+                  use base_server <- result.try(
+                    validate_http_config_for_mode(
+                      name,
+                      option.unwrap(rec.row.url, ""),
+                      headers_dict,
+                      rec.row.timeout_ms,
+                      OAuth,
+                    )
+                    |> result.map_error(ValidationError),
+                  )
+                  let assert mcp.Http(url: clean_url, headers: header_pairs, ..) =
+                    base_server.transport
+                  let effective_row = case oauth_row {
+                    Some(o) -> o
+                    None -> empty_oauth_row(name, state.now_s())
+                  }
+                  let needs_auth = !has_oauth_tokens(secrets)
+                  let oauth_info = Some(build_oauth_info(oauth_row, secrets))
+                  let server =
+                    mcp.McpServer(
+                      ..base_server,
+                      transport: mcp.Http(
+                        url: clean_url,
+                        headers: header_pairs,
+                        auth_provider: Some(make_auth_provider(
+                          state.oauth,
+                          name,
+                        )),
+                      ),
+                    )
+                  Ok(#(
+                    server,
+                    sorted_keys(headers_dict),
+                    Some(#(effective_row, secrets, clean_url)),
+                    oauth_info,
+                    needs_auth,
+                  ))
+                }
+                _ -> {
+                  use server <- result.try(
+                    validate_http_config(
+                      name,
+                      option.unwrap(rec.row.url, ""),
+                      headers_dict,
+                      rec.row.timeout_ms,
+                    )
+                    |> result.map_error(ValidationError),
+                  )
+                  Ok(#(server, sorted_keys(headers_dict), None, None, False))
+                }
+              }
             }
             other ->
               Error(ValidationError("unsupported MCP transport: " <> other))
           }
           case enabled_res {
             Error(err) -> #(state, Error(err))
-            Ok(#(server, secret_keys)) -> {
+            Ok(#(server, secret_keys, oauth_entry, oauth_info, needs_auth)) -> {
               let new_row =
                 StoredMcpServer(
                   ..rec.row,
                   enabled: True,
-                  updated_at: timing.wall_now_s(),
+                  updated_at: state.now_s(),
                 )
-              persist_and_reconcile_update(
-                state,
-                name,
-                rec,
-                new_row,
-                server,
-                secret_keys,
-              )
+              case state.store.upsert_mcp_server(new_row) {
+                Error(err) -> #(state, Error(StoreFailed(err)))
+                Ok(Nil) -> {
+                  case oauth_entry {
+                    Some(#(o_row, secrets, clean_url)) ->
+                      oauth_put_entry(
+                        state.oauth,
+                        name,
+                        clean_url,
+                        o_row,
+                        secrets,
+                        needs_auth,
+                      )
+                    None -> Nil
+                  }
+                  let updated_rec =
+                    reconcile_after_persist(
+                      state,
+                      new_row,
+                      rec.oauth_row,
+                      oauth_info,
+                      rec.proc_name,
+                      server,
+                      secret_keys,
+                      rec.running,
+                      needs_auth,
+                    )
+                  let next_state =
+                    State(
+                      ..state,
+                      records: dict.insert(state.records, name, updated_rec),
+                    )
+                  notify_change(next_state)
+                  #(next_state, Ok(to_info(next_state.key, updated_rec)))
+                }
+              }
             }
           }
         }
@@ -1173,6 +2078,7 @@ fn handle_delete(
       case state.store.delete_mcp_server(name) {
         Error(err) -> #(state, Error(StoreFailed(err)))
         Ok(Nil) -> {
+          oauth_remove_entry(state.oauth, name)
           let stopped = case rec.running {
             Some(running) -> stop_actor(running)
             None -> Ok(Nil)
@@ -1204,14 +2110,334 @@ fn handle_delete(
   }
 }
 
+fn handle_complete_oauth(
+  state: State,
+  name: String,
+  params: CompleteOAuthParams,
+) -> #(State, Result(McpServerInfo, RegistryError)) {
+  case dict.get(state.records, name) {
+    Error(Nil) -> #(state, Error(Unknown))
+    Ok(rec) ->
+      case rec.row.transport, rec.row.auth_mode {
+        "http", "oauth" -> {
+          let validated = {
+            let cid = string.trim(params.client_id)
+            use Nil <- result.try(case cid == "" || contains_control(cid) {
+              True ->
+                Error(ValidationError("OAuth client_id must be non-empty"))
+              False -> Ok(Nil)
+            })
+            use Nil <- result.try(case is_valid_token(params.access_token) {
+              True -> Ok(Nil)
+              False ->
+                Error(ValidationError("OAuth access_token must be non-empty"))
+            })
+            use _ <- result.try(
+              mcp_oauth.validate_oauth_url(params.authorization_endpoint)
+              |> result.map_error(fn(e) {
+                ValidationError(mcp_oauth.error_to_string(e))
+              }),
+            )
+            use _ <- result.try(
+              mcp_oauth.validate_oauth_url(params.token_endpoint)
+              |> result.map_error(fn(e) {
+                ValidationError(mcp_oauth.error_to_string(e))
+              }),
+            )
+            let refresh_token = non_empty_option(params.refresh_token)
+            let existing_secret = case rec.oauth_row {
+              Some(o) if o.client_id == Some(cid) ->
+                case
+                  decrypt_oauth_secrets(state.key, name, o.secrets_encrypted)
+                {
+                  Ok(s) -> s.client_secret
+                  Error(_) -> None
+                }
+              _ -> None
+            }
+            let client_secret = case non_empty_option(params.client_secret) {
+              Some(s) -> Some(s)
+              None -> existing_secret
+            }
+            let scopes = string.trim(params.scopes)
+            let secrets =
+              OAuthSecrets(
+                access_token: Some(params.access_token),
+                refresh_token: refresh_token,
+                client_secret: client_secret,
+              )
+            use secrets_encrypted <- result.try(encrypt_oauth_secrets(
+              state.key,
+              name,
+              secrets,
+            ))
+            use headers_dict <- result.try(
+              decrypt_headers(state.key, name, rec.row.headers_encrypted)
+              |> result.replace_error(DecryptFailed),
+            )
+            use base_server <- result.try(
+              validate_http_config_for_mode(
+                name,
+                option.unwrap(rec.row.url, ""),
+                headers_dict,
+                rec.row.timeout_ms,
+                OAuth,
+              )
+              |> result.map_error(ValidationError),
+            )
+            let now = state.now_s()
+            let oauth_row =
+              StoredMcpServerOAuth(
+                mcp_server_name: name,
+                client_id: Some(cid),
+                authorization_endpoint: Some(string.trim(
+                  params.authorization_endpoint,
+                )),
+                token_endpoint: Some(string.trim(params.token_endpoint)),
+                scopes: scopes,
+                secrets_encrypted: secrets_encrypted,
+                token_expires_at: params.token_expires_at,
+                key_version: 1,
+                updated_at: now,
+              )
+            Ok(#(oauth_row, secrets, base_server, sorted_keys(headers_dict)))
+          }
+          case validated {
+            Error(err) -> #(state, Error(err))
+            Ok(#(oauth_row, secrets, base_server, header_names)) ->
+              case state.store.upsert_mcp_server_oauth(oauth_row) {
+                Error(err) -> #(state, Error(StoreFailed(err)))
+                Ok(Nil) -> {
+                  let assert mcp.Http(url: clean_url, headers: header_pairs, ..) =
+                    base_server.transport
+                  oauth_put_entry(
+                    state.oauth,
+                    name,
+                    clean_url,
+                    oauth_row,
+                    secrets,
+                    False,
+                  )
+                  let server =
+                    mcp.McpServer(
+                      ..base_server,
+                      transport: mcp.Http(
+                        url: clean_url,
+                        headers: header_pairs,
+                        auth_provider: Some(make_auth_provider(
+                          state.oauth,
+                          name,
+                        )),
+                      ),
+                    )
+                  let oauth_info =
+                    Some(build_oauth_info(Some(oauth_row), secrets))
+                  let updated_rec =
+                    reconcile_after_persist(
+                      state,
+                      rec.row,
+                      Some(oauth_row),
+                      oauth_info,
+                      rec.proc_name,
+                      server,
+                      header_names,
+                      rec.running,
+                      False,
+                    )
+                  let next_state =
+                    State(
+                      ..state,
+                      records: dict.insert(state.records, name, updated_rec),
+                    )
+                  notify_change(next_state)
+                  #(next_state, Ok(to_info(next_state.key, updated_rec)))
+                }
+              }
+          }
+        }
+        _, _ -> #(
+          state,
+          Error(ValidationError(
+            "MCP server '" <> name <> "' is not configured for OAuth",
+          )),
+        )
+      }
+  }
+}
+
+fn handle_disconnect_oauth(
+  state: State,
+  name: String,
+) -> #(State, Result(McpServerInfo, RegistryError)) {
+  case dict.get(state.records, name) {
+    Error(Nil) -> #(state, Error(Unknown))
+    Ok(rec) ->
+      case rec.row.transport, rec.row.auth_mode {
+        "http", "oauth" -> {
+          let prepared = {
+            let existing_enc =
+              option.then(rec.oauth_row, fn(o) { o.secrets_encrypted })
+            let existing_client_secret = case
+              decrypt_oauth_secrets(state.key, name, existing_enc)
+            {
+              Ok(s) -> s.client_secret
+              Error(_) -> None
+            }
+            let secrets =
+              OAuthSecrets(
+                access_token: None,
+                refresh_token: None,
+                client_secret: existing_client_secret,
+              )
+            use secrets_encrypted <- result.try(encrypt_oauth_secrets(
+              state.key,
+              name,
+              secrets,
+            ))
+            let oauth_row =
+              StoredMcpServerOAuth(
+                mcp_server_name: name,
+                client_id: option.then(rec.oauth_row, fn(o) { o.client_id }),
+                authorization_endpoint: None,
+                token_endpoint: None,
+                scopes: case rec.oauth_row {
+                  Some(o) -> o.scopes
+                  None -> ""
+                },
+                secrets_encrypted: secrets_encrypted,
+                token_expires_at: None,
+                key_version: 1,
+                updated_at: state.now_s(),
+              )
+            use headers_dict <- result.try(
+              decrypt_headers(state.key, name, rec.row.headers_encrypted)
+              |> result.replace_error(DecryptFailed),
+            )
+            use base_server <- result.try(
+              validate_http_config_for_mode(
+                name,
+                option.unwrap(rec.row.url, ""),
+                headers_dict,
+                rec.row.timeout_ms,
+                OAuth,
+              )
+              |> result.map_error(ValidationError),
+            )
+            let assert mcp.Http(url: clean_url, headers: header_pairs, ..) =
+              base_server.transport
+            let server =
+              mcp.McpServer(
+                ..base_server,
+                transport: mcp.Http(
+                  url: clean_url,
+                  headers: header_pairs,
+                  auth_provider: Some(make_auth_provider(state.oauth, name)),
+                ),
+              )
+            Ok(#(oauth_row, secrets, clean_url, server))
+          }
+          case prepared {
+            Error(err) -> #(state, Error(err))
+            Ok(#(oauth_row, secrets, url, server)) ->
+              case state.store.upsert_mcp_server_oauth(oauth_row) {
+                Error(err) -> #(state, Error(StoreFailed(err)))
+                Ok(Nil) -> {
+                  oauth_put_entry(
+                    state.oauth,
+                    name,
+                    url,
+                    oauth_row,
+                    secrets,
+                    True,
+                  )
+                  let oauth_info =
+                    Some(build_oauth_info(Some(oauth_row), secrets))
+                  let updated_rec =
+                    reconcile_after_persist(
+                      state,
+                      rec.row,
+                      Some(oauth_row),
+                      oauth_info,
+                      rec.proc_name,
+                      server,
+                      rec.configured_secret_keys,
+                      rec.running,
+                      True,
+                    )
+                  let next_state =
+                    State(
+                      ..state,
+                      records: dict.insert(state.records, name, updated_rec),
+                    )
+                  notify_change(next_state)
+                  #(next_state, Ok(to_info(next_state.key, updated_rec)))
+                }
+              }
+          }
+        }
+        _, _ -> #(
+          state,
+          Error(ValidationError(
+            "MCP server '" <> name <> "' is not configured for OAuth",
+          )),
+        )
+      }
+  }
+}
+
+fn handle_get_oauth_start_config(
+  state: State,
+  name: String,
+) -> Result(OAuthStartConfig, RegistryError) {
+  case dict.get(state.records, name) {
+    Error(Nil) -> Error(Unknown)
+    Ok(rec) ->
+      case rec.row.transport, rec.row.auth_mode {
+        "http", "oauth" -> {
+          use oauth_row <- result.try(case rec.oauth_row {
+            Some(o) -> Ok(Some(o))
+            None ->
+              state.store.get_mcp_server_oauth(name)
+              |> result.map_error(StoreFailed)
+          })
+          let enc = option.then(oauth_row, fn(o) { o.secrets_encrypted })
+          use secrets <- result.try(
+            decrypt_oauth_secrets(state.key, name, enc)
+            |> result.replace_error(DecryptFailed),
+          )
+          Ok(OAuthStartConfig(
+            url: option.unwrap(rec.row.url, ""),
+            client_id: option.then(oauth_row, fn(o) { o.client_id }),
+            client_secret: secrets.client_secret,
+            scopes: case oauth_row {
+              Some(o) -> o.scopes
+              None -> ""
+            },
+            authorization_endpoint: option.then(oauth_row, fn(o) {
+              o.authorization_endpoint
+            }),
+            token_endpoint: option.then(oauth_row, fn(o) { o.token_endpoint }),
+          ))
+        }
+        _, _ ->
+          Error(ValidationError(
+            "MCP server '" <> name <> "' is not configured for OAuth",
+          ))
+      }
+  }
+}
+
 /// Reconcile the supervised adapter actor after the DB row has been committed.
 fn reconcile_after_persist(
   state: State,
   row: StoredMcpServer,
+  oauth_row: Option(StoredMcpServerOAuth),
+  oauth_info: Option(OAuthInfo),
   proc_name: Name(tool_provider.Msg),
   server: mcp.McpServer,
   secret_keys: List(String),
   existing_running: Option(RunningActor),
+  needs_auth: Bool,
 ) -> ServerRecord {
   let args = case server.transport {
     mcp.Stdio(args:, ..) -> args
@@ -1229,6 +2455,8 @@ fn reconcile_after_persist(
       ])
       ServerRecord(
         row: row,
+        oauth_row: oauth_row,
+        oauth_info: oauth_info,
         proc_name: proc_name,
         args: args,
         configured_secret_keys: secret_keys,
@@ -1241,6 +2469,8 @@ fn reconcile_after_persist(
     Ok(Nil), False ->
       ServerRecord(
         row: row,
+        oauth_row: oauth_row,
+        oauth_info: oauth_info,
         proc_name: proc_name,
         args: args,
         configured_secret_keys: secret_keys,
@@ -1252,6 +2482,10 @@ fn reconcile_after_persist(
     Ok(Nil), True -> {
       let deadline_ms =
         option.unwrap(server.timeout_ms, state.cfg.plugin_timeout_ms)
+      let degraded_reason = case needs_auth {
+        True -> Some(needs_auth_message(row.name))
+        False -> None
+      }
       case
         start_adapter_only(
           state.factory,
@@ -1259,6 +2493,7 @@ fn reconcile_after_persist(
           server,
           proc_name,
           deadline_ms,
+          degraded_reason,
         )
       {
         Error(reason) -> {
@@ -1268,6 +2503,8 @@ fn reconcile_after_persist(
           ])
           ServerRecord(
             row: row,
+            oauth_row: oauth_row,
+            oauth_info: oauth_info,
             proc_name: proc_name,
             args: args,
             configured_secret_keys: secret_keys,
@@ -1277,32 +2514,69 @@ fn reconcile_after_persist(
           )
         }
         Ok(running) ->
-          case tool_provider.list_tools(proc_name, state.probe_timeout_ms) {
-            Ok(defs) ->
+          case needs_auth {
+            True ->
               ServerRecord(
                 row: row,
+                oauth_row: oauth_row,
+                oauth_info: oauth_info,
                 proc_name: proc_name,
                 args: args,
                 configured_secret_keys: secret_keys,
-                status: Running,
-                tools: defs,
-                running: Some(running),
-              )
-            Error(reason) -> {
-              log.warn("mcp", "catalog probe failed", [
-                log.str("server", row.name),
-                log.str("reason", reason),
-              ])
-              ServerRecord(
-                row: row,
-                proc_name: proc_name,
-                args: args,
-                configured_secret_keys: secret_keys,
-                status: Errored(reason),
+                status: NeedsAuth,
                 tools: [],
                 running: Some(running),
               )
-            }
+            False ->
+              case tool_provider.list_tools(proc_name, state.probe_timeout_ms) {
+                Ok(defs) ->
+                  ServerRecord(
+                    row: row,
+                    oauth_row: oauth_row,
+                    oauth_info: oauth_info,
+                    proc_name: proc_name,
+                    args: args,
+                    configured_secret_keys: secret_keys,
+                    status: Running,
+                    tools: defs,
+                    running: Some(running),
+                  )
+                Error(reason) ->
+                  case
+                    row.auth_mode == "oauth"
+                    && oauth_is_needs_auth(state.oauth, row.name)
+                  {
+                    True ->
+                      ServerRecord(
+                        row: row,
+                        oauth_row: oauth_row,
+                        oauth_info: oauth_info,
+                        proc_name: proc_name,
+                        args: args,
+                        configured_secret_keys: secret_keys,
+                        status: NeedsAuth,
+                        tools: [],
+                        running: Some(running),
+                      )
+                    False -> {
+                      log.warn("mcp", "catalog probe failed", [
+                        log.str("server", row.name),
+                        log.str("reason", reason),
+                      ])
+                      ServerRecord(
+                        row: row,
+                        oauth_row: oauth_row,
+                        oauth_info: oauth_info,
+                        proc_name: proc_name,
+                        args: args,
+                        configured_secret_keys: secret_keys,
+                        status: Errored(reason),
+                        tools: [],
+                        running: Some(running),
+                      )
+                    }
+                  }
+              }
           }
       }
     }
@@ -1319,6 +2593,7 @@ fn start_adapter_only(
   server: mcp.McpServer,
   proc_name: Name(tool_provider.Msg),
   deadline_ms: Int,
+  degraded_reason: Option(String),
 ) -> Result(RunningActor, String) {
   let arg =
     ChildArgument(
@@ -1328,6 +2603,7 @@ fn start_adapter_only(
       on_start: fn(pid, subject) {
         process.send(self, ActorStarted(server.name, pid, subject))
       },
+      degraded_reason: degraded_reason,
     )
   case rescue.rescue(fn() { factory_supervisor.start_child(factory, arg) }) {
     Error(crash) -> Error("mcp_sup start crashed: " <> crash)
@@ -1442,14 +2718,114 @@ pub fn validate_http_config(
   headers: Dict(String, String),
   timeout_ms: Option(Int),
 ) -> Result(mcp.McpServer, String) {
+  validate_http_config_for_mode(name, url, headers, timeout_ms, StaticHeaders)
+}
+
+/// Validate an HTTP MCP server configuration for a specific `HttpAuthMode`.
+/// In `OAuth` mode, a static `Authorization` header is refused so dynamic
+/// OAuth bearer tokens cannot collide with a static header.
+pub fn validate_http_config_for_mode(
+  name: String,
+  url: String,
+  headers: Dict(String, String),
+  timeout_ms: Option(Int),
+  auth_mode: HttpAuthMode,
+) -> Result(mcp.McpServer, String) {
   use clean_url <- result.try(validate_http_url(url))
   use header_pairs <- result.try(validate_http_headers(headers))
+  use Nil <- result.try(case auth_mode {
+    StaticHeaders -> Ok(Nil)
+    OAuth ->
+      case
+        list.any(header_pairs, fn(pair) {
+          string.lowercase(string.trim(pair.0)) == "authorization"
+        })
+      {
+        True ->
+          Error(
+            "static Authorization header cannot be configured when auth_mode is OAuth",
+          )
+        False -> Ok(Nil)
+      }
+  })
   use Nil <- result.try(validate_timeout(timeout_ms))
   Ok(mcp.McpServer(
     name: name,
-    transport: mcp.Http(url: clean_url, headers: header_pairs),
+    transport: mcp.Http(
+      url: clean_url,
+      headers: header_pairs,
+      auth_provider: None,
+    ),
     timeout_ms: timeout_ms,
   ))
+}
+
+fn validate_oauth_add(
+  oauth: Option(OAuthConfigAdd),
+) -> Result(#(Option(String), Option(String), String), String) {
+  case oauth {
+    None -> Ok(#(None, None, ""))
+    Some(OAuthConfigAdd(client_id:, client_secret:, scopes:)) ->
+      validate_oauth_fields(client_id, client_secret, scopes)
+  }
+}
+
+fn validate_oauth_fields(
+  client_id: Option(String),
+  client_secret: Option(String),
+  scopes: String,
+) -> Result(#(Option(String), Option(String), String), String) {
+  let clean_cid = non_empty_option(client_id)
+  let clean_csec = non_empty_option(client_secret)
+  let clean_scopes = string.trim(scopes)
+  use Nil <- result.try(case clean_cid {
+    Some(id) ->
+      case contains_control(id) {
+        True -> Error("OAuth client_id must not contain control characters")
+        False -> Ok(Nil)
+      }
+    None -> Ok(Nil)
+  })
+  use Nil <- result.try(case clean_csec {
+    Some(sec) ->
+      case contains_control(sec) {
+        True -> Error("OAuth client_secret must not contain control characters")
+        False -> Ok(Nil)
+      }
+    None -> Ok(Nil)
+  })
+  use Nil <- result.try(case contains_control(clean_scopes) {
+    True -> Error("OAuth scopes must not contain control characters")
+    False -> Ok(Nil)
+  })
+  Ok(#(clean_cid, clean_csec, clean_scopes))
+}
+
+fn contains_control(s: String) -> Bool {
+  s
+  |> string.to_utf_codepoints
+  |> list.any(fn(cp) {
+    let n = string.utf_codepoint_to_int(cp)
+    n < 0x20 || n == 0x7F
+  })
+}
+
+fn is_valid_token(s: String) -> Bool {
+  case s {
+    "" -> False
+    _ -> !contains_control_or_space(s)
+  }
+}
+
+fn non_empty_option(opt: Option(String)) -> Option(String) {
+  case opt {
+    None -> None
+    Some(raw) ->
+      case string.trim(raw) {
+        "" -> None
+        trimmed -> Some(trimmed)
+      }
+  }
 }
 
 fn validate_http_url(url: String) -> Result(String, String) {
@@ -1622,6 +2998,148 @@ fn aad(server_name: String) -> String {
   "mcp_server:" <> server_name
 }
 
+fn oauth_aad(server_name: String) -> String {
+  "mcp_server_oauth:" <> server_name
+}
+
+/// Encrypt `OAuthSecrets` with AES-256-GCM using
+/// `AAD = "mcp_server_oauth:" <> server_name`. Returns `Ok(None)` when all
+/// three fields are absent/empty.
+pub fn encrypt_oauth_secrets(
+  key: BitArray,
+  server_name: String,
+  secrets: OAuthSecrets,
+) -> Result(Option(BitArray), RegistryError) {
+  let pairs =
+    []
+    |> prepend_opt_field("client_secret", secrets.client_secret)
+    |> prepend_opt_field("refresh_token", secrets.refresh_token)
+    |> prepend_opt_field("access_token", secrets.access_token)
+  case pairs {
+    [] -> Ok(None)
+    _ -> {
+      let payload = json.object(pairs) |> json.to_string
+      crypto.encrypt(key, oauth_aad(server_name), payload)
+      |> result.map(Some)
+      |> result.replace_error(KeyOperationFailed)
+    }
+  }
+}
+
+/// Decrypt an `mcp_server_oauth.secrets_encrypted` AES-256-GCM envelope.
+pub fn decrypt_oauth_secrets(
+  key: BitArray,
+  server_name: String,
+  envelope: Option(BitArray),
+) -> Result(OAuthSecrets, String) {
+  case envelope {
+    None -> Ok(OAuthSecrets(None, None, None))
+    Some(bytes) -> {
+      use plaintext <- result.try(
+        crypto.decrypt(key, oauth_aad(server_name), bytes)
+        |> result.map_error(crypto.describe),
+      )
+      let decoder = {
+        use access_token <- decode.optional_field(
+          "access_token",
+          None,
+          decode.optional(decode.string),
+        )
+        use refresh_token <- decode.optional_field(
+          "refresh_token",
+          None,
+          decode.optional(decode.string),
+        )
+        use client_secret <- decode.optional_field(
+          "client_secret",
+          None,
+          decode.optional(decode.string),
+        )
+        decode.success(OAuthSecrets(
+          access_token: non_empty_option(access_token),
+          refresh_token: non_empty_option(refresh_token),
+          client_secret: non_empty_option(client_secret),
+        ))
+      }
+      json.parse(plaintext, decoder)
+      |> result.replace_error("decrypted oauth secrets payload is invalid JSON")
+    }
+  }
+}
+
+fn prepend_opt_field(
+  acc: List(#(String, json.Json)),
+  key: String,
+  value: Option(String),
+) -> List(#(String, json.Json)) {
+  case non_empty_option(value) {
+    Some(v) -> [#(key, json.string(v)), ..acc]
+    None -> acc
+  }
+}
+
+fn has_oauth_tokens(secrets: OAuthSecrets) -> Bool {
+  option.is_some(secrets.access_token) || option.is_some(secrets.refresh_token)
+}
+
+fn empty_oauth_row(name: String, now: Int) -> StoredMcpServerOAuth {
+  StoredMcpServerOAuth(
+    mcp_server_name: name,
+    client_id: None,
+    authorization_endpoint: None,
+    token_endpoint: None,
+    scopes: "",
+    secrets_encrypted: None,
+    token_expires_at: None,
+    key_version: 1,
+    updated_at: now,
+  )
+}
+
+fn build_oauth_info(
+  row: Option(StoredMcpServerOAuth),
+  secrets: OAuthSecrets,
+) -> OAuthInfo {
+  let connected = option.is_some(secrets.access_token)
+  let has_client_secret = option.is_some(secrets.client_secret)
+  case row {
+    Some(o) -> oauth_info_from_row(o, connected, has_client_secret)
+    None ->
+      OAuthInfo(
+        connected: connected,
+        token_expires_at: None,
+        client_id: None,
+        has_client_secret: has_client_secret,
+        scopes: "",
+        authorization_endpoint: None,
+        token_endpoint: None,
+      )
+  }
+}
+
+fn oauth_info_from_row(
+  row: StoredMcpServerOAuth,
+  connected: Bool,
+  has_client_secret: Bool,
+) -> OAuthInfo {
+  OAuthInfo(
+    connected: connected,
+    token_expires_at: row.token_expires_at,
+    client_id: row.client_id,
+    has_client_secret: has_client_secret,
+    scopes: row.scopes,
+    authorization_endpoint: row.authorization_endpoint,
+    token_endpoint: row.token_endpoint,
+  )
+}
+
+fn parse_auth_mode(raw: String) -> HttpAuthMode {
+  case raw {
+    "oauth" -> OAuth
+    _ -> StaticHeaders
+  }
+}
+
 fn decrypt_env(
   key: BitArray,
   server_name: String,
@@ -1738,9 +3256,27 @@ fn to_info(key: BitArray, rec: ServerRecord) -> McpServerInfo {
           }
         keys, _ -> keys
       }
+      let auth_mode = parse_auth_mode(rec.row.auth_mode)
+      let oauth = case auth_mode {
+        StaticHeaders -> None
+        OAuth ->
+          case rec.oauth_info {
+            Some(info) -> Some(info)
+            None -> {
+              let enc =
+                option.then(rec.oauth_row, fn(o) { o.secrets_encrypted })
+              let secrets =
+                decrypt_oauth_secrets(key, rec.row.name, enc)
+                |> result.unwrap(OAuthSecrets(None, None, None))
+              Some(build_oauth_info(rec.oauth_row, secrets))
+            }
+          }
+      }
       HttpInfo(
         url: option.unwrap(rec.row.url, ""),
         configured_header_names: configured_header_names,
+        auth_mode: auth_mode,
+        oauth: oauth,
       )
     }
     _ -> {
@@ -1793,4 +3329,490 @@ fn notify_change(state: State) -> Nil {
   let foreign = build_foreign_map(state)
   let _ = rescue.rescue(fn() { state.on_change(foreign) })
   Nil
+}
+
+// ---------------------------------------------------------------------------
+// Single-flight OAuth token coordinator actor
+// ---------------------------------------------------------------------------
+
+type OAuthManagerMsg {
+  PutOAuthEntry(
+    name: String,
+    resource_url: String,
+    row: StoredMcpServerOAuth,
+    secrets: OAuthSecrets,
+    needs_auth: Bool,
+    reply: Subject(Nil),
+  )
+  RemoveOAuthEntry(name: String, reply: Subject(Nil))
+  GetBearer(
+    name: String,
+    force_refresh: Bool,
+    reply: Subject(Result(String, String)),
+  )
+  IsNeedsAuth(name: String, reply: Subject(Bool))
+  RefreshDone(
+    name: String,
+    gen: Int,
+    outcome: Result(mcp_oauth.TokenResponse, mcp_oauth.OAuthError),
+  )
+  RegistryDown
+}
+
+type OAuthEntry {
+  OAuthEntry(
+    resource_url: String,
+    row: StoredMcpServerOAuth,
+    secrets: OAuthSecrets,
+    needs_auth: Bool,
+    gen: Int,
+  )
+}
+
+type OAuthManagerState {
+  OAuthManagerState(
+    self: Subject(OAuthManagerMsg),
+    registry: Subject(Msg),
+    key: BitArray,
+    store: Store,
+    oauth_http: mcp_oauth.HttpClient,
+    now_s: fn() -> Int,
+    entries: Dict(String, OAuthEntry),
+    in_flight: Dict(String, #(Int, List(Subject(Result(String, String))))),
+  )
+}
+
+fn start_oauth_manager(
+  owner_pid: Pid,
+  registry: Subject(Msg),
+  key: BitArray,
+  persistence: Store,
+  oauth_http: mcp_oauth.HttpClient,
+  now_s: fn() -> Int,
+) -> actor.StartResult(Subject(OAuthManagerMsg)) {
+  actor.new_with_initialiser(5000, fn(self) {
+    let monitor = process.monitor(owner_pid)
+    let selector =
+      process.new_selector()
+      |> process.select(self)
+      |> process.select_specific_monitor(monitor, fn(_) { RegistryDown })
+    let state =
+      OAuthManagerState(
+        self: self,
+        registry: registry,
+        key: key,
+        store: persistence,
+        oauth_http: oauth_http,
+        now_s: now_s,
+        entries: dict.new(),
+        in_flight: dict.new(),
+      )
+    Ok(
+      actor.initialised(state)
+      |> actor.returning(self)
+      |> actor.selecting(selector),
+    )
+  })
+  |> actor.on_message(handle_oauth_manager)
+  |> actor.start
+}
+
+fn make_auth_provider(
+  oauth_mgr: Subject(OAuthManagerMsg),
+  name: String,
+) -> mcp.AuthProvider {
+  fn(force_refresh: Bool) {
+    case
+      rescue.rescue(fn() {
+        actor.call(oauth_mgr, oauth_call_timeout_ms, fn(reply) {
+          GetBearer(name, force_refresh, reply)
+        })
+      })
+    {
+      Ok(res) -> res
+      Error(reason) -> Error("OAuth token coordinator unavailable: " <> reason)
+    }
+  }
+}
+
+fn oauth_put_entry(
+  oauth_mgr: Subject(OAuthManagerMsg),
+  name: String,
+  resource_url: String,
+  row: StoredMcpServerOAuth,
+  secrets: OAuthSecrets,
+  needs_auth: Bool,
+) -> Nil {
+  let _ =
+    rescue.rescue(fn() {
+      actor.call(oauth_mgr, 5000, fn(reply) {
+        PutOAuthEntry(name, resource_url, row, secrets, needs_auth, reply)
+      })
+    })
+  Nil
+}
+
+fn oauth_remove_entry(
+  oauth_mgr: Subject(OAuthManagerMsg),
+  name: String,
+) -> Nil {
+  let _ =
+    rescue.rescue(fn() {
+      actor.call(oauth_mgr, 5000, fn(reply) { RemoveOAuthEntry(name, reply) })
+    })
+  Nil
+}
+
+fn oauth_is_needs_auth(
+  oauth_mgr: Subject(OAuthManagerMsg),
+  name: String,
+) -> Bool {
+  case
+    rescue.rescue(fn() {
+      actor.call(oauth_mgr, 5000, fn(reply) { IsNeedsAuth(name, reply) })
+    })
+  {
+    Ok(flag) -> flag
+    Error(_) -> False
+  }
+}
+
+fn handle_oauth_manager(
+  state: OAuthManagerState,
+  msg: OAuthManagerMsg,
+) -> actor.Next(OAuthManagerState, OAuthManagerMsg) {
+  case msg {
+    RegistryDown -> actor.stop()
+
+    PutOAuthEntry(name, resource_url, row, secrets, needs_auth, reply) -> {
+      let next_gen = case dict.get(state.entries, name) {
+        Ok(existing) -> existing.gen + 1
+        Error(Nil) -> 1
+      }
+      // If a refresh was in flight before an explicit update/complete/disconnect,
+      // settle any waiters cleanly so they do not hang.
+      let next_in_flight = case dict.get(state.in_flight, name) {
+        Error(Nil) -> state.in_flight
+        Ok(#(_old_gen, waiters)) -> {
+          let reply_val = case needs_auth, secrets.access_token {
+            False, Some(tok) -> Ok(tok)
+            True, _ -> Error(needs_auth_message(name))
+            False, None -> Error("OAuth token refresh was superseded; retry")
+          }
+          list.each(waiters, fn(w) { process.send(w, reply_val) })
+          dict.delete(state.in_flight, name)
+        }
+      }
+      let entry =
+        OAuthEntry(
+          resource_url: resource_url,
+          row: row,
+          secrets: secrets,
+          needs_auth: needs_auth,
+          gen: next_gen,
+        )
+      process.send(reply, Nil)
+      actor.continue(
+        OAuthManagerState(
+          ..state,
+          entries: dict.insert(state.entries, name, entry),
+          in_flight: next_in_flight,
+        ),
+      )
+    }
+
+    RemoveOAuthEntry(name, reply) -> {
+      let next_in_flight = case dict.get(state.in_flight, name) {
+        Error(Nil) -> state.in_flight
+        Ok(#(_old_gen, waiters)) -> {
+          list.each(waiters, fn(w) {
+            process.send(w, Error("MCP server '" <> name <> "' was removed"))
+          })
+          dict.delete(state.in_flight, name)
+        }
+      }
+      process.send(reply, Nil)
+      actor.continue(
+        OAuthManagerState(
+          ..state,
+          entries: dict.delete(state.entries, name),
+          in_flight: next_in_flight,
+        ),
+      )
+    }
+
+    IsNeedsAuth(name, reply) -> {
+      let flag = case dict.get(state.entries, name) {
+        Ok(entry) -> entry.needs_auth
+        Error(Nil) -> False
+      }
+      process.send(reply, flag)
+      actor.continue(state)
+    }
+
+    GetBearer(name, force_refresh, reply) ->
+      actor.continue(handle_get_bearer(state, name, force_refresh, reply))
+
+    RefreshDone(name, gen, outcome) ->
+      actor.continue(handle_refresh_done(state, name, gen, outcome))
+  }
+}
+
+fn handle_get_bearer(
+  state: OAuthManagerState,
+  name: String,
+  force_refresh: Bool,
+  reply: Subject(Result(String, String)),
+) -> OAuthManagerState {
+  case dict.get(state.entries, name) {
+    Error(Nil) -> {
+      process.send(reply, Error(needs_auth_message(name)))
+      state
+    }
+    Ok(entry) ->
+      case entry.needs_auth {
+        True -> {
+          process.send(reply, Error(needs_auth_message(name)))
+          state
+        }
+        False -> {
+          let is_expiring = case entry.row.token_expires_at {
+            Some(exp) -> state.now_s() >= exp - oauth_refresh_leeway_s
+            None -> False
+          }
+          case !force_refresh && !is_expiring, entry.secrets.access_token {
+            True, Some(token) -> {
+              process.send(reply, Ok(token))
+              state
+            }
+            _, _ -> start_or_join_refresh(state, name, entry, reply)
+          }
+        }
+      }
+  }
+}
+
+fn start_or_join_refresh(
+  state: OAuthManagerState,
+  name: String,
+  entry: OAuthEntry,
+  reply: Subject(Result(String, String)),
+) -> OAuthManagerState {
+  case dict.get(state.in_flight, name) {
+    Ok(#(gen, waiters)) ->
+      // Coalesce onto the single in-flight refresh for this server.
+      OAuthManagerState(
+        ..state,
+        in_flight: dict.insert(
+          state.in_flight,
+          name,
+          #(gen, [reply, ..waiters]),
+        ),
+      )
+    Error(Nil) ->
+      case
+        entry.secrets.refresh_token,
+        entry.row.token_endpoint,
+        entry.row.client_id
+      {
+        Some(rt), Some(te), Some(cid) -> {
+          let self = state.self
+          let client = state.oauth_http
+          let client_secret = entry.secrets.client_secret
+          let resource = entry.resource_url
+          let scopes = entry.row.scopes
+          let gen = entry.gen
+          let _ =
+            process.spawn_unlinked(fn() {
+              let outcome = case
+                rescue.rescue(fn() {
+                  mcp_oauth.refresh_token(
+                    client: client,
+                    token_endpoint: te,
+                    refresh_token: rt,
+                    client_id: cid,
+                    client_secret: client_secret,
+                    resource: resource,
+                    scopes: scopes,
+                  )
+                })
+              {
+                Ok(res) -> res
+                Error(crash) ->
+                  Error(mcp_oauth.TransportError(
+                    "OAuth refresh worker crashed: " <> crash,
+                  ))
+              }
+              process.send(self, RefreshDone(name, gen, outcome))
+            })
+          OAuthManagerState(
+            ..state,
+            in_flight: dict.insert(state.in_flight, name, #(gen, [reply])),
+          )
+        }
+        _, _, _ -> {
+          // No refresh token / token_endpoint / client_id to refresh with:
+          // transition cleanly to NeedsAuth.
+          let next_state = mark_entry_needs_auth(state, name, entry)
+          process.send(reply, Error(needs_auth_message(name)))
+          next_state
+        }
+      }
+  }
+}
+
+fn handle_refresh_done(
+  state: OAuthManagerState,
+  name: String,
+  gen: Int,
+  outcome: Result(mcp_oauth.TokenResponse, mcp_oauth.OAuthError),
+) -> OAuthManagerState {
+  case dict.get(state.entries, name), dict.get(state.in_flight, name) {
+    Ok(entry), Ok(#(inflight_gen, waiters))
+      if entry.gen == gen && inflight_gen == gen
+    -> {
+      let base_state =
+        OAuthManagerState(
+          ..state,
+          in_flight: dict.delete(state.in_flight, name),
+        )
+      case outcome {
+        Ok(tok) -> {
+          let now = base_state.now_s()
+          let next_refresh = case non_empty_option(tok.refresh_token) {
+            Some(new_rt) -> Some(new_rt)
+            None -> entry.secrets.refresh_token
+          }
+          let next_secrets =
+            OAuthSecrets(
+              access_token: Some(tok.access_token),
+              refresh_token: next_refresh,
+              client_secret: entry.secrets.client_secret,
+            )
+          let next_expires_at = case tok.expires_in {
+            Some(secs) -> Some(now + secs)
+            None -> None
+          }
+          let next_scopes = case non_empty_option(tok.scope) {
+            Some(s) -> s
+            None -> entry.row.scopes
+          }
+          case encrypt_oauth_secrets(base_state.key, name, next_secrets) {
+            Error(_) -> {
+              let err = "failed to encrypt refreshed OAuth tokens"
+              log.error("mcp_registry", err, [log.str("server", name)])
+              list.each(waiters, fn(w) { process.send(w, Error(err)) })
+              base_state
+            }
+            Ok(enc) -> {
+              let updated_row =
+                StoredMcpServerOAuth(
+                  ..entry.row,
+                  scopes: next_scopes,
+                  secrets_encrypted: enc,
+                  token_expires_at: next_expires_at,
+                  updated_at: now,
+                )
+              case base_state.store.upsert_mcp_server_oauth(updated_row) {
+                Error(store_err) -> {
+                  let err =
+                    "failed to persist refreshed OAuth tokens: " <> store_err
+                  log.error("mcp_registry", err, [log.str("server", name)])
+                  list.each(waiters, fn(w) { process.send(w, Error(err)) })
+                  base_state
+                }
+                Ok(Nil) -> {
+                  let updated_entry =
+                    OAuthEntry(
+                      ..entry,
+                      row: updated_row,
+                      secrets: next_secrets,
+                      needs_auth: False,
+                    )
+                  process.send(
+                    base_state.registry,
+                    OAuthRowUpdated(
+                      name,
+                      updated_row,
+                      option.is_some(next_secrets.client_secret),
+                      True,
+                    ),
+                  )
+                  list.each(waiters, fn(w) {
+                    process.send(w, Ok(tok.access_token))
+                  })
+                  OAuthManagerState(
+                    ..base_state,
+                    entries: dict.insert(
+                      base_state.entries,
+                      name,
+                      updated_entry,
+                    ),
+                  )
+                }
+              }
+            }
+          }
+        }
+        Error(mcp_oauth.InvalidGrant(desc)) -> {
+          log.warn("mcp_registry", "OAuth refresh token rejected", [
+            log.str("server", name),
+            log.str("description", desc),
+          ])
+          let next_state = mark_entry_needs_auth(base_state, name, entry)
+          let msg = needs_auth_message(name)
+          list.each(waiters, fn(w) { process.send(w, Error(msg)) })
+          next_state
+        }
+        Error(other) -> {
+          let err = mcp_oauth.error_to_string(other)
+          log.warn("mcp_registry", "OAuth token refresh failed", [
+            log.str("server", name),
+            log.str("error", err),
+          ])
+          list.each(waiters, fn(w) { process.send(w, Error(err)) })
+          base_state
+        }
+      }
+    }
+    _, _ ->
+      // Stale completion after an explicit update/complete/disconnect/delete.
+      state
+  }
+}
+
+fn mark_entry_needs_auth(
+  state: OAuthManagerState,
+  name: String,
+  entry: OAuthEntry,
+) -> OAuthManagerState {
+  let cleared_secrets =
+    OAuthSecrets(
+      access_token: None,
+      refresh_token: None,
+      client_secret: entry.secrets.client_secret,
+    )
+  let enc =
+    encrypt_oauth_secrets(state.key, name, cleared_secrets)
+    |> result.unwrap(None)
+  let updated_row =
+    StoredMcpServerOAuth(
+      ..entry.row,
+      secrets_encrypted: enc,
+      token_expires_at: None,
+      updated_at: state.now_s(),
+    )
+  let _ = state.store.upsert_mcp_server_oauth(updated_row)
+  process.send(state.registry, OAuthNeedsAuth(name, updated_row))
+  let updated_entry =
+    OAuthEntry(
+      ..entry,
+      row: updated_row,
+      secrets: cleared_secrets,
+      needs_auth: True,
+    )
+  OAuthManagerState(
+    ..state,
+    entries: dict.insert(state.entries, name, updated_entry),
+  )
 }

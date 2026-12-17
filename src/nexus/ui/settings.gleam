@@ -49,9 +49,10 @@ import nexus/support/rescue
 import nexus/support/timing
 import nexus/thread/utility
 import nexus/tools/mcp_registry.{
-  type AddParams, type McpServerInfo, type TransportKind, type UpdateParams,
-  AddHttp, AddParams, AddStdio, HttpInfo, HttpTransport, StdioInfo,
-  StdioTransport, UpdateHttp, UpdateParams, UpdateStdio,
+  type AddParams, type HttpAuthMode, type McpServerInfo, type TransportKind,
+  type UpdateParams, AddHttp, AddParams, AddStdio, HttpInfo, HttpTransport,
+  StaticHeaders, StdioInfo, StdioTransport, UpdateHttp, UpdateParams,
+  UpdateStdio,
 }
 import nexus/tools/plugin_registry.{
   type ConfigureParams, type PluginInfo, ConfigureParams,
@@ -7472,10 +7473,12 @@ fn bot_mcp_picker(
                     ])
                 }
               mcp_registry.Disabled -> span_badge("off", "disabled")
+              mcp_registry.NeedsAuth -> span_badge("warn", "needs auth")
               mcp_registry.Errored(_) -> span_badge("off", "error")
             }
             let detail = case s.status {
               mcp_registry.Errored(reason) -> truncate_preview(reason, 120)
+              mcp_registry.NeedsAuth -> "OAuth authorization required"
               _ ->
                 case s.transport {
                   StdioInfo(command:, ..) -> command
@@ -10716,6 +10719,7 @@ fn mcp_row(state: State, s: McpServerInfo) -> Element(Msg) {
         case s.status {
           mcp_registry.Running -> span_badge("", "enabled")
           mcp_registry.Disabled -> span_badge("off", "disabled")
+          mcp_registry.NeedsAuth -> span_badge("warn", "needs auth")
           mcp_registry.Errored(_) -> span_badge("off", "error")
         },
       ]),
@@ -11144,6 +11148,7 @@ fn mcp_edit_dialog(
     edit_env_keys,
     edit_url,
     edit_header_names,
+    existing_auth_mode,
   ) = case s.transport {
     StdioInfo(command:, args:, configured_env_keys:) -> #(
       StdioTransport,
@@ -11152,14 +11157,16 @@ fn mcp_edit_dialog(
       configured_env_keys,
       "",
       [],
+      StaticHeaders,
     )
-    HttpInfo(url:, configured_header_names:) -> #(
+    HttpInfo(url:, configured_header_names:, auth_mode:, ..) -> #(
       HttpTransport,
       "",
       [],
       [],
       url,
       configured_header_names,
+      auth_mode,
     )
   }
   let stored_transport =
@@ -11453,6 +11460,7 @@ fn mcp_edit_dialog(
               active_transport,
               edit_env_keys,
               edit_header_names,
+              existing_auth_mode,
             ),
           ],
           [
@@ -11546,7 +11554,12 @@ pub fn parse_mcp_add_form(
       let url = form_field(entries, "url") |> result.unwrap("")
       let headers_raw = form_field(entries, "headers") |> result.unwrap("")
       use headers <- result.try(parse_header_lines(headers_raw))
-      Ok(AddHttp(url: url, headers: headers))
+      Ok(AddHttp(
+        url: url,
+        headers: headers,
+        auth_mode: StaticHeaders,
+        oauth: None,
+      ))
     }
   })
   Ok(AddParams(
@@ -11563,6 +11576,7 @@ fn mcp_edit_submitted(
   active_transport: TransportKind,
   existing_env_keys: List(String),
   existing_header_names: List(String),
+  existing_auth_mode: HttpAuthMode,
 ) -> attr.Attribute(Msg) {
   event.on_submit(fn(entries) {
     McpEditSubmitted(
@@ -11573,6 +11587,7 @@ fn mcp_edit_submitted(
         active_transport,
         existing_env_keys,
         existing_header_names,
+        existing_auth_mode,
       ),
     )
   })
@@ -11586,6 +11601,7 @@ pub fn parse_mcp_edit_form(
   active_transport: TransportKind,
   existing_env_keys: List(String),
   existing_header_names: List(String),
+  existing_auth_mode: HttpAuthMode,
 ) -> Result(UpdateParams, String) {
   let enabled = result.is_ok(form_field(entries, "enabled"))
   let timeout_raw = form_field(entries, "timeout_ms") |> result.unwrap("")
@@ -11624,6 +11640,8 @@ pub fn parse_mcp_edit_form(
         url: url,
         header_updates: header_updates,
         clear_headers: clear_headers,
+        auth_mode: existing_auth_mode,
+        oauth: None,
       ))
     }
   })

@@ -12394,6 +12394,30 @@ pub fn settings_mcp_tab_renders_crud_dialogs_and_hostile_text_test() {
       transport: mcp_registry.HttpInfo(
         url: "https://mcp.example.com/v1?q=<script>x</script>",
         configured_header_names: ["Authorization", "X-Api-Key"],
+        auth_mode: mcp_registry.StaticHeaders,
+        oauth: None,
+      ),
+      timeout_ms: None,
+      tools: [],
+    )
+  let oauth_needs_auth =
+    mcp_registry.McpServerInfo(
+      name: "home_assistant",
+      enabled: True,
+      status: mcp_registry.NeedsAuth,
+      transport: mcp_registry.HttpInfo(
+        url: "https://ha.example.com/api/mcp/assist",
+        configured_header_names: [],
+        auth_mode: mcp_registry.OAuth,
+        oauth: Some(mcp_registry.OAuthInfo(
+          connected: False,
+          token_expires_at: None,
+          client_id: None,
+          has_client_secret: False,
+          scopes: "",
+          authorization_endpoint: None,
+          token_endpoint: None,
+        )),
       ),
       timeout_ms: None,
       tools: [],
@@ -12404,7 +12428,7 @@ pub fn settings_mcp_tab_renders_crud_dialogs_and_hostile_text_test() {
     new_model()
     |> step(ui.SettingsToggled)
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.McpTab)))
-    |> step(ui.McpLoaded(2, [github, hostile, remote_http]))
+    |> step(ui.McpLoaded(2, [github, hostile, remote_http, oauth_needs_auth]))
 
   let html = view_string(base)
   should_contain(html, "id=\"mcp-panel\"")
@@ -12415,6 +12439,8 @@ pub fn settings_mcp_tab_renders_crud_dialogs_and_hostile_text_test() {
   should_contain(html, "Tools: github__get_issue")
   should_contain(html, "Env keys: GITHUB_TOKEN")
   should_contain(html, "remote_http")
+  should_contain(html, "home_assistant")
+  should_contain(html, "class=\"badge warn\">needs auth</span>")
   should_contain(
     html,
     "https://mcp.example.com/v1?q=&lt;script&gt;x&lt;/script&gt;",
@@ -12573,6 +12599,8 @@ pub fn settings_mcp_http_form_parsing_and_validation_test() {
           #("Authorization", "Bearer tok_123"),
           #("X-Org", "acme"),
         ]),
+        auth_mode: mcp_registry.StaticHeaders,
+        oauth: None,
       ),
       timeout_ms: Some(15_000),
     )),
@@ -12606,6 +12634,7 @@ pub fn settings_mcp_http_form_parsing_and_validation_test() {
       mcp_registry.HttpTransport,
       [],
       ["Authorization", "X-Api-Key"],
+      mcp_registry.StaticHeaders,
     )
   edit_keep
   |> should.equal(
@@ -12615,8 +12644,43 @@ pub fn settings_mcp_http_form_parsing_and_validation_test() {
         url: "https://mcp.example.com/v2",
         header_updates: dict.new(),
         clear_headers: [],
+        auth_mode: mcp_registry.StaticHeaders,
+        oauth: None,
       ),
       timeout_ms: None,
+      expected_transport: Some(mcp_registry.HttpTransport),
+    )),
+  )
+
+  // Routine edit of an OAuth-mode server preserves auth_mode: OAuth so
+  // mcp_server_oauth credentials are never silently wiped.
+  let edit_oauth_keep =
+    ui_settings.parse_mcp_edit_form(
+      [
+        #("enabled", "on"),
+        #("transport", "http"),
+        #("url", "https://ha.example.com/api/mcp/assist"),
+        #("headers", ""),
+        #("timeout_ms", "25000"),
+      ],
+      mcp_registry.HttpTransport,
+      mcp_registry.HttpTransport,
+      [],
+      [],
+      mcp_registry.OAuth,
+    )
+  edit_oauth_keep
+  |> should.equal(
+    Ok(mcp_registry.UpdateParams(
+      enabled: True,
+      transport: mcp_registry.UpdateHttp(
+        url: "https://ha.example.com/api/mcp/assist",
+        header_updates: dict.new(),
+        clear_headers: [],
+        auth_mode: mcp_registry.OAuth,
+        oauth: None,
+      ),
+      timeout_ms: Some(25_000),
       expected_transport: Some(mcp_registry.HttpTransport),
     )),
   )
@@ -12635,6 +12699,7 @@ pub fn settings_mcp_http_form_parsing_and_validation_test() {
       mcp_registry.HttpTransport,
       [],
       ["Authorization", "X-Api-Key"],
+      mcp_registry.StaticHeaders,
     )
   edit_clear_and_update
   |> should.equal(
@@ -12644,6 +12709,8 @@ pub fn settings_mcp_http_form_parsing_and_validation_test() {
         url: "https://mcp.example.com/v2",
         header_updates: dict.from_list([#("Authorization", "Bearer rotated")]),
         clear_headers: ["X-Api-Key"],
+        auth_mode: mcp_registry.StaticHeaders,
+        oauth: None,
       ),
       timeout_ms: Some(20_000),
       expected_transport: Some(mcp_registry.HttpTransport),
@@ -12665,6 +12732,7 @@ pub fn settings_mcp_http_form_parsing_and_validation_test() {
       mcp_registry.StdioTransport,
       [],
       ["Authorization"],
+      mcp_registry.StaticHeaders,
     )
   edit_switch
   |> should.equal(
@@ -12691,6 +12759,8 @@ pub fn settings_mcp_http_form_parsing_and_validation_test() {
       transport: mcp_registry.HttpInfo(
         url: "https://mcp.example.com/v1",
         configured_header_names: ["Authorization"],
+        auth_mode: mcp_registry.StaticHeaders,
+        oauth: None,
       ),
       timeout_ms: None,
       tools: [],

@@ -175,8 +175,22 @@ pub fn start_with_opener(
   do_start(server, name, deadline_ms, CustomOpener(open))
 }
 
+/// Start an adapter actor directly in `Down(reason)` without opening a
+/// transport (used for enabled OAuth servers in `NeedsAuth` so their
+/// `ForeignServer` registration stays mounted and frozen threads hydrate with
+/// an honest tool error).
+pub fn start_degraded(
+  server server: mcp.McpServer,
+  name name: Name(tool_provider.Msg),
+  deadline_ms deadline_ms: Int,
+  reason reason: String,
+) -> actor.StartResult(Subject(Msg)) {
+  do_start(server, name, deadline_ms, Degraded(reason))
+}
+
 type StartMode {
   Production
+  Degraded(reason: String)
   Probing(mcp.Transport(Msg), Subject(Subject(mcp.TransportEvent)))
   CustomOpener(
     fn(Subject(mcp.TransportEvent)) -> Result(mcp.Transport(Msg), String),
@@ -202,6 +216,7 @@ fn do_start(
         // probe (see `start_probing`) and answers through it.
         let events = process.new_subject()
         let open_result = case mode {
+          Degraded(reason) -> Error(reason)
           Probing(transport, probe) -> {
             // Hand the gate over before any traffic: the test plays
             // the server from now on.
@@ -213,10 +228,11 @@ fn do_start(
             case server.transport {
               mcp.Stdio(command:, args:, env:) ->
                 mcp.stdio(command: command, args: args, env: env)
-              mcp.Http(url:, headers:) ->
+              mcp.Http(url:, headers:, auth_provider:) ->
                 mcp_http.open(
                   url: url,
                   headers: headers,
+                  auth_provider: auth_provider,
                   deadline_ms: deadline_ms,
                   events: events,
                 )
