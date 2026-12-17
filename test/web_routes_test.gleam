@@ -2928,3 +2928,70 @@ pub fn mcp_oauth_authz_wrong_user_expired_and_error_callback_test() {
   string.contains(as_err_res.body, "&lt;script&gt;alert(1)&lt;/script&gt;")
   |> should.be_true
 }
+
+pub fn mcp_oauth_callback_rejects_replaced_server_url_test() {
+  let #(_clock, now_fn) = start_test_clock(1_700_000_000)
+  let token_reqs = process.new_subject()
+  let #(port, db, mcp) =
+    start_oauth_server_rig(
+      Some("https://nexus.example.com"),
+      scripted_ha_oauth_client(token_reqs),
+      now_fn,
+    )
+  seed_ha_oauth_server(mcp)
+  let admin_cookie =
+    seed_account_and_cookie(db, "acct_replace_admin", "rep_admin", auth.Admin)
+
+  // 1. Start OAuth flow for resource A (https://ha.example.com/api/mcp/assist).
+  let assert Ok(start_res) =
+    hackney.send(
+      req(port, Get, "/mcp/ha/oauth/start", "")
+      |> request.set_header("cookie", admin_cookie),
+    )
+  start_res.status |> should.equal(303)
+  let #(_u, params) = parse_redirect_query(start_res)
+  let assert Ok(state_token) = list.key_find(params, "state")
+
+  // 2. While authorization is open, admin edits "ha" to point at resource B.
+  let assert Ok(updated) =
+    mcp_registry.update_server(
+      mcp,
+      "ha",
+      mcp_registry.UpdateParams(
+        enabled: True,
+        transport: mcp_registry.UpdateHttp(
+          url: "https://other-ha.example.com/api/mcp/assist",
+          header_updates: dict.new(),
+          clear_headers: [],
+          auth_mode: mcp_registry.OAuth,
+          oauth: None,
+        ),
+        timeout_ms: Some(5000),
+        expected_transport: Some(mcp_registry.HttpTransport),
+      ),
+    )
+  updated.status |> should.equal(mcp_registry.NeedsAuth)
+
+  // 3. Stale callback for resource A is rejected with 400 and never attaches
+  //    resource A's grant to resource B.
+  let assert Ok(cb_res) =
+    hackney.send(
+      req(
+        port,
+        Get,
+        "/mcp/oauth/callback?code=auth-code-stale&state="
+          <> uri.percent_encode(state_token),
+        "",
+      )
+      |> request.set_header("cookie", admin_cookie),
+    )
+  cb_res.status |> should.equal(400)
+  string.contains(cb_res.body, "URL changed during OAuth authorization")
+  |> should.be_true
+
+  let assert Ok(after) = mcp_registry.get_server(mcp, "ha")
+  after.status |> should.equal(mcp_registry.NeedsAuth)
+  let assert mcp_registry.HttpInfo(oauth: Some(oauth_info), ..) =
+    after.transport
+  oauth_info.connected |> should.be_false
+}

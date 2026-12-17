@@ -22,6 +22,7 @@ pub const default_max_entries = 256
 pub type PendingAuth {
   PendingAuth(
     server_name: String,
+    server_url: String,
     owner_key: String,
     code_verifier: String,
     redirect_uri: String,

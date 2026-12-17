@@ -3300,6 +3300,7 @@ fn mcp_oauth_start_response(
                       let pending =
                         mcp_oauth_state.PendingAuth(
                           server_name: name,
+                          server_url: start_cfg.url,
                           owner_key: principal_user_key(principal),
                           code_verifier: pkce.code_verifier,
                           redirect_uri: callback_url,
@@ -3479,6 +3480,7 @@ fn mcp_oauth_callback_response(
                                       mcp,
                                       pending.server_name,
                                       mcp_registry.CompleteOAuthParams(
+                                        expected_url: Some(pending.server_url),
                                         client_id: pending.client_id,
                                         client_secret: pending.client_secret,
                                         authorization_endpoint: pending.authorization_endpoint,

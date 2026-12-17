@@ -1798,6 +1798,7 @@ pub fn http_oauth_add_complete_disconnect_and_masked_metadata_test() {
       reg,
       "ha",
       mcp_registry.CompleteOAuthParams(
+        expected_url: None,
         client_id: "manual-cid",
         client_secret: Some("super-client-secret"),
         authorization_endpoint: "https://ha.example.com/auth/authorize",
@@ -2051,6 +2052,7 @@ pub fn http_oauth_single_flight_proactive_and_reactive_refresh_test() {
       reg,
       "ha_sf",
       mcp_registry.CompleteOAuthParams(
+        expected_url: None,
         client_id: "https://nexus.example.com/oauth/client.json",
         client_secret: None,
         authorization_endpoint: "https://ha.example.com/auth/authorize",
@@ -2248,6 +2250,7 @@ pub fn http_oauth_invalid_grant_vs_transient_refresh_error_test() {
       reg,
       "ha_ig",
       mcp_registry.CompleteOAuthParams(
+        expected_url: None,
         client_id: "https://nexus.example.com/oauth/client.json",
         client_secret: None,
         authorization_endpoint: "https://ha.example.com/auth/authorize",

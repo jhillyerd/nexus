@@ -11,6 +11,7 @@ fn sample_entry(
 ) -> mcp_oauth_state.PendingAuth {
   mcp_oauth_state.PendingAuth(
     server_name: "home-assistant",
+    server_url: "https://ha.example.com/api/mcp/assist",
     owner_key: owner,
     code_verifier: "verifier-secret-123",
     redirect_uri: redirect_uri,
