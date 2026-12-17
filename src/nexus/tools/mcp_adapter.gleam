@@ -53,6 +53,11 @@ import nexus/tools/tool_provider.{type ToolDef, type ToolReply}
 /// restarted from Settings → MCP.
 const handshake_ms = 10_000
 
+/// Extended handshake budget for OAuth-authenticated HTTP MCP servers so an
+/// initial token refresh (up to 15 s) plus `initialize` round-trip can finish
+/// without prematurely degrading the adapter.
+const oauth_handshake_ms = 25_000
+
 /// tools/list pagination cap: pages followed before the ask fails. A
 /// server serving honest pages is far past anything a thread toolset
 /// would freeze.
@@ -175,8 +180,22 @@ pub fn start_with_opener(
   do_start(server, name, deadline_ms, CustomOpener(open))
 }
 
+/// Start an adapter actor directly in `Down(reason)` without opening a
+/// transport (used for enabled OAuth servers in `NeedsAuth` so their
+/// `ForeignServer` registration stays mounted and frozen threads hydrate with
+/// an honest tool error).
+pub fn start_degraded(
+  server server: mcp.McpServer,
+  name name: Name(tool_provider.Msg),
+  deadline_ms deadline_ms: Int,
+  reason reason: String,
+) -> actor.StartResult(Subject(Msg)) {
+  do_start(server, name, deadline_ms, Degraded(reason))
+}
+
 type StartMode {
   Production
+  Degraded(reason: String)
   Probing(mcp.Transport(Msg), Subject(Subject(mcp.TransportEvent)))
   CustomOpener(
     fn(Subject(mcp.TransportEvent)) -> Result(mcp.Transport(Msg), String),
@@ -202,6 +221,7 @@ fn do_start(
         // probe (see `start_probing`) and answers through it.
         let events = process.new_subject()
         let open_result = case mode {
+          Degraded(reason) -> Error(reason)
           Probing(transport, probe) -> {
             // Hand the gate over before any traffic: the test plays
             // the server from now on.
@@ -213,10 +233,11 @@ fn do_start(
             case server.transport {
               mcp.Stdio(command:, args:, env:) ->
                 mcp.stdio(command: command, args: args, env: env)
-              mcp.Http(url:, headers:) ->
+              mcp.Http(url:, headers:, auth_provider:) ->
                 mcp_http.open(
                   url: url,
                   headers: headers,
+                  auth_provider: auth_provider,
                   deadline_ms: deadline_ms,
                   events: events,
                 )
@@ -227,7 +248,11 @@ fn do_start(
           Ok(transport) ->
             case transport.send_line(mcp.initialize_request(1)) {
               Ok(Nil) -> {
-                let _ = process.send_after(internal, handshake_ms, BootTimeout)
+                let boot_ms = case server.transport {
+                  mcp.Http(auth_provider: Some(_), ..) -> oauth_handshake_ms
+                  _ -> handshake_ms
+                }
+                let _ = process.send_after(internal, boot_ms, BootTimeout)
                 Ok(#(Some(transport), 2, 1, Handshaking))
               }
               Error(reason) -> Ok(#(Some(transport), 2, 0, Down(reason)))

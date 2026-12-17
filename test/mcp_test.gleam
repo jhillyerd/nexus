@@ -17,6 +17,7 @@ import gleam/int
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/otp/actor
 import gleam/otp/factory_supervisor
 import gleam/result
 import gleam/string
@@ -1631,7 +1632,7 @@ pub fn http_json_lifecycle_session_id_and_delete_test() {
     mcp_adapter.start_with_opener(
       server: mcp.McpServer(
         name: "http_json",
-        transport: mcp.Http(url: url, headers: custom),
+        transport: mcp.Http(url: url, headers: custom, auth_provider: None),
         timeout_ms: None,
       ),
       name: name,
@@ -1640,6 +1641,7 @@ pub fn http_json_lifecycle_session_id_and_delete_test() {
         mcp_http.open_with_client(
           url: url,
           headers: custom,
+          auth_provider: None,
           deadline_ms: 5000,
           events: events,
           max_frame_bytes: mcp.max_frame_bytes,
@@ -1758,7 +1760,7 @@ pub fn http_sse_streaming_utf8_bom_crlf_and_multi_event_test() {
     mcp_adapter.start_with_opener(
       server: mcp.McpServer(
         name: "http_sse",
-        transport: mcp.Http(url: url, headers: []),
+        transport: mcp.Http(url: url, headers: [], auth_provider: None),
         timeout_ms: None,
       ),
       name: name,
@@ -1767,6 +1769,7 @@ pub fn http_sse_streaming_utf8_bom_crlf_and_multi_event_test() {
         mcp_http.open_with_client(
           url: url,
           headers: [],
+          auth_provider: None,
           deadline_ms: 5000,
           events: events,
           max_frame_bytes: mcp.max_frame_bytes,
@@ -1827,7 +1830,7 @@ pub fn http_404_session_expired_degrades_adapter_test() {
     mcp_adapter.start_with_opener(
       server: mcp.McpServer(
         name: "http_404",
-        transport: mcp.Http(url: url, headers: []),
+        transport: mcp.Http(url: url, headers: [], auth_provider: None),
         timeout_ms: None,
       ),
       name: name,
@@ -1836,6 +1839,7 @@ pub fn http_404_session_expired_degrades_adapter_test() {
         mcp_http.open_with_client(
           url: url,
           headers: [],
+          auth_provider: None,
           deadline_ms: 5000,
           events: events,
           max_frame_bytes: mcp.max_frame_bytes,
@@ -1879,7 +1883,7 @@ pub fn http_error_500_on_call_and_401_on_init_test() {
     mcp_adapter.start_with_opener(
       server: mcp.McpServer(
         name: "http_401",
-        transport: mcp.Http(url: url, headers: []),
+        transport: mcp.Http(url: url, headers: [], auth_provider: None),
         timeout_ms: None,
       ),
       name: name_unauth,
@@ -1888,6 +1892,7 @@ pub fn http_error_500_on_call_and_401_on_init_test() {
         mcp_http.open_with_client(
           url: url,
           headers: [],
+          auth_provider: None,
           deadline_ms: 5000,
           events: events,
           max_frame_bytes: mcp.max_frame_bytes,
@@ -1957,7 +1962,7 @@ pub fn http_error_500_on_call_and_401_on_init_test() {
     mcp_adapter.start_with_opener(
       server: mcp.McpServer(
         name: "http_500",
-        transport: mcp.Http(url: url, headers: []),
+        transport: mcp.Http(url: url, headers: [], auth_provider: None),
         timeout_ms: None,
       ),
       name: name_flaky,
@@ -1966,6 +1971,7 @@ pub fn http_error_500_on_call_and_401_on_init_test() {
         mcp_http.open_with_client(
           url: url,
           headers: [],
+          auth_provider: None,
           deadline_ms: 5000,
           events: events,
           max_frame_bytes: mcp.max_frame_bytes,
@@ -2070,7 +2076,7 @@ pub fn http_max_frame_bytes_cap_json_and_sse_test() {
     mcp_adapter.start_with_opener(
       server: mcp.McpServer(
         name: "http_cap",
-        transport: mcp.Http(url: url, headers: []),
+        transport: mcp.Http(url: url, headers: [], auth_provider: None),
         timeout_ms: None,
       ),
       name: name,
@@ -2079,6 +2085,7 @@ pub fn http_max_frame_bytes_cap_json_and_sse_test() {
         mcp_http.open_with_client(
           url: url,
           headers: [],
+          auth_provider: None,
           deadline_ms: 5000,
           events: events,
           max_frame_bytes: small_cap,
@@ -2109,4 +2116,355 @@ pub fn http_max_frame_bytes_cap_json_and_sse_test() {
   process.receive(sse_pulls, 100) |> should.equal(Error(Nil))
 
   mcp_adapter.stop(started.data)
+}
+
+pub fn http_auth_provider_dynamic_bearer_and_401_single_retry_test() {
+  let seen_reqs = process.new_subject()
+  let seen_auth_calls = process.new_subject()
+  let url = "https://mcp.example.com/oauth-mcp"
+
+  // Tiny stateful token provider actor: starts at "tok-1", rotates to "tok-2"
+  // when called with force_refresh = True.
+  let assert Ok(tok_actor) =
+    actor.new("tok-1")
+    |> actor.on_message(fn(current, msg: #(Bool, process.Subject(String))) {
+      let #(force, reply) = msg
+      process.send(seen_auth_calls, force)
+      let next = case force {
+        True -> "tok-2"
+        False -> current
+      }
+      process.send(reply, next)
+      actor.continue(next)
+    })
+    |> actor.start
+
+  let auth_provider =
+    mcp.AuthProvider(
+      get_token: fn(rejected: Option(String)) {
+        Ok(
+          actor.call(tok_actor.data, 2000, fn(r) {
+            #(option.is_some(rejected), r)
+          }),
+        )
+      },
+      on_unauthorized: fn(_tok) { Nil },
+    )
+
+  let client = fn(req: mcp_http.HttpRequest) {
+    process.send(seen_reqs, req)
+    case req.method {
+      http.Delete ->
+        Ok(scripted_http_stream(
+          [mcp_http.Status(204), mcp_http.Headers([]), mcp_http.Done],
+          None,
+        ))
+      _ ->
+        case string.contains(req.body, "\"initialize\"") {
+          True ->
+            Ok(scripted_http_stream(
+              [
+                mcp_http.Status(200),
+                mcp_http.Headers([
+                  #("content-type", "application/json"),
+                  #("mcp-session-id", "oauth-sess-1"),
+                ]),
+                mcp_http.BodyChunk(bit_array.from_string(
+                  "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\""
+                  <> mcp.protocol_version
+                  <> "\",\"capabilities\":{}}}",
+                )),
+                mcp_http.Done,
+              ],
+              None,
+            ))
+          False ->
+            case string.contains(req.body, "\"notifications/initialized\"") {
+              True ->
+                Ok(scripted_http_stream(
+                  [mcp_http.Status(202), mcp_http.Headers([]), mcp_http.Done],
+                  None,
+                ))
+              False ->
+                // Require Bearer tok-2 on tools/call; reject tok-1 with 401.
+                case has_header(req.headers, "authorization", "Bearer tok-2") {
+                  False ->
+                    Ok(scripted_http_stream(
+                      [
+                        mcp_http.Status(401),
+                        mcp_http.Headers([#("content-type", "text/plain")]),
+                        mcp_http.BodyChunk(bit_array.from_string(
+                          "token expired",
+                        )),
+                        mcp_http.Done,
+                      ],
+                      None,
+                    ))
+                  True ->
+                    Ok(scripted_http_stream(
+                      [
+                        mcp_http.Status(200),
+                        mcp_http.Headers([
+                          #("content-type", "application/json"),
+                        ]),
+                        mcp_http.BodyChunk(bit_array.from_string(
+                          "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"after refresh\"}]}}",
+                        )),
+                        mcp_http.Done,
+                      ],
+                      None,
+                    ))
+                }
+            }
+        }
+    }
+  }
+
+  // Pass a static Authorization header alongside X-Tenant to verify
+  // auth_provider strips any static Authorization header while preserving others.
+  let static_headers = [
+    #("Authorization", "Bearer stale-static"),
+    #("X-Tenant", "acme"),
+  ]
+  let name = adapter_name("http_oauth_retry")
+  let assert Ok(started) =
+    mcp_adapter.start_with_opener(
+      server: mcp.McpServer(
+        name: "http_oauth_retry",
+        transport: mcp.Http(
+          url: url,
+          headers: static_headers,
+          auth_provider: Some(auth_provider),
+        ),
+        timeout_ms: None,
+      ),
+      name: name,
+      deadline_ms: 5000,
+      open: fn(events) {
+        mcp_http.open_with_client(
+          url: url,
+          headers: static_headers,
+          auth_provider: Some(auth_provider),
+          deadline_ms: 5000,
+          events: events,
+          max_frame_bytes: mcp.max_frame_bytes,
+          client: client,
+        )
+      },
+    )
+
+  // Handshake requests use tok-1 and never stale-static.
+  let assert Ok(init_req) = process.receive(seen_reqs, 2000)
+  should.be_true(has_header(init_req.headers, "authorization", "Bearer tok-1"))
+  should.be_false(has_header(
+    init_req.headers,
+    "authorization",
+    "Bearer stale-static",
+  ))
+  should.be_true(has_header(init_req.headers, "x-tenant", "acme"))
+  let assert Ok(False) = process.receive(seen_auth_calls, 2000)
+
+  let assert Ok(notif_req) = process.receive(seen_reqs, 2000)
+  should.be_true(has_header(notif_req.headers, "authorization", "Bearer tok-1"))
+  let assert Ok(False) = process.receive(seen_auth_calls, 2000)
+
+  // tools/call: attempt 1 sends tok-1 -> 401 -> force_refresh=True -> tok-2 -> 200.
+  let assert tool_provider.ToolOk("after refresh") =
+    call_when_ready(name, "ping_tool", "{}", 5000)
+
+  let assert Ok(call_req_1) = process.receive(seen_reqs, 2000)
+  should.be_true(has_header(call_req_1.headers, "authorization", "Bearer tok-1"))
+  let assert Ok(call_req_2) = process.receive(seen_reqs, 2000)
+  should.be_true(has_header(call_req_2.headers, "authorization", "Bearer tok-2"))
+  let assert Ok(False) = process.receive(seen_auth_calls, 2000)
+  let assert Ok(True) = process.receive(seen_auth_calls, 2000)
+
+  // Graceful stop sends DELETE with the refreshed bearer token (tok-2).
+  mcp_adapter.stop(started.data)
+  let assert Ok(del_req) = process.receive(seen_reqs, 2000)
+  del_req.method |> should.equal(http.Delete)
+  should.be_true(has_header(del_req.headers, "authorization", "Bearer tok-2"))
+}
+
+pub fn http_auth_provider_401_retry_exhausted_and_refresh_error_test() {
+  let url = "https://mcp.example.com/oauth-fail"
+
+  // Part A: Server returns 401 on BOTH initial request and retry ->
+  // auth_provider(Some("tok-old")) is called ONLY ONCE, on_unauthorized fires
+  // with "tok-still-bad", and caller gets HTTP 401 error.
+  let seen_a = process.new_subject()
+  let unauth_a = process.new_subject()
+  let auth_a =
+    mcp.AuthProvider(
+      get_token: fn(rejected: Option(String)) {
+        process.send(seen_a, option.is_some(rejected))
+        Ok(case rejected {
+          None -> "tok-old"
+          Some(_) -> "tok-still-bad"
+        })
+      },
+      on_unauthorized: fn(tok: String) { process.send(unauth_a, tok) },
+    )
+  let always_401_on_call = fn(req: mcp_http.HttpRequest) {
+    case string.contains(req.body, "\"initialize\"") {
+      True ->
+        Ok(scripted_http_stream(
+          [
+            mcp_http.Status(200),
+            mcp_http.Headers([#("content-type", "application/json")]),
+            mcp_http.BodyChunk(bit_array.from_string(
+              "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\""
+              <> mcp.protocol_version
+              <> "\",\"capabilities\":{}}}",
+            )),
+            mcp_http.Done,
+          ],
+          None,
+        ))
+      False ->
+        case string.contains(req.body, "\"notifications/initialized\"") {
+          True ->
+            Ok(scripted_http_stream(
+              [mcp_http.Status(202), mcp_http.Headers([]), mcp_http.Done],
+              None,
+            ))
+          False ->
+            Ok(scripted_http_stream(
+              [
+                mcp_http.Status(401),
+                mcp_http.Headers([#("content-type", "text/plain")]),
+                mcp_http.BodyChunk(bit_array.from_string("still unauthorized")),
+                mcp_http.Done,
+              ],
+              None,
+            ))
+        }
+    }
+  }
+  let name_a = adapter_name("http_oauth_401_twice")
+  let assert Ok(started_a) =
+    mcp_adapter.start_with_opener(
+      server: mcp.McpServer(
+        name: "http_oauth_401_twice",
+        transport: mcp.Http(url: url, headers: [], auth_provider: Some(auth_a)),
+        timeout_ms: None,
+      ),
+      name: name_a,
+      deadline_ms: 5000,
+      open: fn(events) {
+        mcp_http.open_with_client(
+          url: url,
+          headers: [],
+          auth_provider: Some(auth_a),
+          deadline_ms: 5000,
+          events: events,
+          max_frame_bytes: mcp.max_frame_bytes,
+          client: always_401_on_call,
+        )
+      },
+    )
+  // Consume initialize + notifications/initialized auth calls
+  let assert Ok(False) = process.receive(seen_a, 2000)
+  let assert Ok(False) = process.receive(seen_a, 2000)
+
+  let assert tool_provider.ToolErr(err_a) =
+    call_when_ready(name_a, "check", "{}", 5000)
+  should.be_true(string.contains(err_a, "401"))
+  should.be_true(string.contains(err_a, "still unauthorized"))
+  let assert Ok(False) = process.receive(seen_a, 2000)
+  let assert Ok(True) = process.receive(seen_a, 2000)
+  // Must NOT loop with a second force_refresh, and on_unauthorized reports
+  // the rejected replacement token!
+  process.receive(seen_a, 100) |> should.equal(Error(Nil))
+  let assert Ok("tok-still-bad") = process.receive(unauth_a, 2000)
+  mcp_adapter.stop(started_a.data)
+
+  // Part B: On 401, get_token(Some(_)) returns Error -> no second POST, error surfaces.
+  let posts_b = process.new_subject()
+  let auth_b =
+    mcp.AuthProvider(
+      get_token: fn(rejected: Option(String)) {
+        case rejected {
+          None -> Ok("tok-initial")
+          Some(_) -> Error("MCP server requires OAuth re-authorization")
+        }
+      },
+      on_unauthorized: fn(_tok) { Nil },
+    )
+  let client_b = fn(req: mcp_http.HttpRequest) {
+    process.send(posts_b, req.body)
+    always_401_on_call(req)
+  }
+  let name_b = adapter_name("http_oauth_refresh_err")
+  let assert Ok(started_b) =
+    mcp_adapter.start_with_opener(
+      server: mcp.McpServer(
+        name: "http_oauth_refresh_err",
+        transport: mcp.Http(url: url, headers: [], auth_provider: Some(auth_b)),
+        timeout_ms: None,
+      ),
+      name: name_b,
+      deadline_ms: 5000,
+      open: fn(events) {
+        mcp_http.open_with_client(
+          url: url,
+          headers: [],
+          auth_provider: Some(auth_b),
+          deadline_ms: 5000,
+          events: events,
+          max_frame_bytes: mcp.max_frame_bytes,
+          client: client_b,
+        )
+      },
+    )
+  let assert Ok(_) = process.receive(posts_b, 2000)
+  let assert Ok(_) = process.receive(posts_b, 2000)
+
+  let assert tool_provider.ToolErr(err_b) =
+    call_when_ready(name_b, "check", "{}", 5000)
+  should.be_true(string.contains(err_b, "requires OAuth re-authorization"))
+  // Only ONE POST for the tools/call (no retry after refresh failed).
+  let assert Ok(_) = process.receive(posts_b, 2000)
+  process.receive(posts_b, 100) |> should.equal(Error(Nil))
+  mcp_adapter.stop(started_b.data)
+
+  // Part C: get_token(None) returns Error -> zero HTTP POSTs issued.
+  let posts_c = process.new_subject()
+  let auth_c =
+    mcp.AuthProvider(
+      get_token: fn(_rejected: Option(String)) {
+        Error("no OAuth token available")
+      },
+      on_unauthorized: fn(_tok) { Nil },
+    )
+  let client_c = fn(req: mcp_http.HttpRequest) {
+    process.send(posts_c, req.body)
+    always_401_on_call(req)
+  }
+  let name_c = adapter_name("http_oauth_no_token")
+  let assert Ok(started_c) =
+    mcp_adapter.start_with_opener(
+      server: mcp.McpServer(
+        name: "http_oauth_no_token",
+        transport: mcp.Http(url: url, headers: [], auth_provider: Some(auth_c)),
+        timeout_ms: None,
+      ),
+      name: name_c,
+      deadline_ms: 5000,
+      open: fn(events) {
+        mcp_http.open_with_client(
+          url: url,
+          headers: [],
+          auth_provider: Some(auth_c),
+          deadline_ms: 5000,
+          events: events,
+          max_frame_bytes: mcp.max_frame_bytes,
+          client: client_c,
+        )
+      },
+    )
+  let assert Error(err_c) = tool_provider.list_tools(name_c, 5000)
+  should.be_true(string.contains(err_c, "no OAuth token available"))
+  process.receive(posts_c, 100) |> should.equal(Error(Nil))
+  mcp_adapter.stop(started_c.data)
 }

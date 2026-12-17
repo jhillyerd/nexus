@@ -86,16 +86,22 @@ pub type HttpStream {
 pub type HttpClient =
   fn(HttpRequest) -> Result(HttpStream, String)
 
+/// Dynamic OAuth bearer token provider (`force_refresh -> Result(token, reason)`).
+pub type AuthProvider =
+  mcp.AuthProvider
+
 /// Open a live Streamable HTTP transport backed by hackney.
 pub fn open(
   url url: String,
   headers headers: List(#(String, String)),
+  auth_provider auth_provider: Option(AuthProvider),
   deadline_ms deadline_ms: Int,
   events events: Subject(mcp.TransportEvent),
 ) -> Result(mcp.Transport(msg), String) {
   open_with_client(
     url: url,
     headers: headers,
+    auth_provider: auth_provider,
     deadline_ms: deadline_ms,
     events: events,
     max_frame_bytes: mcp.max_frame_bytes,
@@ -108,6 +114,7 @@ pub fn open(
 pub fn open_with_client(
   url url: String,
   headers headers: List(#(String, String)),
+  auth_provider auth_provider: Option(AuthProvider),
   deadline_ms deadline_ms: Int,
   events events: Subject(mcp.TransportEvent),
   max_frame_bytes max_frame_bytes: Int,
@@ -119,6 +126,7 @@ pub fn open_with_client(
       owner_pid,
       url,
       headers,
+      auth_provider,
       deadline_ms,
       max_frame_bytes,
       events,
@@ -171,6 +179,7 @@ type SessionState {
     self: Subject(SessionMsg),
     url: String,
     headers: List(#(String, String)),
+    auth_provider: Option(AuthProvider),
     deadline_ms: Int,
     max_frame_bytes: Int,
     events: Subject(mcp.TransportEvent),
@@ -187,6 +196,7 @@ fn start_session_actor(
   owner_pid: Pid,
   url: String,
   headers: List(#(String, String)),
+  auth_provider: Option(AuthProvider),
   deadline_ms: Int,
   max_frame_bytes: Int,
   events: Subject(mcp.TransportEvent),
@@ -203,6 +213,7 @@ fn start_session_actor(
         self: self,
         url: url,
         headers: headers,
+        auth_provider: auth_provider,
         deadline_ms: deadline_ms,
         max_frame_bytes: max_frame_bytes,
         events: events,
@@ -358,21 +369,31 @@ fn dispatch_post_frame(state: SessionState, line: String) -> SessionState {
 }
 
 fn send_delete(state: SessionState, sid: String) -> Nil {
-  let req =
-    HttpRequest(
-      method: Delete,
-      url: state.url,
-      headers: build_delete_headers(state.headers, sid, state.protocol_version),
-      body: "",
-      timeout_ms: delete_timeout_ms,
-    )
-  case state.client(req) {
+  case resolve_bearer(state.auth_provider, None) {
     Error(_) -> Nil
-    Ok(stream) -> {
-      // Best-effort: read until headers/done or abort on first body/failure,
-      // then close. Servers may legitimately reply 200, 204, or 405.
-      let _ = drain_delete(stream, 4)
-      stream.close()
+    Ok(bearer) -> {
+      let req =
+        HttpRequest(
+          method: Delete,
+          url: state.url,
+          headers: build_delete_headers_with_auth(
+            state.headers,
+            sid,
+            state.protocol_version,
+            bearer,
+          ),
+          body: "",
+          timeout_ms: delete_timeout_ms,
+        )
+      case state.client(req) {
+        Error(_) -> Nil
+        Ok(stream) -> {
+          // Best-effort: read until headers/done or abort on first body/failure,
+          // then close. Servers may legitimately reply 200, 204, or 405.
+          let _ = drain_delete(stream, 4)
+          stream.close()
+        }
+      }
     }
   }
 }
@@ -392,6 +413,51 @@ fn drain_delete(stream: HttpStream, steps: Int) -> Nil {
 // Per-request POST execution & bounded response decoding
 // ---------------------------------------------------------------------------
 
+fn resolve_bearer(
+  provider: Option(AuthProvider),
+  rejected_token: Option(String),
+) -> Result(Option(String), String) {
+  case provider {
+    None -> Ok(None)
+    Some(mcp.AuthProvider(get_token:, ..)) ->
+      case rescue.rescue(fn() { get_token(rejected_token) }) {
+        Error(crash) -> Error("OAuth token provider crashed: " <> crash)
+        Ok(Error(reason)) -> Error(reason)
+        Ok(Ok(token)) ->
+          case is_valid_bearer_token(token) {
+            True -> Ok(Some(token))
+            False -> Error("OAuth provider returned an invalid bearer token")
+          }
+      }
+  }
+}
+
+fn report_unauthorized(
+  provider: Option(AuthProvider),
+  rejected_bearer: Option(String),
+) -> Nil {
+  case provider, rejected_bearer {
+    Some(mcp.AuthProvider(on_unauthorized:, ..)), Some(tok) -> {
+      let _ = rescue.rescue(fn() { on_unauthorized(tok) })
+      Nil
+    }
+    _, _ -> Nil
+  }
+}
+
+fn is_valid_bearer_token(token: String) -> Bool {
+  case token {
+    "" -> False
+    _ ->
+      token
+      |> string.to_utf_codepoints
+      |> list.all(fn(cp) {
+        let n = string.utf_codepoint_to_int(cp)
+        n >= 0x21 && n <= 0x7E
+      })
+  }
+}
+
 fn execute_post(
   state: SessionState,
   sent_session_id: Option(String),
@@ -401,14 +467,89 @@ fn execute_post(
 ) -> Result(Nil, String) {
   let request_id = extract_request_id(line)
   let is_initialize = is_initialize_request(line)
+  case resolve_bearer(state.auth_provider, None) {
+    Error(reason) -> {
+      emit_request_error(state.events, request_id, reason)
+      Error(reason)
+    }
+    Ok(bearer) -> {
+      let can_retry_401 = option.is_some(state.auth_provider)
+      case
+        run_post_attempt(
+          state,
+          sent_session_id,
+          protocol_version,
+          line,
+          request_id,
+          is_initialize,
+          is_init_notif,
+          bearer,
+          can_retry_401,
+        )
+      {
+        PostFinished(outcome) -> outcome
+        PostTerminal401(outcome) -> {
+          report_unauthorized(state.auth_provider, bearer)
+          outcome
+        }
+        PostRetry401 ->
+          case resolve_bearer(state.auth_provider, bearer) {
+            Error(reason) -> {
+              emit_request_error(state.events, request_id, reason)
+              Error(reason)
+            }
+            Ok(fresh_bearer) ->
+              case
+                run_post_attempt(
+                  state,
+                  sent_session_id,
+                  protocol_version,
+                  line,
+                  request_id,
+                  is_initialize,
+                  is_init_notif,
+                  fresh_bearer,
+                  False,
+                )
+              {
+                PostFinished(outcome) -> outcome
+                PostTerminal401(outcome) -> {
+                  report_unauthorized(state.auth_provider, fresh_bearer)
+                  outcome
+                }
+                PostRetry401 -> {
+                  report_unauthorized(state.auth_provider, fresh_bearer)
+                  let reason = "HTTP 401"
+                  emit_request_error(state.events, request_id, reason)
+                  Error(reason)
+                }
+              }
+          }
+      }
+    }
+  }
+}
+
+fn run_post_attempt(
+  state: SessionState,
+  sent_session_id: Option(String),
+  protocol_version: String,
+  line: String,
+  request_id: Option(Int),
+  is_initialize: Bool,
+  is_init_notif: Bool,
+  bearer: Option(String),
+  can_retry_401: Bool,
+) -> PostOutcome {
   let req =
     HttpRequest(
       method: Post,
       url: state.url,
-      headers: build_post_headers(
+      headers: build_post_headers_with_auth(
         state.headers,
         sent_session_id,
         protocol_version,
+        bearer,
       ),
       body: line,
       timeout_ms: state.deadline_ms,
@@ -416,7 +557,7 @@ fn execute_post(
   case state.client(req) {
     Error(reason) -> {
       emit_request_error(state.events, request_id, reason)
-      Error(reason)
+      PostFinished(Error(reason))
     }
     Ok(stream) -> {
       let ctx =
@@ -428,10 +569,17 @@ fn execute_post(
           sent_session_id: sent_session_id,
           is_initialize: is_initialize,
           is_init_notif: is_init_notif,
+          can_retry_401: can_retry_401,
         )
       drive_stream(stream, ctx, AwaitingStatus)
     }
   }
+}
+
+type PostOutcome {
+  PostFinished(Result(Nil, String))
+  PostTerminal401(Result(Nil, String))
+  PostRetry401
 }
 
 type PostCtx {
@@ -443,6 +591,7 @@ type PostCtx {
     sent_session_id: Option(String),
     is_initialize: Bool,
     is_init_notif: Bool,
+    can_retry_401: Bool,
   )
 }
 
@@ -459,7 +608,7 @@ fn drive_stream(
   stream: HttpStream,
   ctx: PostCtx,
   phase: StreamPhase,
-) -> Result(Nil, String) {
+) -> PostOutcome {
   case stream.next() {
     Status(code) ->
       case phase {
@@ -468,7 +617,7 @@ fn drive_stream(
           stream.close()
           let reason = "unexpected duplicate HTTP status frame"
           emit_request_error(ctx.events, ctx.request_id, reason)
-          Error(reason)
+          PostFinished(Error(reason))
         }
       }
 
@@ -479,7 +628,7 @@ fn drive_stream(
           stream.close()
           let reason = "unexpected out-of-order HTTP headers frame"
           emit_request_error(ctx.events, ctx.request_id, reason)
-          Error(reason)
+          PostFinished(Error(reason))
         }
       }
 
@@ -489,7 +638,7 @@ fn drive_stream(
           stream.close()
           let reason = "HTTP response body arrived before status"
           emit_request_error(ctx.events, ctx.request_id, reason)
-          Error(reason)
+          PostFinished(Error(reason))
         }
         AwaitingHeaders(status) ->
           // Treat missing headers as empty header list.
@@ -512,13 +661,13 @@ fn drive_stream(
     Failed(reason) -> {
       stream.close()
       emit_request_error(ctx.events, ctx.request_id, reason)
-      Error(reason)
+      PostFinished(Error(reason))
     }
   }
 }
 
 type HeaderDecision {
-  StopWithClose(Result(Nil, String))
+  StopWithClose(PostOutcome)
   ContinueWith(StreamPhase)
 }
 
@@ -527,7 +676,7 @@ fn on_headers(
   ctx: PostCtx,
   status: Int,
   resp_headers: List(#(String, String)),
-) -> Result(Nil, String) {
+) -> PostOutcome {
   case classify_response(ctx, status, resp_headers) {
     StopWithClose(outcome) -> {
       stream.close()
@@ -569,6 +718,7 @@ fn classify_response(
 
   case status {
     202 | 204 -> ContinueWith(AcceptedNoBody(status, 0))
+    401 if ctx.can_retry_401 -> StopWithClose(PostRetry401)
     404 ->
       case ctx.sent_session_id {
         Some(_) -> {
@@ -578,7 +728,7 @@ fn classify_response(
             True -> Nil
             False -> process.send(ctx.events, mcp.Closed(reason))
           }
-          StopWithClose(Error(reason))
+          StopWithClose(PostFinished(Error(reason)))
         }
         None -> ContinueWith(ErrorBody(404, <<>>))
       }
@@ -592,14 +742,14 @@ fn classify_response(
             other -> {
               let reason = "unexpected Content-Type: " <> other
               emit_request_error(ctx.events, ctx.request_id, reason)
-              StopWithClose(Error(reason))
+              StopWithClose(PostFinished(Error(reason)))
             }
           }
         None -> {
           let reason =
             "missing Content-Type header on HTTP " <> int.to_string(code)
           emit_request_error(ctx.events, ctx.request_id, reason)
-          StopWithClose(Error(reason))
+          StopWithClose(PostFinished(Error(reason)))
         }
       }
     code -> ContinueWith(ErrorBody(code, <<>>))
@@ -611,7 +761,7 @@ fn on_body_chunk(
   ctx: PostCtx,
   phase: StreamPhase,
   bits: BitArray,
-) -> Result(Nil, String) {
+) -> PostOutcome {
   case phase {
     AcceptedNoBody(status, seen) -> {
       let next_seen = seen + bit_array.byte_size(bits)
@@ -633,7 +783,7 @@ fn on_body_chunk(
           stream.close()
           let reason = "HTTP response exceeded max_frame_bytes"
           emit_request_error(ctx.events, ctx.request_id, reason)
-          Error(reason)
+          PostFinished(Error(reason))
         }
         False ->
           drive_stream(stream, ctx, JsonBody(bit_array.append(buf, bits)))
@@ -645,13 +795,13 @@ fn on_body_chunk(
           stream.close()
           let reason = "SSE stream contained non-UTF-8 bytes"
           emit_request_error(ctx.events, ctx.request_id, reason)
-          Error(reason)
+          PostFinished(Error(reason))
         }
         Error(sse.EventTooLarge) -> {
           stream.close()
           let reason = "SSE event exceeded max_frame_bytes"
           emit_request_error(ctx.events, ctx.request_id, reason)
-          Error(reason)
+          PostFinished(Error(reason))
         }
         Ok(#(payloads, next_feeder)) -> {
           let next_replied =
@@ -671,7 +821,7 @@ fn on_body_chunk(
           case next_replied {
             True -> {
               stream.close()
-              Ok(Nil)
+              PostFinished(Ok(Nil))
             }
             False ->
               drive_stream(stream, ctx, SseBody(next_feeder, next_replied))
@@ -684,7 +834,7 @@ fn on_body_chunk(
       case bit_array.byte_size(next_buf) >= max_error_body_bytes {
         True -> {
           stream.close()
-          emit_http_status_error(ctx, status, next_buf)
+          finish_status_error(ctx, status, next_buf)
         }
         False -> drive_stream(stream, ctx, ErrorBody(status, next_buf))
       }
@@ -692,22 +842,23 @@ fn on_body_chunk(
 
     AwaitingStatus | AwaitingHeaders(_) -> {
       stream.close()
-      Ok(Nil)
+      PostFinished(Ok(Nil))
     }
   }
 }
 
-fn on_done(ctx: PostCtx, phase: StreamPhase) -> Result(Nil, String) {
+fn on_done(ctx: PostCtx, phase: StreamPhase) -> PostOutcome {
   case phase {
     AwaitingStatus -> {
       let reason = "HTTP connection closed before status"
       emit_request_error(ctx.events, ctx.request_id, reason)
-      Error(reason)
+      PostFinished(Error(reason))
     }
 
     AwaitingHeaders(status) ->
       case status {
         202 | 204 -> on_done(ctx, AcceptedNoBody(status, 0))
+        401 if ctx.can_retry_401 -> PostRetry401
         404 ->
           case ctx.sent_session_id {
             Some(_) -> {
@@ -717,23 +868,23 @@ fn on_done(ctx: PostCtx, phase: StreamPhase) -> Result(Nil, String) {
                 True -> Nil
                 False -> process.send(ctx.events, mcp.Closed(reason))
               }
-              Error(reason)
+              PostFinished(Error(reason))
             }
-            None -> emit_http_status_error(ctx, 404, <<>>)
+            None -> PostFinished(emit_http_status_error(ctx, 404, <<>>))
           }
-        code -> emit_http_status_error(ctx, code, <<>>)
+        code -> finish_status_error(ctx, code, <<>>)
       }
 
     AcceptedNoBody(status, _) ->
       case ctx.request_id {
-        None -> Ok(Nil)
+        None -> PostFinished(Ok(Nil))
         Some(_) -> {
           let reason =
             "unexpected HTTP "
             <> int.to_string(status)
             <> " for JSON-RPC request"
           emit_request_error(ctx.events, ctx.request_id, reason)
-          Error(reason)
+          PostFinished(Error(reason))
         }
       }
 
@@ -742,23 +893,23 @@ fn on_done(ctx: PostCtx, phase: StreamPhase) -> Result(Nil, String) {
         Error(Nil) -> {
           let reason = "HTTP response contained non-UTF-8 bytes"
           emit_request_error(ctx.events, ctx.request_id, reason)
-          Error(reason)
+          PostFinished(Error(reason))
         }
         Ok(text) ->
           case compact_json_frame(text) {
             "" ->
               case ctx.request_id {
-                None -> Ok(Nil)
+                None -> PostFinished(Ok(Nil))
                 Some(_) -> {
                   let reason = "HTTP 200 response body was empty"
                   emit_request_error(ctx.events, ctx.request_id, reason)
-                  Error(reason)
+                  PostFinished(Error(reason))
                 }
               }
             line -> {
               record_negotiated_version(ctx, line)
               emit_frame(ctx.events, line)
-              Ok(Nil)
+              PostFinished(Ok(Nil))
             }
           }
       }
@@ -768,25 +919,37 @@ fn on_done(ctx: PostCtx, phase: StreamPhase) -> Result(Nil, String) {
         Error(sse.InvalidUtf8) -> {
           let reason = "SSE stream contained non-UTF-8 bytes"
           emit_request_error(ctx.events, ctx.request_id, reason)
-          Error(reason)
+          PostFinished(Error(reason))
         }
         Error(sse.EventTooLarge) -> {
           let reason = "SSE event exceeded max_frame_bytes"
           emit_request_error(ctx.events, ctx.request_id, reason)
-          Error(reason)
+          PostFinished(Error(reason))
         }
         Ok(Nil) ->
           case replied, ctx.request_id {
             False, Some(_) -> {
               let reason = "SSE stream ended without a JSON-RPC reply"
               emit_request_error(ctx.events, ctx.request_id, reason)
-              Error(reason)
+              PostFinished(Error(reason))
             }
-            _, _ -> Ok(Nil)
+            _, _ -> PostFinished(Ok(Nil))
           }
       }
 
-    ErrorBody(status, buf) -> emit_http_status_error(ctx, status, buf)
+    ErrorBody(status, buf) -> finish_status_error(ctx, status, buf)
+  }
+}
+
+fn finish_status_error(
+  ctx: PostCtx,
+  status: Int,
+  buf: BitArray,
+) -> PostOutcome {
+  let outcome = emit_http_status_error(ctx, status, buf)
+  case status {
+    401 -> PostTerminal401(outcome)
+    _ -> PostFinished(outcome)
   }
 }
 
@@ -850,6 +1013,24 @@ pub fn build_post_headers(
   session_id: Option(String),
   protocol_version: String,
 ) -> List(#(String, String)) {
+  build_post_headers_with_auth(
+    custom_headers,
+    session_id,
+    protocol_version,
+    None,
+  )
+}
+
+/// Build headers for an MCP Streamable HTTP `POST` request with an optional
+/// dynamic OAuth bearer token. When `bearer` is `Some`, any static
+/// `Authorization` header in `custom_headers` is stripped and replaced with
+/// `authorization: Bearer <token>`.
+pub fn build_post_headers_with_auth(
+  custom_headers: List(#(String, String)),
+  session_id: Option(String),
+  protocol_version: String,
+  bearer: Option(String),
+) -> List(#(String, String)) {
   let base = [
     #("content-type", "application/json"),
     #("accept", "application/json, text/event-stream"),
@@ -860,8 +1041,13 @@ pub fn build_post_headers(
     None -> base
   }
   let safe_custom =
-    list.filter(custom_headers, fn(pair) { !is_reserved_header(pair.0) })
-  list.append(with_session, safe_custom)
+    filter_custom_headers(custom_headers, option.is_some(bearer))
+  let with_custom = list.append(with_session, safe_custom)
+  case bearer {
+    Some(token) ->
+      list.append(with_custom, [#("authorization", "Bearer " <> token)])
+    None -> with_custom
+  }
 }
 
 /// Build headers for an MCP Streamable HTTP `DELETE` session teardown request.
@@ -870,13 +1056,47 @@ pub fn build_delete_headers(
   session_id: String,
   protocol_version: String,
 ) -> List(#(String, String)) {
+  build_delete_headers_with_auth(
+    custom_headers,
+    session_id,
+    protocol_version,
+    None,
+  )
+}
+
+/// Build headers for an MCP Streamable HTTP `DELETE` session teardown request
+/// with an optional dynamic OAuth bearer token.
+pub fn build_delete_headers_with_auth(
+  custom_headers: List(#(String, String)),
+  session_id: String,
+  protocol_version: String,
+  bearer: Option(String),
+) -> List(#(String, String)) {
   let base = [
     #("mcp-protocol-version", protocol_version),
     #("mcp-session-id", session_id),
   ]
   let safe_custom =
-    list.filter(custom_headers, fn(pair) { !is_reserved_header(pair.0) })
-  list.append(base, safe_custom)
+    filter_custom_headers(custom_headers, option.is_some(bearer))
+  let with_custom = list.append(base, safe_custom)
+  case bearer {
+    Some(token) ->
+      list.append(with_custom, [#("authorization", "Bearer " <> token)])
+    None -> with_custom
+  }
+}
+
+fn filter_custom_headers(
+  custom_headers: List(#(String, String)),
+  strip_authorization: Bool,
+) -> List(#(String, String)) {
+  list.filter(custom_headers, fn(pair) {
+    !is_reserved_header(pair.0)
+    && {
+      !strip_authorization
+      || string.lowercase(string.trim(pair.0)) != "authorization"
+    }
+  })
 }
 
 /// True when `name` is a transport-managed header that custom HTTP MCP headers

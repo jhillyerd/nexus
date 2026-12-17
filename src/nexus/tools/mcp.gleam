@@ -47,6 +47,24 @@ import gleam/result
 import gleam/string
 import nexus/tools/tool_provider.{type ToolDef, ToolDef, ToolErr, ToolOk}
 
+/// Dynamic bearer token provider for OAuth-authenticated Streamable HTTP MCP
+/// servers (`docs/plans/mcp-oauth.md`, Phase 3).
+///
+/// - `get_token(None)` resolves the current bearer token (refreshing
+///   proactively if near expiry).
+/// - `get_token(Some(rejected_token))` requests a reactive refresh after an
+///   HTTP 401; if another worker already rotated past `rejected_token`, the
+///   coordinator returns the newer token without starting a second exchange.
+/// - `on_unauthorized(rejected_token)` reports a terminal second HTTP 401 so
+///   the coordinator transitions the server to `NeedsAuth` if that token is
+///   still current.
+pub type AuthProvider {
+  AuthProvider(
+    get_token: fn(Option(String)) -> Result(String, String),
+    on_unauthorized: fn(String) -> Nil,
+  )
+}
+
 /// How nexus reaches an MCP server.
 /// - `Stdio`: a local child process speaking newline-delimited JSON-RPC on
 ///   stdin/stdout. `env` entries override/add to the child's ALLOWLISTED
@@ -57,10 +75,16 @@ import nexus/tools/tool_provider.{type ToolDef, ToolDef, ToolErr, ToolOk}
 ///   must name it here).
 /// - `Http`: a Streamable HTTP MCP endpoint (MCP 2025-06-18, GitHub #258).
 ///   `headers` are extra request headers sent on every HTTP request (e.g.
-///   `Authorization`).
+///   static `Authorization`). When `auth_provider` is `Some`, each request
+///   resolves a dynamic `Authorization: Bearer <token>` header from it and
+///   retries once on HTTP 401.
 pub type McpTransport {
   Stdio(command: String, args: List(String), env: List(#(String, String)))
-  Http(url: String, headers: List(#(String, String)))
+  Http(
+    url: String,
+    headers: List(#(String, String)),
+    auth_provider: Option(AuthProvider),
+  )
 }
 
 /// One configured MCP server (plugin-api plan Phase 2; DB-backed in
