@@ -369,7 +369,7 @@ fn dispatch_post_frame(state: SessionState, line: String) -> SessionState {
 }
 
 fn send_delete(state: SessionState, sid: String) -> Nil {
-  case resolve_bearer(state.auth_provider, False) {
+  case resolve_bearer(state.auth_provider, None) {
     Error(_) -> Nil
     Ok(bearer) -> {
       let req =
@@ -415,12 +415,12 @@ fn drain_delete(stream: HttpStream, steps: Int) -> Nil {
 
 fn resolve_bearer(
   provider: Option(AuthProvider),
-  force_refresh: Bool,
+  rejected_token: Option(String),
 ) -> Result(Option(String), String) {
   case provider {
     None -> Ok(None)
-    Some(get_token) ->
-      case rescue.rescue(fn() { get_token(force_refresh) }) {
+    Some(mcp.AuthProvider(get_token:, ..)) ->
+      case rescue.rescue(fn() { get_token(rejected_token) }) {
         Error(crash) -> Error("OAuth token provider crashed: " <> crash)
         Ok(Error(reason)) -> Error(reason)
         Ok(Ok(token)) ->
@@ -429,6 +429,19 @@ fn resolve_bearer(
             False -> Error("OAuth provider returned an invalid bearer token")
           }
       }
+  }
+}
+
+fn report_unauthorized(
+  provider: Option(AuthProvider),
+  rejected_bearer: Option(String),
+) -> Nil {
+  case provider, rejected_bearer {
+    Some(mcp.AuthProvider(on_unauthorized:, ..)), Some(tok) -> {
+      let _ = rescue.rescue(fn() { on_unauthorized(tok) })
+      Nil
+    }
+    _, _ -> Nil
   }
 }
 
@@ -454,7 +467,7 @@ fn execute_post(
 ) -> Result(Nil, String) {
   let request_id = extract_request_id(line)
   let is_initialize = is_initialize_request(line)
-  case resolve_bearer(state.auth_provider, False) {
+  case resolve_bearer(state.auth_provider, None) {
     Error(reason) -> {
       emit_request_error(state.events, request_id, reason)
       Error(reason)
@@ -475,8 +488,12 @@ fn execute_post(
         )
       {
         PostFinished(outcome) -> outcome
+        PostTerminal401(outcome) -> {
+          report_unauthorized(state.auth_provider, bearer)
+          outcome
+        }
         PostRetry401 ->
-          case resolve_bearer(state.auth_provider, True) {
+          case resolve_bearer(state.auth_provider, bearer) {
             Error(reason) -> {
               emit_request_error(state.events, request_id, reason)
               Error(reason)
@@ -496,7 +513,12 @@ fn execute_post(
                 )
               {
                 PostFinished(outcome) -> outcome
+                PostTerminal401(outcome) -> {
+                  report_unauthorized(state.auth_provider, fresh_bearer)
+                  outcome
+                }
                 PostRetry401 -> {
+                  report_unauthorized(state.auth_provider, fresh_bearer)
                   let reason = "HTTP 401"
                   emit_request_error(state.events, request_id, reason)
                   Error(reason)
@@ -556,6 +578,7 @@ fn run_post_attempt(
 
 type PostOutcome {
   PostFinished(Result(Nil, String))
+  PostTerminal401(Result(Nil, String))
   PostRetry401
 }
 
@@ -811,7 +834,7 @@ fn on_body_chunk(
       case bit_array.byte_size(next_buf) >= max_error_body_bytes {
         True -> {
           stream.close()
-          PostFinished(emit_http_status_error(ctx, status, next_buf))
+          finish_status_error(ctx, status, next_buf)
         }
         False -> drive_stream(stream, ctx, ErrorBody(status, next_buf))
       }
@@ -849,7 +872,7 @@ fn on_done(ctx: PostCtx, phase: StreamPhase) -> PostOutcome {
             }
             None -> PostFinished(emit_http_status_error(ctx, 404, <<>>))
           }
-        code -> PostFinished(emit_http_status_error(ctx, code, <<>>))
+        code -> finish_status_error(ctx, code, <<>>)
       }
 
     AcceptedNoBody(status, _) ->
@@ -914,8 +937,19 @@ fn on_done(ctx: PostCtx, phase: StreamPhase) -> PostOutcome {
           }
       }
 
-    ErrorBody(status, buf) ->
-      PostFinished(emit_http_status_error(ctx, status, buf))
+    ErrorBody(status, buf) -> finish_status_error(ctx, status, buf)
+  }
+}
+
+fn finish_status_error(
+  ctx: PostCtx,
+  status: Int,
+  buf: BitArray,
+) -> PostOutcome {
+  let outcome = emit_http_status_error(ctx, status, buf)
+  case status {
+    401 -> PostTerminal401(outcome)
+    _ -> PostFinished(outcome)
   }
 }
 

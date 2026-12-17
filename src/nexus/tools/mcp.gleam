@@ -50,12 +50,20 @@ import nexus/tools/tool_provider.{type ToolDef, ToolDef, ToolErr, ToolOk}
 /// Dynamic bearer token provider for OAuth-authenticated Streamable HTTP MCP
 /// servers (`docs/plans/mcp-oauth.md`, Phase 3).
 ///
-/// Called with `force_refresh: False` before each outbound HTTP request, and
-/// with `force_refresh: True` once on a reactive `HTTP 401` retry. Returns the
-/// raw OAuth bearer access token (never the `"Bearer "` prefix) or a sanitized
-/// error reason.
-pub type AuthProvider =
-  fn(Bool) -> Result(String, String)
+/// - `get_token(None)` resolves the current bearer token (refreshing
+///   proactively if near expiry).
+/// - `get_token(Some(rejected_token))` requests a reactive refresh after an
+///   HTTP 401; if another worker already rotated past `rejected_token`, the
+///   coordinator returns the newer token without starting a second exchange.
+/// - `on_unauthorized(rejected_token)` reports a terminal second HTTP 401 so
+///   the coordinator transitions the server to `NeedsAuth` if that token is
+///   still current.
+pub type AuthProvider {
+  AuthProvider(
+    get_token: fn(Option(String)) -> Result(String, String),
+    on_unauthorized: fn(String) -> Nil,
+  )
+}
 
 /// How nexus reaches an MCP server.
 /// - `Stdio`: a local child process speaking newline-delimited JSON-RPC on

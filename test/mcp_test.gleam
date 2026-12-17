@@ -2139,9 +2139,17 @@ pub fn http_auth_provider_dynamic_bearer_and_401_single_retry_test() {
     })
     |> actor.start
 
-  let auth_provider = fn(force: Bool) {
-    Ok(actor.call(tok_actor.data, 2000, fn(r) { #(force, r) }))
-  }
+  let auth_provider =
+    mcp.AuthProvider(
+      get_token: fn(rejected: Option(String)) {
+        Ok(
+          actor.call(tok_actor.data, 2000, fn(r) {
+            #(option.is_some(rejected), r)
+          }),
+        )
+      },
+      on_unauthorized: fn(_tok) { Nil },
+    )
 
   let client = fn(req: mcp_http.HttpRequest) {
     process.send(seen_reqs, req)
@@ -2282,15 +2290,21 @@ pub fn http_auth_provider_401_retry_exhausted_and_refresh_error_test() {
   let url = "https://mcp.example.com/oauth-fail"
 
   // Part A: Server returns 401 on BOTH initial request and retry ->
-  // auth_provider(True) is called ONLY ONCE and caller gets HTTP 401 error.
+  // auth_provider(Some("tok-old")) is called ONLY ONCE, on_unauthorized fires
+  // with "tok-still-bad", and caller gets HTTP 401 error.
   let seen_a = process.new_subject()
-  let auth_a = fn(force: Bool) {
-    process.send(seen_a, force)
-    Ok(case force {
-      False -> "tok-old"
-      True -> "tok-still-bad"
-    })
-  }
+  let unauth_a = process.new_subject()
+  let auth_a =
+    mcp.AuthProvider(
+      get_token: fn(rejected: Option(String)) {
+        process.send(seen_a, option.is_some(rejected))
+        Ok(case rejected {
+          None -> "tok-old"
+          Some(_) -> "tok-still-bad"
+        })
+      },
+      on_unauthorized: fn(tok: String) { process.send(unauth_a, tok) },
+    )
   let always_401_on_call = fn(req: mcp_http.HttpRequest) {
     case string.contains(req.body, "\"initialize\"") {
       True ->
@@ -2359,18 +2373,24 @@ pub fn http_auth_provider_401_retry_exhausted_and_refresh_error_test() {
   should.be_true(string.contains(err_a, "still unauthorized"))
   let assert Ok(False) = process.receive(seen_a, 2000)
   let assert Ok(True) = process.receive(seen_a, 2000)
-  // Must NOT loop with a second force_refresh!
+  // Must NOT loop with a second force_refresh, and on_unauthorized reports
+  // the rejected replacement token!
   process.receive(seen_a, 100) |> should.equal(Error(Nil))
+  let assert Ok("tok-still-bad") = process.receive(unauth_a, 2000)
   mcp_adapter.stop(started_a.data)
 
-  // Part B: On 401, auth_provider(True) returns Error -> no second POST, error surfaces.
+  // Part B: On 401, get_token(Some(_)) returns Error -> no second POST, error surfaces.
   let posts_b = process.new_subject()
-  let auth_b = fn(force: Bool) {
-    case force {
-      False -> Ok("tok-initial")
-      True -> Error("MCP server requires OAuth re-authorization")
-    }
-  }
+  let auth_b =
+    mcp.AuthProvider(
+      get_token: fn(rejected: Option(String)) {
+        case rejected {
+          None -> Ok("tok-initial")
+          Some(_) -> Error("MCP server requires OAuth re-authorization")
+        }
+      },
+      on_unauthorized: fn(_tok) { Nil },
+    )
   let client_b = fn(req: mcp_http.HttpRequest) {
     process.send(posts_b, req.body)
     always_401_on_call(req)
@@ -2408,9 +2428,15 @@ pub fn http_auth_provider_401_retry_exhausted_and_refresh_error_test() {
   process.receive(posts_b, 100) |> should.equal(Error(Nil))
   mcp_adapter.stop(started_b.data)
 
-  // Part C: auth_provider(False) returns Error -> zero HTTP POSTs issued.
+  // Part C: get_token(None) returns Error -> zero HTTP POSTs issued.
   let posts_c = process.new_subject()
-  let auth_c = fn(_force: Bool) { Error("no OAuth token available") }
+  let auth_c =
+    mcp.AuthProvider(
+      get_token: fn(_rejected: Option(String)) {
+        Error("no OAuth token available")
+      },
+      on_unauthorized: fn(_tok) { Nil },
+    )
   let client_c = fn(req: mcp_http.HttpRequest) {
     process.send(posts_c, req.body)
     always_401_on_call(req)

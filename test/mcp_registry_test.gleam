@@ -1686,6 +1686,24 @@ pub fn http_oauth_add_complete_disconnect_and_masked_metadata_test() {
       changes,
     )
 
+  // Remote cleartext http:// URL is refused in OAuth mode (HTTPS or loopback only).
+  let assert Error(mcp_registry.ValidationError(http_err)) =
+    mcp_registry.add_server(
+      reg,
+      mcp_registry.AddParams(
+        name: "ha_cleartext",
+        enabled: True,
+        transport: mcp_registry.AddHttp(
+          url: "http://ha.example.com/api/mcp/assist",
+          headers: dict.new(),
+          auth_mode: mcp_registry.OAuth,
+          oauth: None,
+        ),
+        timeout_ms: None,
+      ),
+    )
+  should.be_true(string.contains(http_err, "loopback"))
+
   // Static Authorization header is refused case-insensitively when auth_mode == OAuth.
   ["Authorization", "authorization", "AUTHORIZATION"]
   |> list.each(fn(header_name) {
