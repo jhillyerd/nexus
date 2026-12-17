@@ -15,7 +15,7 @@ used.
 | `NEXUS_UI_TOKEN` | unset | Optional static `admin` bearer token (`Authorization: Bearer`) for headless HTTP API automation (e.g. NixOS VM tests and CI). Browser auth always uses Postgres-backed user accounts (`/setup`, `/login`) and `HttpOnly` cookie sessions; for scoped programmatic access, prefer per-account `nxk_...` API keys created in **Settings → Account**. |
 | `NEXUS_SESSION_TTL_DAYS` | `30` | Browser session cookie lifetime in days (`1..365`). |
 | `NEXUS_SECURE_COOKIES` | `false` | Force `Secure` and `__Host-` prefix on session cookies (also auto-enabled when `X-Forwarded-Proto: https` is present). |
-| `NEXUS_PUBLIC_URL` | unset | Optional public origin (e.g. `https://nexus.example.com`) accepted by WebSocket/CSRF `Origin` checks behind reverse proxies. |
+| `NEXUS_PUBLIC_URL` | unset | Optional public origin (e.g. `https://nexus.example.com`) accepted by WebSocket/CSRF `Origin` checks behind reverse proxies, and **required for MCP OAuth 2.1** (used to mint `<origin>/oauth/client.json` and `<origin>/mcp/oauth/callback`; OAuth routes fail closed when unset). |
 | `NEXUS_SYSTEM_PROMPT` | built-in concise assistant prompt | Default system prompt frozen onto newly created threads whose bot leaves `system_prompt` blank. The built-in default appends a codemode note while codemode is enabled (the default); explicitly set values are never modified. |
 | `NEXUS_LOG_LEVEL` | `info` | Minimum server log level (`debug`, `info`, `warn`/`warning`, `error`). Emitted as single-line `logfmt` via Erlang `:logger`. |
 
@@ -90,11 +90,13 @@ DATABASE_URL=postgres://nexus@127.0.0.1:5433/nexus
 
 ## Plugins & MCP
 
-Compiled-in plugins (such as `searxng` and `example`) and stdio MCP servers
-are configured and enabled live in **Settings → Plugins** and
-**Settings → MCP** (persisted in Postgres with AES-256-GCM encrypted secrets /
-environment variables). Plugin and MCP tools never enter the default toolset;
-attach them via a bot template's explicit toolset.
+Compiled-in plugins (such as `searxng` and `example`) and stdio or Streamable
+HTTP MCP servers are configured and enabled live in **Settings → Plugins** and
+**Settings → MCP** (persisted in Postgres with AES-256-GCM encrypted secrets,
+environment variables, HTTP headers, and OAuth tokens). Plugin and MCP tools
+never enter the default toolset; attach them via a bot template's explicit
+toolset. For OAuth 2.1 setup (including Home Assistant's `/api/mcp/assist`),
+see [MCP OAuth 2.1 setup](mcp-oauth.md).
 
 An MCP server child receives only `PATH` (defaulted when the host has none),
 `HOME`, `TMPDIR`, `TZ`, and `SSL_CERT_FILE`/`SSL_CERT_DIR` when set in nexus's
