@@ -35,8 +35,11 @@ import nexus/llm/provider_registry
 import nexus/store/persist
 import nexus/support/log
 import nexus/support/rescue
+import nexus/support/timing
 import nexus/thread/thread_registry
 import nexus/tools
+import nexus/tools/mcp_oauth
+import nexus/tools/mcp_oauth_state
 import nexus/tools/mcp_registry
 import nexus/tools/plugin_registry
 import nexus/tools/web_fetch_cache
@@ -113,6 +116,7 @@ pub fn main() -> Nil {
       let plugin_registry_name = process.new_name("nexus_plugin_registry")
       let mcp_factory_name = process.new_name("nexus_mcp_factory")
       let mcp_registry_name = process.new_name("nexus_mcp_registry")
+      let mcp_oauth_state_name = process.new_name("nexus_mcp_oauth_state")
       let provider_registry_name = process.new_name("nexus_provider_registry")
       let bot_registry_name = process.new_name("nexus_bot_registry")
       let factory_name = process.new_name("nexus_factory")
@@ -323,20 +327,31 @@ pub fn main() -> Nil {
           }),
         )
         |> supervisor.add(
+          // Bounded TTL pending-auth state store for MCP OAuth 2.1 browser
+          // flows (docs/plans/mcp-oauth.md §3): supervised by name so Mist
+          // restarts neither leak an old actor nor drop in-flight states.
+          supervision.worker(fn() {
+            mcp_oauth_state.start_default_named(mcp_oauth_state_name)
+          }),
+        )
+        |> supervisor.add(
           // Mist last. There is no shared UI child anymore (the per-client
           // break): the /ws handler starts one linked component runtime
           // per connection, so a UI crash costs one socket — the browser
           // reconnects into a fresh runtime — instead of restarting this
           // OneForAll tree (and every thread actor with it).
           supervision.supervisor(fn() {
-            mist.new(web.handler(
+            mist.new(web.handler_with_oauth_options(
               cfg,
               registry_name,
               provider_registry_name,
               bot_registry_name,
               plugin_registry_name,
               mcp_registry_name,
-              persist.seam(process.named_subject(store_name)),
+              store: persist.seam(process.named_subject(store_name)),
+              oauth_http_client: mcp_oauth.default_http_client(),
+              oauth_state: process.named_subject(mcp_oauth_state_name),
+              now_s: timing.wall_now_s,
             ))
             |> mist.bind(cfg.http_bind)
             |> mist.port(cfg.http_port)

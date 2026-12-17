@@ -223,6 +223,7 @@ pub type OAuthConfigUpdate {
 /// endpoints, client credentials, and freshly exchanged tokens.
 pub type CompleteOAuthParams {
   CompleteOAuthParams(
+    expected_url: Option(String),
     client_id: String,
     client_secret: Option(String),
     authorization_endpoint: String,
@@ -2134,6 +2135,22 @@ fn handle_complete_oauth(
       case rec.row.transport, rec.row.auth_mode {
         "http", "oauth" -> {
           let validated = {
+            use Nil <- result.try(case params.expected_url {
+              None -> Ok(Nil)
+              Some(expected) ->
+                case
+                  string.trim(option.unwrap(rec.row.url, ""))
+                  == string.trim(expected)
+                {
+                  True -> Ok(Nil)
+                  False ->
+                    Error(ValidationError(
+                      "MCP server '"
+                      <> name
+                      <> "' URL changed during OAuth authorization; please reconnect",
+                    ))
+                }
+            })
             let cid = string.trim(params.client_id)
             use Nil <- result.try(case cid == "" || contains_control(cid) {
               True ->
@@ -2230,34 +2247,45 @@ fn handle_complete_oauth(
                   secrets,
                   False,
                 )
-              case state.store.upsert_mcp_server_oauth(oauth_row) {
-                Error(err) -> #(state, Error(StoreFailed(err)))
-                Ok(Nil) -> {
-                  let server =
-                    attach_oauth_provider(base_server, state.oauth, entry_id)
-                  let oauth_info =
-                    Some(build_oauth_info(Some(oauth_row), secrets))
-                  let updated_rec =
-                    reconcile_after_persist(
-                      state,
-                      rec.row,
-                      Some(oauth_row),
-                      oauth_info,
-                      entry_id,
-                      rec.proc_name,
-                      server,
-                      header_names,
-                      rec.running,
-                      False,
-                    )
-                  let next_state =
-                    State(
-                      ..state,
-                      records: dict.insert(state.records, name, updated_rec),
-                    )
-                  notify_change(next_state)
-                  #(next_state, Ok(to_info(next_state.key, updated_rec)))
-                }
+              case entry_id == 0 {
+                True -> #(
+                  state,
+                  Error(StartFailed("OAuth token coordinator unavailable")),
+                )
+                False ->
+                  case state.store.upsert_mcp_server_oauth(oauth_row) {
+                    Error(err) -> #(state, Error(StoreFailed(err)))
+                    Ok(Nil) -> {
+                      let server =
+                        attach_oauth_provider(
+                          base_server,
+                          state.oauth,
+                          entry_id,
+                        )
+                      let oauth_info =
+                        Some(build_oauth_info(Some(oauth_row), secrets))
+                      let updated_rec =
+                        reconcile_after_persist(
+                          state,
+                          rec.row,
+                          Some(oauth_row),
+                          oauth_info,
+                          entry_id,
+                          rec.proc_name,
+                          server,
+                          header_names,
+                          rec.running,
+                          False,
+                        )
+                      let next_state =
+                        State(
+                          ..state,
+                          records: dict.insert(state.records, name, updated_rec),
+                        )
+                      notify_change(next_state)
+                      #(next_state, Ok(to_info(next_state.key, updated_rec)))
+                    }
+                  }
               }
             }
           }

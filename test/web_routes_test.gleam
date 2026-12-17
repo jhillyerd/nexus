@@ -3,6 +3,7 @@
 //// the auto-title-at-send boundary — over a real mist server and a real
 //// registry (fake turn runner; no Bifrost, no network beyond loopback).
 
+import gleam/bit_array
 import gleam/dict
 import gleam/dynamic/decode
 import gleam/erlang/process
@@ -12,11 +13,12 @@ import gleam/http/response
 import gleam/int
 import gleam/json
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import gleam/otp/factory_supervisor
 import gleam/result
 import gleam/string
+import gleam/uri
 import gleeunit/should
 import mist
 import nexus/auth
@@ -36,6 +38,11 @@ import nexus/thread/loop
 import nexus/thread/thread_registry
 import nexus/thread/transcript
 import nexus/tools
+import nexus/tools/mcp
+import nexus/tools/mcp_adapter
+import nexus/tools/mcp_oauth
+import nexus/tools/mcp_oauth_state
+import nexus/tools/mcp_registry
 import nexus/web
 import store_mock
 
@@ -2392,4 +2399,599 @@ pub fn auth_scoped_api_keys_routes_test() {
       |> request.set_header("authorization", "Bearer " <> ro_tok),
     )
   revoked_res.status |> should.equal(401)
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4: MCP OAuth 2.1 Mist HTTP routes & CIMD (docs/plans/mcp-oauth.md §3)
+// ---------------------------------------------------------------------------
+
+fn fake_mcp_oauth_starter(
+  arg: mcp_registry.ChildArgument,
+) -> actor.StartResult(process.Subject(mcp_adapter.Msg)) {
+  let ready = process.new_subject()
+  let _ =
+    process.spawn_unlinked(fn() {
+      let to_server = process.new_subject()
+      let events_box = process.new_subject()
+      process.send(ready, #(to_server, events_box))
+      case process.receive(events_box, 2000) {
+        Ok(events) -> fake_mcp_server_loop(to_server, events)
+        Error(Nil) -> Nil
+      }
+    })
+  let assert Ok(#(to_server, events_box)) = process.receive(ready, 2000)
+  let probe = process.new_subject()
+  let transport =
+    mcp.Transport(
+      send_line: fn(line) {
+        process.send(to_server, line)
+        Ok(Nil)
+      },
+      arm: fn(events, selector, wrap) {
+        process.select_map(selector, events, wrap)
+      },
+      close: fn() { Nil },
+    )
+  case
+    mcp_adapter.start_probing(
+      server: arg.server,
+      name: arg.name,
+      deadline_ms: arg.deadline_ms,
+      transport: transport,
+      probe: probe,
+    )
+  {
+    Error(err) -> Error(err)
+    Ok(ok_started) -> {
+      let assert Ok(events) = process.receive(probe, 2000)
+      process.send(events_box, events)
+      Ok(ok_started)
+    }
+  }
+}
+
+fn fake_mcp_server_loop(
+  to_server: process.Subject(String),
+  events: process.Subject(mcp.TransportEvent),
+) -> Nil {
+  case process.receive(to_server, 5000) {
+    Error(Nil) -> Nil
+    Ok(line) ->
+      case string.contains(line, "\"method\":\"initialize\"") {
+        True -> {
+          let reply =
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"serverInfo\":{\"name\":\"ha\",\"version\":\"1.0\"}}}\n"
+          process.send(events, mcp.Chunk(bit_array.from_string(reply)))
+          fake_mcp_server_loop(to_server, events)
+        }
+        False ->
+          case string.contains(line, "\"method\":\"tools/list\"") {
+            True -> {
+              let reply =
+                "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[]}}\n"
+              process.send(events, mcp.Chunk(bit_array.from_string(reply)))
+              fake_mcp_server_loop(to_server, events)
+            }
+            False -> fake_mcp_server_loop(to_server, events)
+          }
+      }
+  }
+}
+
+type ClockMsg {
+  GetNow(reply: process.Subject(Int))
+  SetNow(Int)
+}
+
+fn start_test_clock(initial: Int) -> #(process.Subject(ClockMsg), fn() -> Int) {
+  let assert Ok(started) =
+    actor.new(initial)
+    |> actor.on_message(fn(now, msg) {
+      case msg {
+        GetNow(reply) -> {
+          process.send(reply, now)
+          actor.continue(now)
+        }
+        SetNow(next) -> actor.continue(next)
+      }
+    })
+    |> actor.start
+  let clock = started.data
+  let now_fn = fn() { actor.call(clock, 2000, GetNow) }
+  #(clock, now_fn)
+}
+
+fn start_oauth_server_rig(
+  public_url: Option(String),
+  oauth_http: mcp_oauth.HttpClient,
+  now_s: fn() -> Int,
+) -> #(Int, store.Store, process.Subject(mcp_registry.Msg)) {
+  let cfg = config.Config(..test_config(), public_url: public_url)
+  let factory_name = process.new_name("nexus_oauth_routes_factory")
+  let registry_name = process.new_name("nexus_oauth_routes_registry")
+  let providers_name = process.new_name("nexus_oauth_routes_providers")
+  let bots_name = process.new_name("nexus_oauth_routes_bots")
+  let plugins_name = process.new_name("nexus_oauth_routes_plugins")
+  let mcp_sup_name = process.new_name("nexus_oauth_routes_mcp_sup")
+  let mcp_name = process.new_name("nexus_oauth_routes_mcp")
+  let persistence = store_mock.seam(store_mock.start())
+  store_mock.ensure_fixture_provider(persistence)
+  store_mock.ensure_fixture_bot(persistence)
+
+  let assert Ok(_factory) =
+    factory_supervisor.start(thread_registry.factory_builder(factory_name))
+  let assert Ok(_providers) =
+    provider_registry.start_with_model_fetcher(
+      cfg,
+      persistence,
+      providers_name,
+      fn(_) { Ok(["default-alias"]) },
+    )
+  let providers = process.named_subject(providers_name)
+  let assert Ok(_bots) =
+    bot_registry.start(
+      persistence,
+      bots_name,
+      fn(names) { tools.by_names(cfg, names) |> result.replace(names) },
+      fn(servers) { Ok(servers) },
+      fn() { bot_registry.ToolCatalog([]) },
+    )
+  let assert Ok(mcp_sup) =
+    mcp_registry.factory_builder_with_starter(
+      mcp_sup_name,
+      fake_mcp_oauth_starter,
+    )
+    |> factory_supervisor.start
+  let assert Ok(mcp_started) =
+    mcp_registry.start_with_options(
+      cfg,
+      mcp_sup.data,
+      persistence,
+      mcp_name,
+      2000,
+      oauth_http,
+      now_s,
+      fn(_) { Nil },
+    )
+  let assert Ok(_threads) =
+    thread_registry.start(
+      cfg,
+      factory_supervisor.get_by_name(factory_name),
+      registry_name,
+      persistence,
+      fn(id) {
+        provider_registry.resolve(providers, id)
+        |> result.map(fn(resolved) { resolved.endpoint })
+        |> result.replace_error(thread_registry.ProviderUnknown)
+      },
+      bots_name,
+      dict.new(),
+      dict.new(),
+      None,
+    )
+  let oauth_state = mcp_oauth_state.start_default()
+  let bound = process.new_subject()
+  let assert Ok(_) =
+    mist.new(web.handler_with_oauth_options(
+      cfg,
+      registry_name,
+      providers_name,
+      bots_name,
+      plugins_name,
+      mcp_name,
+      store: persistence,
+      oauth_http_client: oauth_http,
+      oauth_state: oauth_state,
+      now_s: now_s,
+    ))
+    |> mist.bind("127.0.0.1")
+    |> mist.port(0)
+    |> mist.after_start(fn(port, _scheme, _ip) { process.send(bound, port) })
+    |> mist.start
+  let assert Ok(port) = process.receive(bound, 5000)
+  #(port, persistence, mcp_started.data)
+}
+
+fn scripted_ha_oauth_client(
+  token_requests: process.Subject(mcp_oauth.HttpRequest),
+) -> mcp_oauth.HttpClient {
+  fn(http_req: mcp_oauth.HttpRequest) {
+    case http_req.method, http_req.url {
+      Get, "https://ha.example.com/api/mcp/assist" ->
+        Ok(mcp_oauth.HttpResponse(
+          status: 401,
+          headers: [
+            #(
+              "www-authenticate",
+              "Bearer resource_metadata=\"https://ha.example.com/.well-known/oauth-protected-resource\"",
+            ),
+          ],
+          body: "",
+        ))
+      Get, "https://ha.example.com/.well-known/oauth-protected-resource" ->
+        Ok(mcp_oauth.HttpResponse(
+          status: 200,
+          headers: [#("content-type", "application/json")],
+          body: "{\"resource\":\"https://ha.example.com/api/mcp/assist\",\"authorization_servers\":[\"https://ha.example.com\"]}",
+        ))
+      Get, "https://ha.example.com/.well-known/oauth-authorization-server" ->
+        Ok(mcp_oauth.HttpResponse(
+          status: 200,
+          headers: [#("content-type", "application/json")],
+          body: "{\"issuer\":\"https://ha.example.com\",\"authorization_endpoint\":\"https://ha.example.com/auth/authorize\",\"token_endpoint\":\"https://ha.example.com/auth/token\",\"code_challenge_methods_supported\":[\"S256\"]}",
+        ))
+      Post, "https://ha.example.com/auth/token" -> {
+        process.send(token_requests, http_req)
+        Ok(mcp_oauth.HttpResponse(
+          status: 200,
+          headers: [#("content-type", "application/json")],
+          body: "{\"access_token\":\"ha-access-tok-1\",\"token_type\":\"Bearer\",\"expires_in\":1800,\"refresh_token\":\"ha-refresh-tok-1\"}",
+        ))
+      }
+      _, other -> Error("unexpected OAuth HTTP URL: " <> other)
+    }
+  }
+}
+
+fn seed_ha_oauth_server(mcp: process.Subject(mcp_registry.Msg)) -> Nil {
+  let assert Ok(info) =
+    mcp_registry.add_server(
+      mcp,
+      mcp_registry.AddParams(
+        name: "ha",
+        transport: mcp_registry.AddHttp(
+          url: "https://ha.example.com/api/mcp/assist",
+          headers: dict.new(),
+          auth_mode: mcp_registry.OAuth,
+          oauth: Some(mcp_registry.OAuthConfigAdd(
+            client_id: None,
+            client_secret: None,
+            scopes: "",
+          )),
+        ),
+        enabled: True,
+        timeout_ms: Some(5000),
+      ),
+    )
+  info.status |> should.equal(mcp_registry.NeedsAuth)
+  Nil
+}
+
+fn parse_redirect_query(
+  res: response.Response(String),
+) -> #(uri.Uri, List(#(String, String))) {
+  let assert Ok(loc) = response.get_header(res, "location")
+  let assert Ok(parsed) = uri.parse(loc)
+  let assert Some(q) = parsed.query
+  let assert Ok(params) = uri.parse_query(q)
+  #(parsed, params)
+}
+
+pub fn mcp_oauth_cimd_public_and_fails_closed_when_unset_test() {
+  let #(_clock, now_fn) = start_test_clock(1_700_000_000)
+  let unused_client = fn(_) { Error("should not be called") }
+
+  // 1. When NEXUS_PUBLIC_URL is set, GET /oauth/client.json is public and
+  //    ignores client-supplied Host headers.
+  let #(port_ok, _db, _mcp) =
+    start_oauth_server_rig(
+      Some("https://nexus.example.com/"),
+      unused_client,
+      now_fn,
+    )
+  let assert Ok(res) =
+    hackney.send(
+      req(port_ok, Get, "/oauth/client.json", "")
+      |> request.set_header("host", "evil.attacker.example"),
+    )
+  res.status |> should.equal(200)
+  string.contains(
+    res.body,
+    "\"client_id\":\"https://nexus.example.com/oauth/client.json\"",
+  )
+  |> should.be_true
+  string.contains(
+    res.body,
+    "\"redirect_uris\":[\"https://nexus.example.com/mcp/oauth/callback\"]",
+  )
+  |> should.be_true
+  string.contains(res.body, "evil.attacker.example") |> should.be_false
+
+  // 2. When NEXUS_PUBLIC_URL is unset, GET /oauth/client.json fails closed
+  //    with 503 even if a Host header is present.
+  let #(port_unset, db_unset, mcp_unset) =
+    start_oauth_server_rig(None, unused_client, now_fn)
+  let assert Ok(res_unset) =
+    hackney.send(
+      req(port_unset, Get, "/oauth/client.json", "")
+      |> request.set_header("host", "nexus.example.com"),
+    )
+  res_unset.status |> should.equal(503)
+  string.contains(res_unset.body, "NEXUS_PUBLIC_URL") |> should.be_true
+
+  // 3. /mcp/<name>/oauth/start also fails closed with 503 when unset.
+  seed_ha_oauth_server(mcp_unset)
+  let admin_cookie =
+    seed_account_and_cookie(db_unset, "acct_admin_u", "admin_u", auth.Admin)
+  let assert Ok(start_unset) =
+    hackney.send(
+      req(port_unset, Get, "/mcp/ha/oauth/start", "")
+      |> request.set_header("cookie", admin_cookie),
+    )
+  start_unset.status |> should.equal(503)
+  string.contains(start_unset.body, "NEXUS_PUBLIC_URL") |> should.be_true
+}
+
+pub fn mcp_oauth_happy_path_and_replay_rejection_test() {
+  let #(_clock, now_fn) = start_test_clock(1_700_000_000)
+  let token_reqs = process.new_subject()
+  let #(port, db, mcp) =
+    start_oauth_server_rig(
+      Some("https://nexus.example.com"),
+      scripted_ha_oauth_client(token_reqs),
+      now_fn,
+    )
+  seed_ha_oauth_server(mcp)
+  let admin_cookie =
+    seed_account_and_cookie(db, "acct_oauth_admin", "oauth_admin", auth.Admin)
+
+  // 1. Start OAuth flow -> 303 redirect to discovered authorization_endpoint.
+  let assert Ok(start_res) =
+    hackney.send(
+      req(port, Get, "/mcp/ha/oauth/start", "")
+      |> request.set_header("cookie", admin_cookie),
+    )
+  start_res.status |> should.equal(303)
+  response.get_header(start_res, "cache-control")
+  |> should.equal(Ok("no-store"))
+  let #(auth_uri, params) = parse_redirect_query(start_res)
+  auth_uri.host |> should.equal(Some("ha.example.com"))
+  auth_uri.path |> should.equal("/auth/authorize")
+  list.key_find(params, "response_type") |> should.equal(Ok("code"))
+  list.key_find(params, "client_id")
+  |> should.equal(Ok("https://nexus.example.com/oauth/client.json"))
+  list.key_find(params, "redirect_uri")
+  |> should.equal(Ok("https://nexus.example.com/mcp/oauth/callback"))
+  list.key_find(params, "code_challenge_method") |> should.equal(Ok("S256"))
+  list.key_find(params, "resource")
+  |> should.equal(Ok("https://ha.example.com/api/mcp/assist"))
+  let assert Ok(state_token) = list.key_find(params, "state")
+  let assert Ok(challenge) = list.key_find(params, "code_challenge")
+
+  // 2. Callback with valid state + code -> exchanges code with PKCE verifier,
+  //    persists tokens, reconciles adapter to Connected, redirects to Settings.
+  let assert Ok(cb_res) =
+    hackney.send(
+      req(
+        port,
+        Get,
+        "/mcp/oauth/callback?code=auth-code-42&state="
+          <> uri.percent_encode(state_token),
+        "",
+      )
+      |> request.set_header("cookie", admin_cookie),
+    )
+  cb_res.status |> should.equal(303)
+  response.get_header(cb_res, "location")
+  |> should.equal(Ok(web.mcp_oauth_settings_redirect))
+  response.get_header(cb_res, "cache-control")
+  |> should.equal(Ok("no-store"))
+
+  // Verify the token exchange request carried the matching PKCE code_verifier.
+  let assert Ok(tok_req) = process.receive(token_reqs, 2000)
+  let assert Ok(tok_fields) = uri.parse_query(tok_req.body)
+  list.key_find(tok_fields, "grant_type")
+  |> should.equal(Ok("authorization_code"))
+  list.key_find(tok_fields, "code") |> should.equal(Ok("auth-code-42"))
+  let assert Ok(verifier) = list.key_find(tok_fields, "code_verifier")
+  mcp_oauth.pkce_s256_challenge(verifier) |> should.equal(challenge)
+
+  // Verify mcp_registry transitioned to Connected with expiry persisted.
+  let assert Ok(info) = mcp_registry.get_server(mcp, "ha")
+  info.status |> should.equal(mcp_registry.Running)
+  let assert mcp_registry.HttpInfo(oauth: Some(oauth_info), ..) = info.transport
+  oauth_info.connected |> should.be_true
+  oauth_info.token_expires_at |> should.equal(Some(1_700_001_800))
+
+  // 3. Replaying the same state is rejected (single-use -> 400).
+  let assert Ok(replay_res) =
+    hackney.send(
+      req(
+        port,
+        Get,
+        "/mcp/oauth/callback?code=auth-code-42&state="
+          <> uri.percent_encode(state_token),
+        "",
+      )
+      |> request.set_header("cookie", admin_cookie),
+    )
+  replay_res.status |> should.equal(400)
+  string.contains(replay_res.body, "Invalid or already-used OAuth state")
+  |> should.be_true
+}
+
+pub fn mcp_oauth_authz_wrong_user_expired_and_error_callback_test() {
+  let #(clock, now_fn) = start_test_clock(1_700_000_000)
+  let token_reqs = process.new_subject()
+  let #(port, db, mcp) =
+    start_oauth_server_rig(
+      Some("https://nexus.example.com"),
+      scripted_ha_oauth_client(token_reqs),
+      now_fn,
+    )
+  seed_ha_oauth_server(mcp)
+  let admin1_cookie =
+    seed_account_and_cookie(db, "acct_admin_1", "admin_1", auth.Admin)
+  let admin2_cookie =
+    seed_account_and_cookie(db, "acct_admin_2", "admin_2", auth.Admin)
+  let member_cookie =
+    seed_account_and_cookie(db, "acct_mem_1", "mem_1", auth.Member)
+  let ro_cookie =
+    seed_account_and_cookie(db, "acct_ro_1", "ro_1", auth.ReadOnly)
+
+  // 1. Unauthenticated -> 303 redirect to /login?next=...
+  let assert Ok(unauth_res) =
+    hackney.send(req(port, Get, "/mcp/ha/oauth/start", ""))
+  unauth_res.status |> should.equal(303)
+  response.get_header(unauth_res, "location")
+  |> should.equal(Ok("/login?next=%2Fmcp%2Fha%2Foauth%2Fstart"))
+
+  // 2. Non-admin roles -> 403 Forbidden on both start and callback.
+  let assert Ok(mem_start) =
+    hackney.send(
+      req(port, Get, "/mcp/ha/oauth/start", "")
+      |> request.set_header("cookie", member_cookie),
+    )
+  mem_start.status |> should.equal(403)
+
+  let assert Ok(ro_cb) =
+    hackney.send(
+      req(port, Get, "/mcp/oauth/callback?code=c&state=s", "")
+      |> request.set_header("cookie", ro_cookie),
+    )
+  ro_cb.status |> should.equal(403)
+
+  // 3. Unknown / mismatched state -> 400.
+  let assert Ok(bad_state_res) =
+    hackney.send(
+      req(port, Get, "/mcp/oauth/callback?code=c&state=bogus-state", "")
+      |> request.set_header("cookie", admin1_cookie),
+    )
+  bad_state_res.status |> should.equal(400)
+
+  // 4. Wrong user (Admin 2 trying to redeem Admin 1's state) -> 403.
+  let assert Ok(s1) =
+    hackney.send(
+      req(port, Get, "/mcp/ha/oauth/start", "")
+      |> request.set_header("cookie", admin1_cookie),
+    )
+  let #(_u1, p1) = parse_redirect_query(s1)
+  let assert Ok(state1) = list.key_find(p1, "state")
+  let assert Ok(wrong_user_res) =
+    hackney.send(
+      req(
+        port,
+        Get,
+        "/mcp/oauth/callback?code=c&state=" <> uri.percent_encode(state1),
+        "",
+      )
+      |> request.set_header("cookie", admin2_cookie),
+    )
+  wrong_user_res.status |> should.equal(403)
+  string.contains(wrong_user_res.body, "does not belong") |> should.be_true
+
+  // 5. Expired state (advance clock past 600s TTL) -> 400.
+  let assert Ok(s2) =
+    hackney.send(
+      req(port, Get, "/mcp/ha/oauth/start", "")
+      |> request.set_header("cookie", admin1_cookie),
+    )
+  let #(_u2, p2) = parse_redirect_query(s2)
+  let assert Ok(state2) = list.key_find(p2, "state")
+  process.send(clock, SetNow(1_700_000_601))
+  let assert Ok(exp_res) =
+    hackney.send(
+      req(
+        port,
+        Get,
+        "/mcp/oauth/callback?code=c&state=" <> uri.percent_encode(state2),
+        "",
+      )
+      |> request.set_header("cookie", admin1_cookie),
+    )
+  exp_res.status |> should.equal(400)
+  string.contains(exp_res.body, "timed out") |> should.be_true
+
+  // 6. Authorization server error callback escapes untrusted text -> 400.
+  let assert Ok(s3) =
+    hackney.send(
+      req(port, Get, "/mcp/ha/oauth/start", "")
+      |> request.set_header("cookie", admin1_cookie),
+    )
+  let #(_u3, p3) = parse_redirect_query(s3)
+  let assert Ok(state3) = list.key_find(p3, "state")
+  let assert Ok(as_err_res) =
+    hackney.send(
+      req(
+        port,
+        Get,
+        "/mcp/oauth/callback?error=access_denied&error_description="
+          <> uri.percent_encode("<script>alert(1)</script>")
+          <> "&state="
+          <> uri.percent_encode(state3),
+        "",
+      )
+      |> request.set_header("cookie", admin1_cookie),
+    )
+  as_err_res.status |> should.equal(400)
+  string.contains(as_err_res.body, "<script>") |> should.be_false
+  string.contains(as_err_res.body, "&lt;script&gt;alert(1)&lt;/script&gt;")
+  |> should.be_true
+}
+
+pub fn mcp_oauth_callback_rejects_replaced_server_url_test() {
+  let #(_clock, now_fn) = start_test_clock(1_700_000_000)
+  let token_reqs = process.new_subject()
+  let #(port, db, mcp) =
+    start_oauth_server_rig(
+      Some("https://nexus.example.com"),
+      scripted_ha_oauth_client(token_reqs),
+      now_fn,
+    )
+  seed_ha_oauth_server(mcp)
+  let admin_cookie =
+    seed_account_and_cookie(db, "acct_replace_admin", "rep_admin", auth.Admin)
+
+  // 1. Start OAuth flow for resource A (https://ha.example.com/api/mcp/assist).
+  let assert Ok(start_res) =
+    hackney.send(
+      req(port, Get, "/mcp/ha/oauth/start", "")
+      |> request.set_header("cookie", admin_cookie),
+    )
+  start_res.status |> should.equal(303)
+  let #(_u, params) = parse_redirect_query(start_res)
+  let assert Ok(state_token) = list.key_find(params, "state")
+
+  // 2. While authorization is open, admin edits "ha" to point at resource B.
+  let assert Ok(updated) =
+    mcp_registry.update_server(
+      mcp,
+      "ha",
+      mcp_registry.UpdateParams(
+        enabled: True,
+        transport: mcp_registry.UpdateHttp(
+          url: "https://other-ha.example.com/api/mcp/assist",
+          header_updates: dict.new(),
+          clear_headers: [],
+          auth_mode: mcp_registry.OAuth,
+          oauth: None,
+        ),
+        timeout_ms: Some(5000),
+        expected_transport: Some(mcp_registry.HttpTransport),
+      ),
+    )
+  updated.status |> should.equal(mcp_registry.NeedsAuth)
+
+  // 3. Stale callback for resource A is rejected with 400 and never attaches
+  //    resource A's grant to resource B.
+  let assert Ok(cb_res) =
+    hackney.send(
+      req(
+        port,
+        Get,
+        "/mcp/oauth/callback?code=auth-code-stale&state="
+          <> uri.percent_encode(state_token),
+        "",
+      )
+      |> request.set_header("cookie", admin_cookie),
+    )
+  cb_res.status |> should.equal(400)
+  string.contains(cb_res.body, "URL changed during OAuth authorization")
+  |> should.be_true
+
+  let assert Ok(after) = mcp_registry.get_server(mcp, "ha")
+  after.status |> should.equal(mcp_registry.NeedsAuth)
+  let assert mcp_registry.HttpInfo(oauth: Some(oauth_info), ..) =
+    after.transport
+  oauth_info.connected |> should.be_false
 }
