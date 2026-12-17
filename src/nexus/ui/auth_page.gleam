@@ -82,6 +82,24 @@ pub fn login_html(
   )
 }
 
+/// Render an admin-visible MCP OAuth error page with a safe link back to nexus.
+pub fn oauth_error_html(title: String, message: String) -> String {
+  shell(
+    "nexus — " <> title,
+    "<article class=\"auth-card\">\n"
+      <> "  <header>\n"
+      <> "    <h1>"
+      <> escape_html(title)
+      <> "</h1>\n"
+      <> "  </header>\n"
+      <> "  <p role=\"alert\" class=\"auth-error\">"
+      <> escape_html(message)
+      <> "</p>\n"
+      <> "  <a href=\"/\" role=\"button\" class=\"secondary\">Back to nexus</a>\n"
+      <> "</article>\n",
+  )
+}
+
 fn shell(title: String, body: String) -> String {
   "<!doctype html>\n"
   <> "<html lang=\"en\">\n"

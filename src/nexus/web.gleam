@@ -44,6 +44,8 @@ import nexus/thread
 import nexus/thread/thread_create
 import nexus/thread/thread_registry
 import nexus/thread/transcript
+import nexus/tools/mcp_oauth
+import nexus/tools/mcp_oauth_state
 import nexus/tools/mcp_registry
 import nexus/tools/plugin_registry
 import nexus/ui/auth_page
@@ -65,6 +67,34 @@ pub fn handler(
   plugins_name: process.Name(plugin_registry.Msg),
   mcp_name: process.Name(mcp_registry.Msg),
   store store: store.Store,
+) -> fn(Request(mist.Connection)) -> Response(mist.ResponseData) {
+  handler_with_oauth_options(
+    cfg,
+    registry_name,
+    providers_name,
+    bots_name,
+    plugins_name,
+    mcp_name,
+    store: store,
+    oauth_http_client: mcp_oauth.default_http_client(),
+    oauth_state: mcp_oauth_state.start_default(),
+    now_s: timing.wall_now_s,
+  )
+}
+
+/// Like `handler`, with injectable OAuth HTTP client, pending-auth state actor,
+/// and wall-clock function for offline route testing (`test/web_routes_test.gleam`).
+pub fn handler_with_oauth_options(
+  cfg: Config,
+  registry_name: process.Name(thread_registry.Msg),
+  providers_name: process.Name(provider_registry.Msg),
+  bots_name: process.Name(bot_registry.Msg),
+  plugins_name: process.Name(plugin_registry.Msg),
+  mcp_name: process.Name(mcp_registry.Msg),
+  store store: store.Store,
+  oauth_http_client oauth_http_client: mcp_oauth.HttpClient,
+  oauth_state oauth_state: process.Subject(mcp_oauth_state.Msg),
+  now_s now_s: fn() -> Int,
 ) -> fn(Request(mist.Connection)) -> Response(mist.ResponseData) {
   let registry = process.named_subject(registry_name)
   let providers = process.named_subject(providers_name)
@@ -89,13 +119,41 @@ pub fn handler(
       Post, ["login"] ->
         login_post_response(cfg, req, store, limiter, ip_limiter)
       Post, ["logout"] -> logout_post_response(cfg, req, store)
+      // Public OAuth 2.1 Client ID Metadata Document (docs/plans/mcp-oauth.md §3).
+      Get, ["oauth", "client.json"] -> oauth_cimd_response(cfg)
 
       // Browser HTML routes: 303 redirect to /setup or /login when unauthenticated.
-      Get, [] -> protected_browser(cfg, store, req, fn(_) { page_response() })
+      Get, [] ->
+        protected_browser(cfg, store, req, NeedRead, fn(_) { page_response() })
       // The thread app view: the same page shell as `/`, at a RESTful
       // member path so a thread has a shareable URL (`/threads/<id>`).
       Get, ["threads", _id] ->
-        protected_browser(cfg, store, req, fn(_) { page_response() })
+        protected_browser(cfg, store, req, NeedRead, fn(_) { page_response() })
+      // Admin-only MCP OAuth 2.1 browser authorization routes (docs/plans/mcp-oauth.md §3).
+      Get, ["mcp", name, "oauth", "start"] ->
+        protected_browser(cfg, store, req, NeedAdmin, fn(principal) {
+          mcp_oauth_start_response(
+            cfg,
+            mcp,
+            oauth_http_client,
+            oauth_state,
+            now_s,
+            principal,
+            name,
+          )
+        })
+      Get, ["mcp", "oauth", "callback"] ->
+        protected_browser(cfg, store, req, NeedAdmin, fn(principal) {
+          mcp_oauth_callback_response(
+            cfg,
+            mcp,
+            oauth_http_client,
+            oauth_state,
+            now_s,
+            principal,
+            req,
+          )
+        })
 
       // Read-level authenticated routes (admin, member, readonly).
       Get, ["lustre", "runtime.mjs"] ->
@@ -238,10 +296,15 @@ fn protected_browser(
   cfg: Config,
   store: store.Store,
   req: Request(mist.Connection),
+  perm: RequiredPerm,
   run: fn(auth.Principal) -> Response(mist.ResponseData),
 ) -> Response(mist.ResponseData) {
   case authenticate_request(cfg, store, req) {
-    Ok(principal) -> run(principal)
+    Ok(principal) ->
+      case role_allows(principal.role, perm) {
+        True -> run(principal)
+        False -> forbidden()
+      }
     Error(Nil) ->
       case store.count_accounts() {
         Ok(0) -> redirect_303("/setup")
@@ -2953,6 +3016,8 @@ pub fn requires_auth(method: Method, segments: List(String)) -> Bool {
     | Get, ["lustre", "runtime.mjs"]
     | Get, ["ws"]
     | Get, ["nodes"]
+    | Get, ["mcp", _, "oauth", "start"]
+    | Get, ["mcp", "oauth", "callback"]
     -> True
     Post, ["threads"]
     | Post, ["threads", _, "send"]
@@ -2975,6 +3040,9 @@ pub fn requires_auth(method: Method, segments: List(String)) -> Bool {
     // `POST /nodes/pair` is likewise ABSENT (tui-pairing plan): its
     // auth is the pairing CODE — an unauthenticated mint of a node
     // credential, answered as plain statuses.
+    // `GET /oauth/client.json` is likewise ABSENT (mcp-oauth plan §3):
+    // it serves the public Client ID Metadata Document fetched by remote
+    // OAuth authorization servers and contains no secrets.
     _, _ -> False
   }
 }
@@ -3001,4 +3069,446 @@ fn pair_base(cfg: Config) -> String {
     False -> cfg.http_bind
   }
   "http://" <> host <> ":" <> int.to_string(cfg.http_port)
+}
+
+// ---------------------------------------------------------------------------
+// MCP OAuth 2.1 routes (docs/plans/mcp-oauth.md §3, Phase 4)
+// ---------------------------------------------------------------------------
+
+/// Redirect target after completing an MCP OAuth browser flow.
+pub const mcp_oauth_settings_redirect = "/?settings=mcp"
+
+fn resolve_oauth_origin(cfg: Config) -> Result(String, String) {
+  case cfg.public_url {
+    None -> Error("NEXUS_PUBLIC_URL must be configured to use MCP OAuth 2.1")
+    Some(raw) ->
+      case mcp_oauth.normalize_origin(raw) {
+        Ok(origin) -> Ok(origin)
+        Error(err) ->
+          Error(
+            "NEXUS_PUBLIC_URL is not a valid OAuth origin: "
+            <> mcp_oauth.error_to_string(err),
+          )
+      }
+  }
+}
+
+fn principal_user_key(principal: auth.Principal) -> String {
+  case principal.account_id {
+    Some(id) -> "account:" <> id
+    None -> "static:" <> principal.username
+  }
+}
+
+fn non_empty_opt(value: Option(String)) -> Option(String) {
+  case value {
+    Some(s) ->
+      case string.trim(s) {
+        "" -> None
+        trimmed -> Some(trimmed)
+      }
+    None -> None
+  }
+}
+
+fn oauth_query_param(
+  params: List(#(String, String)),
+  key: String,
+) -> Option(String) {
+  case list.key_find(params, key) {
+    Ok(v) ->
+      case string.trim(v) {
+        "" -> None
+        trimmed -> Some(trimmed)
+      }
+    Error(_) -> None
+  }
+}
+
+fn oauth_redirect_303(location: String) -> Response(mist.ResponseData) {
+  redirect_303(location)
+  |> response.set_header("cache-control", "no-store")
+}
+
+fn oauth_error_response(
+  status: Int,
+  title: String,
+  message: String,
+) -> Response(mist.ResponseData) {
+  html_response(status, auth_page.oauth_error_html(title, message))
+}
+
+fn mcp_oauth_error_status(err: mcp_oauth.OAuthError) -> Int {
+  case err {
+    mcp_oauth.InvalidUrl(_, _) -> 400
+    _ -> 502
+  }
+}
+
+fn mcp_registry_error_status(err: mcp_registry.RegistryError) -> Int {
+  case err {
+    mcp_registry.Unknown -> 404
+    mcp_registry.ValidationError(_) -> 400
+    mcp_registry.AlreadyExists -> 409
+    mcp_registry.StoreFailed(_) -> 503
+    mcp_registry.StartFailed(_) -> 502
+    mcp_registry.DecryptFailed | mcp_registry.KeyOperationFailed -> 500
+  }
+}
+
+/// Public `GET /oauth/client.json` serving nexus's Client ID Metadata Document.
+/// Fails closed (503) when `NEXUS_PUBLIC_URL` is unset or invalid — never
+/// trusts the client-controlled `Host` header.
+fn oauth_cimd_response(cfg: Config) -> Response(mist.ResponseData) {
+  case resolve_oauth_origin(cfg) {
+    Error(reason) -> json_response(503, err_json(reason))
+    Ok(origin) ->
+      case mcp_oauth.cimd_document(origin) {
+        Error(err) ->
+          json_response(503, err_json(mcp_oauth.error_to_string(err)))
+        Ok(doc) ->
+          response.new(200)
+          |> response.set_header(
+            "content-type",
+            "application/json; charset=utf-8",
+          )
+          |> response.set_header("cache-control", "public, max-age=300")
+          |> response.set_body(mist.Bytes(bytes_tree.from_string(doc)))
+      }
+  }
+}
+
+type ResolvedStart {
+  ResolvedStart(
+    resource_url: String,
+    authorization_endpoint: String,
+    token_endpoint: String,
+    client_id: String,
+    client_secret: Option(String),
+    scopes: String,
+  )
+}
+
+fn resolve_oauth_start(
+  oauth_http_client: mcp_oauth.HttpClient,
+  start_cfg: mcp_registry.OAuthStartConfig,
+  origin: String,
+) -> Result(ResolvedStart, mcp_oauth.OAuthError) {
+  case
+    non_empty_opt(start_cfg.authorization_endpoint),
+    non_empty_opt(start_cfg.token_endpoint),
+    non_empty_opt(start_cfg.client_id)
+  {
+    Some(auth_ep), Some(tok_ep), Some(cid) -> {
+      use _ <- result.try(mcp_oauth.validate_oauth_url(start_cfg.url))
+      use _ <- result.try(mcp_oauth.validate_oauth_url(auth_ep))
+      use _ <- result.try(mcp_oauth.validate_oauth_url(tok_ep))
+      Ok(ResolvedStart(
+        resource_url: start_cfg.url,
+        authorization_endpoint: auth_ep,
+        token_endpoint: tok_ep,
+        client_id: cid,
+        client_secret: start_cfg.client_secret,
+        scopes: start_cfg.scopes,
+      ))
+    }
+    _, _, _ -> {
+      let manual =
+        mcp_oauth.ManualClientConfig(
+          client_id: non_empty_opt(start_cfg.client_id),
+          client_secret: start_cfg.client_secret,
+          scopes: start_cfg.scopes,
+        )
+      use disc <- result.try(mcp_oauth.discover(
+        oauth_http_client,
+        start_cfg.url,
+        origin,
+        manual,
+      ))
+      Ok(ResolvedStart(
+        resource_url: disc.resource,
+        authorization_endpoint: disc.authorization_endpoint,
+        token_endpoint: disc.token_endpoint,
+        client_id: disc.client.client_id,
+        client_secret: disc.client.client_secret,
+        scopes: disc.scopes,
+      ))
+    }
+  }
+}
+
+/// Admin-only `GET /mcp/<name>/oauth/start`: resolves discovery/client config,
+/// mints PKCE `S256` + single-use `state`, and redirects `303` to the remote
+/// authorization server.
+fn mcp_oauth_start_response(
+  cfg: Config,
+  mcp: process.Subject(mcp_registry.Msg),
+  oauth_http_client: mcp_oauth.HttpClient,
+  oauth_state: process.Subject(mcp_oauth_state.Msg),
+  now_s: fn() -> Int,
+  principal: auth.Principal,
+  name: String,
+) -> Response(mist.ResponseData) {
+  case resolve_oauth_origin(cfg) {
+    Error(reason) -> oauth_error_response(503, "MCP OAuth unavailable", reason)
+    Ok(origin) ->
+      case mcp_oauth.redirect_uri(origin) {
+        Error(err) ->
+          oauth_error_response(
+            503,
+            "MCP OAuth unavailable",
+            mcp_oauth.error_to_string(err),
+          )
+        Ok(callback_url) ->
+          case mcp_registry.get_oauth_start_config(mcp, name) {
+            Error(err) ->
+              oauth_error_response(
+                mcp_registry_error_status(err),
+                "MCP OAuth start failed",
+                mcp_registry.describe(err),
+              )
+            Ok(start_cfg) ->
+              case resolve_oauth_start(oauth_http_client, start_cfg, origin) {
+                Error(err) ->
+                  oauth_error_response(
+                    mcp_oauth_error_status(err),
+                    "MCP OAuth discovery failed",
+                    mcp_oauth.error_to_string(err),
+                  )
+                Ok(resolved) -> {
+                  let pkce = mcp_oauth.generate_pkce()
+                  let state_token = mcp_oauth.generate_state()
+                  let now = now_s()
+                  case
+                    mcp_oauth.build_authorization_url(
+                      authorization_endpoint: resolved.authorization_endpoint,
+                      client_id: resolved.client_id,
+                      redirect_uri: callback_url,
+                      state: state_token,
+                      code_challenge: pkce.code_challenge,
+                      resource: resolved.resource_url,
+                      scopes: resolved.scopes,
+                    )
+                  {
+                    Error(err) ->
+                      oauth_error_response(
+                        mcp_oauth_error_status(err),
+                        "MCP OAuth start failed",
+                        mcp_oauth.error_to_string(err),
+                      )
+                    Ok(auth_url) -> {
+                      let pending =
+                        mcp_oauth_state.PendingAuth(
+                          server_name: name,
+                          owner_key: principal_user_key(principal),
+                          code_verifier: pkce.code_verifier,
+                          redirect_uri: callback_url,
+                          resource_url: resolved.resource_url,
+                          authorization_endpoint: resolved.authorization_endpoint,
+                          token_endpoint: resolved.token_endpoint,
+                          client_id: resolved.client_id,
+                          client_secret: resolved.client_secret,
+                          scopes: resolved.scopes,
+                          expires_at: 0,
+                        )
+                      case
+                        mcp_oauth_state.save(
+                          oauth_state,
+                          state_token,
+                          pending,
+                          now,
+                        )
+                      {
+                        Error(mcp_oauth_state.TableFull) ->
+                          oauth_error_response(
+                            503,
+                            "MCP OAuth busy",
+                            "Too many pending OAuth authorizations; please try again shortly.",
+                          )
+                        Error(mcp_oauth_state.DuplicateState) ->
+                          oauth_error_response(
+                            500,
+                            "MCP OAuth start failed",
+                            "Could not allocate a unique OAuth state token.",
+                          )
+                        Ok(Nil) -> oauth_redirect_303(auth_url)
+                      }
+                    }
+                  }
+                }
+              }
+          }
+      }
+  }
+}
+
+/// Admin-only `GET /mcp/oauth/callback`: validates single-use `state`, admin
+/// user binding, and redirect origin, exchanges `code` + PKCE `code_verifier`,
+/// persists encrypted tokens via `mcp_registry.complete_oauth`, and redirects
+/// `303` back to Settings -> MCP.
+fn mcp_oauth_callback_response(
+  cfg: Config,
+  mcp: process.Subject(mcp_registry.Msg),
+  oauth_http_client: mcp_oauth.HttpClient,
+  oauth_state: process.Subject(mcp_oauth_state.Msg),
+  now_s: fn() -> Int,
+  principal: auth.Principal,
+  req: Request(mist.Connection),
+) -> Response(mist.ResponseData) {
+  case resolve_oauth_origin(cfg) {
+    Error(reason) -> oauth_error_response(503, "MCP OAuth unavailable", reason)
+    Ok(origin) ->
+      case mcp_oauth.redirect_uri(origin) {
+        Error(err) ->
+          oauth_error_response(
+            503,
+            "MCP OAuth unavailable",
+            mcp_oauth.error_to_string(err),
+          )
+        Ok(expected_redirect_uri) ->
+          case request.get_query(req) {
+            Error(Nil) ->
+              oauth_error_response(
+                400,
+                "MCP OAuth callback failed",
+                "Missing OAuth callback query parameters.",
+              )
+            Ok(params) ->
+              case oauth_query_param(params, "state") {
+                None ->
+                  oauth_error_response(
+                    400,
+                    "MCP OAuth callback failed",
+                    "Missing OAuth state parameter.",
+                  )
+                Some(state_token) -> {
+                  let now = now_s()
+                  case
+                    mcp_oauth_state.take(
+                      oauth_state,
+                      state_token,
+                      principal_user_key(principal),
+                      expected_redirect_uri,
+                      now,
+                    )
+                  {
+                    Error(mcp_oauth_state.NotFound) ->
+                      oauth_error_response(
+                        400,
+                        "MCP OAuth callback failed",
+                        "Invalid or already-used OAuth state.",
+                      )
+                    Error(mcp_oauth_state.Expired) ->
+                      oauth_error_response(
+                        400,
+                        "MCP OAuth expired",
+                        "OAuth authorization timed out; please try connecting again.",
+                      )
+                    Error(mcp_oauth_state.UserMismatch) ->
+                      oauth_error_response(
+                        403,
+                        "MCP OAuth forbidden",
+                        "OAuth state does not belong to the signed-in administrator.",
+                      )
+                    Error(mcp_oauth_state.RedirectUriMismatch) ->
+                      oauth_error_response(
+                        400,
+                        "MCP OAuth callback failed",
+                        "OAuth redirect origin mismatch.",
+                      )
+                    Ok(pending) ->
+                      case oauth_query_param(params, "error") {
+                        Some(oauth_err) -> {
+                          let msg = case
+                            oauth_query_param(params, "error_description")
+                          {
+                            Some(desc) ->
+                              "Authorization server rejected the request ("
+                              <> oauth_err
+                              <> "): "
+                              <> desc
+                            None ->
+                              "Authorization server rejected the request ("
+                              <> oauth_err
+                              <> ")."
+                          }
+                          oauth_error_response(
+                            400,
+                            "MCP OAuth authorization denied",
+                            msg,
+                          )
+                        }
+                        None ->
+                          case oauth_query_param(params, "code") {
+                            None ->
+                              oauth_error_response(
+                                400,
+                                "MCP OAuth callback failed",
+                                "Missing OAuth authorization code.",
+                              )
+                            Some(code) ->
+                              case
+                                mcp_oauth.exchange_code(
+                                  client: oauth_http_client,
+                                  token_endpoint: pending.token_endpoint,
+                                  code: code,
+                                  redirect_uri: pending.redirect_uri,
+                                  client_id: pending.client_id,
+                                  client_secret: pending.client_secret,
+                                  code_verifier: pending.code_verifier,
+                                  resource: pending.resource_url,
+                                )
+                              {
+                                Error(err) ->
+                                  oauth_error_response(
+                                    mcp_oauth_error_status(err),
+                                    "MCP OAuth token exchange failed",
+                                    mcp_oauth.error_to_string(err),
+                                  )
+                                Ok(tok) -> {
+                                  let token_expires_at =
+                                    option.map(tok.expires_in, fn(secs) {
+                                      now_s() + secs
+                                    })
+                                  let scopes = case non_empty_opt(tok.scope) {
+                                    Some(s) -> s
+                                    None -> pending.scopes
+                                  }
+                                  case
+                                    mcp_registry.complete_oauth(
+                                      mcp,
+                                      pending.server_name,
+                                      mcp_registry.CompleteOAuthParams(
+                                        client_id: pending.client_id,
+                                        client_secret: pending.client_secret,
+                                        authorization_endpoint: pending.authorization_endpoint,
+                                        token_endpoint: pending.token_endpoint,
+                                        scopes: scopes,
+                                        access_token: tok.access_token,
+                                        refresh_token: tok.refresh_token,
+                                        token_expires_at: token_expires_at,
+                                      ),
+                                    )
+                                  {
+                                    Error(err) ->
+                                      oauth_error_response(
+                                        mcp_registry_error_status(err),
+                                        "MCP OAuth completion failed",
+                                        mcp_registry.describe(err),
+                                      )
+                                    Ok(_info) ->
+                                      oauth_redirect_303(
+                                        mcp_oauth_settings_redirect,
+                                      )
+                                  }
+                                }
+                              }
+                          }
+                      }
+                  }
+                }
+              }
+          }
+      }
+  }
 }

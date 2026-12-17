@@ -16,6 +16,7 @@ import nexus/llm/provider_registry
 import nexus/thread
 import nexus/thread/thread_registry
 import nexus/thread/transcript
+import nexus/ui/auth_page
 import nexus/ui/page as nexus_page
 import nexus/ui/runtime as ui_runtime
 import nexus/web
@@ -594,6 +595,9 @@ pub fn protected_route_matrix_test() {
     #(Get, ["nodes"]),
     #(Post, ["nodes"]),
     #(Delete, ["nodes", "n-1"]),
+    // MCP OAuth 2.1 browser authorization routes (admin-only).
+    #(Get, ["mcp", "home-assistant", "oauth", "start"]),
+    #(Get, ["mcp", "oauth", "callback"]),
   ]
   |> list.each(fn(route) {
     let #(method, segments) = route
@@ -619,6 +623,26 @@ pub fn protected_route_matrix_test() {
   // auth is the pairing code — an unauthenticated mint of a node
   // credential, answered as plain statuses (the /node/ws precedent).
   web.requires_auth(Post, ["nodes", "pair"]) |> should.be_false
+  // Public Client ID Metadata Document (mcp-oauth plan §3): fetched by remote
+  // OAuth authorization servers and contains no secrets.
+  web.requires_auth(Get, ["oauth", "client.json"]) |> should.be_false
+}
+
+pub fn oauth_error_html_escapes_untrusted_text_test() {
+  let html =
+    auth_page.oauth_error_html(
+      "MCP OAuth <err>",
+      "bad <script>alert('xss')</script> & \"quote\"",
+    )
+  should.be_false(string.contains(html, "<script>"))
+  should.be_true(string.contains(
+    html,
+    "&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;",
+  ))
+  should.be_true(string.contains(html, "&amp; &quot;quote&quot;"))
+  should.be_true(string.contains(html, "href=\"/css/pico.min.css\""))
+  should.be_false(string.contains(html, "https://"))
+  should.be_false(string.contains(html, "http://"))
 }
 
 pub fn m3_page_hosts_server_component_test() {
