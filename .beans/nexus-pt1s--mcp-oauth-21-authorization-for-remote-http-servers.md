@@ -1,11 +1,11 @@
 ---
 # nexus-pt1s
 title: MCP OAuth 2.1 authorization for remote HTTP servers
-status: todo
+status: in-progress
 type: epic
 priority: normal
 created_at: 2026-12-14T20:57:26Z
-updated_at: 2026-12-14T20:57:26Z
+updated_at: 2026-12-17T20:12:55Z
 ---
 
 Add OAuth 2.1 / MCP Authorization (MCP 2025-06-18 / 2025-11-25) for remote Streamable HTTP MCP servers such as Home Assistant's native mcp_server (/api/mcp/assist).

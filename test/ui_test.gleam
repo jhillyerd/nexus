@@ -93,6 +93,7 @@ fn new_model() -> ui.Model {
       mcp: process.new_subject(),
       models_timeout_ms: 60_000,
       thread: None,
+      settings_tab: None,
       store: store_mock.seam(store_mock.start()),
       pair_base: "http://127.0.0.1:8080",
     ))
@@ -112,6 +113,7 @@ fn new_model_with_thread(id: Option(String)) -> ui.Model {
       mcp: process.new_subject(),
       models_timeout_ms: 60_000,
       thread: id,
+      settings_tab: None,
       store: store_mock.seam(store_mock.start()),
       pair_base: "http://127.0.0.1:8080",
     ))
@@ -3419,6 +3421,7 @@ pub fn meta_updated_refreshes_sidebar_test() {
         mcp: stub_mcp(),
         models_timeout_ms: 60_000,
         thread: None,
+        settings_tab: None,
         store: seam,
         pair_base: "http://127.0.0.1:8080",
       ),
@@ -3576,6 +3579,7 @@ pub fn send_moves_previous_day_row_into_today_immediately_test() {
         mcp: stub_mcp(),
         models_timeout_ms: 60_000,
         thread: Some("s-old"),
+        settings_tab: None,
         store: seam,
         pair_base: "http://127.0.0.1:8080",
       ),
@@ -3683,6 +3687,7 @@ pub fn connect_with_configured_provider_never_notes_no_provider_test() {
         mcp: stub_mcp(),
         models_timeout_ms: 60_000,
         thread: None,
+        settings_tab: None,
         store: seam,
         pair_base: "http://127.0.0.1:8080",
       ),
@@ -3861,6 +3866,7 @@ pub fn thread_switch_drops_left_thread_stream_test() {
         mcp: stub_mcp(),
         models_timeout_ms: 60_000,
         thread: Some(a.id),
+        settings_tab: None,
         store: seam,
         pair_base: "http://127.0.0.1:8080",
       ),
@@ -3960,6 +3966,7 @@ pub fn meta_updated_from_other_thread_refreshes_sidebar_test() {
         mcp: stub_mcp(),
         models_timeout_ms: 60_000,
         thread: Some(a.id),
+        settings_tab: None,
         store: seam,
         pair_base: "http://127.0.0.1:8080",
       ),
@@ -4766,6 +4773,7 @@ pub fn bot_picker_submit_roundtrip_test() {
         mcp: stub_mcp(),
         models_timeout_ms: 60_000,
         thread: None,
+        settings_tab: None,
         store: seam,
         pair_base: "http://127.0.0.1:8080",
       ),
@@ -5779,6 +5787,7 @@ fn boot_create_runtime(
         mcp: stub_mcp(),
         models_timeout_ms: 60_000,
         thread: None,
+        settings_tab: None,
         store: store_mock.seam(store_mock.start()),
         pair_base: "http://127.0.0.1:8080",
       ),
@@ -12871,6 +12880,307 @@ pub fn settings_mcp_http_form_parsing_and_validation_test() {
   should.be_true(list.contains(edit_signals, ui_settings.McpChanged))
 }
 
+/// Settings → MCP OAuth 2.1 UI (docs/plans/mcp-oauth.md, Phase 5):
+/// - Auth mode selector (Static headers vs OAuth 2.1) in Add/Edit dialogs.
+/// - Collapsible Advanced section for manual Client ID, Client Secret, and
+///   Scopes overrides without leaking saved secrets.
+/// - NeedsAuth & connected server cards with top-level Connect/Reconnect link,
+///   Disconnect button, masked expiry/client status, and hostile text escaping.
+/// - Disconnect mutation flow and `/?settings=mcp` deep-link wiring.
+pub fn settings_mcp_oauth_ui_flows_and_no_secret_leak_test() {
+  let needs_auth_srv =
+    mcp_registry.McpServerInfo(
+      name: "home_assistant",
+      enabled: True,
+      status: mcp_registry.NeedsAuth,
+      transport: mcp_registry.HttpInfo(
+        url: "https://ha.example.com/api/mcp/assist",
+        configured_header_names: [],
+        auth_mode: mcp_registry.OAuth,
+        oauth: Some(mcp_registry.OAuthInfo(
+          connected: False,
+          token_expires_at: None,
+          client_id: None,
+          has_client_secret: False,
+          scopes: "",
+          authorization_endpoint: None,
+          token_endpoint: None,
+        )),
+      ),
+      timeout_ms: None,
+      tools: [],
+    )
+  let connected_srv =
+    mcp_registry.McpServerInfo(
+      name: "linear",
+      enabled: True,
+      status: mcp_registry.Running,
+      transport: mcp_registry.HttpInfo(
+        url: "https://mcp.linear.app/mcp",
+        configured_header_names: [],
+        auth_mode: mcp_registry.OAuth,
+        oauth: Some(mcp_registry.OAuthInfo(
+          connected: True,
+          token_expires_at: Some(1_797_537_600),
+          client_id: Some("cid_<script>evil</script>"),
+          has_client_secret: True,
+          scopes: "read write",
+          authorization_endpoint: Some("https://linear.app/oauth/authorize"),
+          token_endpoint: Some("https://api.linear.app/oauth/token"),
+        )),
+      ),
+      timeout_ms: None,
+      tools: [],
+    )
+
+  let base =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.McpTab)))
+    |> step(ui.McpLoaded(2, [needs_auth_srv, connected_srv]))
+
+  // Card rendering: NeedsAuth shows Connect (no Disconnect); connected shows
+  // masked expiry, Reconnect link, and Disconnect button; hostile client_id is escaped.
+  let html = view_string(base)
+  should_contain(html, ">oauth</span>")
+  should_contain(html, "class=\"badge warn\">needs auth</span>")
+  should_contain(html, "OAuth: authorization required")
+  should_contain(html, "href=\"/mcp/home_assistant/oauth/start\"")
+  should_contain(html, ">Connect</a>")
+  should_not_contain(html, "Disconnect OAuth for MCP server home_assistant")
+
+  should_contain(html, "OAuth: connected · expires 2026-")
+  should_contain(html, "href=\"/mcp/linear/oauth/start\"")
+  should_contain(html, ">Reconnect</a>")
+  should_contain(html, "Disconnect OAuth for MCP server linear")
+  should_not_contain(html, "<script>evil</script>")
+  should_contain(html, "cid_&lt;script&gt;evil&lt;/script&gt;")
+
+  // Add dialog: HTTP defaults to Static headers; switching to OAuth 2.1 hides
+  // raw headers and renders collapsible Advanced overrides.
+  let add_http =
+    base
+    |> step(ui.Settings(ui_settings.McpAddToggled))
+    |> step(
+      ui.Settings(ui_settings.McpAddTransportChanged(mcp_registry.HttpTransport)),
+    )
+  let add_static_html = view_string(add_http)
+  should_contain(add_static_html, "id=\"add-mcp-auth-mode\"")
+  should_contain(add_static_html, "id=\"add-mcp-headers\"")
+  should_not_contain(add_static_html, "id=\"add-mcp-oauth-advanced\"")
+
+  let add_oauth =
+    add_http
+    |> step(ui.Settings(ui_settings.McpAddAuthModeChanged(mcp_registry.OAuth)))
+  let add_oauth_html = view_string(add_oauth)
+  should_not_contain(add_oauth_html, "id=\"add-mcp-headers\"")
+  should_contain(add_oauth_html, "id=\"add-mcp-oauth-advanced\"")
+  should_contain(add_oauth_html, "id=\"add-mcp-oauth-client-id\"")
+  should_contain(add_oauth_html, "id=\"add-mcp-oauth-client-secret\"")
+  should_contain(add_oauth_html, "type=\"password\"")
+  should_contain(add_oauth_html, "id=\"add-mcp-oauth-scopes\"")
+
+  // Edit dialog on connected OAuth server: renders OAuth Advanced overrides,
+  // Clear saved client secret checkbox, and blank password input (no secret leak).
+  let edit_oauth =
+    base
+    |> step(
+      ui.Settings(ui_settings.McpEditToggled(
+        "linear",
+        mcp_registry.HttpTransport,
+      )),
+    )
+  let edit_oauth_html = view_string(edit_oauth)
+  should_contain(edit_oauth_html, "id=\"edit-mcp-linear-auth-mode\"")
+  should_contain(edit_oauth_html, "id=\"edit-mcp-linear-oauth-advanced\"")
+  should_contain(edit_oauth_html, "name=\"clear_oauth_client_secret\"")
+  should_contain(edit_oauth_html, "Leave blank to keep saved client secret")
+  should_contain(edit_oauth_html, "value=\"read write\"")
+  should_not_contain(edit_oauth_html, "id=\"edit-mcp-linear-headers\"")
+
+  // Switching Edit auth mode from OAuth -> Static headers shows clear warning
+  // and reveals headers textarea.
+  let edit_switched_headers =
+    edit_oauth
+    |> step(
+      ui.Settings(ui_settings.McpEditAuthModeChanged(mcp_registry.StaticHeaders)),
+    )
+    |> view_string
+  should_contain(
+    edit_switched_headers,
+    "Switching to static headers clears stored OAuth tokens and credentials.",
+  )
+  should_contain(edit_switched_headers, "id=\"edit-mcp-linear-headers\"")
+  should_not_contain(
+    edit_switched_headers,
+    "id=\"edit-mcp-linear-oauth-advanced\"",
+  )
+
+  // Form parsing: Add HTTP OAuth (default & manual overrides).
+  ui_settings.parse_mcp_add_form(
+    [
+      #("name", "ha"),
+      #("enabled", "on"),
+      #("transport", "http"),
+      #("url", "https://ha.example.com/api/mcp/assist"),
+      #("auth_mode", "oauth"),
+      #("oauth_client_id", "  custom-cid  "),
+      #("oauth_client_secret", "  s3cr3t  "),
+      #("oauth_scopes", "  assist read  "),
+    ],
+    mcp_registry.HttpTransport,
+  )
+  |> should.equal(
+    Ok(mcp_registry.AddParams(
+      name: "ha",
+      enabled: True,
+      transport: mcp_registry.AddHttp(
+        url: "https://ha.example.com/api/mcp/assist",
+        headers: dict.new(),
+        auth_mode: mcp_registry.OAuth,
+        oauth: Some(mcp_registry.OAuthConfigAdd(
+          client_id: Some("custom-cid"),
+          client_secret: Some("s3cr3t"),
+          scopes: "assist read",
+        )),
+      ),
+      timeout_ms: None,
+    )),
+  )
+
+  // Form parsing: Edit HTTP OAuth keeping vs clearing client secret.
+  ui_settings.parse_mcp_edit_form(
+    [
+      #("enabled", "on"),
+      #("transport", "http"),
+      #("url", "https://mcp.linear.app/mcp"),
+      #("auth_mode", "oauth"),
+      #("oauth_client_id", "cid-1"),
+      #("oauth_client_secret", ""),
+      #("clear_oauth_client_secret", "on"),
+      #("oauth_scopes", "read"),
+    ],
+    mcp_registry.HttpTransport,
+    mcp_registry.HttpTransport,
+    [],
+    [],
+    mcp_registry.OAuth,
+  )
+  |> should.equal(
+    Ok(mcp_registry.UpdateParams(
+      enabled: True,
+      transport: mcp_registry.UpdateHttp(
+        url: "https://mcp.linear.app/mcp",
+        header_updates: dict.new(),
+        clear_headers: [],
+        auth_mode: mcp_registry.OAuth,
+        oauth: Some(mcp_registry.OAuthConfigUpdate(
+          client_id: Some("cid-1"),
+          client_secret: None,
+          clear_client_secret: True,
+          scopes: "read",
+        )),
+      ),
+      timeout_ms: None,
+      expected_transport: Some(mcp_registry.HttpTransport),
+    )),
+  )
+
+  // Disconnect flow: arms pending op and settles with status notice + McpChanged.
+  let #(after_req, _req_eff, _req_sigs) =
+    ui_settings.update(
+      base.settings,
+      ui_settings.McpOAuthDisconnectRequested("linear"),
+      test_admin_principal(),
+      store_mock.seam(store_mock.start()),
+      process.new_subject(),
+      process.new_subject(),
+      process.new_subject(),
+      process.new_subject(),
+      1000,
+    )
+  after_req.pending_op
+  |> should.equal(Some(ui_settings.DisconnectingMcpOAuth("linear")))
+
+  let #(after_disc, _disc_eff, disc_sigs) =
+    ui_settings.update(
+      after_req,
+      ui_settings.McpOAuthDisconnected(
+        "linear",
+        Ok(
+          mcp_registry.McpServerInfo(
+            ..connected_srv,
+            status: mcp_registry.NeedsAuth,
+          ),
+        ),
+      ),
+      test_admin_principal(),
+      store_mock.seam(store_mock.start()),
+      process.new_subject(),
+      process.new_subject(),
+      process.new_subject(),
+      process.new_subject(),
+      1000,
+    )
+  after_disc.pending_op |> should.equal(None)
+  after_disc.status_notice
+  |> should.equal(Some("MCP server \"linear\" disconnected."))
+  should.be_true(list.contains(disc_sigs, ui_settings.McpChanged))
+
+  // `/?settings=mcp` deep-link: parse_tab, admin opens Settings -> MCP directly,
+  // empty providers do not override it, and non-admin stays in ChatView.
+  ui_settings.parse_tab("mcp") |> should.equal(Some(ui_settings.McpTab))
+  ui_settings.parse_tab("MCP") |> should.equal(Some(ui_settings.McpTab))
+  ui_settings.parse_tab("unknown") |> should.equal(None)
+
+  let #(admin_deep, _eff) =
+    ui.init(ui.Flags(
+      principal: test_admin_principal(),
+      registry: process.new_subject(),
+      providers: process.new_subject(),
+      bots: process.new_subject(),
+      plugins: process.new_subject(),
+      mcp: process.new_subject(),
+      models_timeout_ms: 60_000,
+      thread: None,
+      settings_tab: Some(ui_settings.McpTab),
+      store: store_mock.seam(store_mock.start()),
+      pair_base: "http://127.0.0.1:8080",
+    ))
+  let admin_after_empty = admin_deep |> step(ui.ProvidersLoaded([]))
+  admin_after_empty.view |> should.equal(ui.SettingsView)
+  admin_after_empty.settings.tab |> should.equal(ui_settings.McpTab)
+
+  let #(member_deep, _eff) =
+    ui.init(ui.Flags(
+      principal: auth.Principal(
+        account_id: Some("acct_m"),
+        username: "member",
+        role: auth.Member,
+        method: auth.SessionCookie("sess_m"),
+      ),
+      registry: process.new_subject(),
+      providers: process.new_subject(),
+      bots: process.new_subject(),
+      plugins: process.new_subject(),
+      mcp: process.new_subject(),
+      models_timeout_ms: 60_000,
+      thread: None,
+      settings_tab: Some(ui_settings.McpTab),
+      store: store_mock.seam(store_mock.start()),
+      pair_base: "http://127.0.0.1:8080",
+    ))
+  member_deep.view |> should.equal(ui.ChatView)
+
+  // Page shell forwards `?settings=` to the `/ws` route.
+  let shell_html = page.html()
+  should_contain(shell_html, "searchParams.get('settings')")
+  should_contain(
+    shell_html,
+    "bootUrl.searchParams.set('settings', settingsParam)",
+  )
+}
+
 /// Per-bot MCP server toggles in Settings → Bots:
 /// - Empty MCP list shows guidance note pointing to Settings → MCP.
 /// - Configured servers render as whole-server on/off switches with tool-count
@@ -13137,6 +13447,7 @@ fn new_model_with_role(role: auth.Role, username: String) -> ui.Model {
       mcp: process.new_subject(),
       models_timeout_ms: 60_000,
       thread: None,
+      settings_tab: None,
       store: store_mock.seam(store_mock.start()),
       pair_base: "http://127.0.0.1:8080",
     ))

@@ -94,6 +94,10 @@ pub type Flags {
     mcp: Subject(mcp_registry.Msg),
     models_timeout_ms: Int,
     thread: Option(String),
+    /// Optional initial Settings tab requested via `/?settings=<tab>` (e.g.
+    /// returning from `/mcp/oauth/callback` to `/?settings=mcp`). Admin-only
+    /// tabs are ignored for non-admin principals.
+    settings_tab: Option(ui_settings.SettingsTab),
     /// The store seam (tui-pairing plan Phase C): the info pane's
     /// Environments section reads node + grant rows through it and
     /// mints/revokes through it. The first UI-side store access —
@@ -934,6 +938,23 @@ pub fn from_thread_event(event: thread.EventKind) -> Msg {
 // ---------------------------------------------------------------------------
 
 pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
+  let #(initial_view, initial_settings, initial_manual) = case
+    flags.settings_tab
+  {
+    Some(tab) ->
+      case
+        auth.can_admin(flags.principal.role) || tab == ui_settings.AccountTab
+      {
+        True -> #(
+          SettingsView,
+          ui_settings.init_for(flags.principal.role)
+            |> ui_settings.select_tab(tab),
+          True,
+        )
+        False -> #(ChatView, ui_settings.init_for(flags.principal.role), False)
+      }
+    None -> #(ChatView, ui_settings.init_for(flags.principal.role), False)
+  }
   let model =
     Model(
       principal: flags.principal,
@@ -955,10 +976,10 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       create_bot: None,
       pending_send: None,
       create_pending: False,
-      view: ChatView,
-      settings: ui_settings.init_for(flags.principal.role),
+      view: initial_view,
+      settings: initial_settings,
       settings_error: None,
-      settings_manual: False,
+      settings_manual: initial_manual,
       providers_seen: ui_settings.Loading,
       bots_seen: ui_settings.Loading,
       plugins_seen: ui_settings.Loading,
@@ -1173,28 +1194,43 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           visit: model.visit + 1,
           plugins_gen: model.plugins_gen + 1,
           mcp_gen: model.mcp_gen + 1,
+          accounts_gen: case model.view {
+            SettingsView -> model.accounts_gen + 1
+            ChatView -> model.accounts_gen
+          },
+          api_keys_gen: case model.view {
+            SettingsView -> model.api_keys_gen + 1
+            ChatView -> model.api_keys_gen
+          },
         )
-      let eff = case model.selected {
-        Some(id) ->
-          effect.batch([
-            join_effect(model, id),
-            // Provider metadata refreshes here: the load re-aims the
-            // picker and pulls the selected provider's models with it.
-            providers_effect(model),
-            bots_effect(model),
-            plugins_effect(model),
-            mcp_effect(model),
-            threads_effect(model),
-          ])
-        None ->
-          effect.batch([
-            providers_effect(model),
-            bots_effect(model),
-            plugins_effect(model),
-            mcp_effect(model),
-            threads_effect(model),
-          ])
+      let settings_extras = case model.view {
+        SettingsView ->
+          case auth.can_admin(model.principal.role) {
+            True -> [accounts_effect(model), api_keys_effect(model)]
+            False -> [api_keys_effect(model)]
+          }
+        ChatView -> []
       }
+      let base_effects = case model.selected {
+        Some(id) -> [
+          join_effect(model, id),
+          // Provider metadata refreshes here: the load re-aims the
+          // picker and pulls the selected provider's models with it.
+          providers_effect(model),
+          bots_effect(model),
+          plugins_effect(model),
+          mcp_effect(model),
+          threads_effect(model),
+        ]
+        None -> [
+          providers_effect(model),
+          bots_effect(model),
+          plugins_effect(model),
+          mcp_effect(model),
+          threads_effect(model),
+        ]
+      }
+      let eff = effect.batch(list.append(base_effects, settings_extras))
       #(model, eff)
     }
 
