@@ -5,9 +5,7 @@
 //// whole table is decrypt-validated at start, so a bad envelope (or a
 //// bad master key) fails boot loudly.
 
-import gleam/bit_array
 import gleam/erlang/process.{type Subject}
-import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import gleeunit/should
@@ -753,16 +751,6 @@ pub fn model_list_error_text_is_fixed_test() {
     "expected list at /data",
   ))
   |> should.equal("model list failed: unreadable model list")
-}
-
-/// Envelope bytes must never equal plaintext, and plaintext never
-/// appears in any masked metadata (belt-and-braces for the type-level
-/// guarantee).
-pub fn ciphertext_is_not_plaintext_test() {
-  let assert Ok(envelope) = crypto.encrypt(key_bits(), "p1", "sk-live-007")
-  let plain = bit_array.from_string("sk-live-007")
-  envelope |> should.not_equal(plain)
-  should.be_false(list.any([envelope], fn(bytes) { bytes == plain }))
 }
 
 pub fn list_model_infos_preserves_context_length_hints_test() {

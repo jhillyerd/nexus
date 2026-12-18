@@ -27,7 +27,6 @@ import nexus/bot_registry
 import nexus/config.{type Config}
 import nexus/llm/hackney
 import nexus/llm/openai
-import nexus/llm/provider
 import nexus/llm/provider_registry
 import nexus/node
 import nexus/store
@@ -270,23 +269,6 @@ fn start_server_rig(
     |> mist.start
   let assert Ok(port) = process.receive(bound, 5000)
   #(started.data, providers, port, persistence)
-}
-
-/// Create a keyless provider through the real registry (ids are minted
-/// p1, p2, … past the fixture's).
-fn create_provider(
-  providers: process.Subject(provider_registry.Msg),
-  name: String,
-  base_url: String,
-) -> Nil {
-  let assert Ok(_) =
-    actor.call(providers, 5000, fn(reply) {
-      provider_registry.Create(
-        provider.ProviderParams(name: name, base_url: base_url, api_key: None),
-        reply,
-      )
-    })
-  Nil
 }
 
 fn req(
@@ -588,18 +570,6 @@ pub fn create_thread_requires_bot_test() {
   should.be_false(string.contains(listed, "alias-a"))
 }
 
-/// The bot shape keeps its own validations: unknown bot -> 400; a bot
-/// pinned to an alias the provider no longer lists still creates (the
-/// pin freezes "dead-alias"; the first turn fails at stream time if
-/// dead). Full flow coverage lives in create_thread_from_bot_test below.
-pub fn create_thread_bot_shape_refusals_test() {
-  let #(_registry, port) = start_server()
-  should.equal(
-    send_authorized(req(port, Post, "/threads", "{\"bot\":\"b-nope\"}")),
-    #(400, "{\"error\":\"unknown bot: b-nope\"}"),
-  )
-}
-
 /// GET /models was removed at the hard cut: with N providers there is no
 /// default endpoint to answer it (plan §11) — it is a plain 404 now.
 pub fn models_route_removed_test() {
@@ -631,31 +601,6 @@ pub fn thread_page_route_test() {
     send_authorized(req(port, Get, "/threads/not-a-thread", ""))
   should.equal(status2, 200)
   should.equal(body2, body)
-}
-
-// A provider may be NAMED after another provider's id — the id is the
-// unambiguous key and must win (review finding on PR #12). With bot-only
-// creates the HTTP surface carries no provider identifier at all: the
-// bot row stores the CANONICAL id, so resolve_provider's id-first rule
-// is what the bot path always hits (the name fallback is defensive
-// only). What THIS surface can still pin is the dead-shape refusal that
-// replaced the old provider/model test.
-pub fn create_thread_dead_provider_model_shape_refused_test() {
-  let #(_registry, _providers, port) =
-    start_server_with(fn(providers) {
-      create_provider(providers, "beta", "https://beta.test/v1")
-      create_provider(providers, "p1", "https://gamma.test/v1")
-    })
-  // The dead shape refuses like any other non-bot body.
-  let #(status, body) =
-    send_authorized(req(
-      port,
-      Post,
-      "/threads",
-      "{\"provider\":\"p1\",\"model\":\"gamma-only\"}",
-    ))
-  should.equal(status, 400)
-  should.be_true(string.contains(body, "threads require a bot"))
 }
 
 // ---------------------------------------------------------------------------

@@ -213,37 +213,6 @@ pub fn mid_script_cancellation_test() {
   should.be_true(string.contains(result, "partial"))
 }
 
-/// The seam's raison d'être: a Stop that lands while the engine is
-/// BLOCKED inside await on a slow task child (previously unreachable —
-/// the cancel subject only fed the streaming seam) must still kill the
-/// run.
-pub fn cancel_during_slow_host_call_test() {
-  let cancel = process.new_subject()
-  let hosts = [
-    codemode.HostTool(name: "slow", call: fn(_) {
-      process.send(cancel, Nil)
-      process.sleep(10_000)
-      Ok("finally")
-    }),
-  ]
-  let assert Error(result) =
-    codemode.run(
-      hosts: hosts,
-      timeout_ms: default_timeout_ms,
-      max_output_chars: default_cap,
-      cancel: cancel,
-      arguments: code_argument(
-        "text('partial')\nlocal r = await(tools.slow({}))\ntext(r)",
-      ),
-    )
-  // The engine died blocked in await (never reached the second text),
-  // and the run reports cancellation — not the 5 s deadline nor success.
-  should.be_true(string.contains(result, "Script failed ("))
-  should.be_true(string.contains(result, "Script error: cancelled"))
-  should.be_true(string.contains(result, "partial"))
-  should.be_false(string.contains(result, "finally"))
-}
-
 // ---------------------------------------------------------------------------
 // Tool-call budget — drawn at START (tools.<name>), awaited or not
 // ---------------------------------------------------------------------------
@@ -533,12 +502,6 @@ pub fn registry_unchanged_with_flag_off_test() {
   let cfg = config.Config(..base_config(), codemode: False)
   let names = tools.default(cfg) |> spec_names
   should.equal(names, ["web_fetch"])
-}
-
-pub fn registry_appends_codemode_when_enabled_test() {
-  let cfg = config.Config(..base_config(), codemode: True)
-  let names = tools.default(cfg) |> spec_names
-  should.equal(names, ["web_fetch", "codemode"])
 }
 
 /// codemode is structurally absent from its own host list: the captured

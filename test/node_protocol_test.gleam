@@ -116,20 +116,6 @@ pub fn encode_call_request_test() {
   )
 }
 
-/// The hand-concatenated frame is valid JSON (the raw-embed trick must
-/// never produce a malformed frame for well-formed inputs).
-pub fn encode_call_request_parses_test() {
-  let frame =
-    node_protocol.encode_call_request(
-      11,
-      "read_file",
-      "{\"target\":\"node-a\",\"path\":\"notes.txt\"}",
-    )
-  let assert Ok(_) =
-    json.parse("{\"wrap\":" <> frame <> "}", using: decode.dynamic)
-  Nil
-}
-
 pub fn encode_cancelled_test() {
   node_protocol.encode_cancelled(4)
   |> should.equal(

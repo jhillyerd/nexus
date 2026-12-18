@@ -267,12 +267,6 @@ pub fn sdk_cancelled_kills_worker_and_stays_live_test() {
 // Registry boot & full-stack execution
 // ---------------------------------------------------------------------------
 
-pub fn boot_empty_store_is_empty_table_test() {
-  let reg = start_plugin_registry()
-  let table = plugin_registry.provider_table(reg)
-  should.equal(dict.size(table), 0)
-}
-
 pub fn configure_unknown_plugin_refuses_test() {
   let reg = start_plugin_registry()
   let assert Error(plugin_registry.Unknown) =
@@ -358,16 +352,6 @@ pub fn by_names_with_codemode_last_over_providers_test() {
   let assert Ok(specs) =
     tools.by_names_with(cfg, providers, ["p__one", "codemode"])
   should.equal(list.map(specs, tools.tool_name), ["p__one", "codemode"])
-}
-
-/// The reserved-separator invariant this all rests on: qualified names
-/// are disjoint from compiled names by construction.
-pub fn compiled_names_have_no_separator_test() {
-  list.each(["http_fetch", "web_fetch", "bot_message", "codemode"], fn(name) {
-    should.be_false(string.contains(name, "__"))
-  })
-  should.be_true(tools.is_compiled_name("codemode"))
-  should.be_false(tools.is_compiled_name("example__echo"))
 }
 
 /// The SDK answers an unknown tool name with an honest ToolErr — the

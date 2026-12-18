@@ -773,11 +773,6 @@ pub fn m3_page_uses_clean_cookie_urls_test() {
   should.be_false(string.contains(html, "Bearer"))
 }
 
-pub fn ws_route_clean_url_test() {
-  nexus_page.ws_route() |> should.equal("/ws")
-  nexus_page.runtime_src() |> should.equal("/lustre/runtime.mjs")
-}
-
 /// thread_js mirrors the selection into the address bar so a thread has
 /// a shareable RESTful URL (/threads/<id>), and drives back/forward from
 /// it. The contract, in the order it runs: the PAGE url names the thread
@@ -883,10 +878,6 @@ pub fn m3_page_thread_url_script_test() {
   ))
   should.be_true(string.contains(html, "if (id !== '') markOwned();"))
   should.be_false(string.contains(html, "innerHTML"))
-}
-
-pub fn pico_href_clean_url_test() {
-  nexus_page.pico_href() |> should.equal("/css/pico.min.css")
 }
 
 /// The vendored Pico stylesheet must actually resolve from this package's

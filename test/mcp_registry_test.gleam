@@ -13,11 +13,9 @@
 //// - Live actor lifecycle & `on_change` notifications (add, edit, disable,
 ////   re-enable, delete) + `thread_registry.refresh_mcp` live toolset refresh
 ////   and hydration filtering of disabled MCP servers.
-//// - Stdio child-environment allowlist (#126): `DATABASE_URL` and
-////   `NEXUS_ENCRYPTION_KEY` never leak to spawned stdio MCP children while
-////   configured DB env pairs do reach the child.
+//// - Stdio child-environment allowlist (#126): covered by
+////   `stdio_child_environment_is_allowlisted_test` in `test/mcp_test.gleam`.
 
-import envoy
 import gleam/bit_array
 import gleam/dict
 import gleam/erlang/process
@@ -762,61 +760,6 @@ pub fn thread_hydration_filters_disabled_mcp_server_test() {
       None,
     )
   let assert Ok(_subject) = thread_registry.get(started2.data, summary.id)
-}
-
-fn with_env_var(name: String, value: String, body: fn() -> a) -> a {
-  let prev = envoy.get(name)
-  envoy.set(name, value)
-  let out = body()
-  case prev {
-    Ok(v) -> envoy.set(name, v)
-    Error(Nil) -> envoy.unset(name)
-  }
-  out
-}
-
-/// Preserves the stdio child-environment allowlist (#126): DATABASE_URL and
-/// NEXUS_ENCRYPTION_KEY in the BEAM environment must NEVER leak to a spawned
-/// stdio MCP server, while per-server env configured in DB DOES reach it.
-pub fn stdio_child_env_never_leaks_database_url_or_encryption_key_test() {
-  with_env_var("DATABASE_URL", "postgres://secret:pw@db/prod", fn() {
-    with_env_var("NEXUS_ENCRYPTION_KEY", "super-secret-master-key-canary", fn() {
-      let assert Ok(transport) =
-        mcp.stdio(command: "env", args: [], env: [
-          #("MCP_CUSTOM_TOKEN", "from-db-encrypted"),
-        ])
-      let events = process.new_subject()
-      let selector =
-        transport.arm(events, process.new_selector(), fn(ev) { ev })
-      let out = collect_env_stdout(selector, [])
-      should.be_false(string.contains(out, "DATABASE_URL="))
-      should.be_false(string.contains(out, "postgres://secret:pw@db/prod"))
-      should.be_false(string.contains(out, "NEXUS_ENCRYPTION_KEY="))
-      should.be_false(string.contains(out, "super-secret-master-key-canary"))
-      should.be_true(string.contains(out, "MCP_CUSTOM_TOKEN=from-db-encrypted"))
-    })
-  })
-}
-
-fn collect_env_stdout(
-  selector: process.Selector(mcp.TransportEvent),
-  acc: List(BitArray),
-) -> String {
-  case process.selector_receive(selector, 5000) {
-    Ok(mcp.Chunk(bytes)) -> collect_env_stdout(selector, [bytes, ..acc])
-    Ok(mcp.Exited(_)) | Ok(mcp.Closed(_)) ->
-      acc
-      |> list.reverse
-      |> bit_array.concat
-      |> bit_array.to_string
-      |> fn(r) {
-        case r {
-          Ok(s) -> s
-          Error(_) -> ""
-        }
-      }
-    Error(Nil) -> ""
-  }
 }
 
 // ---------------------------------------------------------------------------
