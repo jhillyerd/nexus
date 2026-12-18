@@ -393,17 +393,6 @@ fn bit_array_from(s: String) -> BitArray {
   bit_array.from_string(s)
 }
 
-pub fn feed_refuses_oversized_tail_test() {
-  let feed = mcp.new_feed()
-  let big = string.repeat("x", mcp.max_frame_bytes + 1)
-  let #(frames, feed2) = mcp.feed(feed, bit_array_from(big <> "\n"))
-  frames |> should.equal([mcp.TooBig])
-  // The hostile tail was DROPPED, not accumulated: the next frame is
-  // readable.
-  let #(frames2, _) = mcp.feed(feed2, bit_array_from("ok\n"))
-  frames2 |> should.equal([mcp.Line("ok")])
-}
-
 pub fn feed_drops_non_utf8_test() {
   let assert #([mcp.NotUtf8], _) = mcp.feed(mcp.new_feed(), <<255, 10>>)
 }
@@ -1326,9 +1315,13 @@ pub fn feed_one_over_cap_line_refused_on_any_chunk_boundary_test() {
   let #(first, feed_mid) = mcp.feed(mcp.new_feed(), bit_array_from(big))
   first |> should.equal([mcp.TooBig])
   // Same verdict when the newline DID ride the same chunk (the frame
-  // was split off complete and consumed — no poison there).
-  let #(one_chunk, _) = mcp.feed(mcp.new_feed(), bit_array_from(big <> "\n"))
+  // was split off complete and consumed — no poison there, so the next
+  // frame is immediately readable).
+  let #(one_chunk, one_chunk_feed) =
+    mcp.feed(mcp.new_feed(), bit_array_from(big <> "\n"))
   one_chunk |> should.equal([mcp.TooBig])
+  let #(after_one_chunk, _) = mcp.feed(one_chunk_feed, bit_array_from("ok\n"))
+  after_one_chunk |> should.equal([mcp.Line("ok")])
   // The poisoned feed discards the remainder through its newline —
   // even when it looks like a valid frame.
   let #(remainder, feed_mid2) = mcp.feed(feed_mid, bit_array_from("\"x\":1\n"))

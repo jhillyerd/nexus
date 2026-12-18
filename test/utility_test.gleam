@@ -240,22 +240,27 @@ fn first_exchange() -> Transcript {
 
 /// The utility branch reuses the turn envelope: `request_body(conv)` vs
 /// `request_body(conv + Y)` differ ONLY by the appended instruction
-/// message and the ONE generation-side option.
+/// message and the ONE generation-side option — both without a tag corpus
+/// and with a corpus-carrying (longer) instruction.
 pub fn utility_branch_is_messages_suffix_only_test() {
   let tr = first_exchange()
   let base = loop_options()
   let base_body = transcript.request_body(tr, base)
-  let branch_body =
-    transcript.request_body(
-      utility.prepare(tr, True, []),
-      utility.options(base),
-    )
+  let #(base_messages, _) = body_parts(base_body)
+  let prefix = string.drop_end(base_messages, 1)
+
+  use corpus <- list.each([
+    [],
+    ["cache", "login", "auth", "work-notes", "kv-reuse"],
+  ])
+  let branch = utility.prepare(tr, True, corpus)
+  transcript.length(branch) |> should.equal(transcript.length(tr) + 1)
+
+  let branch_body = transcript.request_body(branch, utility.options(base))
 
   // The messages array grew by appending ONE message before the closing
   // `]` — every byte above it is identical.
-  let #(base_messages, _) = body_parts(base_body)
   let #(branch_messages, _) = body_parts(branch_body)
-  let prefix = string.drop_end(base_messages, 1)
   should.be_true(string.starts_with(branch_messages, prefix))
 
   // The appended message is exactly the instruction, as ONE user message.
@@ -263,7 +268,7 @@ pub fn utility_branch_is_messages_suffix_only_test() {
   should.equal(
     appended,
     ",{\"role\":\"user\",\"content\":"
-      <> json.to_string(json.string(utility.instruction(True, [])))
+      <> json.to_string(json.string(utility.instruction(True, corpus)))
       <> "}]",
   )
 }
@@ -321,51 +326,6 @@ pub fn utility_request_is_deterministic_test() {
   let opts = utility.options(loop_options())
   transcript.request_body(utility.prepare(tr, True, []), opts)
   |> should.equal(transcript.request_body(utility.prepare(tr, True, []), opts))
-}
-
-/// The corpus makes Y LONGER (utility-tags plan §4/§5): re-run the
-/// request-body assertion with a corpus-carrying instruction — the
-/// branch is still messages-suffix-only over the turn body, and the
-/// envelope still differs by exactly `max_completion_tokens`. The
-/// corpus is tail-message content (generation-side, never committed),
-/// so the longer Y cannot touch the cached prefix — this pins that by
-/// construction, not by wording.
-pub fn utility_branch_with_corpus_is_messages_suffix_only_test() {
-  let tr = first_exchange()
-  let base = loop_options()
-  let corpus = ["cache", "login", "auth", "work-notes", "kv-reuse"]
-  let branch_body =
-    transcript.request_body(
-      utility.prepare(tr, True, corpus),
-      utility.options(base),
-    )
-
-  // Messages: the turn body plus exactly ONE appended user message —
-  // the corpus-carrying instruction, and nothing else moved.
-  let #(base_messages, base_envelope) =
-    body_parts(transcript.request_body(tr, base))
-  let #(branch_messages, branch_envelope) = body_parts(branch_body)
-  let prefix = string.drop_end(base_messages, 1)
-  should.be_true(string.starts_with(branch_messages, prefix))
-  should.equal(
-    string.drop_start(branch_messages, string.length(prefix)),
-    ",{\"role\":\"user\",\"content\":"
-      <> json.to_string(json.string(utility.instruction(True, corpus)))
-      <> "}]",
-  )
-
-  // Envelope: exactly ONE delta — the generation-side token cap. Strip
-  // its field and the turn envelope returns byte-for-byte; the Options
-  // record differs by exactly that field.
-  let assert Ok(#(before_cap, cap_rest)) =
-    string.split_once(branch_envelope, ",\"max_completion_tokens\":")
-  let assert Ok(#(cap_text, after_cap)) = string.split_once(cap_rest, ",")
-  let assert Ok(cap) = int.parse(cap_text)
-  should.equal(before_cap <> "," <> after_cap, base_envelope)
-  should.equal(
-    utility.options(base),
-    transcript.Options(..base, max_completion_tokens: Some(cap)),
-  )
 }
 
 // ---------------------------------------------------------------------------
@@ -696,22 +656,4 @@ pub fn instruction_lists_corpus_only_when_non_empty_test() {
     string.length(utility.instruction(True, ["cache"]))
     > string.length(utility.instruction(True, [])),
   )
-}
-
-pub fn prepare_appends_exactly_one_user_message_test() {
-  let tr =
-    transcript.new("test-alias", "system prompt")
-    |> transcript.append_user("hi")
-    |> transcript.append_assistant("hello")
-  let branch = utility.prepare(tr, True, [])
-  transcript.length(branch) |> should.equal(4)
-
-  // The branch adds exactly ONE message: the instruction, as a user
-  // message, at the end of the chronological list — everything before it
-  // is the committed snapshot, untouched.
-  let messages = transcript.messages(branch)
-  list.take(messages, 3) |> should.equal(transcript.messages(tr))
-  let assert [chat.UserMessage(content: chat.UserTextContent(text), ..)] =
-    list.drop(messages, 3)
-  text |> should.equal(utility.instruction(True, []))
 }

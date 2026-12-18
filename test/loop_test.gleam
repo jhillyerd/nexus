@@ -433,12 +433,13 @@ fn single_round_stream(events: List(openai.StreamEvent)) -> loop.StreamFn {
 }
 
 pub fn stop_mid_round_skips_remaining_calls_test() {
-  // Round 1 assembles two calls. The first tool's run lands a Stop on the
+  // Round 1 assembles three calls. The first tool's run lands a Stop on the
   // turn's cancel subject — the same queue state a mid-execution Stop, or
-  // codemode's consume-and-re-signal, leaves behind. The second tool must
-  // never start: its slot becomes a synthetic cancelled result, and the
-  // turn ends without a second model request (the fake fails loudly if
-  // the loop tries one).
+  // codemode's consume-and-re-signal, leaves behind. The second and third
+  // tools must never start: both slots become synthetic cancelled results
+  // (exercising both the first cancellation and the ExecCancelled ->
+  // ExecCancelled carry-through), and the turn ends without a second model
+  // request (the fake fails loudly if the loop tries one).
   let _ = reset_index()
   let cancel = process.new_subject()
   let signal_tool =
@@ -457,6 +458,7 @@ pub fn stop_mid_round_skips_remaining_calls_test() {
     single_round_stream([
       openai.ToolCallDelta(0, Some("c1"), Some("signal"), "{}"),
       openai.ToolCallDelta(1, Some("c2"), Some("echo"), "{}"),
+      openai.ToolCallDelta(2, Some("c3"), Some("echo"), "{}"),
     ])
   let events = process.new_subject()
   let outcome =
@@ -477,9 +479,9 @@ pub fn stop_mid_round_skips_remaining_calls_test() {
     received,
     loop.ToolResultEvent("c1", "signal", True, "ran"),
   ))
-  // ...the second was assembled but never executed: a synthetic failed
-  // result answers it (wire protocol: every assistant tool call gets a
-  // tool result).
+  // ...the remaining calls were assembled but never executed: synthetic
+  // failed results answer each (wire protocol: every assistant tool call
+  // gets a tool result).
   // The cancelled call's assembled event still carries the round's flush
   // stamp (the round message was appended before the calls executed).
   let assert Some(round_stamp) = transcript.stamped_at(tr, 2)
@@ -495,82 +497,27 @@ pub fn stop_mid_round_skips_remaining_calls_test() {
     received,
     loop.ToolResultEvent("c2", "echo", False, "{\"error\":\"cancelled\"}"),
   ))
-  // system + user + assistant(calls) + two tool results.
-  transcript.length(tr) |> should.equal(5)
-  transcript.tool_result_at(tr, 3) |> should.equal(Some(True))
-  transcript.tool_result_at(tr, 4) |> should.equal(Some(False))
-  // The synthetic result is a tool message carrying the cancelled error.
-  let assert [
-    _,
-    _,
-    _,
-    _,
-    chat.ToolMessage(content: chat.ToolTextContent(content), ..),
-  ] = transcript.messages(tr)
-  content |> should.equal("{\"error\":\"cancelled\"}")
-}
-
-pub fn stop_consumed_mid_script_by_codemode_skips_rest_test() {
-  // The issue-#52 shape: a Stop lands MID-SCRIPT, so codemode's select
-  // consumes the subject's Nil to end the script and re-signals it (its
-  // one-shot contract). The loop's pre-dispatch poll sees the re-signaled
-  // Nil and skips every remaining call in the round — here two echoes
-  // that must never start — ending the turn with no second request.
-  let _ = reset_index()
-  let cancel = process.new_subject()
-  let codemode_like =
-    tools.ToolSpec(
-      tool: tools.function_tool(
-        name: "codemode",
-        description: "stop lands mid-script",
-        parameters_json: "{\"type\":\"object\",\"properties\":{}}",
-      ),
-      run: fn(_ctx, _arguments) {
-        // The Stop arrives mid-script; codemode's await consumes it to
-        // end the run, then run_script re-signals the one-shot subject.
-        process.send(cancel, Nil)
-        let assert Ok(Nil) = process.receive(cancel, 0)
-        process.send(cancel, Nil)
-        Error("cancelled")
-      },
-    )
-  let stream =
-    single_round_stream([
-      openai.ToolCallDelta(0, Some("c1"), Some("codemode"), "{}"),
-      openai.ToolCallDelta(1, Some("c2"), Some("echo"), "{}"),
-      openai.ToolCallDelta(2, Some("c3"), Some("echo"), "{}"),
-    ])
-  let events = process.new_subject()
-  let outcome =
-    loop.run(
-      [codemode_like, echo_tool()],
-      8,
-      stream,
-      tr_with_user(),
-      cancel,
-      None,
-      None,
-      fn(event) { process.send(events, event) },
-    )
-  let received = drain(events, [])
-  let assert loop.LoopStopped(tr, _) = outcome
-  // The codemode call itself ran and failed; both later calls were
-  // assembled but answered with the synthetic cancelled result.
-  should.be_true(list.contains(
-    received,
-    loop.ToolResultEvent("c1", "codemode", False, "{\"error\":\"cancelled\"}"),
-  ))
-  should.be_true(list.contains(
-    received,
-    loop.ToolResultEvent("c2", "echo", False, "{\"error\":\"cancelled\"}"),
-  ))
   should.be_true(list.contains(
     received,
     loop.ToolResultEvent("c3", "echo", False, "{\"error\":\"cancelled\"}"),
   ))
   // system + user + assistant(calls) + three tool results.
   transcript.length(tr) |> should.equal(6)
-  // No echo result anywhere — the echo tool never ran.
+  transcript.tool_result_at(tr, 3) |> should.equal(Some(True))
+  transcript.tool_result_at(tr, 4) |> should.equal(Some(False))
+  transcript.tool_result_at(tr, 5) |> should.equal(Some(False))
+  // The synthetic results are tool messages carrying the cancelled error,
+  // and no echo tool ever ran.
+  let assert [
+    _,
+    _,
+    _,
+    _,
+    chat.ToolMessage(content: chat.ToolTextContent(c2_content), ..),
+    chat.ToolMessage(content: chat.ToolTextContent(c3_content), ..),
+  ] = transcript.messages(tr)
+  c2_content |> should.equal("{\"error\":\"cancelled\"}")
+  c3_content |> should.equal("{\"error\":\"cancelled\"}")
   should.be_false(
     transcript.messages(tr)
     |> list.any(fn(message) {

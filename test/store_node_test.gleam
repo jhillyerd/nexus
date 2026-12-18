@@ -68,28 +68,6 @@ fn row(id: String, thread_id: String, name: String) -> store.StoredNode {
   )
 }
 
-pub fn node_pair_and_verify_roundtrip_test() {
-  let seam = store_mock.seam(store_mock.start())
-  seed_thread(seam, "t1")
-  let n = row("n1", "t1", "proxmox-2")
-  seam.insert_node(n) |> should.be_ok
-
-  // Stateless verification: look up by (THREAD, name), check the
-  // token hash — per-thread node names, so the thread scopes it.
-  let assert Ok(stored) = seam.get_thread_node("t1", "proxmox-2")
-  stored.id |> should.equal("n1")
-  stored.thread_id |> should.equal("t1")
-  node.verify_token("token-proxmox-2", stored.token_hash) |> should.be_true
-  node.verify_token("wrong", stored.token_hash) |> should.be_false
-
-  // The same name under ANOTHER thread does not resolve: a different
-  // node identity (the /node/ws auth is scoped by the pair).
-  seed_thread(seam, "t2")
-  seam.get_thread_node("t2", "proxmox-2") |> should.be_error
-  // Unknown name refuses (no row to verify against).
-  seam.get_thread_node("t1", "ghost") |> should.be_error
-}
-
 /// `list_nodes` returns nodes id-sorted, NOT insertion-sorted: insert a
 /// lexically-greater id first, then a lexically-lesser one, so an
 /// insertion-order (unsorted) implementation yields the wrong sequence

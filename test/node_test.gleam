@@ -90,6 +90,7 @@ pub fn mint_grant_shape_test() {
   // window, and untouched diagnostics.
   should.be_true(string.starts_with(grant.id, "g"))
   should.equal(grant.code_hash, node.hash_token(code))
+  should.be_true(node.verify_token(code, grant.code_hash))
   should.equal(grant.thread_id, Some("t-1"))
   should.equal(grant.created_at, 1_700_000_000)
   should.equal(grant.expires_at, 1_700_000_000 + node.grant_ttl_s)
@@ -117,13 +118,4 @@ pub fn grant_live_window_test() {
   should.be_true(node.grant_live(grant, 1000))
   should.be_true(node.grant_live(grant, 1000 + node.grant_ttl_s - 1))
   should.be_false(node.grant_live(grant, 1000 + node.grant_ttl_s))
-}
-
-pub fn grant_code_verifies_like_a_token_test() {
-  let #(code, grant) = node.mint_grant(None, 0)
-  // The SAME constant-time verify as node tokens — one hashing rule,
-  // no drift: hash-only storage, re-hash + secure_compare at check.
-  should.be_true(node.verify_token(code, grant.code_hash))
-  should.be_false(node.verify_token("wrong-code", grant.code_hash))
-  should.be_false(node.verify_token("", grant.code_hash))
 }

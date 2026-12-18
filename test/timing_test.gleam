@@ -58,7 +58,6 @@ pub fn wall_now_s_is_recent_epoch_test() {
   // A real wall-clock epoch (post-2020), coarse to whole seconds.
   let now = timing.wall_now_s()
   should.be_true(now > 1_600_000_000)
-  should.be_true(now % 1 == 0)
   // Strictly behind the monotonic sample cadence: two reads differ by at
   // most a small number of seconds (it is a clock read, not a counter).
   should.be_true(timing.wall_now_s() - now < 10)
