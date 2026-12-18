@@ -1742,7 +1742,14 @@ fn prepare_oauth_update(
     )
     _, _ -> #(None, None, None, None, None)
   }
-  let base_client_id = option.then(existing_row, fn(o) { o.client_id })
+  let base_client_id = case url_changed {
+    True -> None
+    False -> option.then(existing_row, fn(o) { o.client_id })
+  }
+  let has_discovered_endpoints = case existing_row {
+    Some(o) -> option.is_some(o.authorization_endpoint)
+    None -> False
+  }
   let base_scopes = case existing_row {
     Some(o) -> o.scopes
     None -> ""
@@ -1754,18 +1761,35 @@ fn prepare_oauth_update(
         validate_oauth_fields(upd.client_id, upd.client_secret, upd.scopes)
         |> result.map_error(ValidationError),
       )
+      // On an already-authorized server (same URL), leaving the Advanced
+      // Client ID input blank preserves the active client_id so refresh tokens
+      // keep working; changing the URL clears base_client_id above so the next
+      // Connect re-discovers via CIMD/DCR unless a new manual ID is supplied.
+      let merged_cid = case clean_cid, url_changed, has_discovered_endpoints {
+        Some(cid), _, _ -> Some(cid)
+        None, False, True -> base_client_id
+        None, _, _ -> None
+      }
       let merged_secret = case upd.clear_client_secret, clean_csec {
         True, _ -> None
         False, Some(s) -> Some(s)
         False, None -> existing_secrets.client_secret
       }
-      Ok(#(clean_cid, merged_secret, clean_scopes))
+      Ok(#(merged_cid, merged_secret, clean_scopes))
     }
   })
+  // Refresh tokens are bound to their issuing client_id (RFC 6749 §6); if the
+  // effective client_id changes, invalidate the existing grant so the server
+  // requires re-authorization immediately instead of failing on next refresh.
+  let client_changed = !url_changed && client_id != base_client_id
+  let #(final_access, final_refresh, final_expires) = case client_changed {
+    True -> #(None, None, None)
+    False -> #(base_access, base_refresh, base_expires)
+  }
   let secrets =
     OAuthSecrets(
-      access_token: base_access,
-      refresh_token: base_refresh,
+      access_token: final_access,
+      refresh_token: final_refresh,
       client_secret: client_secret,
     )
   use secrets_encrypted <- result.try(encrypt_oauth_secrets(
@@ -1781,7 +1805,7 @@ fn prepare_oauth_update(
       token_endpoint: base_token_ep,
       scopes: scopes,
       secrets_encrypted: secrets_encrypted,
-      token_expires_at: base_expires,
+      token_expires_at: final_expires,
       key_version: 1,
       updated_at: now,
     )

@@ -1,8 +1,8 @@
 ---
 title: Nexus — MCP OAuth 2.1 Authorization (Streamable HTTP MCP Servers)
-status: draft
+status: completed
 tags: [computing, self-hosting, mcp, oauth, gleam, beam, security]
-updated: 2026-12-14
+updated: 2026-12-17
 ---
 
 # MCP OAuth 2.1 Authorization for Remote Streamable HTTP Servers
@@ -147,3 +147,12 @@ Home Assistant access tokens expire every 30 minutes (`expires_in: 1800`).
 6. **P6: Offline loopback mock-server e2e test & Home Assistant setup docs**
    - Offline e2e test (loopback-only mock server, no external network) with a mock OAuth 2.1 + Streamable HTTP MCP server covering discovery → PKCE callback → tool call → token expiry + automatic refresh → revoked refresh token → `NeedsAuth`.
    - Document `NEXUS_PUBLIC_URL` + Home Assistant `https://<ha>/api/mcp/assist` setup.
+
+---
+
+## As-built deltas
+
+- **P2 (Zero new dependencies):** `flwr_oauth2` was evaluated and declined in favor of implementing the small pure RFC 9728 / RFC 8414 / RFC 7591 / PKCE `S256` / token exchange surface directly on `gleam_crypto`, `gleam_http`, and `gleam_json` in `src/nexus/tools/mcp_oauth.gleam`.
+- **P4 (Race & URL-replacement guards):** `CompleteOAuthParams` carries `expected_url` so a callback cannot overwrite tokens if an admin edited the server's endpoint URL while the browser redirect was in flight; `GET /mcp/oauth/callback` redirects `303` to `/?settings=mcp`.
+- **P5 (`/?settings=<tab>` deep-link):** Wired `?settings=<tab>` through `src/nexus/ui/page.gleam` (`thread_js`), `src/nexus/ui/runtime.gleam`, and `src/nexus/ui.gleam` (`Flags.settings_tab`) with admin role gating so returning from `/mcp/oauth/callback` opens **Settings → MCP** directly.
+- **P6 (Offline loopback e2e & docs):** Added `test/mcp_oauth_e2e_test.gleam` exercising two real `127.0.0.1:0` Mist servers (mock OAuth 2.1 + Streamable HTTP MCP server and real Nexus handler + `mcp_registry` + `mcp_http`) across discovery, CIMD/PKCE callback, tool calls, proactive refresh, `invalid_grant` → `NeedsAuth`, and reconnect; added `docs/mcp-oauth.md` and updated `docs/configuration.md`.

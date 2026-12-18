@@ -31,6 +31,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import gleam/uri
 import lustre/attribute as attr
 import lustre/effect.{type Effect}
 import lustre/element.{type Element}
@@ -51,8 +52,8 @@ import nexus/thread/utility
 import nexus/tools/mcp_registry.{
   type AddParams, type HttpAuthMode, type McpServerInfo, type TransportKind,
   type UpdateParams, AddHttp, AddParams, AddStdio, HttpInfo, HttpTransport,
-  StaticHeaders, StdioInfo, StdioTransport, UpdateHttp, UpdateParams,
-  UpdateStdio,
+  OAuth, OAuthConfigAdd, OAuthConfigUpdate, OAuthInfo, StaticHeaders, StdioInfo,
+  StdioTransport, UpdateHttp, UpdateParams, UpdateStdio,
 }
 import nexus/tools/plugin_registry.{
   type ConfigureParams, type PluginInfo, ConfigureParams,
@@ -73,6 +74,19 @@ pub type SettingsTab {
   McpTab
   UsersTab
   AccountTab
+}
+
+/// Parse a `?settings=<tab>` query parameter value into a `SettingsTab`.
+pub fn parse_tab(raw: String) -> Option(SettingsTab) {
+  case string.lowercase(string.trim(raw)) {
+    "bots" -> Some(BotsTab)
+    "providers" -> Some(ProvidersTab)
+    "plugins" -> Some(PluginsTab)
+    "mcp" -> Some(McpTab)
+    "users" -> Some(UsersTab)
+    "account" -> Some(AccountTab)
+    _ -> None
+  }
 }
 
 /// The load lifecycle of one of the parent-owned lists (providers /
@@ -198,6 +212,7 @@ pub type PendingOp {
   EditingMcp(name: String)
   TogglingMcp(name: String)
   DeletingMcp(name: String)
+  DisconnectingMcpOAuth(name: String)
 }
 
 /// What a confirmed discard (`F1`) does: re-close the dialog that armed
@@ -409,9 +424,14 @@ pub type State {
     edit_mcp_gen: Int,
     /// Selected transport in the Add MCP server dialog.
     mcp_add_transport: TransportKind,
+    /// Selected HTTP auth mode in the Add MCP server dialog.
+    mcp_add_auth_mode: HttpAuthMode,
     /// Selected transport override in the Edit MCP server dialog (`None` uses
     /// the stored server's transport).
     mcp_edit_transport: Option(TransportKind),
+    /// Selected HTTP auth mode override in the Edit MCP server dialog (`None`
+    /// uses the stored server's auth mode).
+    mcp_edit_auth_mode: Option(HttpAuthMode),
     /// Stored transport captured when the Edit MCP server dialog opened, kept
     /// fixed for `expected_transport` even if `McpLoaded` refreshes the row
     /// while the editor is open.
@@ -704,6 +724,8 @@ pub type Msg {
   McpAddCancelled
   /// Transport selector changed inside the Add MCP server dialog.
   McpAddTransportChanged(transport: TransportKind)
+  /// HTTP auth mode selector changed inside the Add MCP server dialog.
+  McpAddAuthModeChanged(auth_mode: HttpAuthMode)
   /// Open or close an MCP server's Edit `<dialog open>` form, capturing its
   /// current stored transport for `expected_transport` concurrency checking.
   McpEditToggled(name: String, stored_transport: TransportKind)
@@ -711,6 +733,12 @@ pub type Msg {
   McpEditCancelled(name: String)
   /// Transport selector changed inside the Edit MCP server dialog.
   McpEditTransportChanged(transport: TransportKind)
+  /// HTTP auth mode selector changed inside the Edit MCP server dialog.
+  McpEditAuthModeChanged(auth_mode: HttpAuthMode)
+  /// Disconnect stored OAuth tokens for an HTTP OAuth MCP server.
+  McpOAuthDisconnectRequested(name: String)
+  /// Settled reply from `mcp_registry.disconnect_oauth`.
+  McpOAuthDisconnected(name: String, result: Result(McpServerInfo, String))
   /// Arm or disarm two-step delete confirmation for an MCP server.
   McpDeleteArmed(name: String)
   McpDeleteCancelled
@@ -861,7 +889,9 @@ pub fn init_for(role: auth.Role) -> State {
     add_mcp_form_gen: 0,
     edit_mcp_gen: 0,
     mcp_add_transport: StdioTransport,
+    mcp_add_auth_mode: StaticHeaders,
     mcp_edit_transport: None,
+    mcp_edit_auth_mode: None,
     mcp_edit_stored_transport: None,
     account_pw_error: None,
     account_pw_form_gen: 0,
@@ -1006,7 +1036,9 @@ fn stand_down_forms(state: State) -> State {
     add_mcp_form_gen: bump_if(state.add_mcp_form_gen, state.mcp_open),
     edit_mcp_gen: bump_if(state.edit_mcp_gen, option.is_some(state.mcp_edit)),
     mcp_add_transport: StdioTransport,
+    mcp_add_auth_mode: StaticHeaders,
     mcp_edit_transport: None,
+    mcp_edit_auth_mode: None,
     mcp_edit_stored_transport: None,
   )
 }
@@ -1069,7 +1101,8 @@ fn stale_reply_signals(reply: Msg) -> List(Signal) {
     McpAdded(Ok(_))
     | McpUpdated(_, Ok(_))
     | McpToggled(_, _, Ok(_))
-    | McpDeleted(_, Ok(_)) -> [McpChanged]
+    | McpDeleted(_, Ok(_))
+    | McpOAuthDisconnected(_, Ok(_)) -> [McpChanged]
     _ -> []
   }
 }
@@ -2501,7 +2534,11 @@ fn update_authorized(
               effect.none(),
               [OpFailed("plugin operation failed: " <> reason)],
             )
-            AddingMcp | EditingMcp(_) | TogglingMcp(_) | DeletingMcp(_) -> #(
+            AddingMcp
+            | EditingMcp(_)
+            | TogglingMcp(_)
+            | DeletingMcp(_)
+            | DisconnectingMcpOAuth(_) -> #(
               State(
                 ..state,
                 pending_op: None,
@@ -2764,6 +2801,21 @@ fn update_authorized(
         )
       }
 
+    McpAddAuthModeChanged(auth_mode) ->
+      case auth_mode == state.mcp_add_auth_mode {
+        True -> #(state, effect.none(), [])
+        False -> #(
+          State(
+            ..state,
+            mcp_add_auth_mode: auth_mode,
+            dialog_dirty: True,
+            mcp_last_error: None,
+          ),
+          effect.none(),
+          [],
+        )
+      }
+
     McpEditToggled(name, stored_transport) ->
       case state.pending_op {
         Some(EditingMcp(n)) if n == name -> #(state, effect.none(), [])
@@ -2803,6 +2855,74 @@ fn update_authorized(
           [],
         )
       }
+
+    McpEditAuthModeChanged(auth_mode) ->
+      case state.mcp_edit_auth_mode == Some(auth_mode) {
+        True -> #(state, effect.none(), [])
+        False -> #(
+          State(
+            ..state,
+            mcp_edit_auth_mode: Some(auth_mode),
+            dialog_dirty: True,
+            mcp_last_error: None,
+          ),
+          effect.none(),
+          [],
+        )
+      }
+
+    McpOAuthDisconnectRequested(name) ->
+      case state.pending_op {
+        Some(_) -> #(state, effect.none(), [])
+        None -> {
+          let next_gen = state.pending_op_gen + 1
+          #(
+            State(
+              ..state,
+              pending_op: Some(DisconnectingMcpOAuth(name)),
+              pending_op_gen: next_gen,
+              mcp_last_error: None,
+              status_notice: None,
+            ),
+            effect.batch([
+              disconnect_mcp_oauth_effect(mcp, next_gen, name),
+              pending_op_watchdog_effect(next_gen),
+            ]),
+            [ErrorCleared],
+          )
+        }
+      }
+
+    McpOAuthDisconnected(_name, Ok(info)) -> {
+      let #(next_bot_tools, catalog_eff) =
+        refresh_bot_tools_after_plugin(state, bots)
+      #(
+        State(
+          ..state,
+          pending_op: None,
+          mcp_last_error: None,
+          bot_tools: next_bot_tools,
+          status_notice: Some(named_notice(
+            "MCP server",
+            info.name,
+            "disconnected",
+          )),
+        ),
+        catalog_eff,
+        [McpChanged, ErrorCleared],
+      )
+    }
+
+    McpOAuthDisconnected(_name, Error(reason)) -> #(
+      State(
+        ..state,
+        pending_op: None,
+        status_notice: None,
+        mcp_last_error: Some(reason),
+      ),
+      effect.none(),
+      [OpFailed("MCP server operation failed: " <> reason)],
+    )
 
     McpDeleteArmed(name) ->
       case state.pending_op {
@@ -2933,6 +3053,10 @@ fn update_authorized(
             True -> StdioTransport
             False -> state.mcp_add_transport
           },
+          mcp_add_auth_mode: case closing_add {
+            True -> StaticHeaders
+            False -> state.mcp_add_auth_mode
+          },
           dialog_dirty: case closing_add {
             True -> False
             False -> state.dialog_dirty
@@ -2977,6 +3101,10 @@ fn update_authorized(
           mcp_edit_transport: case closing_this {
             True -> None
             False -> state.mcp_edit_transport
+          },
+          mcp_edit_auth_mode: case closing_this {
+            True -> None
+            False -> state.mcp_edit_auth_mode
           },
           mcp_edit_stored_transport: case closing_this {
             True -> None
@@ -10688,7 +10816,13 @@ fn mcp_row(state: State, s: McpServerInfo) -> Element(Msg) {
   let saving = state.pending_op == Some(EditingMcp(s.name))
   let toggling = state.pending_op == Some(TogglingMcp(s.name))
   let deleting = state.pending_op == Some(DeletingMcp(s.name))
+  let disconnecting = state.pending_op == Some(DisconnectingMcpOAuth(s.name))
   let busy = option.is_some(state.pending_op)
+  let oauth_connected = case s.transport {
+    HttpInfo(auth_mode: OAuth, oauth: Some(OAuthInfo(connected: True, ..)), ..) ->
+      True
+    _ -> False
+  }
   let tool_names =
     list.map(s.tools, fn(t) { tool_provider.qualified(s.name, t.name) })
   let cmd_preview = case s.transport {
@@ -10702,11 +10836,74 @@ fn mcp_row(state: State, s: McpServerInfo) -> Element(Msg) {
       html.span([attr.class("provider-sub mono-meta")], [
         html.text("Env keys: " <> string.join(keys, ", ")),
       ])
+    HttpInfo(auth_mode: OAuth, oauth:, ..) -> {
+      let conn_text = case oauth, s.status {
+        Some(OAuthInfo(connected: True, token_expires_at: Some(ts), ..)), _ ->
+          "OAuth: connected · expires " <> timing.wall_to_rfc3339(ts)
+        Some(OAuthInfo(connected: True, token_expires_at: None, ..)), _ ->
+          "OAuth: connected"
+        _, mcp_registry.NeedsAuth -> "OAuth: authorization required"
+        _, _ -> "OAuth: not connected"
+      }
+      let client_suffix = case oauth {
+        Some(OAuthInfo(client_id: Some(cid), ..)) if cid != "" ->
+          " · client " <> cid
+        _ -> ""
+      }
+      html.span([attr.class("provider-sub mono-meta")], [
+        html.text(conn_text <> client_suffix),
+      ])
+    }
     HttpInfo(configured_header_names: [], ..) -> element.none()
     HttpInfo(configured_header_names: names, ..) ->
       html.span([attr.class("provider-sub mono-meta")], [
         html.text("Headers: " <> string.join(names, ", ")),
       ])
+  }
+  let oauth_controls = case s.transport {
+    HttpInfo(auth_mode: OAuth, ..) -> {
+      let connect_link =
+        html.a(
+          [
+            attr.class("ctl"),
+            attr.role("button"),
+            attr.href("/mcp/" <> uri.percent_encode(s.name) <> "/oauth/start"),
+            attr.title(case oauth_connected {
+              True -> "Re-authorize this MCP server via OAuth 2.1"
+              False -> "Authorize this MCP server via OAuth 2.1"
+            }),
+            attr.aria("label", case oauth_connected {
+              True -> "Reconnect OAuth for MCP server " <> s.name
+              False -> "Connect OAuth for MCP server " <> s.name
+            }),
+          ],
+          [
+            html.text(case oauth_connected {
+              True -> "Reconnect"
+              False -> "Connect"
+            }),
+          ],
+        )
+      case oauth_connected {
+        True -> [
+          connect_link,
+          settings_control(
+            case disconnecting {
+              True -> "Disconnecting…"
+              False -> "Disconnect"
+            },
+            "Disconnect stored OAuth tokens for this MCP server",
+            "Disconnect OAuth for MCP server " <> s.name,
+            busy,
+            disconnecting,
+            McpOAuthDisconnectRequested(s.name),
+            [],
+          ),
+        ]
+        False -> [connect_link]
+      }
+    }
+    _ -> []
   }
   html.div([attr.class("provider-row"), attr.data("mcp-name", s.name)], [
     html.div([attr.class("provider-main")], [
@@ -10715,6 +10912,10 @@ fn mcp_row(state: State, s: McpServerInfo) -> Element(Msg) {
         case s.transport {
           StdioInfo(..) -> span_badge("", "stdio")
           HttpInfo(..) -> span_badge("", "http")
+        },
+        case s.transport {
+          HttpInfo(auth_mode: OAuth, ..) -> span_badge("", "oauth")
+          _ -> element.none()
         },
         case s.status {
           mcp_registry.Running -> span_badge("", "enabled")
@@ -10740,48 +10941,51 @@ fn mcp_row(state: State, s: McpServerInfo) -> Element(Msg) {
       },
       secret_meta,
     ]),
-    html.div([attr.class("row-controls")], [
-      settings_control(
-        case toggling, s.enabled {
-          True, _ -> "Saving…"
-          False, True -> "Disable"
-          False, False -> "Enable"
-        },
-        case s.enabled {
-          True -> "Disable this MCP server"
-          False -> "Enable this MCP server"
-        },
-        case s.enabled {
-          True -> "Disable MCP server " <> s.name
-          False -> "Enable MCP server " <> s.name
-        },
-        busy,
-        toggling,
-        McpEnabledToggled(s.name, !s.enabled),
-        [],
-      ),
-      settings_control(
-        "Edit",
-        "Edit this MCP server",
-        "Edit MCP server " <> s.name,
-        saving || toggling || deleting,
-        False,
-        McpEditToggled(s.name, case s.transport {
-          StdioInfo(..) -> StdioTransport
-          HttpInfo(..) -> HttpTransport
-        }),
-        edit_disclosure(is_edit, "edit-mcp-" <> s.name <> "-dialog"),
-      ),
-      settings_control(
-        "Delete",
-        "Delete this MCP server",
-        "Delete MCP server " <> s.name,
-        busy,
-        deleting,
-        McpDeleteArmed(s.name),
-        [attr.class("danger-btn")],
-      ),
-    ]),
+    html.div(
+      [attr.class("row-controls")],
+      list.append(oauth_controls, [
+        settings_control(
+          case toggling, s.enabled {
+            True, _ -> "Saving…"
+            False, True -> "Disable"
+            False, False -> "Enable"
+          },
+          case s.enabled {
+            True -> "Disable this MCP server"
+            False -> "Enable this MCP server"
+          },
+          case s.enabled {
+            True -> "Disable MCP server " <> s.name
+            False -> "Enable MCP server " <> s.name
+          },
+          busy,
+          toggling,
+          McpEnabledToggled(s.name, !s.enabled),
+          [],
+        ),
+        settings_control(
+          "Edit",
+          "Edit this MCP server",
+          "Edit MCP server " <> s.name,
+          saving || toggling || deleting || disconnecting,
+          False,
+          McpEditToggled(s.name, case s.transport {
+            StdioInfo(..) -> StdioTransport
+            HttpInfo(..) -> HttpTransport
+          }),
+          edit_disclosure(is_edit, "edit-mcp-" <> s.name <> "-dialog"),
+        ),
+        settings_control(
+          "Delete",
+          "Delete this MCP server",
+          "Delete MCP server " <> s.name,
+          busy,
+          deleting,
+          McpDeleteArmed(s.name),
+          [attr.class("danger-btn")],
+        ),
+      ]),
+    ),
     case is_confirm {
       True ->
         html.div([attr.class("confirm-strip"), attr.role("alert")], [
@@ -10832,6 +11036,7 @@ fn mcp_add_dialog(state: State, saving: Bool) -> Element(Msg) {
   let dialog_id = "add-mcp-dialog"
   let title_id = dialog_id <> "-title"
   let active_transport = state.mcp_add_transport
+  let active_auth_mode = state.mcp_add_auth_mode
   let transport_fields = case active_transport {
     StdioTransport -> [
       #(
@@ -10897,54 +11102,163 @@ fn mcp_add_dialog(state: State, saving: Bool) -> Element(Msg) {
         ]),
       ),
     ]
-    HttpTransport -> [
-      #(
-        "url-" <> gen,
-        html.div([attr.class("form-field")], [
-          html.label([attr.for("add-mcp-url")], [
-            html.text("Endpoint URL"),
-            required_mark(),
-          ]),
-          html.input([
-            attr.id("add-mcp-url"),
-            attr.type_("text"),
-            attr.name("url"),
-            attr.value(""),
-            attr.autocomplete("off"),
-            attr.attribute("spellcheck", "false"),
-            attr.placeholder("https://mcp.example.com/mcp"),
-            attr.aria("required", "true"),
-            touched_input(),
-          ]),
-        ]),
-      ),
-      #(
-        "headers-" <> gen,
-        html.div([attr.class("form-field")], [
-          html.label([attr.for("add-mcp-headers")], [
-            html.text("HTTP headers (Name: Value, one per line)"),
-          ]),
-          html.textarea(
-            [
-              attr.id("add-mcp-headers"),
-              attr.name("headers"),
-              attr.rows(3),
-              attr.autocomplete("off"),
-              attr.attribute("spellcheck", "false"),
-              attr.placeholder("Authorization: Bearer ..."),
-              touched_input(),
-            ],
-            "",
+    HttpTransport ->
+      list.flatten([
+        [
+          #(
+            "url-" <> gen,
+            html.div([attr.class("form-field")], [
+              html.label([attr.for("add-mcp-url")], [
+                html.text("Endpoint URL"),
+                required_mark(),
+              ]),
+              html.input([
+                attr.id("add-mcp-url"),
+                attr.type_("text"),
+                attr.name("url"),
+                attr.value(""),
+                attr.autocomplete("off"),
+                attr.attribute("spellcheck", "false"),
+                attr.placeholder("https://mcp.example.com/mcp"),
+                attr.aria("required", "true"),
+                touched_input(),
+              ]),
+            ]),
           ),
-          html.small([attr.class("muted")], [
-            html.text(
-              "Header values are encrypted at rest with AES-256-GCM and never "
-              <> "returned after saving.",
+          #(
+            "auth-mode-" <> gen,
+            html.div([attr.class("form-field")], [
+              html.label([attr.for("add-mcp-auth-mode")], [
+                html.text("Authentication"),
+              ]),
+              html.select(
+                [
+                  attr.id("add-mcp-auth-mode"),
+                  attr.name("auth_mode"),
+                  mcp_add_auth_mode_change(),
+                ],
+                [
+                  html.option(
+                    [
+                      attr.value("headers"),
+                      attr.selected(active_auth_mode == StaticHeaders),
+                    ],
+                    "Static headers",
+                  ),
+                  html.option(
+                    [
+                      attr.value("oauth"),
+                      attr.selected(active_auth_mode == OAuth),
+                    ],
+                    "OAuth 2.1",
+                  ),
+                ],
+              ),
+            ]),
+          ),
+        ],
+        case active_auth_mode {
+          StaticHeaders -> [
+            #(
+              "headers-" <> gen,
+              html.div([attr.class("form-field")], [
+                html.label([attr.for("add-mcp-headers")], [
+                  html.text("HTTP headers (Name: Value, one per line)"),
+                ]),
+                html.textarea(
+                  [
+                    attr.id("add-mcp-headers"),
+                    attr.name("headers"),
+                    attr.rows(3),
+                    attr.autocomplete("off"),
+                    attr.attribute("spellcheck", "false"),
+                    attr.placeholder("Authorization: Bearer ..."),
+                    touched_input(),
+                  ],
+                  "",
+                ),
+                html.small([attr.class("muted")], [
+                  html.text(
+                    "Header values are encrypted at rest with AES-256-GCM and never "
+                    <> "returned after saving.",
+                  ),
+                ]),
+              ]),
             ),
-          ]),
-        ]),
-      ),
-    ]
+          ]
+          OAuth -> [
+            #(
+              "oauth-note-" <> gen,
+              html.small([attr.class("muted")], [
+                html.text(
+                  "Save this server, then click Connect on its card to authorize "
+                  <> "via OAuth 2.1 with PKCE. Leave Advanced empty for automatic "
+                  <> "Client ID Metadata Document (Home Assistant) or Dynamic "
+                  <> "Client Registration.",
+                ),
+              ]),
+            ),
+            #(
+              "oauth-advanced-" <> gen,
+              html.details([attr.id("add-mcp-oauth-advanced")], [
+                html.summary([], [
+                  html.text("Advanced (optional manual client overrides)"),
+                ]),
+                html.div([attr.class("form-field")], [
+                  html.label([attr.for("add-mcp-oauth-client-id")], [
+                    html.text("Client ID (optional)"),
+                  ]),
+                  html.input([
+                    attr.id("add-mcp-oauth-client-id"),
+                    attr.type_("text"),
+                    attr.name("oauth_client_id"),
+                    attr.value(""),
+                    attr.autocomplete("off"),
+                    attr.attribute("spellcheck", "false"),
+                    attr.placeholder("Auto (CIMD / DCR)"),
+                    touched_input(),
+                  ]),
+                ]),
+                html.div([attr.class("form-field")], [
+                  html.label([attr.for("add-mcp-oauth-client-secret")], [
+                    html.text("Client Secret (optional)"),
+                  ]),
+                  html.input([
+                    attr.id("add-mcp-oauth-client-secret"),
+                    attr.type_("password"),
+                    attr.name("oauth_client_secret"),
+                    attr.value(""),
+                    attr.autocomplete("new-password"),
+                    attr.placeholder("Optional (public PKCE client if blank)"),
+                    touched_input(),
+                  ]),
+                  html.small([attr.class("muted")], [
+                    html.text(
+                      "Client secrets are encrypted at rest with AES-256-GCM "
+                      <> "and never returned after saving.",
+                    ),
+                  ]),
+                ]),
+                html.div([attr.class("form-field")], [
+                  html.label([attr.for("add-mcp-oauth-scopes")], [
+                    html.text("Scopes (optional)"),
+                  ]),
+                  html.input([
+                    attr.id("add-mcp-oauth-scopes"),
+                    attr.type_("text"),
+                    attr.name("oauth_scopes"),
+                    attr.value(""),
+                    attr.autocomplete("off"),
+                    attr.attribute("spellcheck", "false"),
+                    attr.placeholder("Space-separated scopes"),
+                    touched_input(),
+                  ]),
+                ]),
+              ]),
+            ),
+          ]
+        },
+      ])
   }
   let body_fields =
     list.flatten([
@@ -11089,7 +11403,7 @@ fn mcp_add_dialog(state: State, saving: Bool) -> Element(Msg) {
             attr.id("add-mcp-form"),
             attr.class("provider-form"),
             attr.action("#"),
-            mcp_add_submitted(active_transport),
+            mcp_add_submitted(active_transport, active_auth_mode),
           ],
           [
             keyed.element("div", [attr.class("settings-pop-body")], body_fields),
@@ -11149,6 +11463,7 @@ fn mcp_edit_dialog(
     edit_url,
     edit_header_names,
     existing_auth_mode,
+    existing_oauth,
   ) = case s.transport {
     StdioInfo(command:, args:, configured_env_keys:) -> #(
       StdioTransport,
@@ -11158,8 +11473,9 @@ fn mcp_edit_dialog(
       "",
       [],
       StaticHeaders,
+      None,
     )
-    HttpInfo(url:, configured_header_names:, auth_mode:, ..) -> #(
+    HttpInfo(url:, configured_header_names:, auth_mode:, oauth:) -> #(
       HttpTransport,
       "",
       [],
@@ -11167,12 +11483,35 @@ fn mcp_edit_dialog(
       url,
       configured_header_names,
       auth_mode,
+      oauth,
     )
   }
   let stored_transport =
     option.unwrap(state.mcp_edit_stored_transport, row_transport)
   let active_transport =
     option.unwrap(state.mcp_edit_transport, stored_transport)
+  let active_auth_mode =
+    option.unwrap(state.mcp_edit_auth_mode, existing_auth_mode)
+  // Only prefill genuine pre-connect manual overrides; once authorized,
+  // `OAuthInfo.client_id` may hold a CIMD/DCR-discovered id, and prefilling
+  // it would re-pin a stale discovered id across a URL change.
+  let edit_oauth_has_endpoints = case existing_oauth {
+    Some(OAuthInfo(authorization_endpoint: Some(_), ..)) -> True
+    _ -> False
+  }
+  let edit_oauth_client_id = case existing_oauth {
+    Some(OAuthInfo(client_id: Some(cid), authorization_endpoint: None, ..)) ->
+      cid
+    _ -> ""
+  }
+  let edit_oauth_has_secret = case existing_oauth {
+    Some(OAuthInfo(has_client_secret: True, ..)) -> True
+    _ -> False
+  }
+  let edit_oauth_scopes = case existing_oauth {
+    Some(OAuthInfo(scopes:, ..)) -> scopes
+    None -> ""
+  }
   let transport_fields = case active_transport {
     StdioTransport -> [
       #(
@@ -11252,73 +11591,243 @@ fn mcp_edit_dialog(
         ]),
       ),
     ]
-    HttpTransport -> [
-      #(
-        "url-" <> gen,
-        html.div([attr.class("form-field")], [
-          html.label([attr.for("edit-mcp-" <> s.name <> "-url")], [
-            html.text("Endpoint URL"),
-            required_mark(),
-          ]),
-          html.input([
-            attr.id("edit-mcp-" <> s.name <> "-url"),
-            attr.type_("text"),
-            attr.name("url"),
-            attr.value(edit_url),
-            attr.autocomplete("off"),
-            attr.attribute("spellcheck", "false"),
-            attr.placeholder("https://mcp.example.com/mcp"),
-            attr.aria("required", "true"),
-            touched_input(),
-          ]),
-        ]),
-      ),
-      #("headers-clear-" <> gen, case edit_header_names {
-        [] -> element.none()
-        names ->
-          html.div([attr.class("form-field")], [
-            html.label([], [html.text("Saved HTTP headers")]),
-            ..list.map(names, fn(h) {
-              let cid = "edit-mcp-" <> s.name <> "-clear-header-" <> h
-              html.label([attr.for(cid)], [
-                html.input([
-                  attr.id(cid),
-                  attr.type_("checkbox"),
-                  attr.name("clear_header:" <> h),
-                  touched_input(),
-                ]),
-                html.text(" Clear " <> h),
-              ])
-            })
-          ])
-      }),
-      #(
-        "headers-updates-" <> gen,
-        html.div([attr.class("form-field")], [
-          html.label([attr.for("edit-mcp-" <> s.name <> "-headers")], [
-            html.text("Add or update HTTP headers (Name: Value, one per line)"),
-          ]),
-          html.textarea(
-            [
-              attr.id("edit-mcp-" <> s.name <> "-headers"),
-              attr.name("headers"),
-              attr.rows(3),
-              attr.autocomplete("off"),
-              attr.attribute("spellcheck", "false"),
-              attr.placeholder("Leave blank to keep existing values"),
-              touched_input(),
-            ],
-            "",
+    HttpTransport ->
+      list.flatten([
+        [
+          #(
+            "url-" <> gen,
+            html.div([attr.class("form-field")], [
+              html.label([attr.for("edit-mcp-" <> s.name <> "-url")], [
+                html.text("Endpoint URL"),
+                required_mark(),
+              ]),
+              html.input([
+                attr.id("edit-mcp-" <> s.name <> "-url"),
+                attr.type_("text"),
+                attr.name("url"),
+                attr.value(edit_url),
+                attr.autocomplete("off"),
+                attr.attribute("spellcheck", "false"),
+                attr.placeholder("https://mcp.example.com/mcp"),
+                attr.aria("required", "true"),
+                touched_input(),
+              ]),
+            ]),
           ),
-          html.small([attr.class("muted")], [
-            html.text(
-              "Header values are encrypted at rest with AES-256-GCM and never "
-              <> "returned after saving.",
+          #(
+            "auth-mode-" <> gen,
+            html.div([attr.class("form-field")], [
+              html.label([attr.for("edit-mcp-" <> s.name <> "-auth-mode")], [
+                html.text("Authentication"),
+              ]),
+              html.select(
+                [
+                  attr.id("edit-mcp-" <> s.name <> "-auth-mode"),
+                  attr.name("auth_mode"),
+                  mcp_edit_auth_mode_change(),
+                ],
+                [
+                  html.option(
+                    [
+                      attr.value("headers"),
+                      attr.selected(active_auth_mode == StaticHeaders),
+                    ],
+                    "Static headers",
+                  ),
+                  html.option(
+                    [
+                      attr.value("oauth"),
+                      attr.selected(active_auth_mode == OAuth),
+                    ],
+                    "OAuth 2.1",
+                  ),
+                ],
+              ),
+              case
+                stored_transport == HttpTransport
+                && active_auth_mode != existing_auth_mode
+              {
+                True ->
+                  html.small([attr.class("muted")], [
+                    html.text(case active_auth_mode {
+                      StaticHeaders ->
+                        "Switching to static headers clears stored OAuth tokens and credentials."
+                      OAuth ->
+                        "Save changes, then click Connect on the server card to authorize via OAuth 2.1."
+                    }),
+                  ])
+                False -> element.none()
+              },
+            ]),
+          ),
+        ],
+        case active_auth_mode {
+          StaticHeaders -> [
+            #("headers-clear-" <> gen, case edit_header_names {
+              [] -> element.none()
+              names ->
+                html.div([attr.class("form-field")], [
+                  html.label([], [html.text("Saved HTTP headers")]),
+                  ..list.map(names, fn(h) {
+                    let cid = "edit-mcp-" <> s.name <> "-clear-header-" <> h
+                    html.label([attr.for(cid)], [
+                      html.input([
+                        attr.id(cid),
+                        attr.type_("checkbox"),
+                        attr.name("clear_header:" <> h),
+                        touched_input(),
+                      ]),
+                      html.text(" Clear " <> h),
+                    ])
+                  })
+                ])
+            }),
+            #(
+              "headers-updates-" <> gen,
+              html.div([attr.class("form-field")], [
+                html.label([attr.for("edit-mcp-" <> s.name <> "-headers")], [
+                  html.text(
+                    "Add or update HTTP headers (Name: Value, one per line)",
+                  ),
+                ]),
+                html.textarea(
+                  [
+                    attr.id("edit-mcp-" <> s.name <> "-headers"),
+                    attr.name("headers"),
+                    attr.rows(3),
+                    attr.autocomplete("off"),
+                    attr.attribute("spellcheck", "false"),
+                    attr.placeholder("Leave blank to keep existing values"),
+                    touched_input(),
+                  ],
+                  "",
+                ),
+                html.small([attr.class("muted")], [
+                  html.text(
+                    "Header values are encrypted at rest with AES-256-GCM and never "
+                    <> "returned after saving.",
+                  ),
+                ]),
+              ]),
             ),
-          ]),
-        ]),
-      ),
-    ]
+          ]
+          OAuth -> [
+            #(
+              "oauth-note-" <> gen,
+              html.small([attr.class("muted")], [
+                html.text(
+                  "OAuth 2.1 with PKCE discovery (RFC 9728 / RFC 8414). Leave "
+                  <> "Advanced empty for automatic Client ID Metadata Document "
+                  <> "(Home Assistant) or Dynamic Client Registration.",
+                ),
+              ]),
+            ),
+            #(
+              "oauth-advanced-" <> gen,
+              html.details(
+                [attr.id("edit-mcp-" <> s.name <> "-oauth-advanced")],
+                [
+                  html.summary([], [
+                    html.text("Advanced (optional manual client overrides)"),
+                  ]),
+                  html.div([attr.class("form-field")], [
+                    html.label(
+                      [attr.for("edit-mcp-" <> s.name <> "-oauth-client-id")],
+                      [html.text("Client ID (optional)")],
+                    ),
+                    html.input([
+                      attr.id("edit-mcp-" <> s.name <> "-oauth-client-id"),
+                      attr.type_("text"),
+                      attr.name("oauth_client_id"),
+                      attr.value(edit_oauth_client_id),
+                      attr.autocomplete("off"),
+                      attr.attribute("spellcheck", "false"),
+                      attr.placeholder(case edit_oauth_has_endpoints {
+                        True ->
+                          "Leave blank to keep / auto-resolve (CIMD / DCR)"
+                        False -> "Auto (CIMD / DCR)"
+                      }),
+                      touched_input(),
+                    ]),
+                  ]),
+                  case edit_oauth_has_secret {
+                    True ->
+                      html.div([attr.class("form-field")], [
+                        html.label(
+                          [
+                            attr.for(
+                              "edit-mcp-"
+                              <> s.name
+                              <> "-clear-oauth-client-secret",
+                            ),
+                          ],
+                          [
+                            html.input([
+                              attr.id(
+                                "edit-mcp-"
+                                <> s.name
+                                <> "-clear-oauth-client-secret",
+                              ),
+                              attr.type_("checkbox"),
+                              attr.name("clear_oauth_client_secret"),
+                              touched_input(),
+                            ]),
+                            html.text(" Clear saved client secret"),
+                          ],
+                        ),
+                      ])
+                    False -> element.none()
+                  },
+                  html.div([attr.class("form-field")], [
+                    html.label(
+                      [
+                        attr.for(
+                          "edit-mcp-" <> s.name <> "-oauth-client-secret",
+                        ),
+                      ],
+                      [html.text("Client Secret (optional)")],
+                    ),
+                    html.input([
+                      attr.id("edit-mcp-" <> s.name <> "-oauth-client-secret"),
+                      attr.type_("password"),
+                      attr.name("oauth_client_secret"),
+                      attr.value(""),
+                      attr.autocomplete("new-password"),
+                      attr.placeholder(case edit_oauth_has_secret {
+                        True -> "Leave blank to keep saved client secret"
+                        False -> "Optional (public PKCE client if blank)"
+                      }),
+                      touched_input(),
+                    ]),
+                    html.small([attr.class("muted")], [
+                      html.text(
+                        "Client secrets are encrypted at rest with AES-256-GCM "
+                        <> "and never returned after saving.",
+                      ),
+                    ]),
+                  ]),
+                  html.div([attr.class("form-field")], [
+                    html.label(
+                      [attr.for("edit-mcp-" <> s.name <> "-oauth-scopes")],
+                      [html.text("Scopes (optional)")],
+                    ),
+                    html.input([
+                      attr.id("edit-mcp-" <> s.name <> "-oauth-scopes"),
+                      attr.type_("text"),
+                      attr.name("oauth_scopes"),
+                      attr.value(edit_oauth_scopes),
+                      attr.autocomplete("off"),
+                      attr.attribute("spellcheck", "false"),
+                      attr.placeholder("Space-separated scopes"),
+                      touched_input(),
+                    ]),
+                  ]),
+                ],
+              ),
+            ),
+          ]
+        },
+      ])
   }
   let body_fields =
     list.flatten([
@@ -11381,7 +11890,12 @@ fn mcp_edit_dialog(
                     HttpTransport ->
                       "Switching to HTTP clears any saved stdio environment variables."
                     StdioTransport ->
-                      "Switching to Stdio clears any saved HTTP headers."
+                      case existing_auth_mode {
+                        OAuth ->
+                          "Switching to Stdio clears any saved HTTP headers and OAuth credentials."
+                        StaticHeaders ->
+                          "Switching to Stdio clears any saved HTTP headers."
+                      }
                   }),
                 ])
               False -> element.none()
@@ -11460,7 +11974,7 @@ fn mcp_edit_dialog(
               active_transport,
               edit_env_keys,
               edit_header_names,
-              existing_auth_mode,
+              active_auth_mode,
             ),
           ],
           [
@@ -11507,9 +12021,21 @@ fn mcp_add_transport_change() -> attr.Attribute(Msg) {
   })
 }
 
+fn mcp_add_auth_mode_change() -> attr.Attribute(Msg) {
+  event.on_change(fn(raw) {
+    McpAddAuthModeChanged(parse_http_auth_mode(raw, StaticHeaders))
+  })
+}
+
 fn mcp_edit_transport_change() -> attr.Attribute(Msg) {
   event.on_change(fn(raw) {
     McpEditTransportChanged(parse_transport_kind(raw, StdioTransport))
+  })
+}
+
+fn mcp_edit_auth_mode_change() -> attr.Attribute(Msg) {
+  event.on_change(fn(raw) {
+    McpEditAuthModeChanged(parse_http_auth_mode(raw, StaticHeaders))
   })
 }
 
@@ -11521,9 +12047,38 @@ fn parse_transport_kind(raw: String, fallback: TransportKind) -> TransportKind {
   }
 }
 
-fn mcp_add_submitted(active_transport: TransportKind) -> attr.Attribute(Msg) {
+fn parse_http_auth_mode(raw: String, fallback: HttpAuthMode) -> HttpAuthMode {
+  case string.trim(raw) {
+    "headers" -> StaticHeaders
+    "oauth" -> OAuth
+    _ -> fallback
+  }
+}
+
+fn optional_trimmed_field(
+  entries: List(#(String, String)),
+  key: String,
+) -> Option(String) {
+  case form_field(entries, key) {
+    Ok(raw) ->
+      case string.trim(raw) {
+        "" -> None
+        trimmed -> Some(trimmed)
+      }
+    Error(_) -> None
+  }
+}
+
+fn mcp_add_submitted(
+  active_transport: TransportKind,
+  active_auth_mode: HttpAuthMode,
+) -> attr.Attribute(Msg) {
   event.on_submit(fn(entries) {
-    McpAddSubmitted(parse_mcp_add_form(entries, active_transport))
+    McpAddSubmitted(parse_mcp_add_form_with_auth(
+      entries,
+      active_transport,
+      active_auth_mode,
+    ))
   })
   |> server_component.include(["detail.formData"])
 }
@@ -11532,6 +12087,14 @@ fn mcp_add_submitted(active_transport: TransportKind) -> attr.Attribute(Msg) {
 pub fn parse_mcp_add_form(
   entries: List(#(String, String)),
   fallback_transport: TransportKind,
+) -> Result(AddParams, String) {
+  parse_mcp_add_form_with_auth(entries, fallback_transport, StaticHeaders)
+}
+
+fn parse_mcp_add_form_with_auth(
+  entries: List(#(String, String)),
+  fallback_transport: TransportKind,
+  fallback_auth_mode: HttpAuthMode,
 ) -> Result(AddParams, String) {
   let name = form_field(entries, "name") |> result.unwrap("")
   let enabled = result.is_ok(form_field(entries, "enabled"))
@@ -11552,14 +12115,41 @@ pub fn parse_mcp_add_form(
     }
     HttpTransport -> {
       let url = form_field(entries, "url") |> result.unwrap("")
-      let headers_raw = form_field(entries, "headers") |> result.unwrap("")
-      use headers <- result.try(parse_header_lines(headers_raw))
-      Ok(AddHttp(
-        url: url,
-        headers: headers,
-        auth_mode: StaticHeaders,
-        oauth: None,
-      ))
+      let auth_mode =
+        form_field(entries, "auth_mode")
+        |> result.map(parse_http_auth_mode(_, fallback_auth_mode))
+        |> result.unwrap(fallback_auth_mode)
+      case auth_mode {
+        StaticHeaders -> {
+          let headers_raw = form_field(entries, "headers") |> result.unwrap("")
+          use headers <- result.try(parse_header_lines(headers_raw))
+          Ok(AddHttp(
+            url: url,
+            headers: headers,
+            auth_mode: StaticHeaders,
+            oauth: None,
+          ))
+        }
+        OAuth -> {
+          let client_id = optional_trimmed_field(entries, "oauth_client_id")
+          let client_secret =
+            optional_trimmed_field(entries, "oauth_client_secret")
+          let scopes =
+            form_field(entries, "oauth_scopes")
+            |> result.unwrap("")
+            |> string.trim
+          Ok(AddHttp(
+            url: url,
+            headers: dict.new(),
+            auth_mode: OAuth,
+            oauth: Some(OAuthConfigAdd(
+              client_id: client_id,
+              client_secret: client_secret,
+              scopes: scopes,
+            )),
+          ))
+        }
+      }
     }
   })
   Ok(AddParams(
@@ -11630,19 +12220,68 @@ pub fn parse_mcp_edit_form(
     }
     HttpTransport -> {
       let url = form_field(entries, "url") |> result.unwrap("")
-      let headers_raw = form_field(entries, "headers") |> result.unwrap("")
-      let clear_headers =
-        list.filter(existing_header_names, fn(h) {
-          result.is_ok(form_field(entries, "clear_header:" <> h))
-        })
-      use header_updates <- result.try(parse_header_lines(headers_raw))
-      Ok(UpdateHttp(
-        url: url,
-        header_updates: header_updates,
-        clear_headers: clear_headers,
-        auth_mode: existing_auth_mode,
-        oauth: None,
-      ))
+      let auth_mode =
+        form_field(entries, "auth_mode")
+        |> result.map(parse_http_auth_mode(_, existing_auth_mode))
+        |> result.unwrap(existing_auth_mode)
+      case auth_mode {
+        StaticHeaders -> {
+          let headers_raw = form_field(entries, "headers") |> result.unwrap("")
+          let clear_headers =
+            list.filter(existing_header_names, fn(h) {
+              result.is_ok(form_field(entries, "clear_header:" <> h))
+            })
+          use header_updates <- result.try(parse_header_lines(headers_raw))
+          Ok(UpdateHttp(
+            url: url,
+            header_updates: header_updates,
+            clear_headers: clear_headers,
+            auth_mode: StaticHeaders,
+            oauth: None,
+          ))
+        }
+        OAuth -> {
+          let has_oauth_fields =
+            result.is_ok(form_field(entries, "oauth_client_id"))
+            || result.is_ok(form_field(entries, "oauth_client_secret"))
+            || result.is_ok(form_field(entries, "clear_oauth_client_secret"))
+            || result.is_ok(form_field(entries, "oauth_scopes"))
+          let oauth_update = case has_oauth_fields {
+            False -> None
+            True -> {
+              let client_id = optional_trimmed_field(entries, "oauth_client_id")
+              let client_secret =
+                optional_trimmed_field(entries, "oauth_client_secret")
+              let clear_client_secret =
+                result.is_ok(form_field(entries, "clear_oauth_client_secret"))
+              let scopes =
+                form_field(entries, "oauth_scopes")
+                |> result.unwrap("")
+                |> string.trim
+              Some(OAuthConfigUpdate(
+                client_id: client_id,
+                client_secret: client_secret,
+                clear_client_secret: clear_client_secret,
+                scopes: scopes,
+              ))
+            }
+          }
+          // Switching from Static headers to OAuth hides the headers editor;
+          // clear any saved `Authorization` header (which OAuth forbids) while
+          // preserving unrelated custom headers.
+          let clear_headers =
+            list.filter(existing_header_names, fn(h) {
+              string.lowercase(h) == "authorization"
+            })
+          Ok(UpdateHttp(
+            url: url,
+            header_updates: dict.new(),
+            clear_headers: clear_headers,
+            auth_mode: OAuth,
+            oauth: oauth_update,
+          ))
+        }
+      }
     }
   })
   Ok(UpdateParams(
@@ -11815,6 +12454,26 @@ fn delete_mcp_effect(
         Error(_) -> Error("MCP registry is unavailable")
       }
       dispatch(Settled(gen, McpDeleted(name, outcome)))
+    })
+    Nil
+  })
+}
+
+fn disconnect_mcp_oauth_effect(
+  mcp: Subject(mcp_registry.Msg),
+  gen: Int,
+  name: String,
+) -> Effect(Msg) {
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      let outcome = case
+        rescue.rescue(fn() { mcp_registry.disconnect_oauth(mcp, name) })
+      {
+        Ok(Ok(info)) -> Ok(info)
+        Ok(Error(err)) -> Error(mcp_registry.describe(err))
+        Error(_) -> Error("MCP registry is unavailable")
+      }
+      dispatch(Settled(gen, McpOAuthDisconnected(name, outcome)))
     })
     Nil
   })

@@ -41,6 +41,7 @@ import nexus/thread/thread_registry
 import nexus/tools/mcp_registry
 import nexus/tools/plugin_registry
 import nexus/ui
+import nexus/ui/settings as ui_settings
 
 pub type Flags =
   ui.Flags
@@ -158,6 +159,8 @@ fn runtime_flags(
     mcp: mcp,
     models_timeout_ms: models_timeout_ms,
     thread: query_param(req, "thread"),
+    settings_tab: query_param(req, "settings")
+      |> option.then(ui_settings.parse_tab),
     store: store,
     pair_base: pair_base,
   )
