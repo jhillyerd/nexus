@@ -1038,6 +1038,13 @@ fn pairing_js() -> String {
   <> "      var sec = toolBtn.closest('.tool-pop-sec');\n"
   <> "      var pre = sec && sec.querySelector('pre');\n"
   <> "      if (pre) copyText(pre.textContent || '', toolBtn);\n"
+  <> "      return;\n"
+  <> "    }\n"
+  <> "    var apiKeyBtn = el.closest('[data-api-key-copy]');\n"
+  <> "    if (apiKeyBtn) {\n"
+  <> "      var row = apiKeyBtn.closest('.api-key-minted-row');\n"
+  <> "      var code = row && row.querySelector('#api-key-minted-value');\n"
+  <> "      if (code) copyText(code.textContent || '', apiKeyBtn);\n"
   <> "    }\n"
   <> "  });\n"
   <> "  var attached = false;\n"
@@ -1087,13 +1094,15 @@ fn inline_focus_js() -> String {
   <> "  var confirmReturnTarget = function (box) {\n"
   <> "    var saved = box.__nexusReturnFocus;\n"
   <> "    if (saved && saved.isConnected && !saved.disabled && isVisible(saved)) return saved;\n"
-  <> "    var row = box.closest('.bot-row, .provider-row, .thread-row');\n"
+  <> "    var row = box.closest('.bot-row, .provider-row, .thread-row, .user-row, .account-sessions-actions');\n"
   <> "    if (!row) return null;\n"
   <> "    // Wave 7 (F6b): the settings rows' Delete trigger carries\n"
   <> "    // danger-quiet; thread rows keep .danger. Either is a valid\n"
   <> "    // return target.\n"
   <> "    var trigger = row.querySelector('.row-controls .ctl.danger')\n"
   <> "      || row.querySelector('.row-controls .ctl.danger-quiet')\n"
+  <> "      || row.querySelector('.settings-row-actions .ctl.danger-quiet')\n"
+  <> "      || row.querySelector('#account-sign-out-others')\n"
   <> "      || row.querySelector('.thread-main');\n"
   <> "    return trigger && !trigger.disabled && isVisible(trigger) ? trigger : null;\n"
   <> "  };\n"
@@ -1125,7 +1134,7 @@ fn inline_focus_js() -> String {
   <> "      var cOpen = !box.hidden && isVisible(box);\n"
   <> "      var cWasOpen = !!box.__nexusConfirmOpen;\n"
   <> "      box.__nexusConfirmOpen = cOpen;\n"
-  <> "      var cRow = box.closest('.bot-row, .provider-row, .thread-row');\n"
+  <> "      var cRow = box.closest('.bot-row, .provider-row, .thread-row, .user-row, .account-sessions-actions');\n"
   <> "      var cAe = root.activeElement;\n"
   <> "      if (cOpen && !cWasOpen) {\n"
   <> "        var cOurs =\n"
@@ -1216,7 +1225,7 @@ fn inline_focus_js() -> String {
   <> "    if (!box || box.hidden || !isVisible(box)) {\n"
   <> "      if (isTextInput(t)) return;\n"
   <> "      box = null;\n"
-  <> "      var row = t && t.closest ? t.closest('.bot-row, .provider-row, .thread-row') : null;\n"
+  <> "      var row = t && t.closest ? t.closest('.bot-row, .provider-row, .thread-row, .user-row, .account-sessions-actions') : null;\n"
   <> "      var rowBox = row ? row.querySelector('.confirm-delete:not([hidden])') : null;\n"
   <> "      if (rowBox && isVisible(rowBox)) {\n"
   <> "        box = rowBox;\n"
@@ -2403,6 +2412,9 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   gap: .3rem; margin: 0; font-size: var(--nexus-text-sm); }
 #app #account-panel input, #app #account-panel select, #app #users-panel input, #app #users-panel select { margin: 0; }
 #app #account-pw-submit, #app #user-add-submit, #app #api-key-create-submit { align-self: flex-start; margin-top: .15rem; }
+.user-add-actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; margin-top: .15rem; }
+#app .user-add-actions button { margin: 0; }
+#app #user-add-form .discard-confirm { margin: 0; }
 .api-key-minted-banner { display: flex; flex-direction: column; gap: .45rem;
   border: 1px solid color-mix(in srgb, var(--pico-primary) 50%, transparent);
   background: color-mix(in srgb, var(--pico-primary) 8%, transparent);
@@ -2421,6 +2433,7 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 .user-api-keys > p { margin: 0; font-size: var(--nexus-text-meta); }
 .account-sessions-actions { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
 .account-sessions-actions form { margin: 0; }
+.account-sessions-actions .confirm-delete { flex-basis: 100%; }
 #app #users-list { list-style: none; margin: 0; padding: 0;
   display: flex; flex-direction: column; gap: .6rem; }
 #app .user-row { list-style: none; margin: 0; display: flex; flex-direction: column; gap: .55rem;
@@ -3341,7 +3354,8 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
      so the Wave 3/6 selector lists above stay the stable pin targets —
      same 44px floor, same compact `.open-settings-btn` chrome. */
   #app #settings-alert-retry, #app #retry-providers-load,
-  #app #retry-providers-load-bots, #app #retry-bots-load {
+  #app #retry-providers-load-bots, #app #retry-bots-load,
+  #app .retry-load-btn {
     min-height: max(44px, 2.75rem);
   }
   /* Wave 7 re-critique R4: tool-picker filter clear target matches #filter-clear. */

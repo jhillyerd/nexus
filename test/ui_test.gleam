@@ -10206,9 +10206,10 @@ pub fn settings_wave2_inflow_offline_banner_and_confirm_delete_test() {
   // Chat's `#offline-reload` remains unique; both copies keep `data-offline-reload`.
   should.equal(count_occurrences(html, "id=\"offline-reload\""), 1)
   should.equal(count_occurrences(html, "data-offline-reload=\"true\""), 2)
-  // Both bot and provider inline `.confirm-delete` Keep buttons carry
-  // `data-confirm-cancel` so `inline_focus_js` targets the safe action.
-  should.equal(count_occurrences(html, "data-confirm-cancel"), 2)
+  // Bot, provider, and Account sign-out-other-sessions inline `.confirm-delete`
+  // Keep buttons all carry `data-confirm-cancel` so `inline_focus_js` targets
+  // the safe action.
+  should.equal(count_occurrences(html, "data-confirm-cancel"), 3)
   // Chat view renders only the original banner (no Settings copy).
   let chat_html = new_model() |> view_string
   should_not_contain(chat_html, "offline-banner-settings")
@@ -13767,4 +13768,381 @@ pub fn settings_shell_remediation_headers_scroll_mobile_nav_and_tokens_test() {
   should_not_contain(sheet, "var(--radius)")
   should_not_contain(sheet, "--pico-warning")
   should_not_contain(sheet, "#ffc94d")
+}
+
+/// Phase 1 Track 2 Settings critique remediation (`F3`, `F4`, `F6`, `F10`,
+/// `F11`): MCP delete/confirm classes + safe autofocus, one-time API key Copy
+/// button, two-step confirms for MCP OAuth disconnect / User disable / Account
+/// sign-out-others + `is_self` lock-out guards, Account/Users loading &
+/// load-failed parity + shared `.retry-load-btn` coarse-pointer target + submit
+/// busy states, and Users inline Reset Password / Add User escape & dirty guard.
+pub fn settings_phase1_track2_list_account_safety_and_parity_test() {
+  // --- F3 & F6 (MCP): delete & OAuth disconnect confirm strips ---
+  let oauth_srv =
+    mcp_registry.McpServerInfo(
+      name: "linear",
+      transport: mcp_registry.HttpInfo(
+        url: "https://mcp.linear.app/mcp",
+        configured_header_names: [],
+        auth_mode: mcp_registry.OAuth,
+        oauth: Some(mcp_registry.OAuthInfo(
+          connected: True,
+          client_id: Some("cid_1"),
+          scopes: "read",
+          token_expires_at: None,
+          has_client_secret: False,
+          authorization_endpoint: None,
+          token_endpoint: None,
+        )),
+      ),
+      enabled: True,
+      timeout_ms: None,
+      status: mcp_registry.Running,
+      tools: [],
+    )
+  let mcp_base =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.McpTab)))
+    |> step(ui.McpLoaded(2, [oauth_srv]))
+
+  let mcp_idle_html = view_string(mcp_base)
+  should_not_contain(mcp_idle_html, "danger-btn")
+  should_not_contain(mcp_idle_html, "confirm-strip")
+  should_not_contain(mcp_idle_html, "confirm-actions")
+  should_contain(
+    mcp_idle_html,
+    "aria-label=\"Delete MCP server linear\" class=\"ctl danger-quiet\"",
+  )
+
+  // Arming MCP delete reveals `.confirm-delete` with `role="status"`,
+  // `aria-live="polite"`, `.danger` confirm, and `keep_button` (`data-confirm-cancel`).
+  let mcp_del_armed =
+    step(mcp_base, ui.Settings(ui_settings.McpDeleteArmed("linear")))
+  let mcp_del_html = view_string(mcp_del_armed)
+  should_contain(
+    mcp_del_html,
+    "<div aria-live=\"polite\" class=\"confirm-delete\" role=\"status\"><span>Delete MCP server &quot;linear&quot;?</span>",
+  )
+  should_contain(
+    mcp_del_html,
+    "aria-label=\"Delete MCP server linear\" class=\"danger\" type=\"button\">Delete</button>",
+  )
+  should_contain(
+    mcp_del_html,
+    "aria-label=\"Keep linear\" data-confirm-cancel type=\"button\">Keep</button>",
+  )
+
+  // Arming MCP OAuth disconnect reveals its `.confirm-delete` strip instead of
+  // disconnecting in one click, and Cancel disarms cleanly.
+  let mcp_disc_armed =
+    step(mcp_base, ui.Settings(ui_settings.McpOAuthDisconnectArmed("linear")))
+  mcp_disc_armed.settings.pending_op |> should.equal(None)
+  mcp_disc_armed.settings.mcp_oauth_confirm_disconnect
+  |> should.equal(Some("linear"))
+  let mcp_disc_html = view_string(mcp_disc_armed)
+  should_contain(
+    mcp_disc_html,
+    "Disconnect OAuth tokens for &quot;linear&quot;?",
+  )
+  should_contain(
+    mcp_disc_html,
+    "aria-label=\"Keep linear OAuth connection\" data-confirm-cancel type=\"button\">Keep</button>",
+  )
+  let mcp_disc_cancelled =
+    step(mcp_disc_armed, ui.Settings(ui_settings.McpOAuthDisconnectCancelled))
+  mcp_disc_cancelled.settings.mcp_oauth_confirm_disconnect
+  |> should.equal(None)
+
+  // --- F4: Copy button on one-time API key banner + delegated JS ---
+  let minted =
+    new_model_with_role(auth.Member, "alice")
+    |> step(ui.SettingsToggled)
+    |> step(
+      ui.Settings(
+        ui_settings.AccountApiKeyCreated(Ok(#("deploy", "nxk_99999999_token"))),
+      ),
+    )
+  let minted_html = view_string(minted)
+  should_contain(
+    minted_html,
+    "aria-label=\"Copy API key\" class=\"ctl\" data-api-key-copy=\"true\" id=\"api-key-minted-copy\" type=\"button\">Copy</button>",
+  )
+
+  let sheet = page.html()
+  should_contain(sheet, "el.closest('[data-api-key-copy]')")
+  should_contain(sheet, "row.querySelector('#api-key-minted-value')")
+  should_contain(sheet, "#app .retry-load-btn")
+
+  // --- F6 (Account): Sign out other sessions two-step confirmation ---
+  let member_acct =
+    new_model_with_role(auth.Member, "alice")
+    |> step(ui.SettingsToggled)
+  let sign_out_armed =
+    step(member_acct, ui.Settings(ui_settings.AccountSignOutOthersArmed))
+  sign_out_armed.settings.account_confirm_sign_out_others |> should.be_true
+  sign_out_armed.settings.pending_op |> should.equal(None)
+  let sign_out_html = view_string(sign_out_armed)
+  should_contain(
+    sign_out_html,
+    "<div aria-live=\"polite\" class=\"confirm-delete\" id=\"account-sign-out-others-confirm\" role=\"status\">",
+  )
+  should_contain(
+    sign_out_html,
+    "aria-label=\"Keep other sessions\" data-confirm-cancel type=\"button\">Keep</button>",
+  )
+  let sign_out_cancelled =
+    step(sign_out_armed, ui.Settings(ui_settings.AccountSignOutOthersCancelled))
+  sign_out_cancelled.settings.account_confirm_sign_out_others |> should.be_false
+
+  // Watchdog recovery for non-admin Account operations: confirming sign-out
+  // arms PendingOp(SigningOutOtherSessions) and PendingOpTimedOut releases it.
+  let sign_out_in_flight =
+    step(sign_out_armed, ui.Settings(ui_settings.AccountSignOutOthersClicked))
+  sign_out_in_flight.settings.pending_op
+  |> should.equal(Some(ui_settings.SigningOutOtherSessions))
+  let sign_out_timed_out =
+    step(
+      sign_out_in_flight,
+      ui.Settings(ui_settings.PendingOpTimedOut(
+        sign_out_in_flight.settings.pending_op_gen,
+      )),
+    )
+  sign_out_timed_out.settings.pending_op |> should.equal(None)
+  sign_out_timed_out.settings.account_confirm_sign_out_others
+  |> should.be_false
+
+  // Non-admin Settled wrapper still blocks admin replies.
+  let smuggled =
+    step(
+      member_acct,
+      ui.Settings(ui_settings.Settled(
+        member_acct.settings.pending_op_gen,
+        ui_settings.UserAddToggled,
+      )),
+    )
+  smuggled.settings.user_add_open |> should.be_false
+
+  // --- F6 (Users): User Disable two-step confirmation + is_self guards ---
+  let self_acct =
+    auth.Account(
+      id: "acct_test_admin",
+      username: "admin",
+      password_hash: "h",
+      role: auth.Admin,
+      disabled_at: None,
+      created_at: 100,
+      updated_at: 100,
+    )
+  let other_acct =
+    auth.Account(
+      id: "acct_bob",
+      username: "bob",
+      password_hash: "h",
+      role: auth.Member,
+      disabled_at: None,
+      created_at: 101,
+      updated_at: 101,
+    )
+  let users_base =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.UsersTab)))
+    |> step(ui.AccountsLoaded(2, [self_acct, other_acct]))
+
+  let users_html = view_string(users_base)
+  should_contain(users_html, "title=\"You cannot change your own role\"")
+  should_contain(users_html, "title=\"You cannot disable your own account\"")
+  should_contain(users_html, "title=\"You cannot delete your own account\"")
+
+  // Self-disable and self-delete arming are refused in update as well.
+  let self_guarded =
+    users_base
+    |> step(ui.Settings(ui_settings.UserDisableArmed("acct_test_admin")))
+    |> step(ui.Settings(ui_settings.UserDeleteArmed("acct_test_admin")))
+  self_guarded.settings.user_confirm_disable |> should.equal(None)
+  self_guarded.settings.user_confirm_delete |> should.equal(None)
+
+  // Non-self disable arms inline `.confirm-delete` with `keep_button`.
+  let bob_disable_armed =
+    step(users_base, ui.Settings(ui_settings.UserDisableArmed("acct_bob")))
+  bob_disable_armed.settings.user_confirm_disable
+  |> should.equal(Some("acct_bob"))
+  let bob_disable_html = view_string(bob_disable_armed)
+  should_contain(
+    bob_disable_html,
+    "Disable bob? Active sessions will be revoked immediately.",
+  )
+  should_contain(
+    bob_disable_html,
+    "aria-label=\"Keep bob\" data-confirm-cancel type=\"button\">Keep</button>",
+  )
+  let bob_disable_cancelled =
+    step(bob_disable_armed, ui.Settings(ui_settings.UserDisableCancelled))
+  bob_disable_cancelled.settings.user_confirm_disable |> should.equal(None)
+
+  // --- F10: Account & Users loading_line, load_failed_row, retry-load-btn, busy ---
+  let loading_users_html =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.UsersTab)))
+    |> view_string
+  should_contain(
+    loading_users_html,
+    "<p class=\"muted\" role=\"status\">Loading…</p>",
+  )
+
+  let failed_users_html =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.UsersTab)))
+    |> step(ui.AccountsFailed(2, "db down"))
+    |> view_string
+  should_contain(failed_users_html, "class=\"settings-empty-row\"")
+  should_contain(
+    failed_users_html,
+    "class=\"open-settings-btn retry-load-btn\" id=\"retry-accounts-load\" type=\"button\">Retry</button>",
+  )
+  should_not_contain(failed_users_html, "class=\"empty-state\"")
+
+  let failed_keys_html =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.AccountTab)))
+    |> step(ui.ApiKeysFailed(2, "db down"))
+    |> view_string
+  should_contain(
+    failed_keys_html,
+    "class=\"open-settings-btn retry-load-btn\" id=\"retry-api-keys-load\" type=\"button\">Retry</button>",
+  )
+  should_not_contain(failed_keys_html, "class=\"empty-state\"")
+
+  // Busy states on Account Update password, Users Create user, and Users Save
+  // password — all routed through PendingOp + watchdog timeout recovery.
+  let acct_pw_busy =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.AccountTab)))
+    |> step(
+      ui.Settings(ui_settings.AccountPasswordSubmitted(
+        "oldpassword1",
+        "newpassword1",
+        "newpassword1",
+      )),
+    )
+  acct_pw_busy.settings.pending_op
+  |> should.equal(Some(ui_settings.ChangingAccountPassword))
+  should_contain(
+    view_string(acct_pw_busy),
+    "aria-busy=\"true\" disabled id=\"account-pw-submit\" type=\"submit\">Saving…</button>",
+  )
+  let acct_pw_timed_out =
+    step(
+      acct_pw_busy,
+      ui.Settings(ui_settings.PendingOpTimedOut(
+        acct_pw_busy.settings.pending_op_gen,
+      )),
+    )
+  acct_pw_timed_out.settings.pending_op |> should.equal(None)
+  should_contain(
+    view_string(acct_pw_timed_out),
+    "Password change operation timed out — please retry.",
+  )
+
+  let user_add_busy =
+    users_base
+    |> step(ui.Settings(ui_settings.UserAddToggled))
+    |> step(
+      ui.Settings(ui_settings.UserAddSubmitted(
+        "carol",
+        "member",
+        "secretpassword1",
+      )),
+    )
+  user_add_busy.settings.pending_op
+  |> should.equal(Some(ui_settings.AddingUser))
+  should_contain(
+    view_string(user_add_busy),
+    "aria-busy=\"true\" disabled id=\"user-add-submit\" type=\"submit\">Saving…</button>",
+  )
+  let user_add_timed_out =
+    step(
+      user_add_busy,
+      ui.Settings(ui_settings.PendingOpTimedOut(
+        user_add_busy.settings.pending_op_gen,
+      )),
+    )
+  user_add_timed_out.settings.pending_op |> should.equal(None)
+  should_contain(
+    view_string(user_add_timed_out),
+    "Could not create user: operation timed out — please retry",
+  )
+
+  // --- F11: user-reset-pw-form label + Cancel, user-add-form Cancel + dirty guard ---
+  let reset_open =
+    step(users_base, ui.Settings(ui_settings.UserResetPwToggled("acct_bob")))
+  let reset_html = view_string(reset_open)
+  should_contain(reset_html, "aria-label=\"New password for bob\"")
+  should_contain(
+    reset_html,
+    "aria-label=\"Cancel password reset for bob\" class=\"ctl\" type=\"button\">Cancel</button>",
+  )
+
+  let reset_busy =
+    step(
+      reset_open,
+      ui.Settings(ui_settings.UserResetPwSubmitted("acct_bob", "newpassword123")),
+    )
+  reset_busy.settings.pending_op
+  |> should.equal(Some(ui_settings.ResettingUserPassword("acct_bob")))
+  should_contain(
+    view_string(reset_busy),
+    "aria-busy=\"true\" class=\"ctl\" disabled type=\"submit\">Saving…</button>",
+  )
+  let reset_timed_out =
+    step(
+      reset_busy,
+      ui.Settings(ui_settings.PendingOpTimedOut(
+        reset_busy.settings.pending_op_gen,
+      )),
+    )
+  reset_timed_out.settings.pending_op |> should.equal(None)
+  should_contain(
+    view_string(reset_timed_out),
+    "Could not reset password: operation timed out — please retry",
+  )
+
+  let reset_cancelled =
+    step(reset_open, ui.Settings(ui_settings.UserResetPwCancelled))
+  reset_cancelled.settings.user_reset_pw_for |> should.equal(None)
+
+  // user-add-form Cancel closes cleanly; dirty close/tab-switch arms discard confirm.
+  let add_open = step(users_base, ui.Settings(ui_settings.UserAddToggled))
+  should_contain(
+    view_string(add_open),
+    "class=\"secondary\" id=\"user-add-cancel\" type=\"button\">Cancel</button>",
+  )
+  let add_cancelled = step(add_open, ui.Settings(ui_settings.UserAddCancelled))
+  add_cancelled.settings.user_add_open |> should.be_false
+
+  let add_dirty = step(add_open, ui.Settings(ui_settings.DialogTouched))
+  let add_guarded_close =
+    step(add_dirty, ui.Settings(ui_settings.UserAddToggled))
+  add_guarded_close.settings.user_add_open |> should.be_true
+  should_contain(view_string(add_guarded_close), "Discard changes?")
+
+  let add_kept =
+    step(add_guarded_close, ui.Settings(ui_settings.DiscardCancelled))
+  add_kept.settings.user_add_open |> should.be_true
+  add_kept.settings.discard_pending |> should.equal(None)
+
+  let add_guarded_tab =
+    step(add_kept, ui.Settings(ui_settings.TabSelected(ui_settings.AccountTab)))
+  add_guarded_tab.settings.tab |> should.equal(ui_settings.UsersTab)
+  should_contain(view_string(add_guarded_tab), "Discard changes?")
+
+  let add_discarded_tab =
+    step(add_guarded_tab, ui.Settings(ui_settings.DiscardConfirmed))
+  add_discarded_tab.settings.tab |> should.equal(ui_settings.AccountTab)
+  add_discarded_tab.settings.user_add_open |> should.be_false
 }
