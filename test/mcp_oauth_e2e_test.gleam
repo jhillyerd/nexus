@@ -123,7 +123,6 @@ type MockMsg {
     resource: String,
     reply: Subject(Nil),
   )
-  ExpireAccessToken(reply: Subject(Nil))
   RevokeAllTokens(reply: Subject(Nil))
   GetRefreshCount(reply: Subject(Int))
   ExchangeCode(
@@ -186,10 +185,6 @@ fn start_mock_state() -> Subject(MockMsg) {
               )),
             ),
           )
-        }
-        ExpireAccessToken(reply) -> {
-          process.send(reply, Nil)
-          actor.continue(MockOAuthState(..state, access_expired: True))
         }
         RevokeAllTokens(reply) -> {
           process.send(reply, Nil)
@@ -949,8 +944,9 @@ pub fn mcp_oauth_loopback_full_lifecycle_e2e_test() {
   |> should.equal(Ok("turned on light.kitchen via tok_v1"))
 
   // 4. Short-lived token expiry + automatic proactive refresh -> rotates to tok_v2.
-  let Nil = actor.call(mock, 2000, ExpireAccessToken)
-  // Advance clock into the proactive refresh leeway window (expires_in = 120s, leeway = 60s).
+  //    Keep tok_v1 valid on the mock server so only proactive refresh (not
+  //    reactive 401 retry) can produce tok_v2 with refresh_count == 1.
+  //    Advance clock into the proactive refresh leeway window (expires_in = 120s, leeway = 60s).
   process.send(clock, SetNow(base_now + 90))
 
   call_mcp_tool(mcp, "ha", "turn_on_light", "{\"entity_id\":\"light.kitchen\"}")

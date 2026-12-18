@@ -1778,10 +1778,18 @@ fn prepare_oauth_update(
       Ok(#(merged_cid, merged_secret, clean_scopes))
     }
   })
+  // Refresh tokens are bound to their issuing client_id (RFC 6749 §6); if the
+  // effective client_id changes, invalidate the existing grant so the server
+  // requires re-authorization immediately instead of failing on next refresh.
+  let client_changed = !url_changed && client_id != base_client_id
+  let #(final_access, final_refresh, final_expires) = case client_changed {
+    True -> #(None, None, None)
+    False -> #(base_access, base_refresh, base_expires)
+  }
   let secrets =
     OAuthSecrets(
-      access_token: base_access,
-      refresh_token: base_refresh,
+      access_token: final_access,
+      refresh_token: final_refresh,
       client_secret: client_secret,
     )
   use secrets_encrypted <- result.try(encrypt_oauth_secrets(
@@ -1797,7 +1805,7 @@ fn prepare_oauth_update(
       token_endpoint: base_token_ep,
       scopes: scopes,
       secrets_encrypted: secrets_encrypted,
-      token_expires_at: base_expires,
+      token_expires_at: final_expires,
       key_version: 1,
       updated_at: now,
     )

@@ -12266,10 +12266,17 @@ pub fn parse_mcp_edit_form(
               ))
             }
           }
+          // Switching from Static headers to OAuth hides the headers editor;
+          // clear any saved `Authorization` header (which OAuth forbids) while
+          // preserving unrelated custom headers.
+          let clear_headers =
+            list.filter(existing_header_names, fn(h) {
+              string.lowercase(h) == "authorization"
+            })
           Ok(UpdateHttp(
             url: url,
             header_updates: dict.new(),
-            clear_headers: [],
+            clear_headers: clear_headers,
             auth_mode: OAuth,
             oauth: oauth_update,
           ))

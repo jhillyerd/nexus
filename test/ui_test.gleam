@@ -13090,6 +13090,44 @@ pub fn settings_mcp_oauth_ui_flows_and_no_secret_leak_test() {
     )),
   )
 
+  // Switching from StaticHeaders -> OAuth automatically clears saved
+  // `Authorization` while preserving unrelated custom headers.
+  ui_settings.parse_mcp_edit_form(
+    [
+      #("enabled", "on"),
+      #("transport", "http"),
+      #("url", "https://ha.example.com/api/mcp/assist"),
+      #("auth_mode", "oauth"),
+      #("oauth_client_id", ""),
+      #("oauth_client_secret", ""),
+      #("oauth_scopes", ""),
+    ],
+    mcp_registry.HttpTransport,
+    mcp_registry.HttpTransport,
+    [],
+    ["Authorization", "X-Custom"],
+    mcp_registry.StaticHeaders,
+  )
+  |> should.equal(
+    Ok(mcp_registry.UpdateParams(
+      enabled: True,
+      transport: mcp_registry.UpdateHttp(
+        url: "https://ha.example.com/api/mcp/assist",
+        header_updates: dict.new(),
+        clear_headers: ["Authorization"],
+        auth_mode: mcp_registry.OAuth,
+        oauth: Some(mcp_registry.OAuthConfigUpdate(
+          client_id: None,
+          client_secret: None,
+          clear_client_secret: False,
+          scopes: "",
+        )),
+      ),
+      timeout_ms: None,
+      expected_transport: Some(mcp_registry.HttpTransport),
+    )),
+  )
+
   // Disconnect flow: arms pending op and settles with status notice + McpChanged.
   let #(after_req, _req_eff, _req_sigs) =
     ui_settings.update(
