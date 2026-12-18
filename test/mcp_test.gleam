@@ -758,26 +758,40 @@ pub fn stdio_child_environment_is_allowlisted_test() {
   let orig_cert = get_env("SSL_CERT_FILE")
   let orig_cadir = get_env("SSL_CERT_DIR")
   let orig_tmp = get_env("TMPDIR")
+  let orig_db_url = get_env("DATABASE_URL")
+  let orig_enc_key = get_env("NEXUS_ENCRYPTION_KEY")
   put_env("TZ", "Pacific/Kiritimati")
   put_env("SSL_CERT_FILE", "/nexus-test-ca.pem")
   put_env("SSL_CERT_DIR", "/nexus-test-ca-dir")
   put_env("TMPDIR", "/nexus-test-tmpdir")
   put_env("NEXUS_TEST_SECRET_CANARY", "hunter2-database-url")
+  put_env("DATABASE_URL", "postgres://secret-canary@localhost/nexus")
+  put_env("NEXUS_ENCRYPTION_KEY", "deadbeef-canary-encryption-key")
   let out_result = spawn_env_output([#("MCP_CONFIGURED", "yes")])
   // Unconditional cleanup BEFORE any assertion (no try/finally in
   // Gleam): the emulator environment is node-global, so a leaked plant
   // would ride into every later test — env_test.gleam's own canary
   // save/restore would faithfully re-arm it.
   unset_env("NEXUS_TEST_SECRET_CANARY")
+  restore("DATABASE_URL", orig_db_url)
+  restore("NEXUS_ENCRYPTION_KEY", orig_enc_key)
   restore("TZ", orig_tz)
   restore("SSL_CERT_FILE", orig_cert)
   restore("SSL_CERT_DIR", orig_cadir)
   restore("TMPDIR", orig_tmp)
   let assert Ok(out) = out_result
-  // Scrubbed: the BEAM's secret is absent from the child, by value and
-  // by name alike.
+  // Scrubbed: the BEAM's secrets (including DATABASE_URL and
+  // NEXUS_ENCRYPTION_KEY by name) are absent from the child, by value
+  // and by name alike.
   should.be_false(string.contains(out, "hunter2-database-url"))
   should.be_false(string.contains(out, "NEXUS_TEST_SECRET_CANARY"))
+  should.be_false(string.contains(
+    out,
+    "postgres://secret-canary@localhost/nexus",
+  ))
+  should.be_false(string.contains(out, "DATABASE_URL="))
+  should.be_false(string.contains(out, "deadbeef-canary-encryption-key"))
+  should.be_false(string.contains(out, "NEXUS_ENCRYPTION_KEY="))
   // …while the passthrough allowlist keeps a real server (npx, uvx)
   // working: PATH rides UNCHANGED (exact line, nothing appended) so its
   // subprocesses resolve names exactly as the FFI resolved the server

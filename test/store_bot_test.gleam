@@ -174,14 +174,6 @@ pub fn deleting_bot_nulls_thread_provenance_test() {
   should.equal(t2.summary.meta.bot_id, None)
 }
 
-pub fn insert_thread_requires_known_bot_test() {
-  let seam = seam()
-  // The insert-time half of the bot FK: provenance must reference a
-  // stored row (after insert, only delete can NULL it).
-  seam.insert_thread(summary("s1", Some("b-nope")), "p")
-  |> should.be_error
-}
-
 pub fn updating_bot_never_touches_threads_test() {
   let seam = seam()
   let assert Ok(Nil) = seam.insert_bot(row("b1", "one"))

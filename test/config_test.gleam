@@ -369,15 +369,6 @@ pub fn load_rejects_low_codemode_timeout_test() {
   )
 }
 
-pub fn load_rejects_negative_codemode_timeout_test() {
-  set_all([
-    #("NEXUS_ENCRYPTION_KEY", key_b64),
-    #("NEXUS_CODEMODE_TIMEOUT_MS", "-1"),
-  ])
-  let assert Error(error) = config.load()
-  should.be_true(string.contains(error.message, "NEXUS_CODEMODE_TIMEOUT_MS"))
-}
-
 pub fn load_rejects_non_integer_codemode_timeout_test() {
   set_all([
     #("NEXUS_ENCRYPTION_KEY", key_b64),

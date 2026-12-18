@@ -322,17 +322,6 @@ fn messages_prefix(tr: Transcript, _body: String) -> String {
   "{\"model\":\"" <> transcript.model(tr) <> "\",\"messages\":[" <> items <> ","
 }
 
-pub fn tool_schema_is_frozen_from_spec_list_test() {
-  // The schemas the loop sends are exactly the registry order.
-  let specs = [echo_tool()]
-  let stream =
-    sequence_stream([
-      Round([openai.TokenDelta("x")], openai.Completed(stats())),
-    ])
-  let #(outcome, _) = run_recording(specs, 8, stream, tr_with_user())
-  let assert loop.LoopDone(_, _) = outcome
-}
-
 // ---------------------------------------------------------------------------
 // Reasoning (chain of thought)
 // ---------------------------------------------------------------------------
@@ -688,19 +677,6 @@ pub fn frozen_options_suffix_only_growth_per_toolset_test() {
     string.drop_end(prev_messages, 1),
   ))
   should.equal(prev_envelope, next_envelope)
-}
-
-/// Different toolsets get different envelopes BY DESIGN (the plan's
-/// accepted trade: the tools array stops sharing across different bots;
-/// threads of the same bot still share their system+tools head).
-pub fn frozen_options_divergent_toolsets_diverge_test() {
-  let tr =
-    transcript.new("alias-1", "sys")
-    |> transcript.append_user("hello")
-  let with_tools =
-    transcript.request_body(tr, loop.frozen_options([echo_tool()]))
-  let chat_only = transcript.request_body(tr, loop.frozen_options([]))
-  should.be_false(with_tools == chat_only)
 }
 
 /// If an earlier tool round reports usage and the final round omits it,

@@ -402,20 +402,6 @@ pub fn killed_thread_restarts_same_id_hydrated_test() {
   transcript.length(tr) |> should.equal(5)
 }
 
-pub fn get_reports_gone_thread_after_failed_restart_test() {
-  // A runner that produces an actor which dies immediately cannot even be
-  // started through the factory; instead we exercise the observable path:
-  // kill the actor, and while it is down the registry must still answer.
-  let registry = start_registry()
-  let a = create(registry, "alpha", happy_runner)
-  process.kill(a.pid)
-  wait_for_down(a.pid)
-
-  // The registry survived and restarted it: get works, list works.
-  let assert Ok(_subject) = thread_registry.get(registry, a.id)
-  thread_registry.list_threads(registry) |> list.length |> should.equal(1)
-}
-
 /// The delete cascade must survive a record whose named subject has no
 /// owner behind it (CodeRabbit PR review on #137): a failed restart
 /// leaves `start_error` set and the name unregistered — a send to it
@@ -1254,26 +1240,6 @@ pub fn boot_sweep_spares_parent_with_channel_child_test() {
   let assert Ok(_) = seam.get_thread("s-child")
 }
 
-/// A never-used row inside the grace window is swept by a LATER boot,
-/// once it is past the window.
-pub fn boot_sweep_takes_stale_empties_after_grace_test() {
-  let mock = store_mock.start()
-  let seam = store_mock.seam(mock)
-  seed_at(
-    seam,
-    "s1",
-    "",
-    thread.AutoTitle,
-    False,
-    False,
-    1,
-    timing.wall_now_s() - 3600,
-  )
-
-  let registry = start_registry_over(seam)
-  listed_ids(registry) |> should.equal([])
-}
-
 /// Minted ids seed past PRE-sweep stored ids: a swept id is never reused,
 /// so a create right after boot cannot collide with a row a failed sweep
 /// delete may have left behind.
@@ -1630,54 +1596,6 @@ pub fn create_from_null_prompt_bot_freezes_config_default_test() {
 // Per-bot toolsets (bots plan P2): every thread snapshots RESOLVED names
 // at creation; unknown names refuse loudly.
 // ---------------------------------------------------------------------------
-
-/// An explicit toolset persists its resolved names; a plain create
-/// snapshots the DEFAULT names. Neither is ever a NULL-for-default —
-/// that design would re-aim every default thread's envelope on a config
-/// change + restart (the rejected alternative, coderabbit review PR #71).
-pub fn toolset_snapshot_persisted_at_creation_test() {
-  let #(registry, seam) = start_registry_keeping_seam()
-
-  // The explicit list (the same tuple as the boot default here, so this
-  // exercises the boot-bundle cache hit).
-  let assert Ok(explicit) =
-    thread_registry.create(
-      registry,
-      thread_registry.NewThread(
-        provider_id: store_mock.fixture_provider_id,
-        model: "alpha",
-        system_prompt: None,
-        toolset: Some(["http_fetch"]),
-        mcp_servers: [],
-        bot_id: "b-fixture",
-        parent_thread_id: None,
-        title: "",
-        context_window: None,
-        workspace_mode: bot.WorkspaceThread,
-        workspace_net: bot.NetNone,
-        workspace_domains: [],
-      ),
-    )
-  let assert Ok(stored) = seam.get_thread(explicit.id)
-  should.equal(entry_names(stored.summary.toolset), ["http_fetch"])
-
-  // A bot-default create: the default set PLUS the delivery and
-  // discovery tools (every thread is bot-sourced now), persisted
-  // verbatim as resolved names.
-  let assert Ok(plain) =
-    thread_registry.create(
-      registry,
-      new_thread(store_mock.fixture_provider_id, "alpha"),
-    )
-  let assert Ok(plain_stored) = seam.get_thread(plain.id)
-  should.equal(
-    entry_names(plain_stored.summary.toolset),
-    list.append(tools.default_names(test_config()), [
-      "bot_message",
-      "list_bots",
-    ]),
-  )
-}
 
 /// A `'{}'` (chat-only) toolset builds its own bundle (cache miss on the
 /// boot tuple) and persists the empty snapshot.

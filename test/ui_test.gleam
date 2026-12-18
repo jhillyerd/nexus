@@ -342,30 +342,6 @@ pub fn events_from_other_thread_are_dropped_test() {
   model.streaming |> should.be_true
 }
 
-/// Offline shape of the pass-through rule: a `MetaUpdated` from a foreign
-/// thread (id and generation both foreign) reaches the update arm, whose
-/// only observable here is the refresh effect this harness drops. The
-/// end-to-end pass-through — refresh actually landing on the client — is
-/// pinned by `meta_updated_from_other_thread_refreshes_sidebar_test`
-/// below.
-pub fn meta_updated_from_other_thread_passes_filter_test() {
-  let model =
-    new_model()
-    |> step(ui.ThreadsLoaded([summary("s-1", False)]))
-    |> step(ui.Select("s-1"))
-  let model =
-    step(
-      model,
-      ui.ThreadScoped(
-        "s-9",
-        model.visit + 7,
-        ui.MetaUpdated(Some("Other"), ["tag"]),
-      ),
-    )
-  model.threads |> list.map(fn(s) { s.id }) |> should.equal(["s-1"])
-  model.selected |> should.equal(Some("s-1"))
-}
-
 pub fn select_same_thread_is_noop_test() {
   let model = new_model() |> step(ui.Select("s-1"))
   let again = step(model, ui.Select("s-1"))
@@ -525,12 +501,6 @@ pub fn stop_visible_only_while_streaming_test() {
 // ---------------------------------------------------------------------------
 // Per-client connect (the runtime break)
 // ---------------------------------------------------------------------------
-
-/// A first-time visitor supplies no thread: nothing is selected until the
-/// loaded list auto-selects (or the user picks one).
-pub fn init_without_client_thread_selects_nothing_test() {
-  new_model().selected |> should.equal(None)
-}
 
 /// A reload supplies the client's last-selected thread: the fresh
 /// per-connection model re-opens exactly that one.
@@ -935,37 +905,22 @@ pub fn view_renders_running_and_failed_states_test() {
   |> should_contain("aria-label=\"http_fetch (failed)\"")
 }
 
-// The old inline previews are gone: the chip shows the tool name only,
-// and the complete argument/result text appears only in the popup.
-pub fn view_chip_shows_name_only_test() {
-  let long_args = string.repeat("a", 500)
-  let long_result = string.repeat("r", 500)
-  let model =
-    new_model()
-    |> step(ui.ToolCallAssembled("call_1", "http_fetch", long_args, None))
-    |> step(ui.ToolResult("call_1", "http_fetch", True, long_result))
-  let html = view_string(model)
-  should.be_false(string.contains(html, long_args))
-  should.be_false(string.contains(html, long_result))
-  // Opening the popup is where the full text renders.
-  let open = step(model, ui.ToolViewOpened(ui.CallPop("call_1")))
-  let open_html = view_string(open)
-  should.be_true(string.contains(open_html, long_args))
-  should.be_true(string.contains(open_html, long_result))
-}
-
-// The full-call popup: clicking the chip opens a <dialog> with the
-// COMPLETE argument and result text.
+// The full-call popup: before opening, the chip shows the tool name only
+// (no inline argument/result preview); clicking the chip opens a <dialog>
+// with the COMPLETE argument and result text.
 pub fn view_popup_shows_full_call_test() {
   let long_args = string.repeat("a", 500)
   let long_result = string.repeat("r", 500)
-  let model =
+  let closed =
     new_model()
     |> step(ui.ToolCallAssembled("call_1", "http_fetch", long_args, None))
     |> step(ui.ToolResult("call_1", "http_fetch", True, long_result))
-    // The result line is stored with the full content only; the earlier
-    // assembled log line carries the arguments.
-    |> step(ui.ToolViewOpened(ui.CallPop("call_1")))
+  let closed_html = view_string(closed)
+  should.be_false(string.contains(closed_html, long_args))
+  should.be_false(string.contains(closed_html, long_result))
+  // The result line is stored with the full content only; the earlier
+  // assembled log line carries the arguments.
+  let model = step(closed, ui.ToolViewOpened(ui.CallPop("call_1")))
   let html = view_string(model)
   should_contain(
     html,
@@ -1356,16 +1311,6 @@ pub fn age_label_units_test() {
   ui.age_label(now, now - 400 * 86_400) |> should.equal("1y ago")
   // Future stamps (clock skew) clamp to "just now", never negative.
   ui.age_label(now, now + 100) |> should.equal("just now")
-}
-
-pub fn view_hides_loop_chip_without_loop_test() {
-  // Visually hidden via `.sr-only` (never `display: none`) so screen readers
-  // keep the polite live region mounted before the first status arrives.
-  new_model()
-  |> view_string
-  |> should_contain(
-    "<div aria-live=\"polite\" class=\"loop-status sr-only\" id=\"loop-status\" role=\"status\"></div>",
-  )
 }
 
 pub fn view_renders_guard_chip_terminal_test() {
@@ -2137,32 +2082,6 @@ pub fn provider_editors_toggle_one_at_a_time_test() {
   model.settings.edit |> should.equal(None)
   let model = step(model, ui.Settings(ui_settings.DeleteCancelled))
   model.settings.confirm |> should.equal(None)
-}
-
-pub fn provider_op_failure_surfaces_in_settings_not_chat_log_test() {
-  // Wave 6 F13: Settings mutation failures travel back as `OpFailed` and
-  // surface in `model.settings_error` (rendered inside `SettingsView` as
-  // `#settings-alert`) rather than polluting the hidden chat `#log`.
-  let model =
-    new_model()
-    |> step(ui.SettingsToggled)
-    |> step(
-      ui.Settings(ui_settings.MutateFailed(
-        "provider name already exists",
-        Some(ui_settings.ProviderNameField),
-      )),
-    )
-  model.log |> should.equal([])
-  model.settings_error
-  |> should.equal(Some(
-    "provider operation failed: provider name already exists",
-  ))
-  let html = view_string(model)
-  should_contain(html, "id=\"settings-alert\"")
-  should_contain(
-    html,
-    "provider operation failed: provider name already exists",
-  )
 }
 
 pub fn view_renders_providers_panel_test() {

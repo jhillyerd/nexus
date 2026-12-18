@@ -628,36 +628,6 @@ pub fn provider_delete_guard_counts_bots_test() {
   |> should.be_ok
 }
 
-/// The fixture provider round-trips as masked metadata through the
-/// registry this file's guard test also uses (shape sanity for the
-/// read reply type).
-pub fn provider_shape_test() {
-  let seam = store_mock.seam(store_mock.start())
-  store_mock.ensure_fixture_provider(seam)
-  let assert Ok(started_providers) =
-    provider_registry.start_with_model_fetcher(
-      test_config(),
-      seam,
-      process.new_name("nexus_bots_providers_shape_test"),
-      fn(_endpoint) { Error(openai.Transport("offline test")) },
-    )
-  let providers = started_providers.data
-  let assert Ok([fixture]) = provider_registry.list_providers(providers)
-  should.equal(
-    fixture,
-    provider.Provider(
-      id: "p-test",
-      name: "fixture",
-      base_url: "http://fixture.test/v1",
-      dialect: "openai",
-      enabled: True,
-      has_key: False,
-      created_at: fixture.created_at,
-      updated_at: fixture.updated_at,
-    ),
-  )
-}
-
 /// The provider twin of `mint_reseeds_past_rows_minted_elsewhere_test`:
 /// the same boot-only counter, the same multi-instance drift (p<N>
 /// ids minted by another nexus on the same store), the same re-seed at

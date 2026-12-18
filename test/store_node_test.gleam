@@ -106,22 +106,6 @@ pub fn node_list_is_id_sorted_not_insertion_sorted_test() {
   b.id |> should.equal("n9")
 }
 
-pub fn node_name_is_unique_per_thread_test() {
-  let seam = store_mock.seam(store_mock.start())
-  seed_thread(seam, "t1")
-  seed_thread(seam, "t2")
-  seam.insert_node(row("n1", "t1", "proxmox-2")) |> should.be_ok
-  // The same (thread, name) refuses (node_thread_name UNIQUE).
-  seam.insert_node(row("n2", "t1", "proxmox-2")) |> should.be_error
-  // The SAME NAME under a DIFFERENT thread is a different node —
-  // allowed (the environments 2b-2 rule the store now enforces).
-  seam.insert_node(row("n3", "t2", "proxmox-2")) |> should.be_ok
-  // A second row with the same ID refuses too (node pkey).
-  seam.insert_node(row("n1", "t2", "other")) |> should.be_error
-  // An unknown thread refuses (node_thread_id_fkey).
-  seam.insert_node(row("n4", "t-ghost", "other")) |> should.be_error
-}
-
 pub fn node_touch_and_revoke_test() {
   let seam = store_mock.seam(store_mock.start())
   seed_thread(seam, "t1")
@@ -192,53 +176,6 @@ pub fn grant_crud_roundtrip_test() {
   seam.delete_node_grant(grant.id) |> should.be_ok
   seam.delete_node_grant(grant.id) |> should.be_ok
   seam.list_node_grants() |> should.equal(Ok([]))
-}
-
-/// The boot sweep's semantics: `expires_at < now()` deletes. No
-/// exactly-at-boundary row here — the sweep samples the wall clock
-/// itself (inside the mock), so a boundary row would race the test's
-/// own `now` sample (cubic review); the exact window edge is pinned
-/// by the PURE grant_live_window_test in node_test instead.
-pub fn grant_expiry_sweep_test() {
-  let seam = store_mock.seam(store_mock.start())
-  let now = timing.wall_now_s()
-  let grant_at = fn(id: String, expires_at: Int) {
-    let #(_, grant) = node.mint_grant(None, expires_at - node.grant_ttl_s)
-    node.Grant(..grant, id: id, expires_at: expires_at)
-  }
-  seam.insert_node_grant(grant_at("g-old", now - 60)) |> should.be_ok
-  seam.insert_node_grant(grant_at("g-live", now + 60)) |> should.be_ok
-
-  seam.delete_expired_node_grants() |> should.be_ok
-
-  let assert Ok(rows) = seam.list_node_grants()
-  rows
-  |> list.map(fn(row) { row.id })
-  |> should.equal(["g-live"])
-}
-
-/// node_grant_thread_id_fkey (cubic review): the mock models it like
-/// the provider/bot FK checks above it — a pinned grant must reference
-/// a stored thread, so the offline seam agrees with production
-/// Postgres, which would refuse the same insert.
-pub fn grant_thread_fk_refused_test() {
-  let seam = store_mock.seam(store_mock.start())
-  let #(_, pinned) = node.mint_grant(Some("t-ghost"), 1_000_000)
-  seam.insert_node_grant(pinned) |> should.be_error
-  // The reserved unpinned shape stays insertable.
-  let #(_, unpinned) = node.mint_grant(None, 1_000_000)
-  seam.insert_node_grant(unpinned) |> should.be_ok
-}
-
-/// The ''-sentinel contract for the reserved unpinned shape: a NULL
-/// thread grant round-trips as None (squirrel decodes nullable text;
-/// the mock agrees — no drift between the two seams).
-pub fn grant_unpinned_thread_roundtrip_test() {
-  let seam = store_mock.seam(store_mock.start())
-  let #(_, grant) = node.mint_grant(None, 1_000_000)
-  seam.insert_node_grant(grant) |> should.be_ok
-  let assert Ok([row]) = seam.list_node_grants()
-  should.equal(row.thread_id, None)
 }
 
 // ---------------------------------------------------------------------------

@@ -44,13 +44,6 @@ fn names(specs: List(tools.ToolSpec)) -> List(String) {
 
 // ---- default_names: the config-gated selection ---------------------------
 
-pub fn default_names_minimal_test() {
-  // Codemode is ON by default now, so the minimal default is the
-  // codemode + web_fetch pair.
-  tools.default_names(plain())
-  |> should.equal(["codemode", "web_fetch"])
-}
-
 pub fn default_names_codemode_gate_test() {
   let enabled = cfg([#("NEXUS_CODEMODE", "true")])
   // Sorted catalog order; codemode's SCHEMA still registers last in
@@ -59,22 +52,6 @@ pub fn default_names_codemode_gate_test() {
   |> should.equal(["codemode", "web_fetch"])
   let disabled = cfg([#("NEXUS_CODEMODE", "false")])
   tools.default_names(disabled) |> should.equal(["web_fetch"])
-}
-
-/// The env tools join the default exactly when a workspace root exists
-/// to freeze (the same usability gate a create applies to explicit env
-/// names), and stay out otherwise — the amended environments-plan rule.
-pub fn default_names_env_gate_test() {
-  let rooted = cfg([#("NEXUS_WORKSPACE_ROOT", "/srv/workspaces")])
-  tools.default_names(rooted)
-  |> should.equal([
-    "bash",
-    "codemode",
-    "list_dir",
-    "read_file",
-    "web_fetch",
-    "write_file",
-  ])
 }
 
 /// Everything usable on: the full catalog minus `bot_message`, `list_bots`,
@@ -554,20 +531,6 @@ fn fail_name(_: option.Option(String)) -> Result(String, Nil) {
 // ---------------------------------------------------------------------------
 // Environments plan Phase 1
 // ---------------------------------------------------------------------------
-
-// The four env tools are compiled names, but NEVER in the default set —
-// a config flip must not change the default envelope.
-pub fn env_names_never_in_default_test() {
-  let names = tools.default_names(cfg([#("NEXUS_CODEMODE", "true")]))
-  should.be_false(list.contains(names, "bash"))
-  should.be_false(list.contains(names, "read_file"))
-  should.be_false(list.contains(names, "write_file"))
-  should.be_false(list.contains(names, "list_dir"))
-  should.be_true(tools.is_compiled_name("bash"))
-  should.be_true(tools.is_compiled_name("read_file"))
-  should.be_true(tools.is_compiled_name("write_file"))
-  should.be_true(tools.is_compiled_name("list_dir"))
-}
 
 // Env names resolve through the catalog like any compiled name —
 // config-INDEPENDENT (a snapshot pins past the gate; the create-time

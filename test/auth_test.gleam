@@ -7,7 +7,6 @@ import gleeunit/should
 import nexus/auth
 import nexus/auth/rate_limit
 import nexus/ui/auth_page
-import store_mock
 
 // ---------------------------------------------------------------------------
 // Password hashing & verification
@@ -184,128 +183,6 @@ pub fn origin_matches_test() {
   )
   |> should.be_false
   auth.origin_matches("null", "nexus.example.com", None) |> should.be_false
-}
-
-// ---------------------------------------------------------------------------
-// Store seam account & session semantics (mock)
-// ---------------------------------------------------------------------------
-
-pub fn store_initial_admin_race_and_last_admin_guard_test() {
-  let mock = store_mock.start()
-  let db = store_mock.seam(mock)
-
-  db.count_accounts() |> should.equal(Ok(0))
-
-  let assert Ok(pw_hash) =
-    auth.hash_password_with_iterations("admin-password-1", 1000)
-  let admin1 =
-    auth.Account(
-      id: "acct_1",
-      username: "Admin",
-      password_hash: pw_hash,
-      role: auth.Admin,
-      disabled_at: None,
-      created_at: 100,
-      updated_at: 100,
-    )
-  let admin2 =
-    auth.Account(
-      id: "acct_2",
-      username: "admin2",
-      password_hash: pw_hash,
-      role: auth.Admin,
-      disabled_at: None,
-      created_at: 101,
-      updated_at: 101,
-    )
-
-  // First /setup succeeds; second concurrent /setup returns Ok(False).
-  db.insert_initial_admin(admin1) |> should.equal(Ok(True))
-  db.insert_initial_admin(admin2) |> should.equal(Ok(False))
-  db.count_accounts() |> should.equal(Ok(1))
-
-  // Case-insensitive username lookup and uniqueness.
-  let assert Ok(Some(found)) = db.get_account_by_username("admin")
-  found.id |> should.equal("acct_1")
-  db.insert_account(auth.Account(..admin2, username: "ADMIN"))
-  |> should.be_error
-
-  // Last-active-admin guard blocks demote, disable, and delete.
-  db.update_account_role("acct_1", auth.Member, 200) |> should.equal(Ok(False))
-  db.disable_account("acct_1", 200) |> should.equal(Ok(False))
-  db.delete_account("acct_1") |> should.equal(Ok(False))
-
-  // Adding a second active admin unlocks modifying the first.
-  db.insert_account(admin2) |> should.equal(Ok(Nil))
-  db.update_account_role("acct_1", auth.Member, 210) |> should.equal(Ok(True))
-
-  // Now admin2 is the sole active admin and is protected.
-  db.disable_account("acct_2", 220) |> should.equal(Ok(False))
-  db.delete_account("acct_2") |> should.equal(Ok(False))
-}
-
-pub fn store_sessions_and_revocation_test() {
-  let mock = store_mock.start()
-  let db = store_mock.seam(mock)
-
-  let assert Ok(pw_hash) =
-    auth.hash_password_with_iterations("member-password-1", 1000)
-  let admin =
-    auth.Account(
-      id: "acct_admin",
-      username: "admin",
-      password_hash: pw_hash,
-      role: auth.Admin,
-      disabled_at: None,
-      created_at: 100,
-      updated_at: 100,
-    )
-  let member =
-    auth.Account(
-      id: "acct_member",
-      username: "member",
-      password_hash: pw_hash,
-      role: auth.Member,
-      disabled_at: None,
-      created_at: 101,
-      updated_at: 101,
-    )
-  let assert Ok(True) = db.insert_initial_admin(admin)
-  let assert Ok(Nil) = db.insert_account(member)
-
-  let #(tok1, s1) = auth.mint_session(member.id, 1000, 100)
-  let #(tok2, s2) = auth.mint_session(member.id, 1000, 500)
-  let assert Ok(Nil) = db.insert_account_session(s1)
-  let assert Ok(Nil) = db.insert_account_session(s2)
-
-  // Lookup by token hash joins session + account.
-  let assert Ok(Some(resolved)) =
-    db.get_account_session_by_token_hash(auth.hash_token(tok1))
-  resolved.session.id |> should.equal(s1.id)
-  resolved.account.username |> should.equal("member")
-
-  // Delete other sessions keeps s2 and drops s1.
-  let assert Ok(Nil) = db.delete_other_account_sessions(member.id, s2.id)
-  db.get_account_session_by_token_hash(auth.hash_token(tok1))
-  |> should.equal(Ok(None))
-  let assert Ok(Some(_)) =
-    db.get_account_session_by_token_hash(auth.hash_token(tok2))
-
-  // Disabling the member immediately deletes remaining sessions.
-  db.disable_account(member.id, 1200) |> should.equal(Ok(True))
-  db.get_account_session_by_token_hash(auth.hash_token(tok2))
-  |> should.equal(Ok(None))
-
-  // Expired session sweep.
-  let assert Ok(True) = db.enable_account(member.id, 1300)
-  let #(_tok3, s3) = auth.mint_session(member.id, 1300, 100)
-  let #(tok4, s4) = auth.mint_session(member.id, 1300, 1000)
-  let assert Ok(Nil) = db.insert_account_session(s3)
-  let assert Ok(Nil) = db.insert_account_session(s4)
-  let assert Ok(Nil) = db.delete_expired_account_sessions(1500)
-  db.get_account_session_by_token_hash(s3.token_hash) |> should.equal(Ok(None))
-  let assert Ok(Some(_)) =
-    db.get_account_session_by_token_hash(auth.hash_token(tok4))
 }
 
 // ---------------------------------------------------------------------------

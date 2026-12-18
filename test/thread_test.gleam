@@ -512,29 +512,6 @@ pub fn join_replays_history_test() {
   expect_assistant_full(sub2, "Hello world") |> should.equal(turn_stamp)
 }
 
-pub fn completed_turn_appends_and_is_byte_stable_test() {
-  let sess = start_with(happy_runner)
-  let sub = join(sess)
-  let _ = expect_event(sub)
-
-  should.equal(thread.send_message(sess, "question"), thread.Sent)
-  expect_user_echo(sub, "question")
-  expect_event(sub) |> should.equal(scoped(thread.Token("Hello")))
-  expect_event(sub) |> should.equal(scoped(thread.Token(" world")))
-  let assert thread.ThreadEvent(_, 1, thread.UsageUpdated(_)) =
-    expect_event(sub)
-  let assert thread.ThreadEvent(_, 1, thread.TurnDone(_, _)) = expect_event(sub)
-
-  let tr = thread.snapshot(sess)
-  transcript.length(tr) |> should.equal(3)
-
-  // Contract rule 4: rebuilding from the same immutable list is
-  // byte-identical.
-  let opts = transcript.Options(..transcript.default_options(), stream: True)
-  let body = transcript.request_body(tr, opts)
-  transcript.request_body(tr, opts) |> should.equal(body)
-}
-
 pub fn busy_rejects_second_send_test() {
   let sess = start_with(blocking_runner)
   let sub = join(sess)

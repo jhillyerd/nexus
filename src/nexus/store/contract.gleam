@@ -2398,7 +2398,9 @@ fn case_mcp_servers_and_oauth(s: Store) -> Result(Nil, String) {
     s.upsert_mcp_server_oauth(orphan),
   ))
 
-  // Insert HTTP server with auth_mode = "oauth" and stdio server with "headers".
+  // Insert HTTP server "ha" first, then stdio server "fs" (which sorts
+  // before "ha") so list_mcp_servers proves ORDER BY name rather than
+  // insertion order.
   let ha =
     store.StoredMcpServer(
       name: "ha",
@@ -2415,15 +2417,81 @@ fn case_mcp_servers_and_oauth(s: Store) -> Result(Nil, String) {
       created_at: now,
       updated_at: now,
     )
+  let fs =
+    store.StoredMcpServer(
+      name: "fs",
+      enabled: True,
+      transport: "stdio",
+      auth_mode: "headers",
+      command: Some("./mcp-fs"),
+      args_json: "[]",
+      env_encrypted: None,
+      url: None,
+      headers_encrypted: None,
+      timeout_ms: None,
+      key_version: 1,
+      created_at: now,
+      updated_at: now,
+    )
   use _ <- result.try(expect_ok("upsert ha", s.upsert_mcp_server(ha)))
+  use _ <- result.try(expect_ok("upsert fs", s.upsert_mcp_server(fs)))
 
   use servers <- result.try(expect_ok("list_mcp_servers", s.list_mcp_servers()))
+  use _ <- result.try(
+    expect_eq(
+      "list_mcp_servers ordered by name",
+      list.map(servers, fn(row) { row.name }),
+      ["fs", "ha"],
+    ),
+  )
   use ha_row <- result.try(case servers {
-    [row] -> Ok(row)
+    [_, row] -> Ok(row)
     other ->
-      Error("expected 1 mcp_server, got " <> string.inspect(list.length(other)))
+      Error(
+        "expected 2 mcp_servers, got " <> string.inspect(list.length(other)),
+      )
   })
   use _ <- result.try(expect_eq("ha auth_mode", ha_row.auth_mode, "oauth"))
+
+  // Conflict re-upsert updates mutable fields while preserving original
+  // created_at (ON CONFLICT ... DO UPDATE omits created_at).
+  let ha_reupsert =
+    store.StoredMcpServer(
+      ..ha,
+      timeout_ms: Some(20_000),
+      created_at: now + 999,
+      updated_at: now + 10,
+    )
+  use _ <- result.try(expect_ok(
+    "re-upsert ha",
+    s.upsert_mcp_server(ha_reupsert),
+  ))
+  use servers_after_reupsert <- result.try(expect_ok(
+    "list_mcp_servers after re-upsert",
+    s.list_mcp_servers(),
+  ))
+  use ha_after <- result.try(case servers_after_reupsert {
+    [_, row] -> Ok(row)
+    other ->
+      Error(
+        "expected 2 mcp_servers after re-upsert, got "
+        <> string.inspect(list.length(other)),
+      )
+  })
+  use _ <- result.try(expect_eq(
+    "re-upsert preserves created_at",
+    ha_after.created_at,
+    now,
+  ))
+  use _ <- result.try(expect_true(
+    "re-upsert sets updated_at >= created_at",
+    ha_after.updated_at >= now,
+  ))
+  use _ <- result.try(expect_eq(
+    "re-upsert updates timeout_ms",
+    ha_after.timeout_ms,
+    Some(20_000),
+  ))
 
   // Upsert OAuth row with ciphertext and expiry, then verify round-trip.
   let secrets_plain =
