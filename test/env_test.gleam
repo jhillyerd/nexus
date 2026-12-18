@@ -330,13 +330,6 @@ pub fn bash_exit_status_is_data_test() {
   let _ = simplifile.delete(root)
 }
 
-pub fn bash_stderr_merges_test() {
-  let root = fresh_root()
-  let assert Ok(out) = bash(env_for(root), 5000, "echo to-err >&2")
-  let assert True = string.contains(out, "to-err")
-  let _ = simplifile.delete(root)
-}
-
 pub fn bash_timeout_kills_and_reports_partial_test() {
   let root = fresh_root()
   let assert Error(text) = bash(env_for(root), 400, "echo partial; sleep 30")

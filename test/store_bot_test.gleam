@@ -1,8 +1,12 @@
 //// Offline bot-store tests — Phase 1 of docs/plans/completed/bots.md.
 ////
 //// The `bot` table's seam contract against the in-memory mock: CRUD
-//// round-trip with the unique-name constraint, the provider RESTRICT,
-//// the delete guard's count, and the SET NULL propagation — deleting a\n//// bot must NULL the stored threads' provenance while leaving their\n//// frozen columns (provider/model/prompt) untouched. The pog-backed\n//// implementation is drift-gated in CI by `squirrel check`; these pin\n//// the seam's semantics.
+//// round-trip with the CI-unique name constraint, the provider FK
+//// RESTRICT, and creation-time template isolation (updating a bot never
+//// mutates existing threads). Provider delete-guard counts and ON DELETE
+//// SET NULL propagation are pinned in the shared differential
+//// `store/contract.gleam` suite against both `store_mock` and live
+//// Postgres.
 
 import gleam/list
 import gleam/option.{None, Some}
@@ -137,41 +141,6 @@ pub fn bot_provider_fk_restrict_test() {
   let assert Ok(Nil) = seam.insert_bot(row("b1", "one"))
   seam.update_bot(bot.Bot(..row("b1", "one"), provider_id: "p-nope"))
   |> should.be_error
-}
-
-pub fn count_and_provider_delete_guard_test() {
-  let seam = seam()
-  let assert Ok(Nil) = seam.insert_bot(row("b1", "one"))
-  let assert Ok(1) =
-    seam.count_bots_for_provider(store_mock.fixture_provider_id)
-  let assert Ok(0) = seam.count_bots_for_provider("p-other")
-
-  // RESTRICT: the pinned provider refuses to delete while a bot points\n  // at it (the registry's 409 pre-check is the friendly copy).
-  seam.delete_provider(store_mock.fixture_provider_id) |> should.be_error
-
-  let assert Ok(_) = seam.delete_bot("b1")
-  let assert Ok(Nil) = seam.delete_provider(store_mock.fixture_provider_id)
-}
-
-pub fn deleting_bot_nulls_thread_provenance_test() {
-  let seam = seam()
-  let assert Ok(Nil) = seam.insert_bot(row("b1", "one"))
-
-  // A bot-sourced thread row: provenance set, frozen columns explicit.
-  let assert Ok(Nil) =
-    seam.insert_thread(summary("s1", Some("b1")), "bot prompt")
-  let assert Ok(Nil) = seam.insert_thread(summary("s2", None), "default")
-
-  let assert Ok(_) = seam.delete_bot("b1")
-
-  // SET NULL: both threads survive with their frozen columns intact;
-  // only the provenance pointer disappeared.
-  let assert Ok(t1) = seam.get_thread("s1")
-  should.equal(t1.summary.meta.bot_id, None)
-  should.equal(t1.system_prompt, "bot prompt")
-  should.equal(t1.summary.model, "alias-1")
-  let assert Ok(t2) = seam.get_thread("s2")
-  should.equal(t2.summary.meta.bot_id, None)
 }
 
 pub fn updating_bot_never_touches_threads_test() {

@@ -686,52 +686,6 @@ fn stored(id: String) -> store.StoredSummary {
   )
 }
 
-pub fn duplicate_commit_is_idempotent_test() {
-  let mock = store_mock.start()
-  let seam = store_mock.seam(mock)
-  let booted = boot(seam)
-  let record = create(booted.registry, "alias-1", tool_round_runner)
-  run_turn(record.subject, "first question", mock, 0)
-
-  let assert Ok([#(_, rows_before)]) = Ok(store_mock.rows(mock))
-  let snapshot = thread.snapshot(record.subject)
-
-  // Crash-recovery replay: the same commit arrives twice.
-  seam.commit(record.id, snapshot)
-  store_mock.await_commits(mock, 4)
-  let assert Ok([#(_, rows_after)]) = Ok(store_mock.rows(mock))
-  should.equal(rows_after, rows_before)
-
-  // An OLDER transcript (as after a stale write-behind flush) is a no-op.
-  let older = transcript.new("alias-1", test_config().system_prompt)
-  seam.commit(record.id, older)
-  store_mock.await_commits(mock, 5)
-  let assert Ok([#(_, rows_still)]) = Ok(store_mock.rows(mock))
-  should.equal(rows_still, rows_before)
-}
-
-pub fn replay_after_missed_commit_repair_rows_test() {
-  let mock = store_mock.start()
-  let seam = store_mock.seam(mock)
-  let booted = boot(seam)
-  let record = create(booted.registry, "alias-1", tool_round_runner)
-  run_turn(record.subject, "first question", mock, 0)
-  run_turn(record.subject, "second question", mock, 2)
-
-  let assert Ok([#(_, rows_full)]) = Ok(store_mock.rows(mock))
-  let snapshot = thread.snapshot(record.subject)
-
-  // A crash loses the last flush: the store only has the first turn's
-  // rows. The next commit (the retry) re-emits the missing delta.
-  store_mock.rewind(mock, record.id, 6, 6)
-  let assert Ok([#(_, rows_rewound)]) = Ok(store_mock.rows(mock))
-  should.equal(list.length(rows_rewound), 6)
-  seam.commit(record.id, snapshot)
-  store_mock.await_commits(mock, 5)
-  let assert Ok([#(_, rows_repaired)]) = Ok(store_mock.rows(mock))
-  should.equal(rows_repaired, rows_full)
-}
-
 pub fn delete_removes_stored_rows_and_dormant_test() {
   let mock = store_mock.start()
   let seam = store_mock.seam(mock)

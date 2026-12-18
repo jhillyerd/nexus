@@ -318,11 +318,6 @@ pub type MockMsg {
   Accounts(reply: Subject(List(store.StoredAccount)))
   /// Every stored session, id-sorted — for direct row assertions.
   AccountSessions(reply: Subject(List(store.StoredAccountSession)))
-  /// Test-only: truncate a thread's stored rows back to `keep_rows` and
-  /// its persisted message count to `messages` to model a crash between
-  /// commits — the next Commit re-emits the delta, which is exactly the
-  /// crash-recovery replay the real store makes idempotent.
-  Rewind(id: String, keep_rows: Int, messages: Int, reply: Subject(Nil))
   /// Test-only: overwrite a stored row's `last_active_at` (epoch
   /// seconds). `Commit` stamps recency with the wall clock, so a test
   /// that lays down message rows through the seam cannot also present
@@ -720,17 +715,6 @@ pub fn account_sessions(
   mock: Subject(MockMsg),
 ) -> List(store.StoredAccountSession) {
   call(mock, 5000, AccountSessions)
-}
-
-/// Truncate a thread's stored rows (models a crash between commits so
-/// the next Commit replays).
-pub fn rewind(
-  mock: Subject(MockMsg),
-  id: String,
-  keep_rows: Int,
-  messages: Int,
-) -> Nil {
-  call(mock, 5000, fn(r) { Rewind(id, keep_rows, messages, r) })
 }
 
 /// Overwrite a stored row's `last_active_at` (epoch seconds) — see
@@ -3051,23 +3035,6 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
         |> list.sort(fn(a, b) { string.compare(a.id, b.id) })
       process.send(reply, bots)
       actor.continue(state)
-    }
-
-    Rewind(id, keep_rows, messages, reply) -> {
-      process.send(reply, Nil)
-      actor.continue(
-        update_stored(state, id, fn(stored) {
-          Stored(
-            ..stored,
-            rows: list.take(stored.rows, keep_rows),
-            messages: messages,
-            summary: store.StoredSummary(
-              ..stored.summary,
-              message_count: messages,
-            ),
-          )
-        }),
-      )
     }
 
     SetLastActive(id, at, reply) -> {

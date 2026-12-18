@@ -639,7 +639,7 @@ fn case_bot_channels_invariants(s: Store) -> Result(Nil, String) {
         ..make_summary("c1", "p1", Some("b1"), Some("p"), now),
         message_count: 3,
       ),
-      "sys",
+      "channel-bot-sys",
     ),
   ))
   use _ <- result.try(expect_ok(
@@ -753,6 +753,11 @@ fn case_bot_channels_invariants(s: Store) -> Result(Nil, String) {
     "c1 model preserved",
     c1_after_bot.summary.model,
     "alias-1",
+  ))
+  use _ <- result.try(expect_eq(
+    "c1 system_prompt preserved",
+    c1_after_bot.system_prompt,
+    "channel-bot-sys",
   ))
 
   // PruneNeverUsed: parent-with-children guard + env ceiling + age + pin + manual title.
@@ -1365,6 +1370,11 @@ fn case_providers_and_bots(s: Store) -> Result(Nil, String) {
   ))
   use _ <- result.try(expect_eq("p1 renamed", p1_kept.name, "OpenAI-Renamed"))
   use _ <- result.try(expect_eq(
+    "p1 base_url updated",
+    p1_kept.base_url,
+    "http://new.test/v1",
+  ))
+  use _ <- result.try(expect_eq(
     "p1 key kept",
     p1_kept.api_key_encrypted,
     Some(env1),
@@ -1376,12 +1386,25 @@ fn case_providers_and_bots(s: Store) -> Result(Nil, String) {
     p1_kept.created_at,
     test_epoch,
   ))
+  use _ <- result.try(expect_true(
+    "p1 updated_at bumped",
+    p1_kept.updated_at > test_epoch && p1_kept.updated_at < 9_999_999_999,
+  ))
   use _ <- result.try(expect_eq("p1 enabled false", p1_kept.enabled, False))
 
-  // Rename collision refused.
+  // Rename collision refused and leaves p1 unchanged.
   use _ <- result.try(expect_err(
     "update provider rename collision",
     s.update_provider(make_provider("p1", "Local", None), False),
+  ))
+  use p1_after_collision <- result.try(expect_ok(
+    "get p1 after rename collision",
+    s.get_provider("p1"),
+  ))
+  use _ <- result.try(expect_eq(
+    "p1 unchanged after rename collision",
+    p1_after_collision.name,
+    "OpenAI-Renamed",
   ))
 
   // replace_key=True replaces envelope, then clears to keyless (None).
@@ -1415,6 +1438,7 @@ fn case_providers_and_bots(s: Store) -> Result(Nil, String) {
     p1_none.api_key_encrypted,
     None,
   ))
+  use _ <- result.try(expect_eq("p1 version 3", p1_none.key_version, 3))
 
   // Bots: tools tri-state (None vs Some([]) vs Some([...])), CI-unique name,
   // allow_inbound, workspace policies, FK guards.
@@ -1621,6 +1645,11 @@ fn case_providers_and_bots(s: Store) -> Result(Nil, String) {
     s.count_bots_for_provider("p1"),
   ))
   use _ <- result.try(expect_eq("bot count 1", bc, 1))
+  use bc2 <- result.try(expect_ok(
+    "count_bots_for_provider p2",
+    s.count_bots_for_provider("p2"),
+  ))
+  use _ <- result.try(expect_eq("bot count p2 0", bc2, 0))
   use _ <- result.try(expect_err(
     "delete_provider blocked by thread+bot",
     s.delete_provider("p1"),
@@ -1716,6 +1745,10 @@ fn case_nodes_and_pairing_grants(s: Store) -> Result(Nil, String) {
   use _ <- result.try(expect_err(
     "get_thread_node wrong thread",
     s.get_thread_node("t1", "fresh-box"),
+  ))
+  use _ <- result.try(expect_err(
+    "get_thread_node ghost",
+    s.get_thread_node("t1", "ghost"),
   ))
   use all_n <- result.try(expect_ok("list_nodes", s.list_nodes()))
   use _ <- result.try(

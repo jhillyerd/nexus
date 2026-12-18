@@ -342,16 +342,12 @@ pub fn by_names_with_merges_catalogs_test() {
   let assert Ok(compiled_only) =
     tools.by_names_with(cfg, dict.new(), ["web_fetch"])
   should.equal(list.map(compiled_only, tools.tool_name), ["web_fetch"])
-}
-
-/// Codemode still registers LAST over the full sibling list — provider
-/// tools included, so a script can call them like any sibling.
-pub fn by_names_with_codemode_last_over_providers_test() {
-  let cfg = config.Config(..test_config(), codemode: True)
-  let providers = dict.from_list([#("p__one", stub_spec("p__one"))])
-  let assert Ok(specs) =
-    tools.by_names_with(cfg, providers, ["p__one", "codemode"])
-  should.equal(list.map(specs, tools.tool_name), ["p__one", "codemode"])
+  // Codemode still registers LAST over the full sibling list — provider
+  // tools included, so a script can call them like any sibling.
+  let cm_cfg = config.Config(..cfg, codemode: True)
+  let assert Ok(reordered) =
+    tools.by_names_with(cm_cfg, providers, ["codemode", "p__one"])
+  should.equal(list.map(reordered, tools.tool_name), ["p__one", "codemode"])
 }
 
 /// The SDK answers an unknown tool name with an honest ToolErr — the

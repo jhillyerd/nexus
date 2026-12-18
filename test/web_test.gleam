@@ -650,7 +650,7 @@ pub fn m3_page_hosts_server_component_test() {
   should.be_false(string.contains(html, "innerHTML"))
   should.be_true(string.contains(html, "<lustre-server-component"))
   should.be_true(string.contains(html, "route=\"/ws\""))
-  should.be_true(string.contains(html, "/lustre/runtime.mjs"))
+  should.be_true(string.contains(html, "/lustre/runtime.mjs\""))
   should.be_true(string.contains(html, "type=\"module\""))
   // Styling is the vendored, self-hosted Pico baseline (never a CDN link).
   should.be_true(string.contains(
@@ -661,7 +661,9 @@ pub fn m3_page_hosts_server_component_test() {
   // runtime adopts document stylesheets in document order into the shadow
   // root, so Pico is the baseline and css() overrides it.
   should.be_true(string.contains(html, "/css/pico.min.css\">\n<style>"))
-  // The token never enters JavaScript: no inline script beyond the module.
+  // Phase 1 auth: clean cookie-authenticated URLs, no `?token=` query params
+  // or embedded bearer tokens in JavaScript.
+  should.be_false(string.contains(html, "?token="))
   should.be_false(string.contains(html, "Bearer"))
 }
 
@@ -762,17 +764,6 @@ pub fn m3_page_autoscroll_script_test() {
   should.be_false(string.contains(html, "if (e.deltaY < 0) unpin();"))
 }
 
-/// Phase 1 auth removes `?token=` from browser URLs: `page.html()` emits clean
-/// asset and WebSocket URLs and never embeds bearer tokens.
-pub fn m3_page_uses_clean_cookie_urls_test() {
-  let html = nexus_page.html()
-  should.be_true(string.contains(html, "/lustre/runtime.mjs\""))
-  should.be_true(string.contains(html, "route=\"/ws\""))
-  should.be_true(string.contains(html, "/css/pico.min.css\""))
-  should.be_false(string.contains(html, "?token="))
-  should.be_false(string.contains(html, "Bearer"))
-}
-
 /// thread_js mirrors the selection into the address bar so a thread has
 /// a shareable RESTful URL (/threads/<id>), and drives back/forward from
 /// it. The contract, in the order it runs: the PAGE url names the thread
@@ -853,11 +844,6 @@ pub fn m3_page_thread_url_script_test() {
     html,
     "if (epoch !== navEpoch) { stopRetry(); return; }\n      if (current !== null && current !== armedId) { stopRetry(); return; }\n      giveUpOrReload();\n    }, 2050);",
   ))
-  should.be_true(string.contains(
-    html,
-    "      if (epoch !== navEpoch) { stopRetry(); return; }",
-  ))
-  should.be_true(string.contains(html, "      giveUpOrReload();\n"))
   // popstate drives the server's Select path through a synthetic click
   // on the row, never by touching the rendered tree's content.
   should.be_true(string.contains(html, "window.addEventListener('popstate'"))

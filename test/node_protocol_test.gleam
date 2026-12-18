@@ -389,6 +389,14 @@ pub fn decode_event_round_trip_test() {
       node_protocol.UserLine("hello", Some(1000), Some("system")),
     ),
     #(
+      thread.UserEcho("attached targets: workspace.", None, Some("system")),
+      node_protocol.UserLine(
+        "attached targets: workspace.",
+        None,
+        Some("system"),
+      ),
+    ),
+    #(
       thread.UserEcho("hello", None, None),
       node_protocol.UserLine("hello", None, None),
     ),
@@ -471,20 +479,6 @@ pub fn decode_turn_done_stats_test() {
         tool_call_deltas: 0,
       ),
       None,
-    )),
-  )
-}
-
-pub fn decode_user_author_optional_test() {
-  node_protocol.decode_server_frame(
-    "{\"v\":1,\"type\":\"user\",\"text\":\"attached targets: workspace.\","
-    <> "\"at\":null,\"author\":\"system\"}",
-  )
-  |> should.equal(
-    Ok(node_protocol.UserLine(
-      "attached targets: workspace.",
-      None,
-      Some("system"),
     )),
   )
 }

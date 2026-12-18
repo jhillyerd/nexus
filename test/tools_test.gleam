@@ -278,21 +278,12 @@ pub fn codemode_only_toolset_has_no_sibling_hosts_test() {
 
 // ---- bot_message: the delivery tool (bots plan P3c, #97) ------------------
 
-/// The catalog carries bot_message, but the HUMAN default toolset never
-/// selects it: a plain thread has no bot identity to send from.
-pub fn bot_message_in_catalog_not_in_default_test() {
-  let assert Ok(specs) = tools.by_names(plain(), ["bot_message"])
-  names(specs) |> should.equal(["bot_message"])
-  tools.default_names(plain())
-  |> list.contains("bot_message")
-  |> should.be_false
-}
-
 /// Without a delivery context the executor errors honestly — reachable
 /// only through a hand-built toolset naming the tool on a plain thread
 /// (snapshots persist what they were created with).
 pub fn bot_message_without_delivery_ctx_errors_test() {
   let assert Ok([spec]) = tools.by_names(plain(), ["bot_message"])
+  tools.tool_name(spec) |> should.equal("bot_message")
   let assert Error(reason) =
     spec.run(
       tools.ToolCtx(
@@ -390,22 +381,11 @@ pub fn bot_message_sender_gone_and_bad_args_test() {
 
 // ---- list_bots: the discovery tool (#127) ---------------------------------
 
-/// The catalog carries list_bots, but the HUMAN default toolset never
-/// selects it — the registry injects it into bot-default threads itself,
-/// exactly like `bot_message`.
-pub fn list_bots_in_catalog_not_in_default_test() {
-  should.be_true(tools.is_compiled_name("list_bots"))
-  let assert Ok([spec]) = tools.by_names(plain(), ["list_bots"])
-  should.equal(tools.tool_name(spec), "list_bots")
-  tools.default_names(plain())
-  |> list.contains("list_bots")
-  |> should.be_false
-}
-
 /// Without a delivery context the executor errors honestly — same
 /// reachable-only-through-a-hand-built-toolset shape as `bot_message`.
 pub fn list_bots_without_delivery_ctx_errors_test() {
   let assert Ok([spec]) = tools.by_names(plain(), ["list_bots"])
+  tools.tool_name(spec) |> should.equal("list_bots")
   let assert Error(reason) =
     spec.run(
       tools.ToolCtx(

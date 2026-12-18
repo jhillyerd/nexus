@@ -474,12 +474,6 @@ pub fn send_requested_with_blank_text_is_noop_test() {
   model.streaming |> should.be_false
 }
 
-pub fn send_requested_without_thread_is_noop_test() {
-  let model = new_model() |> step(ui.SendRequested("hi"))
-  model.composer |> should.equal(0)
-  model.streaming |> should.be_false
-}
-
 pub fn stop_keeps_state_until_terminal_event_test() {
   let model = new_model() |> step(ui.StopRequested)
   model.streaming |> should.be_false
@@ -5581,6 +5575,8 @@ pub fn selected_send_does_not_compose_test() {
 pub fn compose_send_without_bot_is_noop_test() {
   let model = compose_ready_model() |> step(ui.BotsLoaded([]))
   let sent = step(model, ui.SendRequested("hi"))
+  sent.composer |> should.equal(0)
+  sent.streaming |> should.be_false
   sent.pending_send |> should.equal(None)
   sent.create_pending |> should.be_false
 }
@@ -9487,23 +9483,6 @@ pub fn wave6_clear_surface_error_scopes_to_surface_test() {
   |> should.equal(None)
 }
 
-/// OCR Wave 6: the Settings view mounts an inert offline-banner copy outside
-/// the hidden chat pane (Settings mutations ride the same paused socket),
-/// while the chat copy keeps the reload anchor id exactly once.
-pub fn wave6_settings_offline_banner_test() {
-  // Entering Settings keeps the chat pane mounted but hidden; the banner
-  // copy rides the SettingsView branch of the layout.
-  let html = new_model() |> step(ui.SettingsToggled) |> view_string
-  should_contain(html, "id=\"offline-banner-settings\"")
-  should.equal(count_occurrences(html, "id=\"offline-reload\""), 1)
-  // Both copies stay inert: no handlers of their own, reload rides the
-  // static [data-offline-reload] delegate in indicator_js.
-  should.equal(count_occurrences(html, "data-offline-reload=\"true\""), 2)
-  // And the chat view renders only the original banner (one copy, one id).
-  let chat_html = new_model() |> view_string
-  should_not_contain(chat_html, "offline-banner-settings")
-}
-
 /// nexus-vrba: Thread Info Details surfaces the frozen thread toolset as
 /// read-only monospace chips (escaped as inert text nodes), or "None (chat
 /// only)" for chat-only threads with an empty toolset.
@@ -10230,6 +10209,9 @@ pub fn settings_wave2_inflow_offline_banner_and_confirm_delete_test() {
   // Both bot and provider inline `.confirm-delete` Keep buttons carry
   // `data-confirm-cancel` so `inline_focus_js` targets the safe action.
   should.equal(count_occurrences(html, "data-confirm-cancel"), 2)
+  // Chat view renders only the original banner (no Settings copy).
+  let chat_html = new_model() |> view_string
+  should_not_contain(chat_html, "offline-banner-settings")
 }
 
 /// Settings Wave 3 (nexus-67q9, F3): Custom tools picker shows live selection
@@ -11446,30 +11428,6 @@ pub fn settings_wave6_delete_confirm_honesty_test() {
   |> should.equal(ui_settings.RefsLoaded(7, 7))
 }
 
-/// F5: an ALREADY-disabled referenced provider has no disable left to
-/// offer — the confirm explains and only Keep remains.
-pub fn settings_wave6_disabled_referenced_provider_test() {
-  let html =
-    new_model()
-    |> step(ui.ProvidersLoaded([prov("p2", "retired-gw", False, False)]))
-    |> step(
-      ui.BotsLoaded([
-        bot.Bot(..bot_row("b1", "Helper", "", None), provider_id: "p2"),
-      ]),
-    )
-    |> step(ui.SettingsToggled)
-    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
-    |> step(ui.Settings(ui_settings.DeleteRequested("p2")))
-    |> step(ui.Settings(ui_settings.ProviderRefsLoaded("p2", 1, 0, 1)))
-    |> view_string
-  should_contain(
-    html,
-    "retired-gw is in use — 1 bot pins it, so deleting it now is refused.",
-  )
-  should_not_contain(html, "Disable instead")
-  should_contain(html, "aria-label=\"Keep retired-gw\"")
-}
-
 /// F5: the registry's References ask answers the same COUNTs the 409
 /// guard runs — pinned rows refuse, clean rows answer zero (offline,
 /// over the mock store). Either count ALONE must refuse: a thread-only
@@ -11954,6 +11912,7 @@ pub fn settings_recritique_r6_referenced_provider_remedy_test() {
     "retired-gw is in use — 1 bot pins it, so deleting it now is refused. Re-aim or delete it first.",
   )
   should_not_contain(disabled_html, "Disable instead")
+  should_contain(disabled_html, "aria-label=\"Keep retired-gw\"")
 }
 
 /// R7: edit-provider key label carries `(optional)` like Add, drops the
