@@ -4972,7 +4972,19 @@ fn users_section(
           [
             attr.id("user-add-toggle"),
             attr.type_("button"),
+            attr.class(case state.user_add_open {
+              True -> "settings-add-btn on"
+              False -> "settings-add-btn"
+            }),
+            attr.aria("expanded", case state.user_add_open {
+              True -> "true"
+              False -> "false"
+            }),
             event.on_click(UserAddToggled),
+            ..case state.user_add_open {
+              True -> [attr.aria("controls", "user-add-form")]
+              False -> []
+            }
           ],
           [
             html.text(case state.user_add_open {
@@ -5306,12 +5318,23 @@ fn providers_section(
       attr.hidden(state.tab != ProvidersTab),
     ],
     [
-      // One header row: title left, Add right (ui-polish F7). The page
-      // itself is the settings surface the header button toggles, so the
-      // section head names only its category — the rail carries the
-      // between-category navigation.
-      html.div([attr.class("section-head")], [
-        html.h2([], [html.text("Providers")]),
+      // One header row: title + subtitle left, Add right (standardized
+      // across all 6 Settings tabs). The page itself is the settings
+      // surface the header button toggles, so the section head names only
+      // its category — the rail carries the between-category navigation.
+      html.header([attr.class("settings-sec-head")], [
+        html.div([], [
+          html.h2([], [html.text("Providers")]),
+          html.p([attr.class("settings-sec-sub")], [
+            // The no-break space binds the last two words (Wave 5, F28): at
+            // phone widths the paragraph used to orphan "back." on its own
+            // line.
+            html.text(
+              "Providers are OpenAI-compatible endpoints. Keys are encrypted "
+              <> "at rest and never shown\u{a0}back.",
+            ),
+          ]),
+        ]),
         // Wave 5 (F23/F10): the header buttons' compact scale plus the
         // disclosure contract — the button announces and visually holds
         // the add dialog's open state.
@@ -5319,27 +5342,18 @@ fn providers_section(
           [
             attr.id("add-provider"),
             attr.type_("button"),
+            attr.class(case state.open {
+              True -> "settings-add-btn on"
+              False -> "settings-add-btn"
+            }),
             attr.aria("controls", "add-provider-dialog"),
             attr.aria("expanded", case state.open {
               True -> "true"
               False -> "false"
             }),
             event.on_click(AddToggled),
-            ..case state.open {
-              True -> [attr.class("on")]
-              False -> []
-            }
           ],
           [html.text("Add")],
-        ),
-      ]),
-      html.p([attr.class("muted")], [
-        // The no-break space binds the last two words (Wave 5, F28): at
-        // phone widths the paragraph used to orphan "back." on its own
-        // line.
-        html.text(
-          "Providers are OpenAI-compatible endpoints. Keys are encrypted "
-          <> "at rest and never shown\u{a0}back.",
         ),
       ]),
       add_provider_form(state),
@@ -5411,8 +5425,17 @@ fn bots_section(
       attr.hidden(state.tab != BotsTab),
     ],
     [
-      html.div([attr.class("section-head")], [
-        html.h2([], [html.text("Bots")]),
+      html.header([attr.class("settings-sec-head")], [
+        html.div([], [
+          html.h2([], [html.text("Bots")]),
+          html.p([attr.class("settings-sec-sub")], [
+            html.text(
+              "A bot is a named profile — provider, model, system prompt — "
+              <> "that a new thread is created from. Existing threads keep "
+              <> "what they froze at creation.",
+            ),
+          ]),
+        ]),
         // Wave 5 (F23/F10): same compact scale and disclosure contract
         // as the Providers Add button above; the click still carries the
         // select's default (the first provider) so the model combobox
@@ -5421,6 +5444,10 @@ fn bots_section(
           [
             attr.id("add-bot"),
             attr.type_("button"),
+            attr.class(case no_providers, state.bots_open {
+              False, True -> "settings-add-btn on"
+              _, _ -> "settings-add-btn"
+            }),
             attr.disabled(no_providers),
             attr.title(case no_providers {
               True -> "Add a provider first"
@@ -5439,24 +5466,13 @@ fn bots_section(
             // One trailing spread: aria-controls only while the
             // controlled dialog is actually rendered — without a
             // provider the add-bot dialog does not exist (cubic PR
-            // review) — and the `.on` open-state tint.
-            ..case no_providers, state.bots_open {
-              True, _ -> []
-              False, True -> [
-                attr.aria("controls", "add-bot-dialog"),
-                attr.class("on"),
-              ]
-              False, False -> [attr.aria("controls", "add-bot-dialog")]
+            // review).
+            ..case no_providers {
+              True -> []
+              False -> [attr.aria("controls", "add-bot-dialog")]
             }
           ],
           [html.text("Add")],
-        ),
-      ]),
-      html.p([attr.class("muted")], [
-        html.text(
-          "A bot is a named profile — provider, model, system prompt — "
-          <> "that a new thread is created from. Existing threads keep "
-          <> "what they froze at creation.",
         ),
       ]),
       case provider_list, bot_list, providers_seen, bots_seen {
@@ -10296,14 +10312,16 @@ fn plugins_section(
       attr.hidden(state.tab != PluginsTab),
     ],
     [
-      html.div([attr.class("section-head")], [
-        html.h3([], [html.text("Plugins")]),
-      ]),
-      html.p([attr.class("muted")], [
-        html.text(
-          "Enable and configure compiled-in plugins. Enabled plugin tools "
-          <> "appear in the Bot tool picker.",
-        ),
+      html.header([attr.class("settings-sec-head")], [
+        html.div([], [
+          html.h2([], [html.text("Plugins")]),
+          html.p([attr.class("settings-sec-sub")], [
+            html.text(
+              "Enable and configure compiled-in plugins. Enabled plugin tools "
+              <> "appear in the Bot tool picker.",
+            ),
+          ]),
+        ]),
       ]),
       case plugin_list, plugins_seen {
         [], Loading | [], Retrying -> loading_line()
@@ -10757,24 +10775,38 @@ fn mcp_section(
       attr.hidden(state.tab != McpTab),
     ],
     [
-      html.div([attr.class("section-head")], [
-        html.h3([], [html.text("MCP Servers")]),
+      html.header([attr.class("settings-sec-head")], [
+        html.div([], [
+          html.h2([], [html.text("MCP Servers")]),
+          html.p([attr.class("settings-sec-sub")], [
+            html.text(
+              "Configure stdio or Streamable HTTP MCP servers. Enabled server "
+              <> "tools appear in the Bot tool picker. Environment variables and "
+              <> "HTTP headers are encrypted at rest, and stdio children run with "
+              <> "a scrubbed allowlist environment.",
+            ),
+          ]),
+        ]),
         html.button(
           [
             attr.id("add-mcp-btn"),
             attr.type_("button"),
+            attr.class(case state.mcp_open {
+              True -> "settings-add-btn on"
+              False -> "settings-add-btn"
+            }),
             attr.disabled(option.is_some(state.pending_op)),
+            attr.aria("expanded", case state.mcp_open {
+              True -> "true"
+              False -> "false"
+            }),
             event.on_click(McpAddToggled),
+            ..case state.mcp_open {
+              True -> [attr.aria("controls", "add-mcp-dialog")]
+              False -> []
+            }
           ],
           [html.text("Add MCP server")],
-        ),
-      ]),
-      html.p([attr.class("muted")], [
-        html.text(
-          "Configure stdio or Streamable HTTP MCP servers. Enabled server "
-          <> "tools appear in the Bot tool picker. Environment variables and "
-          <> "HTTP headers are encrypted at rest, and stdio children run with "
-          <> "a scrubbed allowlist environment.",
         ),
       ]),
       case state.mcp_open {

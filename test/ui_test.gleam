@@ -11013,17 +11013,18 @@ pub fn settings_wave5_nav_counts_disclosure_and_header_test() {
     "type=\"button\">Providers<span class=\"settings-tab-count\">1</span></button>",
   )
 
-  // F10/F23: the Add buttons carry the disclosure contract; closed, no
-  // `.on` class (attrs render alphabetically).
+  // F10/F23: the Add buttons carry the shared compact `.settings-add-btn`
+  // class and disclosure contract; closed, no `.on` class (attrs render
+  // alphabetically).
   should_contain(
     base,
-    "aria-controls=\"add-provider-dialog\" aria-expanded=\"false\" id=\"add-provider\" type=\"button\">Add</button>",
+    "aria-controls=\"add-provider-dialog\" aria-expanded=\"false\" class=\"settings-add-btn\" id=\"add-provider\" type=\"button\">Add</button>",
   )
   // The bot Add button is enabled here (a provider exists to template
   // from) and carries the same disclosure pair.
   should_contain(
     base,
-    "aria-controls=\"add-bot-dialog\" aria-expanded=\"false\" id=\"add-bot\" title=\"Add a new bot\" type=\"button\">Add</button>",
+    "aria-controls=\"add-bot-dialog\" aria-expanded=\"false\" class=\"settings-add-btn\" id=\"add-bot\" title=\"Add a new bot\" type=\"button\">Add</button>",
   )
   // Without a provider the add-bot dialog does not render, so the
   // disabled button must not reference it (cubic PR review).
@@ -11078,12 +11079,12 @@ pub fn settings_wave5_nav_counts_disclosure_and_header_test() {
     |> view_string
   should_contain(
     adding,
-    "aria-controls=\"add-provider-dialog\" aria-expanded=\"true\" class=\"on\" id=\"add-provider\" type=\"button\">Add</button>",
+    "aria-controls=\"add-provider-dialog\" aria-expanded=\"true\" class=\"settings-add-btn on\" id=\"add-provider\" type=\"button\">Add</button>",
   )
   // The closed sibling Add button stays down.
   should_contain(
     adding,
-    "aria-controls=\"add-bot-dialog\" aria-expanded=\"false\" id=\"add-bot\" title=\"Add a new bot\" type=\"button\">Add</button>",
+    "aria-controls=\"add-bot-dialog\" aria-expanded=\"false\" class=\"settings-add-btn\" id=\"add-bot\" title=\"Add a new bot\" type=\"button\">Add</button>",
   )
 
   // F8 (chat side): the header goes back to plain — no class, thread
@@ -13663,4 +13664,148 @@ pub fn ui_account_and_users_api_keys_test() {
       ui.Settings(ui_settings.UserApiKeyRevokeArmed("key_bob_1")),
     )
   should_contain(view_string(armed), "Confirm revoke")
+}
+
+/// Settings shell remediation (nexus-5gxk):
+/// - F7 / F5: all 6 Settings tabs (Bots, Providers, Plugins, MCP, Users,
+///   Account) standardize on `<header class="settings-sec-head">` with
+///   `<h2>` + `<p class="settings-sec-sub">` (no h1 -> h3 skip on Plugins
+///   or MCP, no sidebar `.section-head` bleed inside `#settings-page`), and
+///   all section Add buttons share `.settings-add-btn` + disclosure state.
+/// - F8 part 1: outer viewport scroll lives on `#layout.settings-mode`, not
+///   the centered `.settings-page` container.
+/// - F2 (P0): mobile `@media (max-width: 900px)` `.settings-nav` scrolls
+///   horizontally with non-shrinking `white-space: nowrap` tabs.
+/// - F9 (P2): `.discard-confirm` uses `var(--pico-border-radius)` and
+///   `var(--nexus-status-warn)` with no undefined `--radius` / `--pico-warning`
+///   / `#ffc94d`.
+pub fn settings_shell_remediation_headers_scroll_mobile_nav_and_tokens_test() {
+  let model =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.SettingsToggled)
+
+  // Render `ui_settings.view` directly so assertions are strictly scoped to
+  // `#settings-page` (excluding the sidebar's `.section-head` and any
+  // top-level shell dialogs).
+  let settings_html =
+    ui_settings.view(
+      model.settings,
+      model.principal,
+      model.provider_list,
+      model.bot_list,
+      model.plugin_list,
+      model.mcp_list,
+      model.account_list,
+      model.api_key_list,
+      model.providers_seen,
+      model.bots_seen,
+      model.plugins_seen,
+      model.mcp_seen,
+      model.accounts_seen,
+      model.api_keys_seen,
+      model.settings_error,
+    )
+    |> element.to_string
+  should_not_contain(settings_html, "class=\"section-head\"")
+
+  // All 6 tabs use `<header class="settings-sec-head">` with `<h2>` and
+  // `<p class="settings-sec-sub">` (no `<h3>Plugins</h3>` or
+  // `<h3>MCP Servers</h3>` heading skip).
+  should_not_contain(settings_html, "<h3>Plugins</h3>")
+  should_not_contain(settings_html, "<h3>MCP Servers</h3>")
+  list.each(
+    ["Bots", "Providers", "Plugins", "MCP Servers", "Users", "Account"],
+    fn(title) {
+      should_contain(
+        settings_html,
+        "<header class=\"settings-sec-head\"><div><h2>"
+          <> title
+          <> "</h2><p class=\"settings-sec-sub\">",
+      )
+    },
+  )
+
+  // All 4 Add buttons share `.settings-add-btn` and carry closed
+  // disclosure state at rest (conditional `aria-controls` absent while
+  // the MCP dialog and Users inline form are unmounted).
+  should_contain(
+    settings_html,
+    "aria-expanded=\"false\" class=\"settings-add-btn\" id=\"add-mcp-btn\" type=\"button\">Add MCP server</button>",
+  )
+  should_contain(
+    settings_html,
+    "aria-expanded=\"false\" class=\"settings-add-btn\" id=\"user-add-toggle\" type=\"button\">Add user</button>",
+  )
+
+  // Opening the MCP dialog and Users inline form flips each button to
+  // `aria-expanded="true"`, `.settings-add-btn on`, and wires `aria-controls`.
+  let mcp_open_html =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.McpTab)))
+    |> step(ui.Settings(ui_settings.McpAddToggled))
+    |> view_string
+  should_contain(
+    mcp_open_html,
+    "aria-controls=\"add-mcp-dialog\" aria-expanded=\"true\" class=\"settings-add-btn on\" id=\"add-mcp-btn\" type=\"button\">Add MCP server</button>",
+  )
+
+  let user_open_html =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.UsersTab)))
+    |> step(ui.Settings(ui_settings.UserAddToggled))
+    |> view_string
+  should_contain(
+    user_open_html,
+    "aria-controls=\"user-add-form\" aria-expanded=\"true\" class=\"settings-add-btn on\" id=\"user-add-toggle\" type=\"button\">Close</button>",
+  )
+
+  // Page CSS contracts: outer scroll, mobile nav overflow, shared Add
+  // button class, and `.discard-confirm` tokens.
+  let sheet = page.html()
+  should_contain(
+    sheet,
+    "#layout.settings-mode { display: block; overflow-y: auto; }",
+  )
+  should_not_contain(sheet, ".settings-page { overflow-y: auto;")
+  should_contain(
+    sheet,
+    ".settings-sec-head > div { flex: 1 1 14rem; min-width: 0; }",
+  )
+  should_contain(
+    sheet,
+    "#app .settings-add-btn { font-size: var(--nexus-text-sm); padding: .28rem .7rem; flex-shrink: 0; }",
+  )
+  should_contain(sheet, "#app .settings-add-btn.on {")
+  should_not_contain(sheet, "#app #add-provider, #app #add-bot")
+
+  let assert Ok(#(_, mobile_sheet)) =
+    string.split_once(sheet, "@media (max-width: 900px) {")
+  should_contain(
+    mobile_sheet,
+    "overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch;",
+  )
+  should_contain(
+    mobile_sheet,
+    ".settings-nav::-webkit-scrollbar { display: none; }",
+  )
+  should_contain(
+    mobile_sheet,
+    "#app .settings-tab { flex: 0 0 auto; white-space: nowrap; text-align: center; border-radius: 7px; }",
+  )
+
+  should_contain(
+    sheet,
+    "border: 1px solid color-mix(in srgb, var(--nexus-status-warn) 45%, transparent);",
+  )
+  should_contain(sheet, "border-radius: var(--pico-border-radius);")
+  should_contain(
+    sheet,
+    "background: color-mix(in srgb, var(--nexus-status-warn) 10%, transparent);",
+  )
+  should_not_contain(sheet, "var(--radius)")
+  should_not_contain(sheet, "--pico-warning")
+  should_not_contain(sheet, "#ffc94d")
 }

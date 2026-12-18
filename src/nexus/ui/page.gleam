@@ -2179,7 +2179,7 @@ header h1 { font-size: var(--nexus-text-brand); margin: 0; flex-shrink: 0; }
      mobile breakpoint below always had explicit rows and never showed
      it). minmax(0,1fr) keeps the row exactly the container height, so
      #chat -> #log-wrap -> #log clamp in sequence and #log scrolls. */
-#layout.settings-mode { grid-template-columns: minmax(0,1fr); }
+#layout.settings-mode { display: block; overflow-y: auto; }
 #layout.settings-mode > aside, #layout.settings-mode > main,
 #layout.settings-mode > .drawer-backdrop { display: none; }
 aside { overflow-y: auto; padding: .8rem; border-right: 1px solid
@@ -2332,9 +2332,9 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 .discard-confirm {
   display: flex; flex-wrap: wrap; align-items: center; gap: .6rem;
   margin: .7rem 1rem 0; padding: .55rem .8rem;
-  border: 1px solid color-mix(in srgb, var(--pico-warning, #ffc94d) 45%, transparent);
-  border-radius: var(--radius);
-  background: color-mix(in srgb, var(--pico-warning, #ffc94d) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--nexus-status-warn) 45%, transparent);
+  border-radius: var(--pico-border-radius);
+  background: color-mix(in srgb, var(--nexus-status-warn) 10%, transparent);
   font-size: var(--nexus-text-sm); }
 #app .bot-pop .discard-confirm { margin-bottom: .7rem; }
 .discard-confirm-msg { font-weight: 500; }
@@ -2368,11 +2368,11 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
    the section h2 had collapsed to nearly body size and the dialog h3 to
    a hair above it — 15px body / 16.5px h3 / 19.5px h2 reads as a scale
    again. */
-.settings-page { overflow-y: auto; padding: 1.2rem 1.2rem 2.5rem; display: flex; flex-direction: row;
+.settings-page { width: 100%; padding: 1.2rem 1.2rem 2.5rem; display: flex; flex-direction: row;
   gap: 1.4rem; max-width: 58rem; margin-inline: auto;
   --nexus-text-meta: .8rem; --nexus-text-label: .8rem; }
 /* Wave 5 (F19): the rail sticks while long sections scroll — sticky
-   against `.settings-page`'s scrollport (align-self: flex-start keeps
+   against `#layout.settings-mode`'s scrollport (align-self: flex-start keeps
    the sticky box at its natural height instead of stretching to the
    page's, which is what makes sticky work in a flex row at all). */
 .settings-nav { display: flex; flex-direction: column; gap: .3rem; width: 8.5rem; flex-shrink: 0;
@@ -2389,6 +2389,7 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 #app .settings-page h3 { margin: 0; font-size: 1rem; }
 .settings-sec-head { display: flex; align-items: flex-start; justify-content: space-between;
   gap: .75rem; flex-wrap: wrap; border: none; padding: 0; }
+.settings-sec-head > div { flex: 1 1 14rem; min-width: 0; }
 .settings-sec-sub { margin: .15rem 0 0; font-size: var(--nexus-text-sm);
   color: var(--pico-muted-color); }
 .account-summary, .account-password-box, .account-api-keys-box { display: flex; flex-direction: column; gap: .75rem;
@@ -2537,12 +2538,13 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 .badge.warn { color: var(--nexus-status-warn);
   border-color: color-mix(in srgb, var(--nexus-status-warn) 45%, transparent);
   background: color-mix(in srgb, var(--nexus-status-warn) 8%, transparent); }
-/* Wave 5 (F23/F10): the section-head Add buttons take the header
-   buttons' compact scale (#new-thread/.open-settings-btn) instead of
-   the full #app button CTA size, and their `.on` state (the add dialog
-   is open) tints like the active rail tab. */
-#app #add-provider, #app #add-bot { font-size: var(--nexus-text-sm); padding: .28rem .7rem; }
-#app #add-provider.on, #app #add-bot.on { border-color: var(--pico-primary); color: var(--pico-primary);
+/* Wave 5 (F23/F10), unified across all Settings tabs: the section-head
+   Add buttons take the header buttons' compact scale
+   (#new-thread/.open-settings-btn) instead of the full #app button CTA
+   size, and their `.on` state (the add dialog/form is open) tints like
+   the active rail tab. */
+#app .settings-add-btn { font-size: var(--nexus-text-sm); padding: .28rem .7rem; flex-shrink: 0; }
+#app .settings-add-btn.on { border-color: var(--pico-primary); color: var(--pico-primary);
   background: color-mix(in srgb, var(--pico-primary) 8%, transparent); }
 /* The add/edit form is a bordered card with a heading (F7) — the add
    form used to be three bare stacked inputs. The heading mirrors the
@@ -3421,7 +3423,6 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
   #app .crumb { max-width: 45%; }
   #app #info-btn { margin-left: auto; }
   #layout { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr); }
-  #layout.settings-mode { grid-template-rows: minmax(0,1fr); }
   /* Wave 2 (F7): hide the sidebar behind a slide-over drawer below 900px
      so `#chat` gets full viewport height while reading and composing. */
   aside { display: none; position: absolute; top: 0; bottom: 0; left: 0;
@@ -3437,16 +3438,20 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
     font-size: var(--nexus-text-title); line-height: 1; color: var(--pico-muted-color); }
   #app #drawer-close:hover, #app #drawer-close:focus { color: var(--pico-color); }
   /* Tab rail stacks above the section on mobile: the tabs become a
-     horizontal row of equal-width buttons along the top of the page,
-     framed as a segmented track (Wave 5, F22) — a quiet inset well the
-     active tab tints out of, mirroring the dialog tablist's language.
-     Sticky rail is a desktop-column affordance; off it goes here. */
+     horizontally scrollable row of natural-width buttons along the top
+     of the page, framed as a segmented track (Wave 5, F22; F2 overflow
+     fix for 6 admin tabs + count pills on 390px viewports) — a quiet
+     inset well the active tab tints out of, mirroring the dialog
+     tablist's language. Sticky rail is a desktop-column affordance;
+     off it goes here. */
   .settings-page { padding: .8rem .8rem 2rem; flex-direction: column; gap: .8rem; }
   .settings-nav { flex-direction: row; width: auto; align-self: stretch; position: static;
     padding: .25rem; gap: .3rem; border-radius: 10px;
     border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
-    background: color-mix(in srgb, currentColor 4%, transparent); }
-  #app .settings-tab { flex: 1; text-align: center; border-radius: 7px; }
+    background: color-mix(in srgb, currentColor 4%, transparent);
+    overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .settings-nav::-webkit-scrollbar { display: none; }
+  #app .settings-tab { flex: 0 0 auto; white-space: nowrap; text-align: center; border-radius: 7px; }
   /* Wave 5 (F8): below 900px the header context wraps onto its own row;
      in the Settings view it carries only the redundant Settings label
      (info/usage/crumb render nothing there), so the row stands down. */

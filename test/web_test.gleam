@@ -1863,16 +1863,14 @@ pub fn settings_wave5_typography_layout_and_meta_css_test() {
     ".settings-tab-count { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;",
   ))
 
-  // F23/F10: the section-head Add buttons take the header buttons'
-  // compact scale, with the `.on` open-state tint.
+  // F23/F10 (unified across all Settings tabs): the section-head Add
+  // buttons share the compact `.settings-add-btn` class with the `.on`
+  // open-state tint instead of ID-only selectors.
   should.be_true(string.contains(
     html,
-    "#app #add-provider, #app #add-bot { font-size: var(--nexus-text-sm); padding: .28rem .7rem; }",
+    "#app .settings-add-btn { font-size: var(--nexus-text-sm); padding: .28rem .7rem; flex-shrink: 0; }",
   ))
-  should.be_true(string.contains(
-    html,
-    "#app #add-provider.on, #app #add-bot.on",
-  ))
+  should.be_true(string.contains(html, "#app .settings-add-btn.on"))
 
   // F22: the mobile rail is a segmented track (static — sticky is a
   // desktop-column affordance), and F8's settings-mode header row
