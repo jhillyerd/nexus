@@ -2140,9 +2140,17 @@ pub fn view_settings_page_structured_test() {
   // The base URL follows the head (the head wraps name + badges).
   should.be_true(sub_at >= 0)
   should.be_true(badge_at < sub_at)
-  // Both form cards carry a heading, present even while hidden.
-  should.be_true(string.contains(html, "<h3"))
-  should.be_true(string.contains(html, ">Add provider<"))
+  // Editors are unmounted until opened; opening Add/Edit renders the
+  // full-screen editor shell with an <h2> heading.
+  should_not_contain(html, ">Add provider<")
+  let adding =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, False)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.AddToggled))
+    |> view_string
+  should.be_true(string.contains(adding, "<h2"))
+  should.be_true(string.contains(adding, ">Add provider<"))
   let editing =
     new_model()
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, False)]))
@@ -2160,9 +2168,9 @@ pub fn view_provider_forms_hidden_until_opened_test() {
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
     |> step(ui.SettingsToggled)
     |> view_string
-  // Both forms render but are hidden (the thread-editor pattern).
-  should.be_true(string.contains(base, "add-provider-form"))
-  should.be_true(string.contains(base, "provider-form"))
+  // Editors stay unmounted until opened (no hidden <dialog> per row).
+  should_not_contain(base, "add-provider-form")
+  should_not_contain(base, "provider-form")
   let adding =
     new_model()
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
@@ -4157,10 +4165,17 @@ pub fn view_settings_bots_section_test() {
   should.be_true(string.contains(html, "&lt;script&gt;alert(1)&lt;/script&gt;"))
   should.be_true(string.contains(html, "prompt &lt;b&gt;bold&lt;/b&gt;"))
   should_not_contain(html, "<script>alert(1)</script>")
-  // The add form is present-but-hidden until opened; the edit form
-  // carries the stored values.
-  should.be_true(string.contains(html, "add-bot-form"))
-  should.be_true(string.contains(html, ">Add bot<"))
+  // Add/Edit editors stay unmounted until opened; opening renders them inline.
+  should_not_contain(html, "add-bot-form")
+  let adding =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_row("b1", "Writer", "", Some("be terse"))]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
+    |> view_string
+  should.be_true(string.contains(adding, "add-bot-form"))
+  should.be_true(string.contains(adding, ">Add bot<"))
   let editing =
     new_model()
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
@@ -4386,11 +4401,9 @@ pub fn view_settings_bots_tool_picker_test() {
   ))
   should.be_true(string.contains(settled, "title=\"Full codemode LLM prompt\""))
   should_not_contain(settled, ">Built-in<")
-  // The picker renders once per form instance — the add form plus each
-  // row's hidden editor, three with two bots — all reflecting the ONE
-  // shared picker state, so counts are ×3 (the ON switch + the ticked
-  // http_fetch each render a `checked` attribute).
-  should.equal(count_occurrences(settled, "checked"), 6)
+  // Only the active editor renders its picker (no hidden dialogs per row):
+  // 1 ON switch + 1 ticked http_fetch = 2 checked attributes.
+  should.equal(count_occurrences(settled, "checked"), 2)
 
   // All ticks everything, None clears back to the default-set state,
   // a single flip re-ticks one box.
@@ -4400,7 +4413,7 @@ pub fn view_settings_bots_tool_picker_test() {
     |> step(ui.Settings(ui_settings.BotToolsLoaded(catalog)))
     |> step(ui.Settings(ui_settings.BotToolsAll))
     |> view_string
-  should.equal(count_occurrences(all, "checked"), 15)
+  should.equal(count_occurrences(all, "checked"), 5)
 
   let none_then_one =
     base
@@ -4409,7 +4422,7 @@ pub fn view_settings_bots_tool_picker_test() {
     |> step(ui.Settings(ui_settings.BotToolsNone))
     |> step(ui.Settings(ui_settings.BotToolToggled("web_search")))
     |> view_string
-  should.equal(count_occurrences(none_then_one, "checked"), 6)
+  should.equal(count_occurrences(none_then_one, "checked"), 2)
   should.be_true(string.contains(none_then_one, ">web_search<"))
 
   // A kept stored-but-unknown name renders as a ticked "(not in
@@ -4430,7 +4443,7 @@ pub fn view_settings_bots_tool_picker_test() {
     )
     |> step(ui.Settings(ui_settings.BotToolsLoaded(catalog)))
     |> view_string
-  should.equal(count_occurrences(stale, "checked"), 9)
+  should.equal(count_occurrences(stale, "checked"), 3)
   should.be_true(string.contains(stale, "(not in catalog)"))
   should.be_true(string.contains(stale, "&lt;script&gt;alert(2)&lt;/script&gt;"))
   should_not_contain(stale, "<script>alert(2)</script>")
@@ -7799,22 +7812,26 @@ pub fn bot_settings_workspace_policy_fields_summary_and_validation_test() {
       workspace_net: bot.NetProxy,
       workspace_domains: ["api.github.com", "*.pypi.org"],
     )
-  let model =
+  let list_model =
     new_model()
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
     |> step(ui.BotsLoaded([shared_proxy_bot]))
     |> step(ui.SettingsToggled)
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
+
+  should_contain(
+    view_string(list_model),
+    "workspace: shared per bot · network: proxy (api.github.com, *.pypi.org)",
+  )
+
+  let model =
+    list_model
     |> step(ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
 
   let html = view_string(model)
   should_contain(html, "name=\"workspace_mode\"")
   should_contain(html, "name=\"workspace_net\"")
   should_contain(html, "name=\"workspace_domains\"")
-  should_contain(
-    html,
-    "workspace: shared per bot · network: proxy (api.github.com, *.pypi.org)",
-  )
 
   // Parsing newline/comma-separated domains trims and drops blank entries.
   ui_settings.parse_workspace_domains_field(
@@ -8075,8 +8092,8 @@ pub fn provider_add_runtime_validation_error_keeps_form_open_test() {
   let assert Ok(after_fail) = provider_registry.list_providers(providers)
   list.any(after_fail, fn(p) { p.name == "bad-url-prov" }) |> should.be_false
 
-  // Correct the URL and re-submit: creates the provider, hides the form,
-  // and rotates the keyed inputs (`name-1`) so the next open starts blank.
+  // Correct the URL and re-submit: creates the provider, unmounts the editor,
+  // and returns to the list view showing the new provider.
   lustre.send(
     to: runtime,
     message: lustre.dispatch(
@@ -8087,8 +8104,6 @@ pub fn provider_add_runtime_validation_error_keeps_form_open_test() {
       )),
     ),
   )
-  let closed_patch = wait_for_patch(client, "\"hidden\"", 40)
-  should_contain(closed_patch, "name-1")
   let _ = wait_for_patch(client, "bad-url-prov", 40)
   let assert Ok(after_ok) = provider_registry.list_providers(providers)
   list.any(after_ok, fn(p) { p.name == "bad-url-prov" }) |> should.be_true
@@ -9543,37 +9558,28 @@ pub fn settings_wave1_bot_tabbed_dialog_and_workspace_fields_test() {
     |> step(ui.SettingsToggled)
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
     |> view_string
-  should_contain(
-    closed_html,
-    "class=\"settings-dialog\" hidden id=\"add-bot-dialog\"",
-  )
-  should_not_contain(closed_html, "id=\"add-bot-dialog\" open")
-  should_contain(
-    closed_html,
-    "class=\"settings-dialog\" hidden id=\"edit-bot-b1-dialog\"",
-  )
-  should_not_contain(closed_html, "id=\"edit-bot-b1-dialog\" open")
+  // No hidden <dialog> elements mounted when closed.
+  should_not_contain(closed_html, "id=\"add-bot-editor\"")
+  should_not_contain(closed_html, "id=\"edit-bot-b1-editor\"")
+  should_not_contain(closed_html, "<dialog")
 
   let general_html = view_string(base)
   should_contain(
     general_html,
-    "class=\"settings-dialog\" id=\"add-bot-dialog\" open",
+    "class=\"settings-editor bot-editor\" data-settings-editor=\"true\" data-tab=\"general\" id=\"add-bot-editor\"",
   )
-  should_not_contain(
-    general_html,
-    "class=\"settings-dialog\" hidden id=\"add-bot-dialog\"",
-  )
+  should_contain(general_html, "Back to Bots")
   should_contain(general_html, "role=\"tablist\"")
   should_contain(general_html, "id=\"add-bot-tab-general\"")
   should_contain(general_html, "id=\"add-bot-tab-tools\"")
   should_contain(general_html, "id=\"add-bot-tab-workspace\"")
   should_contain(
     general_html,
-    "aria-selected=\"true\" class=\"dlg-tab\" id=\"add-bot-tab-general\" role=\"tab\" tabindex=\"0\"",
+    "aria-selected=\"true\" class=\"editor-tab\" id=\"add-bot-tab-general\" role=\"tab\" tabindex=\"0\"",
   )
   should_contain(
     general_html,
-    "aria-selected=\"false\" class=\"dlg-tab\" id=\"add-bot-tab-tools\" role=\"tab\" tabindex=\"-1\"",
+    "aria-selected=\"false\" class=\"editor-tab\" id=\"add-bot-tab-tools\" role=\"tab\" tabindex=\"-1\"",
   )
   should_contain(general_html, "bifrost · default tools · isolated offline")
   // Inactive panels stay mounted under `hidden` so FormData carries every tab.
@@ -9636,21 +9642,18 @@ pub fn settings_wave1_bot_tabbed_dialog_and_workspace_fields_test() {
   tools_failed.settings.bot_dialog_tab |> should.equal(ui_settings.BotToolsTab)
   let err_html = view_string(tools_failed)
   should_not_contain(err_html, "hidden id=\"add-bot-panel-tools\"")
-  should_contain(err_html, "class=\"dlg-tab has-error\"")
+  should_contain(err_html, "class=\"editor-tab has-error\"")
 
-  // Closing the Add dialog drops `open` and restores `hidden`. The
-  // dialog is dirty here (workspace picks bumped it in Wave 6 F1), so
+  // Closing the Add editor unmounts it and returns to the Bots list. The
+  // editor is dirty here (workspace picks bumped it in Wave 6 F1), so
   // the close goes through the unconditional footer Cancel.
   let after_close =
     step(tools_failed, ui.Settings(ui_settings.BotAddCancelled))
     |> view_string
-  should_contain(
-    after_close,
-    "class=\"settings-dialog\" hidden id=\"add-bot-dialog\"",
-  )
-  should_not_contain(after_close, "id=\"add-bot-dialog\" open")
+  should_not_contain(after_close, "id=\"add-bot-editor\"")
+  should_contain(after_close, "id=\"add-bot\"")
 
-  // Edit Bot dialog: opens with `open`, switches tabs, toggles Proxy/Host
+  // Edit Bot editor: opens inline, switches tabs, toggles Proxy/Host
   // workspace controls, and auto-switches to the invalid field's tab.
   let edit_open =
     new_model()
@@ -9664,9 +9667,12 @@ pub fn settings_wave1_bot_tabbed_dialog_and_workspace_fields_test() {
   let edit_html = view_string(edit_open)
   should_contain(
     edit_html,
-    "class=\"settings-dialog\" id=\"edit-bot-b1-dialog\" open",
+    "class=\"settings-editor bot-editor\" data-settings-editor=\"true\" data-tab=\"general\" id=\"edit-bot-b1-editor\"",
   )
-  should_contain(edit_html, "<span class=\"settings-pop-entity\">Helper</span>")
+  should_contain(
+    edit_html,
+    "<span class=\"settings-editor-entity\">Helper</span>",
+  )
   should_not_contain(edit_html, "hidden id=\"edit-bot-b1-panel-general\"")
   should_contain(edit_html, "hidden id=\"edit-bot-b1-panel-workspace\"")
 
@@ -9697,7 +9703,7 @@ pub fn settings_wave1_bot_tabbed_dialog_and_workspace_fields_test() {
   should_not_contain(edit_err_html, "hidden id=\"edit-bot-b1-panel-general\"")
   should_contain(
     edit_err_html,
-    "aria-selected=\"true\" class=\"dlg-tab has-error\" id=\"edit-bot-b1-tab-general\"",
+    "aria-selected=\"true\" class=\"editor-tab has-error\" id=\"edit-bot-b1-tab-general\"",
   )
 }
 
@@ -9722,37 +9728,30 @@ pub fn settings_wave1_provider_dialogs_and_zero_provider_bots_cta_test() {
   should_contain(empty_html, "id=\"go-to-providers\"")
   should_contain(empty_html, ">Go to Providers<")
 
-  // Provider Add and Edit open in `<dialog open>` with sticky header/footer,
-  // and remain mounted without `open` while closed.
+  // Provider Add and Edit open in the shared full-screen inline editor,
+  // and stay unmounted when closed (no hidden <dialog> per row).
   let with_prov =
     new_model()
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
     |> step(ui.SettingsToggled)
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
   let closed_prov_html = view_string(with_prov)
-  should_contain(
-    closed_prov_html,
-    "class=\"settings-dialog\" hidden id=\"add-provider-dialog\"",
-  )
-  should_not_contain(closed_prov_html, "id=\"add-provider-dialog\" open")
-  should_contain(
-    closed_prov_html,
-    "class=\"settings-dialog\" hidden id=\"edit-provider-p1-dialog\"",
-  )
-  should_not_contain(closed_prov_html, "id=\"edit-provider-p1-dialog\" open")
+  should_not_contain(closed_prov_html, "id=\"add-provider-editor\"")
+  should_not_contain(closed_prov_html, "id=\"edit-provider-p1-editor\"")
+  should_not_contain(closed_prov_html, "<dialog")
 
   let add_open = step(with_prov, ui.Settings(ui_settings.AddToggled))
   let add_html = view_string(add_open)
   should_contain(
     add_html,
-    "class=\"settings-dialog\" id=\"add-provider-dialog\" open",
+    "class=\"settings-editor\" data-settings-editor=\"true\" id=\"add-provider-editor\"",
   )
-  should_contain(add_html, "class=\"settings-pop provider-pop\"")
-  should_contain(add_html, "class=\"settings-pop-foot provider-form-buttons\"")
+  should_contain(add_html, "Back to Providers")
+  should_contain(add_html, "class=\"settings-editor-foot\"")
   let add_closed_html =
     step(add_open, ui.Settings(ui_settings.AddToggled))
     |> view_string
-  should_not_contain(add_closed_html, "id=\"add-provider-dialog\" open")
+  should_not_contain(add_closed_html, "id=\"add-provider-editor\"")
 
   let edit_open =
     step(
@@ -9762,11 +9761,11 @@ pub fn settings_wave1_provider_dialogs_and_zero_provider_bots_cta_test() {
   let edit_html = view_string(edit_open)
   should_contain(
     edit_html,
-    "class=\"settings-dialog\" id=\"edit-provider-p1-dialog\" open",
+    "class=\"settings-editor\" data-settings-editor=\"true\" id=\"edit-provider-p1-editor\"",
   )
   should_contain(
     edit_html,
-    "<span class=\"settings-pop-entity\">bifrost</span>",
+    "<span class=\"settings-editor-entity\">bifrost</span>",
   )
   let edit_closed_html =
     step(
@@ -9774,7 +9773,7 @@ pub fn settings_wave1_provider_dialogs_and_zero_provider_bots_cta_test() {
       ui.Settings(ui_settings.EditToggled("p1", "https://bifrost/v1", True)),
     )
     |> view_string
-  should_not_contain(edit_closed_html, "id=\"edit-provider-p1-dialog\" open")
+  should_not_contain(edit_closed_html, "id=\"edit-provider-p1-editor\"")
 }
 
 /// Settings Wave 2 (nexus-3cw0, F2): generation keys (`edit_provider_gen`,
@@ -10015,13 +10014,7 @@ pub fn settings_wave2_pending_op_and_status_notices_test() {
     adding_p_html,
     "aria-busy=\"true\" disabled type=\"submit\">Saving…</button>",
   )
-  // Row Test stays ENABLED while a CRUD mutation is in flight (`F14`):
-  // tests are independent of the single mutating op.
-  should_contain(
-    adding_p_html,
-    "class=\"ctl\" title=\"Test this provider (fetch its live model list)\" type=\"button\">Test</button>",
-  )
-  // Close while saving is ignored.
+  // Full-screen editor replaces the list while adding; Back/close while saving is ignored.
   step(adding_p, ui.Settings(ui_settings.AddToggled)).settings.open
   |> should.be_true
 
@@ -10384,7 +10377,7 @@ pub fn settings_wave3_custom_tools_safety_test() {
 /// Settings Wave 3 (nexus-67q9, F9): every Provider and Bot input/select/
 /// textarea has an explicit visible `<label for="...">` matched to its `id`.
 pub fn settings_wave3_visible_labels_for_all_inputs_test() {
-  let html =
+  let base =
     new_model()
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
     |> step(
@@ -10393,91 +10386,115 @@ pub fn settings_wave3_visible_labels_for_all_inputs_test() {
       ]),
     )
     |> step(ui.SettingsToggled)
+
+  // Add Provider
+  let add_prov_html =
+    base
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
+    |> step(ui.Settings(ui_settings.AddToggled))
+    |> view_string
+  should_contain(
+    add_prov_html,
+    "for=\"add-provider-name\">Name<span class=\"req-mark\"> (required)</span></label>",
+  )
+  should_contain(add_prov_html, "id=\"add-provider-name\"")
+  should_contain(
+    add_prov_html,
+    "for=\"add-provider-base-url\">Base URL<span class=\"req-mark\"> (required)</span></label>",
+  )
+  should_contain(add_prov_html, "id=\"add-provider-base-url\"")
+  should_contain(
+    add_prov_html,
+    "for=\"add-provider-api-key\">API key (optional)</label>",
+  )
+  should_contain(add_prov_html, "id=\"add-provider-api-key\"")
+
+  // Edit Provider
+  let edit_prov_html =
+    base
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
+    |> step(
+      ui.Settings(ui_settings.EditToggled("p1", "https://bifrost/v1", True)),
+    )
+    |> view_string
+  should_contain(
+    edit_prov_html,
+    "for=\"edit-provider-p1-name\">Name<span class=\"req-mark\"> (required)</span></label>",
+  )
+  should_contain(edit_prov_html, "id=\"edit-provider-p1-name\"")
+  should_contain(
+    edit_prov_html,
+    "for=\"edit-provider-p1-base-url\">Base URL<span class=\"req-mark\"> (required)</span></label>",
+  )
+  should_contain(edit_prov_html, "id=\"edit-provider-p1-base-url\"")
+  should_contain(
+    edit_prov_html,
+    "for=\"edit-provider-p1-api-key\">API key (optional)</label>",
+  )
+  should_contain(edit_prov_html, "id=\"edit-provider-p1-api-key\"")
+
+  // Add Bot
+  let add_bot_html =
+    base
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
+    |> step(ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
+    |> step(ui.Settings(ui_settings.BotToolsFetchFailed))
+    |> step(ui.Settings(ui_settings.BotToolsCustomToggled))
+    |> view_string
+  should_contain(
+    add_bot_html,
+    "for=\"add-bot-name\">Name<span class=\"req-mark\"> (required)</span></label>",
+  )
+  should_contain(add_bot_html, "id=\"add-bot-name\"")
+  should_contain(
+    add_bot_html,
+    "for=\"add-bot-description\">Description (optional)</label>",
+  )
+  should_contain(add_bot_html, "id=\"add-bot-description\"")
+  should_contain(add_bot_html, "for=\"add-bot-provider\">Provider</label>")
+  should_contain(add_bot_html, "id=\"add-bot-provider\"")
+  should_contain(
+    add_bot_html,
+    "for=\"add-bot-model\">Model<span class=\"req-mark\"> (required)</span></label>",
+  )
+  should_contain(add_bot_html, "id=\"add-bot-model\"")
+  should_contain(
+    add_bot_html,
+    "for=\"add-bot-context-window\">Context window (tokens, optional)</label>",
+  )
+  should_contain(add_bot_html, "id=\"add-bot-context-window\"")
+  should_contain(
+    add_bot_html,
+    "for=\"add-bot-system-prompt\">System prompt (optional)</label>",
+  )
+  should_contain(add_bot_html, "id=\"add-bot-system-prompt\"")
+  should_contain(
+    add_bot_html,
+    "for=\"add-bot-tools-raw\">Tools (comma-separated)</label>",
+  )
+  should_contain(add_bot_html, "id=\"add-bot-tools-raw\"")
+  should_contain(add_bot_html, "for=\"add-bot-ws-mode\">Workspace mode</label>")
+  should_contain(add_bot_html, "id=\"add-bot-ws-mode\"")
+  should_contain(
+    add_bot_html,
+    "for=\"add-bot-ws-net\">Workspace network</label>",
+  )
+  should_contain(add_bot_html, "id=\"add-bot-ws-net\"")
+  should_contain(
+    add_bot_html,
+    "for=\"add-bot-ws-domains\">Allowed domains (proxy mode, optional)</label>",
+  )
+  should_contain(add_bot_html, "id=\"add-bot-ws-domains\"")
+
+  // Edit Bot
+  let html =
+    base
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
     |> step(
       ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", Some([]), [])),
     )
     |> step(ui.Settings(ui_settings.BotToolsFetchFailed))
     |> view_string
-
-  // Add Provider
-  should_contain(
-    html,
-    "for=\"add-provider-name\">Name<span class=\"req-mark\"> (required)</span></label>",
-  )
-  should_contain(html, "id=\"add-provider-name\"")
-  should_contain(
-    html,
-    "for=\"add-provider-base-url\">Base URL<span class=\"req-mark\"> (required)</span></label>",
-  )
-  should_contain(html, "id=\"add-provider-base-url\"")
-  should_contain(
-    html,
-    "for=\"add-provider-api-key\">API key (optional)</label>",
-  )
-  should_contain(html, "id=\"add-provider-api-key\"")
-
-  // Edit Provider
-  should_contain(
-    html,
-    "for=\"edit-provider-p1-name\">Name<span class=\"req-mark\"> (required)</span></label>",
-  )
-  should_contain(html, "id=\"edit-provider-p1-name\"")
-  should_contain(
-    html,
-    "for=\"edit-provider-p1-base-url\">Base URL<span class=\"req-mark\"> (required)</span></label>",
-  )
-  should_contain(html, "id=\"edit-provider-p1-base-url\"")
-  should_contain(
-    html,
-    "for=\"edit-provider-p1-api-key\">API key (optional)</label>",
-  )
-  should_contain(html, "id=\"edit-provider-p1-api-key\"")
-
-  // Add Bot
-  should_contain(
-    html,
-    "for=\"add-bot-name\">Name<span class=\"req-mark\"> (required)</span></label>",
-  )
-  should_contain(html, "id=\"add-bot-name\"")
-  should_contain(
-    html,
-    "for=\"add-bot-description\">Description (optional)</label>",
-  )
-  should_contain(html, "id=\"add-bot-description\"")
-  should_contain(html, "for=\"add-bot-provider\">Provider</label>")
-  should_contain(html, "id=\"add-bot-provider\"")
-  should_contain(
-    html,
-    "for=\"add-bot-model\">Model<span class=\"req-mark\"> (required)</span></label>",
-  )
-  should_contain(html, "id=\"add-bot-model\"")
-  should_contain(
-    html,
-    "for=\"add-bot-context-window\">Context window (tokens, optional)</label>",
-  )
-  should_contain(html, "id=\"add-bot-context-window\"")
-  should_contain(
-    html,
-    "for=\"add-bot-system-prompt\">System prompt (optional)</label>",
-  )
-  should_contain(html, "id=\"add-bot-system-prompt\"")
-  should_contain(
-    html,
-    "for=\"add-bot-tools-raw\">Tools (comma-separated)</label>",
-  )
-  should_contain(html, "id=\"add-bot-tools-raw\"")
-  should_contain(html, "for=\"add-bot-ws-mode\">Workspace mode</label>")
-  should_contain(html, "id=\"add-bot-ws-mode\"")
-  should_contain(html, "for=\"add-bot-ws-net\">Workspace network</label>")
-  should_contain(html, "id=\"add-bot-ws-net\"")
-  should_contain(
-    html,
-    "for=\"add-bot-ws-domains\">Allowed domains (proxy mode, optional)</label>",
-  )
-  should_contain(html, "id=\"add-bot-ws-domains\"")
-
-  // Edit Bot
   should_contain(
     html,
     "for=\"bot-name-b1\">Name<span class=\"req-mark\"> (required)</span></label>",
@@ -10599,17 +10616,34 @@ pub fn settings_wave3_provider_test_models_and_key_hint_test() {
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
 
   // Edit Provider key hint branches cleanly on `p.has_key`.
-  // Wave 7 re-critique R7: label has "(optional)", placeholder drops the
-  // duplicated stored-key sentence, and persistent key-hint stays.
-  let base_html = view_string(base)
-  should_contain(base_html, "Enter a new API key")
+  let edit_keyed_html =
+    step(
+      base,
+      ui.Settings(ui_settings.EditToggled(
+        "p1",
+        "http://127.0.0.1:9999/v1",
+        True,
+      )),
+    )
+    |> view_string
+  should_contain(edit_keyed_html, "Enter a new API key")
   should_contain(
-    base_html,
+    edit_keyed_html,
     "A key is stored (encrypted at rest). Leave blank to keep it, or enter a new key to replace it.",
   )
-  should_contain(base_html, "Enter an API key")
+  let edit_keyless_html =
+    step(
+      base,
+      ui.Settings(ui_settings.EditToggled(
+        "p2",
+        "http://127.0.0.1:9999/v1",
+        False,
+      )),
+    )
+    |> view_string
+  should_contain(edit_keyless_html, "Enter an API key")
   should_contain(
-    base_html,
+    edit_keyless_html,
     "No key is stored (keyless). Enter a key to add authentication, or leave blank to stay keyless.",
   )
 
@@ -10997,20 +11031,17 @@ pub fn settings_wave5_nav_counts_disclosure_and_header_test() {
   )
 
   // F10/F23: the Add buttons carry the shared compact `.settings-add-btn`
-  // class and disclosure contract; closed, no `.on` class (attrs render
-  // alphabetically).
+  // class; closed, no `.on` class and no dangling `aria-controls` to an
+  // unmounted editor.
   should_contain(
     base,
-    "aria-controls=\"add-provider-dialog\" aria-expanded=\"false\" class=\"settings-add-btn\" id=\"add-provider\" type=\"button\">Add</button>",
+    "aria-expanded=\"false\" class=\"settings-add-btn\" id=\"add-provider\" type=\"button\">Add</button>",
   )
-  // The bot Add button is enabled here (a provider exists to template
-  // from) and carries the same disclosure pair.
   should_contain(
     base,
-    "aria-controls=\"add-bot-dialog\" aria-expanded=\"false\" class=\"settings-add-btn\" id=\"add-bot\" title=\"Add a new bot\" type=\"button\">Add</button>",
+    "aria-expanded=\"false\" class=\"settings-add-btn\" id=\"add-bot\" title=\"Add a new bot\" type=\"button\">Add</button>",
   )
-  // Without a provider the add-bot dialog does not render, so the
-  // disabled button must not reference it (cubic PR review).
+  // Without a provider #add-bot is disabled.
   let no_provider_bot =
     new_model()
     |> step(ui.BotsLoaded([bot_row("b1", "Helper", "", None)]))
@@ -11018,29 +11049,12 @@ pub fn settings_wave5_nav_counts_disclosure_and_header_test() {
     |> view_string
   let assert Ok(#(_, bots_panel)) =
     string.split_once(no_provider_bot, "id=\"bots-panel\"")
-  let assert Ok(#(before_add, _)) =
-    string.split_once(bots_panel, "id=\"add-bot\"")
   let assert Ok(#(_, add_fragment)) =
     string.split_once(bots_panel, "id=\"add-bot\"")
-  should.be_false(string.contains(
-    before_add,
-    "aria-controls=\"add-bot-dialog\"",
-  ))
-  should.be_false(string.contains(
-    add_fragment,
-    "aria-controls=\"add-bot-dialog\"",
-  ))
   should.be_true(string.contains(add_fragment, "aria-expanded=\"false\""))
-  // Row Edit buttons disclose their dialogs (the dialog id is the
-  // edit-bot-<id>- prefix, not the bare bot id).
-  should_contain(
-    base,
-    "aria-controls=\"edit-bot-b1-dialog\" aria-expanded=\"false\" aria-label=\"Edit bot Helper\"",
-  )
-  should_contain(
-    base,
-    "aria-controls=\"edit-provider-p1-dialog\" aria-expanded=\"false\" aria-label=\"Edit provider bifrost\"",
-  )
+  // Row Edit buttons do not carry dangling `aria-controls` while closed.
+  should_contain(base, "aria-label=\"Edit bot Helper\"")
+  should_contain(base, "aria-label=\"Edit provider bifrost\"")
   // The plain switches stay non-disclosures.
   should_not_contain(
     base,
@@ -11052,7 +11066,8 @@ pub fn settings_wave5_nav_counts_disclosure_and_header_test() {
   should_contain(base, "<header class=\"settings-mode\">")
   should_contain(base, "<span class=\"muted\" id=\"model\">Settings</span>")
 
-  // Open the add-provider dialog: the button flips to expanded + `.on`.
+  // Open the add-provider editor: replaces the Providers list view with the
+  // full-screen editor shell while Bots tab remains untouched.
   let adding =
     new_model()
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
@@ -11060,14 +11075,11 @@ pub fn settings_wave5_nav_counts_disclosure_and_header_test() {
     |> step(ui.SettingsToggled)
     |> step(ui.Settings(ui_settings.AddToggled))
     |> view_string
+  should_contain(adding, "id=\"add-provider-editor\"")
+  should_contain(adding, "Back to Providers")
   should_contain(
     adding,
-    "aria-controls=\"add-provider-dialog\" aria-expanded=\"true\" class=\"settings-add-btn on\" id=\"add-provider\" type=\"button\">Add</button>",
-  )
-  // The closed sibling Add button stays down.
-  should_contain(
-    adding,
-    "aria-controls=\"add-bot-dialog\" aria-expanded=\"false\" class=\"settings-add-btn\" id=\"add-bot\" title=\"Add a new bot\" type=\"button\">Add</button>",
+    "aria-expanded=\"false\" class=\"settings-add-btn\" id=\"add-bot\" title=\"Add a new bot\" type=\"button\">Add</button>",
   )
 
   // F8 (chat side): the header goes back to plain — no class, thread
@@ -11129,29 +11141,47 @@ pub fn settings_wave5_mono_meta_chips_badge_and_required_test() {
   should_contain(html, "network: proxy (api.github.com)")
   should_not_contain(html, "network: host (unrestricted)")
 
-  // F28: every required field announces itself, per field — the two
-  // required inputs in each of the four provider dialogs and the name +
-  // model combobox in each of the four bot dialogs; the optional key,
-  // description, and context-window fields never do (cubic PR review:
-  // the aggregate count alone could pass with requiredness on the
-  // wrong fields).
-  should.equal(count_occurrences(html, "aria-required=\"true\""), 12)
-  required_field(html, "add-provider-name") |> should.be_true
-  required_field(html, "add-provider-base-url") |> should.be_true
-  required_field(html, "edit-provider-p1-name") |> should.be_true
-  required_field(html, "edit-provider-p1-base-url") |> should.be_true
-  required_field(html, "add-bot-name") |> should.be_true
-  required_field(html, "add-bot-model") |> should.be_true
-  required_field(html, "bot-name-b-host") |> should.be_true
-  required_field(html, "bot-model-b-host") |> should.be_true
-  required_field(html, "bot-name-b-px") |> should.be_true
-  required_field(html, "bot-model-b-px") |> should.be_true
-  required_field(html, "bot-name-b-cw") |> should.be_true
-  required_field(html, "bot-model-b-cw") |> should.be_true
-  required_field(html, "add-provider-api-key") |> should.be_false
-  required_field(html, "edit-provider-p1-api-key") |> should.be_false
-  required_field(html, "add-bot-context-window") |> should.be_false
-  required_field(html, "bot-context-window-b-cw") |> should.be_false
+  // F28: every required field announces itself when its editor opens; optional
+  // fields never do.
+  let model_base =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([host_bot, proxied_bot, windowed_bot]))
+    |> step(ui.SettingsToggled)
+  let add_prov_html =
+    model_base |> step(ui.Settings(ui_settings.AddToggled)) |> view_string
+  required_field(add_prov_html, "add-provider-name") |> should.be_true
+  required_field(add_prov_html, "add-provider-base-url") |> should.be_true
+  required_field(add_prov_html, "add-provider-api-key") |> should.be_false
+  let edit_prov_html =
+    model_base
+    |> step(
+      ui.Settings(ui_settings.EditToggled(
+        "p1",
+        "http://127.0.0.1:9999/v1",
+        True,
+      )),
+    )
+    |> view_string
+  required_field(edit_prov_html, "edit-provider-p1-name") |> should.be_true
+  required_field(edit_prov_html, "edit-provider-p1-base-url") |> should.be_true
+  required_field(edit_prov_html, "edit-provider-p1-api-key") |> should.be_false
+  let add_bot_html =
+    model_base
+    |> step(ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
+    |> view_string
+  required_field(add_bot_html, "add-bot-name") |> should.be_true
+  required_field(add_bot_html, "add-bot-model") |> should.be_true
+  required_field(add_bot_html, "add-bot-context-window") |> should.be_false
+  let edit_bot_html =
+    model_base
+    |> step(
+      ui.Settings(ui_settings.BotEditToggled("b-cw", "p1", "smart", None, [])),
+    )
+    |> view_string
+  required_field(edit_bot_html, "bot-name-b-cw") |> should.be_true
+  required_field(edit_bot_html, "bot-model-b-cw") |> should.be_true
+  required_field(edit_bot_html, "bot-context-window-b-cw") |> should.be_false
 
   // F28: the Providers intro binds its last two words with a no-break
   // space so phone widths cannot orphan the final word.
@@ -11602,10 +11632,13 @@ pub fn settings_wave7_workspace_tab_badge_test() {
     )
     |> step(ui.Settings(ui_settings.BotWorkspaceNetPicked(bot.NetHost)))
     |> view_string
-  should_contain(host_html, "class=\"dlg-tab-count warn\">host</span>")
+  should_contain(host_html, "class=\"editor-tab-count warn\">host</span>")
   // The Tools tab's badge stays neutral.
-  should_contain(host_html, "class=\"dlg-tab-count\">default</span>")
-  should_not_contain(host_html, "class=\"dlg-tab-count warn\">offline</span>")
+  should_contain(host_html, "class=\"editor-tab-count\">default</span>")
+  should_not_contain(
+    host_html,
+    "class=\"editor-tab-count warn\">offline</span>",
+  )
 }
 
 /// `F7` + `F13`: provider dialogs gain a mono footer summary (key state
@@ -11617,13 +11650,14 @@ pub fn settings_wave7_provider_dialog_summary_test() {
     new_model()
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
     |> step(ui.SettingsToggled)
-  // The add dialog (mounted while closed, same as the forms) starts
-  // keyless with no URL.
-  let add_html = view_string(base)
+  // Opening Add provider starts keyless with no URL.
+  let add_html =
+    step(base, ui.Settings(ui_settings.AddToggled))
+    |> view_string
   should_contain(add_html, "keyless · no base URL yet")
   should_contain(
     add_html,
-    "class=\"settings-pop-summary-compact\">keyless</span>",
+    "class=\"settings-editor-summary-compact\">keyless</span>",
   )
   // Opening seeds the summary from the stored row.
   let edit_open =
@@ -11673,7 +11707,7 @@ pub fn settings_wave7_provider_dialog_summary_test() {
     |> view_string
   should_contain(
     bot_summary_html,
-    "class=\"settings-pop-summary-compact\">default tools · isolated offline</span>",
+    "class=\"settings-editor-summary-compact\">default tools · isolated offline</span>",
   )
 }
 
@@ -11921,7 +11955,7 @@ pub fn settings_recritique_r6_referenced_provider_remedy_test() {
 /// redundant stored-key sentence from the transient placeholder, and retains
 /// the TWO persistent carriers (key-hint `<small>` + footer presence summary).
 pub fn settings_recritique_r7_edit_provider_key_two_carriers_test() {
-  let html =
+  let base =
     new_model()
     |> step(
       ui.ProvidersLoaded([
@@ -11931,14 +11965,20 @@ pub fn settings_recritique_r7_edit_provider_key_two_carriers_test() {
     )
     |> step(ui.SettingsToggled)
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
+  let html =
+    base
     |> step(ui.Settings(ui_settings.EditToggled("p1", "http://x/v1", True)))
     |> view_string
   should_contain(
     html,
     "for=\"edit-provider-p1-api-key\">API key (optional)</label>",
   )
+  let p2_html =
+    base
+    |> step(ui.Settings(ui_settings.EditToggled("p2", "http://x/v1", False)))
+    |> view_string
   should_contain(
-    html,
+    p2_html,
     "for=\"edit-provider-p2-api-key\">API key (optional)</label>",
   )
   // Redundant placeholder sentences are gone.
@@ -11972,14 +12012,14 @@ pub fn settings_recritique_r8_copy_register_test() {
   |> view_string
   |> should_contain("Bot &quot;Helper&quot; saved.")
 
-  // Unified chat-only phrase on card, warning, and degraded placeholder.
+  // Unified chat-only phrase on card (list view), warning, and degraded placeholder.
+  should_contain(view_string(base), "chat-only (no tools)")
   let degraded_html =
     base
     |> step(ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
     |> step(ui.Settings(ui_settings.BotToolsFetchFailed))
     |> step(ui.Settings(ui_settings.BotToolsCustomToggled))
     |> view_string
-  should_contain(degraded_html, "chat-only (no tools)")
   should_contain(
     degraded_html,
     "placeholder=\"Tools, comma-separated (blank = chat-only)\"",
@@ -12106,18 +12146,18 @@ pub fn settings_plugins_tab_list_and_schema_dialog_test() {
   should_contain(list_html, ">error</span>")
   should_contain(list_html, "Error: decryption failed")
 
-  // Open the schema-driven <dialog open> editor for searxng.
+  // Open the schema-driven full-screen editor for searxng.
   let dialog_model =
     step(model, ui.Settings(ui_settings.PluginEditToggled("searxng")))
   let dialog_html = view_string(dialog_model)
   should_contain(
     dialog_html,
-    "class=\"settings-dialog\" id=\"edit-plugin-searxng-dialog\" open",
+    "class=\"settings-editor\" data-settings-editor=\"true\" id=\"edit-plugin-searxng-editor\"",
   )
-  should_contain(
-    dialog_html,
-    "checked id=\"edit-plugin-searxng-enabled\" name=\"enabled\" role=\"switch\" type=\"checkbox\"",
-  )
+  should_contain(dialog_html, "Back to Plugins")
+  should_contain(dialog_html, "id=\"edit-plugin-searxng-enabled\"")
+  should_contain(dialog_html, "data-editor-autofocus")
+  should_contain(dialog_html, "role=\"switch\"")
   // All 5 FieldKinds rendered from schema:
   should_contain(dialog_html, "name=\"setting:base_url\"")
   should_contain(dialog_html, "type=\"url\"")
@@ -12167,7 +12207,8 @@ pub fn settings_plugins_errors_refresh_bot_catalog_and_hostile_text_test() {
   should_contain(hostile_html, "&lt;script&gt;alert(1)&lt;/script&gt;")
   should_not_contain(hostile_html, "<img src=x")
 
-  // Inline validation error inside open dialog does NOT duplicate in #settings-alert.
+  // Inline validation error inside open editor highlights the matching field
+  // with aria-invalid + field_error and does NOT duplicate in #settings-alert.
   let err_model =
     base
     |> step(ui.Settings(ui_settings.PluginEditToggled("xss")))
@@ -12178,7 +12219,8 @@ pub fn settings_plugins_errors_refresh_bot_catalog_and_hostile_text_test() {
       )),
     )
   let err_html = view_string(err_model)
-  should_contain(err_html, "id=\"edit-plugin-xss-error\"")
+  should_contain(err_html, "id=\"edit-plugin-xss-field-base_url-err\"")
+  should_contain(err_html, "aria-invalid=\"true\"")
   should_contain(err_html, "Base URL: scheme must be http or https")
   should_not_contain(err_html, "id=\"settings-alert\"")
 
@@ -12343,10 +12385,11 @@ pub fn settings_mcp_tab_renders_crud_dialogs_and_hostile_text_test() {
   should_not_contain(html, "<script>x</script>")
   should_contain(html, "&lt;script&gt;alert(1)&lt;/script&gt;")
 
-  // Opening Add dialog renders the add form with transport selector (stdio default).
+  // Opening Add editor renders the add form with transport selector (stdio default).
   let add_open = base |> step(ui.Settings(ui_settings.McpAddToggled))
   let add_html = view_string(add_open)
-  should_contain(add_html, "id=\"add-mcp-dialog\"")
+  should_contain(add_html, "id=\"add-mcp-editor\"")
+  should_contain(add_html, "Back to MCP")
   should_contain(add_html, "id=\"add-mcp-name\"")
   should_contain(add_html, "id=\"add-mcp-transport\"")
   should_contain(add_html, "id=\"add-mcp-command\"")
@@ -12378,7 +12421,7 @@ pub fn settings_mcp_tab_renders_crud_dialogs_and_hostile_text_test() {
       )),
     )
     |> view_string
-  should_contain(edit_html, "id=\"edit-mcp-github-dialog\"")
+  should_contain(edit_html, "id=\"edit-mcp-github-editor\"")
   should_contain(edit_html, "id=\"edit-mcp-github-transport\"")
   should_contain(edit_html, "name=\"clear_env:GITHUB_TOKEN\"")
   should_contain(edit_html, "Leave blank to keep existing values")
@@ -12395,7 +12438,7 @@ pub fn settings_mcp_tab_renders_crud_dialogs_and_hostile_text_test() {
       )),
     )
   let http_edit_html = view_string(http_edit_open)
-  should_contain(http_edit_html, "id=\"edit-mcp-remote_http-dialog\"")
+  should_contain(http_edit_html, "id=\"edit-mcp-remote_http-editor\"")
   should_contain(http_edit_html, "id=\"edit-mcp-remote_http-transport\"")
   should_contain(http_edit_html, "id=\"edit-mcp-remote_http-url\"")
   should_contain(http_edit_html, "id=\"edit-mcp-remote_http-headers\"")
@@ -12675,7 +12718,8 @@ pub fn settings_mcp_http_form_parsing_and_validation_test() {
   add_err_model.settings.mcp_add_transport
   |> should.equal(mcp_registry.HttpTransport)
   let add_err_html = view_string(add_err_model)
-  should_contain(add_err_html, "id=\"add-mcp-error\"")
+  should_contain(add_err_html, "id=\"add-mcp-url-err\"")
+  should_contain(add_err_html, "aria-invalid=\"true\"")
   should_contain(add_err_html, "bad url &lt;script&gt;err&lt;/script&gt;")
   should_not_contain(add_err_html, "<script>err</script>")
 
@@ -12734,7 +12778,8 @@ pub fn settings_mcp_http_form_parsing_and_validation_test() {
   refreshed_as_stdio.settings.mcp_edit_stored_transport
   |> should.equal(Some(mcp_registry.HttpTransport))
   let edit_err_html = view_string(edit_err_model)
-  should_contain(edit_err_html, "id=\"edit-mcp-remote_http-error\"")
+  should_contain(edit_err_html, "id=\"edit-mcp-remote_http-headers-err\"")
+  should_contain(edit_err_html, "aria-invalid=\"true\"")
   should_contain(edit_err_html, "reserved header: host")
 
   // Successful Edit closes dialog and resets mcp_edit_transport.
@@ -13168,12 +13213,15 @@ pub fn settings_bot_mcp_server_toggles_test() {
       "github",
       "removed-srv",
     ])
-  let model =
+  let list_model =
     new_model()
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
     |> step(ui.BotsLoaded([bot_with_mcp]))
     |> step(ui.SettingsToggled)
     |> step(ui.McpLoaded(1, [github, hostile]))
+  should_contain(view_string(list_model), ">mcp: github</span>")
+  let model =
+    list_model
     |> step(
       ui.Settings(
         ui_settings.BotEditToggled("b1", "p1", "smart", None, [
@@ -13184,7 +13232,6 @@ pub fn settings_bot_mcp_server_toggles_test() {
     )
   let html = view_string(model)
   should_contain(html, ">MCP servers</legend>")
-  should_contain(html, ">mcp: github</span>")
   should_contain(html, "2 tools")
   // Plural badge & summary agree for 2 servers; stale server renders
   // "not configured" so the user can uncheck it.
@@ -13698,18 +13745,16 @@ pub fn settings_shell_remediation_headers_scroll_mobile_nav_and_tokens_test() {
     "aria-expanded=\"false\" class=\"settings-add-btn\" id=\"user-add-toggle\" type=\"button\">Add user</button>",
   )
 
-  // Opening the MCP dialog and Users inline form flips each button to
-  // `aria-expanded="true"`, `.settings-add-btn on`, and wires `aria-controls`.
+  // Opening the MCP and Users editors replaces each section's list view with
+  // the shared full-screen inline editor shell (`settings_editor_shell`).
   let mcp_open_html =
     new_model()
     |> step(ui.SettingsToggled)
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.McpTab)))
     |> step(ui.Settings(ui_settings.McpAddToggled))
     |> view_string
-  should_contain(
-    mcp_open_html,
-    "aria-controls=\"add-mcp-dialog\" aria-expanded=\"true\" class=\"settings-add-btn on\" id=\"add-mcp-btn\" type=\"button\">Add MCP server</button>",
-  )
+  should_contain(mcp_open_html, "id=\"add-mcp-editor\"")
+  should_contain(mcp_open_html, "Back to MCP")
 
   let user_open_html =
     new_model()
@@ -13717,10 +13762,8 @@ pub fn settings_shell_remediation_headers_scroll_mobile_nav_and_tokens_test() {
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.UsersTab)))
     |> step(ui.Settings(ui_settings.UserAddToggled))
     |> view_string
-  should_contain(
-    user_open_html,
-    "aria-controls=\"user-add-form\" aria-expanded=\"true\" class=\"settings-add-btn on\" id=\"user-add-toggle\" type=\"button\">Close</button>",
-  )
+  should_contain(user_open_html, "id=\"add-user-editor\"")
+  should_contain(user_open_html, "Back to Users")
 
   // Page CSS contracts: outer scroll, mobile nav overflow, shared Add
   // button class, and `.discard-confirm` tokens.
@@ -14145,4 +14188,181 @@ pub fn settings_phase1_track2_list_account_safety_and_parity_test() {
     step(add_guarded_tab, ui.Settings(ui_settings.DiscardConfirmed))
   add_discarded_tab.settings.tab |> should.equal(ui_settings.AccountTab)
   add_discarded_tab.settings.user_add_open |> should.be_false
+}
+
+/// Phase 2 Settings full-screen inline editors (`F1`, `F5`, `F11`, `F16`):
+/// - All 5 editors (Bots, Providers, Plugins, MCP, Users Add) render via the
+///   shared `settings_editor_shell` with zero `<dialog>` elements, a Back
+///   button, `<h2>` title, `data-editor-autofocus`, `.form-grid-2` pairing,
+///   and a sticky `.settings-editor-foot` with monospace summary + Cancel/Save;
+/// - Bot `system_prompt` uses `rows="6"` and `.bot-system-prompt`;
+/// - Plugins, MCP, and Users Add render per-field `aria-invalid="true"` +
+///   `field_error` on validation failure.
+pub fn settings_phase2_fullscreen_editors_shell_grids_and_validation_test() {
+  let sx =
+    sample_plugin_info(
+      "searxng",
+      "SearxNG",
+      "Web search",
+      True,
+      plugin_registry.Running,
+      dict.new(),
+      [],
+    )
+  let mcp_srv =
+    mcp_registry.McpServerInfo(
+      name: "docs",
+      enabled: True,
+      status: mcp_registry.Running,
+      transport: mcp_registry.HttpInfo(
+        url: "https://mcp.example.com/mcp",
+        configured_header_names: ["Authorization"],
+        auth_mode: mcp_registry.StaticHeaders,
+        oauth: None,
+      ),
+      timeout_ms: Some(15_000),
+      tools: [],
+    )
+  let base =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.BotsLoaded([bot_row("b1", "Helper", "daily", None)]))
+    |> step(ui.PluginsLoaded(0, [sx]))
+    |> step(ui.McpLoaded(0, [mcp_srv]))
+    |> step(ui.SettingsToggled)
+
+  // 1. Bots Add & Edit: full-screen shell, 2-col grids, rows=6 prompt, no <dialog>.
+  let bot_add_html =
+    base
+    |> step(ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
+    |> view_string
+  should_contain(bot_add_html, "id=\"add-bot-editor\"")
+  should_contain(bot_add_html, "data-settings-editor=\"true\"")
+  should_contain(bot_add_html, "data-editor-back=\"true\"")
+  should_contain(bot_add_html, "Back to Bots")
+  should_contain(bot_add_html, "class=\"form-grid-2\"")
+  should_contain(bot_add_html, "class=\"bot-system-prompt\"")
+  should_contain(bot_add_html, "rows=\"6\"")
+  should_contain(bot_add_html, "data-editor-autofocus")
+  should_contain(bot_add_html, "class=\"settings-editor-foot\"")
+  should_not_contain(bot_add_html, "<dialog")
+
+  // 2. Providers Add & Edit: full-screen shell, 2-col grid, no <dialog>.
+  let prov_edit_html =
+    base
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
+    |> step(
+      ui.Settings(ui_settings.EditToggled("p1", "https://bifrost/v1", True)),
+    )
+    |> view_string
+  should_contain(prov_edit_html, "id=\"edit-provider-p1-editor\"")
+  should_contain(prov_edit_html, "Back to Providers")
+  should_contain(prov_edit_html, "class=\"form-grid-2\"")
+  should_contain(prov_edit_html, "data-editor-autofocus")
+  should_not_contain(prov_edit_html, "<dialog")
+
+  // 3. Plugins Edit: full-screen shell, footer summary, per-field aria-invalid.
+  let plugin_err_html =
+    base
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.PluginsTab)))
+    |> step(ui.Settings(ui_settings.PluginEditToggled("searxng")))
+    |> step(
+      ui.Settings(ui_settings.PluginConfigured(
+        "searxng",
+        Error("Retries must be an integer"),
+      )),
+    )
+    |> view_string
+  should_contain(plugin_err_html, "id=\"edit-plugin-searxng-editor\"")
+  should_contain(plugin_err_html, "Back to Plugins")
+  should_contain(plugin_err_html, "searxng · enabled · 1 tool")
+  should_contain(plugin_err_html, "class=\"form-grid-2\"")
+  should_contain(
+    plugin_err_html,
+    "id=\"edit-plugin-searxng-field-retries-err\"",
+  )
+  should_contain(plugin_err_html, "aria-invalid=\"true\"")
+  should_not_contain(plugin_err_html, "id=\"edit-plugin-searxng-error\"")
+  should_not_contain(plugin_err_html, "<dialog")
+
+  // 4. MCP Add & Edit: full-screen shell, footer summary, 2-col grids, per-field aria-invalid.
+  let mcp_err_html =
+    base
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.McpTab)))
+    |> step(ui.Settings(ui_settings.McpAddToggled))
+    |> step(
+      ui.Settings(
+        ui_settings.McpAddSubmitted(Error(
+          "timeout must be an integer in milliseconds",
+        )),
+      ),
+    )
+    |> view_string
+  should_contain(mcp_err_html, "id=\"add-mcp-editor\"")
+  should_contain(mcp_err_html, "Back to MCP")
+  should_contain(mcp_err_html, "stdio · new server")
+  should_contain(mcp_err_html, "class=\"form-grid-2\"")
+  should_contain(mcp_err_html, "id=\"add-mcp-timeout-err\"")
+  should_contain(mcp_err_html, "aria-invalid=\"true\"")
+  should_not_contain(mcp_err_html, "id=\"add-mcp-error\"")
+  should_not_contain(mcp_err_html, "<dialog")
+
+  // Unrendered-field error fallback: an error mentioning "header" while in
+  // OAuth mode (or "url" while in Stdio mode) must fall back to #add-mcp-error
+  // instead of being silently dropped.
+  let mcp_oauth_header_err_html =
+    base
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.McpTab)))
+    |> step(ui.Settings(ui_settings.McpAddToggled))
+    |> step(
+      ui.Settings(ui_settings.McpAddTransportChanged(mcp_registry.HttpTransport)),
+    )
+    |> step(ui.Settings(ui_settings.McpAddAuthModeChanged(mcp_registry.OAuth)))
+    |> step(
+      ui.Settings(ui_settings.McpAdded(Error("unexpected header conflict"))),
+    )
+    |> view_string
+  should_contain(mcp_oauth_header_err_html, "id=\"add-mcp-error\"")
+  should_contain(mcp_oauth_header_err_html, "unexpected header conflict")
+
+  let mcp_edit_html =
+    base
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.McpTab)))
+    |> step(
+      ui.Settings(ui_settings.McpEditToggled("docs", mcp_registry.HttpTransport)),
+    )
+    |> view_string
+  should_contain(mcp_edit_html, "id=\"edit-mcp-docs-editor\"")
+  should_contain(mcp_edit_html, "docs · http · static headers")
+  should_contain(mcp_edit_html, "class=\"form-grid-2\"")
+  should_not_contain(mcp_edit_html, "<dialog")
+
+  // 5. Users Add (`F11`): full-screen shell, 2-col grid, footer summary,
+  //    per-field aria-invalid on bad username & short password.
+  let user_bad_name_html =
+    base
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.UsersTab)))
+    |> step(ui.Settings(ui_settings.UserAddToggled))
+    |> step(
+      ui.Settings(ui_settings.UserAddSubmitted("", "member", "longenoughpass")),
+    )
+    |> view_string
+  should_contain(user_bad_name_html, "id=\"add-user-editor\"")
+  should_contain(user_bad_name_html, "Back to Users")
+  should_contain(user_bad_name_html, "new account · local auth")
+  should_contain(user_bad_name_html, "class=\"form-grid-2\"")
+  should_contain(user_bad_name_html, "id=\"user-add-username-err\"")
+  should_contain(user_bad_name_html, "aria-invalid=\"true\"")
+  should_not_contain(user_bad_name_html, "<dialog")
+
+  let user_bad_pw_html =
+    base
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.UsersTab)))
+    |> step(ui.Settings(ui_settings.UserAddToggled))
+    |> step(
+      ui.Settings(ui_settings.UserAddSubmitted("alice", "member", "short")),
+    )
+    |> view_string
+  should_contain(user_bad_pw_html, "id=\"user-add-password-err\"")
+  should_contain(user_bad_pw_html, "aria-invalid=\"true\"")
 }

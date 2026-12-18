@@ -1801,25 +1801,19 @@ pub fn settings_wave5_typography_layout_and_meta_css_test() {
     html,
     "#app .settings-page h2 { margin: 0; font-size: 1.3rem; }",
   ))
-  should.be_true(string.contains(
-    html,
-    "#app .settings-pop-head h3 { margin: 0; font-size: 1.1rem;",
-  ))
-  // F26: dialog foot buttons are the sm floor — the meta-size compact
+  // F26: editor foot buttons are the sm floor — the meta-size compact
   // override is gone.
   should.be_false(string.contains(html, "#app .provider-form-buttons button"))
 
   // F15: the resize/flex rule is scoped to the composer, not a bare
-  // element reset (a line-start bare rule would retarget the settings
-  // textareas the dialogs claw back), and the settings dialogs still
-  // own their vertical resize (cubic PR review: positive pin).
+  // element reset, and the settings editors still own their vertical resize.
   should.be_true(string.contains(
     html,
     "#composer textarea { flex: 1; min-width: 0; resize: none; }",
   ))
   should.be_true(string.contains(
     html,
-    "#app .settings-pop textarea { resize: vertical; min-height: 4.5rem; flex: 0 0 auto; }",
+    "#app .settings-editor textarea { resize: vertical; min-height: 4.5rem; flex: 0 0 auto; }",
   ))
   should.be_false(string.contains(html, "\ntextarea { flex: 1;"))
 
@@ -1894,7 +1888,7 @@ pub fn m3_wave6_settings_dialog_safety_page_test() {
   should.be_true(string.contains(html, "attributeFilter: ['aria-invalid']"))
   should.be_true(string.contains(
     html,
-    "m.target.getAttribute('aria-invalid') === 'true' &&\n          dlg.contains(m.target)",
+    "m.target.getAttribute('aria-invalid') === 'true' &&\n          ed.contains(m.target)",
   ))
   should.be_true(string.contains(
     html,
@@ -1935,10 +1929,60 @@ pub fn bot_tools_and_mcp_picker_scroll_with_dialog_body_test() {
   let html = nexus_page.html()
   should.be_true(string.contains(
     html,
-    "#app .dlg-tabpanel { display: flex; flex-direction: column; gap: .7rem; flex-shrink: 0; }",
+    "#app .editor-tabpanel { display: flex; flex-direction: column; gap: .8rem; flex-shrink: 0; }",
   ))
   should.be_true(string.contains(
     html,
     ".tool-picker-list { display: flex; flex-direction: column; gap: .35rem; }",
   ))
+}
+
+/// Phase 2 Settings full-screen inline editor CSS & JS contract (F1, F5, F11, F16):
+/// - No cramped 46rem Settings modal CSS remains;
+/// - Sticky bottom action bar, 2-column desktop form & tool-picker grids,
+///   7rem Bot system_prompt min-height, and 7px radius normalization ship;
+/// - `settings_editor_js` handles autofocus, Escape (guarding combobox/select),
+///   `.editor-tablist` arrow keys, and `aria-invalid` focus movement.
+pub fn settings_phase2_fullscreen_editor_css_and_js_test() {
+  let html = nexus_page.html()
+  // Dead Settings modal CSS removed
+  should.be_false(string.contains(html, "#app .settings-pop"))
+  should.be_false(string.contains(html, "#app .bot-pop"))
+  should.be_false(string.contains(html, "#app .provider-pop"))
+  should.be_false(string.contains(html, "max-height: min(88dvh, 46rem)"))
+
+  // Full-screen inline editor shell + sticky footer
+  should.be_true(string.contains(html, "#app .settings-editor {"))
+  should.be_true(string.contains(
+    html,
+    "#app .settings-editor-foot { position: sticky; bottom: 0;",
+  ))
+
+  // F1: 2-column desktop form grid & tool-picker grid + taller system_prompt
+  should.be_true(string.contains(
+    html,
+    "#app .form-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem .9rem; }",
+  ))
+  should.be_true(string.contains(
+    html,
+    ".tool-picker-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem .85rem; }",
+  ))
+  should.be_true(string.contains(
+    html,
+    "#app .settings-editor textarea.bot-system-prompt { min-height: 7rem; }",
+  ))
+
+  // F16: 7px radius normalization on .editor-tab and .models-details-list
+  should.be_true(string.contains(
+    html,
+    "#app .models-details-list { margin-top: .3rem; padding: .35rem .5rem; border-radius: 7px;",
+  ))
+  should.be_true(string.contains(html, "border-radius: 7px 7px 0 0;"))
+
+  // settings_editor_js keyboard & focus contract
+  should.be_true(string.contains(html, "[data-settings-editor=\"true\"]"))
+  should.be_true(string.contains(html, "[data-editor-autofocus]"))
+  should.be_true(string.contains(html, "[data-editor-back=\"true\"]"))
+  should.be_true(string.contains(html, "t.tagName.toUpperCase() === 'SELECT'"))
+  should.be_true(string.contains(html, ".editor-tablist[role=\"tablist\"]"))
 }

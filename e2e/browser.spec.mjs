@@ -3926,11 +3926,11 @@ async function main() {
         await openSettings(page);
         await settingsTab(page, "mcp");
 
-        // Add HTTP MCP server via Settings → MCP dialog.
+        // Add HTTP MCP server via Settings → MCP full-screen editor.
         await page.click("#add-mcp-btn");
-        await poll(async () => (await page.locator("#add-mcp-dialog").count()) === 1, {
+        await poll(async () => (await page.locator("#add-mcp-editor").count()) === 1, {
           timeout: 10_000,
-          message: "add MCP dialog opened",
+          message: "add MCP editor opened",
         });
         await page.selectOption("#add-mcp-transport", "http");
         await poll(
@@ -4017,14 +4017,14 @@ async function main() {
         // keep Authorization intact.
         await row.locator('button[aria-label="Edit MCP server remote_http"]').click();
         await poll(
-          async () => (await page.locator("#edit-mcp-remote_http-dialog").count()) === 1,
-          { timeout: 10_000, message: "HTTP MCP edit dialog opened" },
+          async () => (await page.locator("#edit-mcp-remote_http-editor").count()) === 1,
+          { timeout: 10_000, message: "HTTP MCP edit editor opened" },
         );
         const editDialogText =
-          (await page.locator("#edit-mcp-remote_http-dialog").textContent()) ?? "";
+          (await page.locator("#edit-mcp-remote_http-editor").textContent()) ?? "";
         assert(
           !editDialogText.includes(secretToken) && !editDialogText.includes(customTrace),
-          "plaintext HTTP header values never leak into Edit dialog",
+          "plaintext HTTP header values never leak into Edit editor",
         );
         eq(
           await page.locator("#edit-mcp-remote_http-headers").inputValue(),
@@ -4035,7 +4035,7 @@ async function main() {
         await page.click('#edit-mcp-remote_http-form button[type="submit"]');
         await poll(
           async () => {
-            if ((await page.locator("#edit-mcp-remote_http-dialog").count()) !== 0) {
+            if ((await page.locator("#edit-mcp-remote_http-editor").count()) !== 0) {
               return false;
             }
             const txt = (await row.textContent()) ?? "";
