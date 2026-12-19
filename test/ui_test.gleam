@@ -15243,7 +15243,7 @@ pub fn settings_critique_r3_p1_f1_to_f6_test() {
   let pw_store_err_html = view_string(pw_store_err)
   should_contain(
     pw_store_err_html,
-    "class=\"settings-error\" role=\"alert\">Store is unavailable.</p>",
+    "class=\"form-error\" role=\"alert\">Store is unavailable.</p>",
   )
   should_not_contain(pw_store_err_html, "id=\"settings-alert\"")
 
@@ -15304,7 +15304,7 @@ pub fn settings_critique_r3_p1_f1_to_f6_test() {
   let key_store_err_html = view_string(key_store_err)
   should_contain(
     key_store_err_html,
-    "class=\"settings-error\" role=\"alert\">Store is unavailable.</p>",
+    "class=\"form-error\" role=\"alert\">Store is unavailable.</p>",
   )
   should_not_contain(key_store_err_html, "id=\"settings-alert\"")
 
@@ -15428,4 +15428,281 @@ pub fn settings_critique_r3_p1_f1_to_f6_test() {
     mobile_block,
     ".settings-page:has([data-settings-editor=\"true\"]) > .settings-nav { display: none; }",
   )
+}
+
+/// Settings UI Run 4 critique priority fixes (F1–F5):
+/// - F1: Plugin/MCP row errors use `settings-error` (with `.provider-row p.settings-error { margin: 0; }`)
+///   and Plugin/MCP editor general errors route through `form_error` (`.form-error`).
+/// - F2: `.provider-sub.muted` stays at full `--pico-muted-color` (AA compliant);
+///   custom overrides (prompt excerpt, explicit chat-only, non-default workspace)
+///   promote via `.provider-sub.override` (`--pico-color`).
+/// - F3: Static-token (`NEXUS_UI_TOKEN`) Account tab copy reflects the session accurately.
+/// - F4: `#app .ctl.danger-quiet` uses `--pico-muted-color` at rest on desktop.
+/// - F5: Operational status badges (`enabled`, `active`) use `.badge.ok` (`--nexus-status-ok`)
+///   while neutral metadata tags (`http`, `oauth`, `stdio`, `you`) stay plain `.badge`.
+pub fn settings_critique_r4_f1_to_f5_test() {
+  let sheet = page.html()
+
+  // F1 CSS: row error margin reset + standardized .form-error box.
+  should_contain(sheet, ".provider-row p.settings-error { margin: 0; }")
+  should_contain(sheet, "#app .settings-page .form-error { margin: 0;")
+
+  // F2 CSS: full --pico-muted-color on .provider-sub.muted (no 60% color-mix)
+  // and promoted --pico-color on .provider-sub.override.
+  should_contain(
+    sheet,
+    ".provider-sub.muted { color: var(--pico-muted-color); }",
+  )
+  should_contain(sheet, ".provider-sub.override { color: var(--pico-color); }")
+  should_not_contain(
+    sheet,
+    "color-mix(in srgb, var(--pico-muted-color) 60%, var(--pico-card-background-color))",
+  )
+
+  // F4 CSS: .ctl.danger-quiet matches sibling .ctl buttons at rest on desktop,
+  // preserving crimson hover/focus and touch (hover: none) reveals.
+  should_contain(
+    sheet,
+    "#app .ctl.danger-quiet { color: var(--pico-muted-color);",
+  )
+  should_contain(
+    sheet,
+    "#app .ctl.danger-quiet:hover:not(:disabled),\n#app .ctl.danger-quiet:focus-visible {\n  color: var(--nexus-status-err);",
+  )
+  should_contain(
+    sheet,
+    "@media (hover: none) {\n  #app .ctl.danger-quiet {\n    color: var(--nexus-status-err);",
+  )
+
+  // F5 CSS: .badge.ok uses --nexus-status-ok at settings-page specificity.
+  should_contain(
+    sheet,
+    ".badge.ok, #app .settings-page .badge.ok { color: var(--nexus-status-ok);",
+  )
+
+  // F1 + F5 DOM: Plugins & MCP rows + editors.
+  let ok_plugin =
+    plugin_registry.PluginInfo(
+      name: "searxng",
+      title: "SearXNG",
+      description: "Web search",
+      enabled: True,
+      status: plugin_registry.Running,
+      tools: [],
+      config_schema: [],
+      settings: dict.new(),
+      configured_secrets: [],
+    )
+  let err_plugin =
+    plugin_registry.PluginInfo(
+      ..ok_plugin,
+      name: "broken_plug",
+      title: "Broken Plugin",
+      status: plugin_registry.Errored("plugin crashed"),
+    )
+  let ok_mcp =
+    mcp_registry.McpServerInfo(
+      name: "linear",
+      enabled: True,
+      status: mcp_registry.Running,
+      transport: mcp_registry.HttpInfo(
+        url: "https://mcp.linear.app",
+        configured_header_names: [],
+        auth_mode: mcp_registry.OAuth,
+        oauth: None,
+      ),
+      timeout_ms: None,
+      tools: [],
+    )
+  let err_mcp =
+    mcp_registry.McpServerInfo(
+      ..ok_mcp,
+      name: "broken_mcp",
+      status: mcp_registry.Errored("connection refused"),
+      transport: mcp_registry.StdioInfo(
+        command: "npx",
+        args: [],
+        configured_env_keys: [],
+      ),
+    )
+
+  let base =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.PluginsLoaded(1, [ok_plugin, err_plugin]))
+    |> step(ui.McpLoaded(1, [ok_mcp, err_mcp]))
+
+  let rows_html = view_string(base)
+  // F1: row errors use settings-error, never unstyled <p class="field-error">.
+  should_contain(
+    rows_html,
+    "<p class=\"settings-error\" role=\"alert\">Error: plugin crashed</p>",
+  )
+  should_contain(
+    rows_html,
+    "<p class=\"settings-error\" role=\"alert\">Error: connection refused</p>",
+  )
+  should_not_contain(rows_html, "<p class=\"field-error\"")
+  // F5: enabled uses .badge.ok while neutral transport/auth badges stay .badge.
+  should_contain(rows_html, "class=\"badge ok\">enabled</span>")
+  should_contain(rows_html, "class=\"badge\">http</span>")
+  should_contain(rows_html, "class=\"badge\">oauth</span>")
+  should_contain(rows_html, "class=\"badge\">stdio</span>")
+
+  // F1: Plugin edit editor general error uses .form-error.
+  let plugin_edit_err_html =
+    base
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.PluginsTab)))
+    |> step(ui.Settings(ui_settings.PluginEditToggled("searxng")))
+    |> step(
+      ui.Settings(ui_settings.PluginConfigured(
+        "searxng",
+        Error("store unavailable"),
+      )),
+    )
+    |> view_string
+  should_contain(
+    plugin_edit_err_html,
+    "class=\"form-error\" id=\"edit-plugin-searxng-error\" role=\"alert\">store unavailable</p>",
+  )
+  should_not_contain(plugin_edit_err_html, "<p class=\"field-error\"")
+
+  // F1: MCP add editor general error uses .form-error.
+  let mcp_add_err_html =
+    base
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.McpTab)))
+    |> step(ui.Settings(ui_settings.McpAddToggled))
+    |> step(ui.Settings(ui_settings.McpAdded(Error("store unavailable"))))
+    |> view_string
+  should_contain(
+    mcp_add_err_html,
+    "class=\"form-error\" id=\"add-mcp-error\" role=\"alert\">store unavailable</p>",
+  )
+  should_not_contain(mcp_add_err_html, "<p class=\"field-error\"")
+
+  // F1: MCP edit editor general error uses .form-error.
+  let mcp_edit_err_html =
+    base
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.McpTab)))
+    |> step(
+      ui.Settings(ui_settings.McpEditToggled(
+        "linear",
+        mcp_registry.HttpTransport,
+      )),
+    )
+    |> step(
+      ui.Settings(ui_settings.McpUpdated("linear", Error("store unavailable"))),
+    )
+    |> view_string
+  should_contain(
+    mcp_edit_err_html,
+    "class=\"form-error\" id=\"edit-mcp-linear-error\" role=\"alert\">store unavailable</p>",
+  )
+  should_not_contain(mcp_edit_err_html, "<p class=\"field-error\"")
+
+  // F2 DOM: custom overrides promote to .provider-sub.override; defaults stay .provider-sub.muted.
+  let bots_html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(
+      ui.BotsLoaded([
+        bot_row("b1", "Stock", "", None),
+        bot.Bot(
+          ..bot_row("b2", "Custom", "", Some("Be concise.")),
+          tools: Some([]),
+          workspace_mode: bot.WorkspaceBot,
+          workspace_net: bot.NetProxy,
+        ),
+      ]),
+    )
+    |> step(ui.SettingsToggled)
+    |> view_string
+  should_contain(
+    bots_html,
+    "class=\"provider-sub muted\">default prompt · default tools</span>",
+  )
+  should_contain(
+    bots_html,
+    "class=\"provider-sub override\"><span class=\"mono-meta\">prompt: </span>Be concise.</span>",
+  )
+  should_contain(
+    bots_html,
+    "class=\"provider-sub override\">chat-only (no tools)</span>",
+  )
+  should_contain(
+    bots_html,
+    "class=\"provider-sub override\">workspace: shared per bot · network: proxy (public internet)</span>",
+  )
+
+  // F3 DOM: static-token (NEXUS_UI_TOKEN) Account tab copy vs real user account copy.
+  let static_token_principal =
+    auth.Principal(
+      account_id: None,
+      username: "admin",
+      role: auth.Admin,
+      method: auth.StaticToken,
+    )
+  let static_token_html =
+    new_model()
+    |> fn(m) { ui.Model(..m, principal: static_token_principal) }
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.AccountTab)))
+    |> view_string
+  should_contain(static_token_html, "Current authentication session.")
+  should_contain(
+    static_token_html,
+    "Authenticated with a static server token (NEXUS_UI_TOKEN). Passwords, scoped API keys, and browser session management require user accounts.",
+  )
+  should_not_contain(
+    static_token_html,
+    "Manage your password, scoped API keys, and active browser sessions.",
+  )
+
+  let account_principal =
+    auth.Principal(
+      account_id: Some("acct_alice"),
+      username: "alice",
+      role: auth.Admin,
+      method: auth.SessionCookie("sess_1"),
+    )
+  let active_alice =
+    auth.Account(
+      id: "acct_alice",
+      username: "alice",
+      password_hash: "h",
+      role: auth.Admin,
+      disabled_at: None,
+      created_at: 1_700_000_000,
+      updated_at: 1_700_000_000,
+    )
+  let account_model =
+    new_model()
+    |> fn(m) {
+      ui.Model(
+        ..m,
+        principal: account_principal,
+        account_list: [active_alice],
+        accounts_seen: ui_settings.Loaded,
+      )
+    }
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.AccountTab)))
+  let account_html = view_string(account_model)
+  should_contain(
+    account_html,
+    "Manage your password, scoped API keys, and active browser sessions.",
+  )
+  should_not_contain(account_html, "Current authentication session.")
+  should_not_contain(
+    account_html,
+    "Authenticated with a static server token (NEXUS_UI_TOKEN).",
+  )
+
+  // F5 DOM: Users tab active badge uses .badge.ok while `you` stays plain .badge.
+  let users_html =
+    account_model
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.UsersTab)))
+    |> view_string
+  should_contain(users_html, "class=\"badge ok\">active</span>")
+  should_contain(users_html, "class=\"badge\">you</span>")
 }

@@ -5366,9 +5366,11 @@ fn account_section(
         html.div([], [
           html.h2([], [html.text("Account")]),
           html.p([attr.class("settings-sec-sub")], [
-            html.text(
-              "Manage your password, scoped API keys, and active browser sessions.",
-            ),
+            html.text(case has_account {
+              True ->
+                "Manage your password, scoped API keys, and active browser sessions."
+              False -> "Current authentication session."
+            }),
           ]),
         ]),
       ]),
@@ -5383,6 +5385,15 @@ fn account_section(
             html.text(auth.role_to_string(principal.role)),
           ]),
         ]),
+        case has_account {
+          True -> element.none()
+          False ->
+            html.p([attr.class("muted")], [
+              html.text(
+                "Authenticated with a static server token (NEXUS_UI_TOKEN). Passwords, scoped API keys, and browser session management require user accounts.",
+              ),
+            ])
+        },
       ]),
       case has_account {
         False -> element.none()
@@ -6155,7 +6166,7 @@ fn user_row(
         },
         case is_disabled {
           True -> span_badge("off", "disabled")
-          False -> span_badge("", "active")
+          False -> span_badge("ok", "active")
         },
       ]),
       keyed.element("div", [attr.class("settings-row-actions")], [
@@ -6918,7 +6929,7 @@ fn bot_meta_lines(
     // computed identically. The label rides F14's mono-meta face, like
     // the card's other facts (`provider · model`, `context window: N`).
     Some(p) ->
-      html.span([attr.class("provider-sub")], [
+      html.span([attr.class("provider-sub override")], [
         html.span([attr.class("mono-meta")], [html.text("prompt: ")]),
         html.text(truncate_preview(p, 120)),
       ])
@@ -6932,10 +6943,10 @@ fn bot_meta_lines(
       html.span([attr.class("provider-sub muted")], [
         html.text("default tools"),
       ])
-    // Chat-only is an explicit override, not a default: full weight so
+    // Chat-only is an explicit override, not a default: promoted ink so
     // the choice stands out. Qualify when MCP servers are still enabled.
     Some([]) ->
-      html.span([attr.class("provider-sub")], [
+      html.span([attr.class("provider-sub override")], [
         html.text(case mcp_servers {
           [] -> "chat-only (no tools)"
           _ -> "no built-in/plugin tools"
@@ -10561,13 +10572,13 @@ fn bot_workspace_summary(b: Bot) -> Element(Msg) {
   case string.join(list.append(mode_part, net_part), " · "), host {
     "", False -> element.none()
     text, False ->
-      html.span([attr.class("provider-sub muted")], [html.text(text)])
+      html.span([attr.class("provider-sub override")], [html.text(text)])
     // The badge always rides INSIDE the meta span: as a direct child of
     // the column-flex .provider-main it would pick up .badge's
     // align-self: center and float mid-card instead of leading the line.
-    "", True -> html.span([attr.class("provider-sub muted")], [host_badge()])
+    "", True -> html.span([attr.class("provider-sub override")], [host_badge()])
     text, True ->
-      html.span([attr.class("provider-sub muted")], [
+      html.span([attr.class("provider-sub override")], [
         html.text(text <> " · "),
         host_badge(),
       ])
@@ -10966,11 +10977,27 @@ fn field_error(err_id: String, reason: Option(String)) -> Element(Msg) {
 /// Fixed-slot form-level error for failures that do not map to a single
 /// field (e.g. a store error while a form is open).
 fn form_error(prefix: String, reason: Option(String)) -> Element(Msg) {
+  form_error_with_id(None, prefix, reason)
+}
+
+fn form_error_with_id(
+  id: Option(String),
+  prefix: String,
+  reason: Option(String),
+) -> Element(Msg) {
   case reason {
     Some(text) ->
-      html.p([attr.class("settings-error"), attr.role("alert")], [
-        html.text(prefix <> text),
-      ])
+      html.p(
+        case id {
+          Some(err_id) -> [
+            attr.id(err_id),
+            attr.class("form-error"),
+            attr.role("alert"),
+          ]
+          None -> [attr.class("form-error"), attr.role("alert")]
+        },
+        [html.text(prefix <> text)],
+      )
     None -> element.none()
   }
 }
@@ -11557,7 +11584,7 @@ fn plugin_row(state: State, p: PluginInfo) -> Element(Msg) {
       html.div([attr.class("provider-head")], [
         html.strong([attr.class("provider-name")], [html.text(p.title)]),
         case p.status {
-          plugin_registry.Running -> span_badge("", "enabled")
+          plugin_registry.Running -> span_badge("ok", "enabled")
           plugin_registry.Disabled -> span_badge("off", "disabled")
           plugin_registry.Errored(_) -> span_badge("err", "error")
         },
@@ -11565,7 +11592,7 @@ fn plugin_row(state: State, p: PluginInfo) -> Element(Msg) {
       html.span([attr.class("provider-sub")], [html.text(p.description)]),
       case p.status {
         plugin_registry.Errored(reason) ->
-          html.p([attr.class("field-error"), attr.role("alert")], [
+          html.p([attr.class("settings-error"), attr.role("alert")], [
             html.text("Error: " <> reason),
           ])
         _ -> element.none()
@@ -11706,18 +11733,14 @@ fn plugin_edit_editor(
       ],
       schema_section,
       [
-        #("plugin-err", case general_err {
-          Some(err) ->
-            html.p(
-              [
-                attr.id("edit-plugin-" <> p.name <> "-error"),
-                attr.class("field-error"),
-                attr.role("alert"),
-              ],
-              [html.text(err)],
-            )
-          None -> element.none()
-        }),
+        #(
+          "plugin-err",
+          form_error_with_id(
+            Some("edit-plugin-" <> p.name <> "-error"),
+            "",
+            general_err,
+          ),
+        ),
       ],
     ]),
   )
@@ -12120,7 +12143,7 @@ fn mcp_row(state: State, s: McpServerInfo) -> Element(Msg) {
           _ -> element.none()
         },
         case s.status {
-          mcp_registry.Running -> span_badge("", "enabled")
+          mcp_registry.Running -> span_badge("ok", "enabled")
           mcp_registry.Disabled -> span_badge("off", "disabled")
           mcp_registry.NeedsAuth -> span_badge("warn", "needs auth")
           mcp_registry.Errored(_) -> span_badge("err", "error")
@@ -12129,7 +12152,7 @@ fn mcp_row(state: State, s: McpServerInfo) -> Element(Msg) {
       html.span([attr.class("provider-sub mono-meta")], [html.text(cmd_preview)]),
       case s.status {
         mcp_registry.Errored(reason) ->
-          html.p([attr.class("field-error"), attr.role("alert")], [
+          html.p([attr.class("settings-error"), attr.role("alert")], [
             html.text("Error: " <> reason),
           ])
         _ -> element.none()
@@ -12630,18 +12653,10 @@ fn mcp_add_editor(state: State, saving: Bool) -> Element(Msg) {
             field_error("add-mcp-timeout-err", timeout_err),
           ]),
         ),
-        #("mcp-add-err", case general_err {
-          Some(err) ->
-            html.p(
-              [
-                attr.id("add-mcp-error"),
-                attr.class("field-error"),
-                attr.role("alert"),
-              ],
-              [html.text(err)],
-            )
-          None -> element.none()
-        }),
+        #(
+          "mcp-add-err",
+          form_error_with_id(Some("add-mcp-error"), "", general_err),
+        ),
       ],
     ])
   settings_editor_shell(
@@ -13318,18 +13333,14 @@ fn mcp_edit_editor(
       ],
       transport_fields,
       [
-        #("mcp-edit-err", case general_err {
-          Some(err) ->
-            html.p(
-              [
-                attr.id("edit-mcp-" <> s.name <> "-error"),
-                attr.class("field-error"),
-                attr.role("alert"),
-              ],
-              [html.text(err)],
-            )
-          None -> element.none()
-        }),
+        #(
+          "mcp-edit-err",
+          form_error_with_id(
+            Some("edit-mcp-" <> s.name <> "-error"),
+            "",
+            general_err,
+          ),
+        ),
       ],
     ])
   settings_editor_shell(

@@ -1837,14 +1837,16 @@ pub fn settings_wave5_typography_layout_and_meta_css_test() {
     html,
     ".provider-list { display: flex; flex-direction: column; gap: .5rem; }",
   ))
-  // wave7-recritique R2: `.provider-sub.muted` must compute DIMMER than
-  // plain .provider-sub — both rules set the same --pico-muted-color, so
-  // the F6 defaults lines read at full meta weight. Mixed toward the
-  // card background; a bare `.muted` restyle would not survive Pico's
-  // dark-mode token swap.
+  // Settings Run 4 (F2): `.provider-sub.muted` stays at full
+  // `--pico-muted-color` (AA contrast in light & dark); custom overrides
+  // promote to `--pico-color` via `.provider-sub.override`.
   should.be_true(string.contains(
     html,
-    ".provider-sub.muted { color: color-mix(in srgb, var(--pico-muted-color) 60%, var(--pico-card-background-color)); }",
+    ".provider-sub.muted { color: var(--pico-muted-color); }",
+  ))
+  should.be_true(string.contains(
+    html,
+    ".provider-sub.override { color: var(--pico-color); }",
   ))
   should.be_true(string.contains(html, ".badge.warn {"))
   should.be_true(string.contains(

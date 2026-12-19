@@ -2575,10 +2575,11 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 #app .ctl.danger:hover:not(:disabled), #app button.danger:hover:not(:disabled) {
   color: var(--nexus-status-err); border-color: var(--nexus-status-err);
   background: color-mix(in srgb, var(--nexus-status-err) 10%, transparent); }
-/* Wave 7 (settings F6b): the rows' Delete trigger steps down to ink
-   until hover/focus — the danger red is the two-step confirm's voice,
-   not a quiet card's resting state. Thread rows keep plain .danger. */
-#app .ctl.danger-quiet { color: var(--pico-color);
+/* Settings Run 4 (F4): `.ctl.danger-quiet` matches sibling `.ctl` buttons
+   at rest on desktop (`--pico-muted-color`) so destructive triggers never
+   outrank primary row actions like Edit/Test; danger red appears on
+   hover/focus (and at rest on touch via `@media (hover: none)` below). */
+#app .ctl.danger-quiet { color: var(--pico-muted-color);
   border-color: color-mix(in srgb, currentColor 25%, transparent); }
 #app .ctl.danger-quiet:hover:not(:disabled),
 #app .ctl.danger-quiet:focus-visible {
@@ -2768,7 +2769,8 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 #app .settings-page .form-error { margin: 0; padding: .5rem .75rem; border-radius: 8px;
   font-size: var(--nexus-text-sm); color: var(--nexus-status-err);
   border: 1px solid color-mix(in srgb, var(--nexus-status-err) 45%, transparent);
-  background: color-mix(in srgb, var(--nexus-status-err) 8%, transparent); }
+  background: color-mix(in srgb, var(--nexus-status-err) 8%, transparent);
+  overflow-wrap: anywhere; }
 /* Wave 5 (F26): quiet counts beside each rail label — the same mono
    tabular pill the dialogs' tablist carries (.dlg-tab-count), so the
    two tablists read as one language. */
@@ -2830,13 +2832,13 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 .provider-head { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
 .provider-name { overflow-wrap: anywhere; }
 .provider-sub { font-size: var(--nexus-text-meta); color: var(--pico-muted-color); overflow-wrap: anywhere; }
-/* wave7-recritique R2: the F6 defaults lines must actually compute
-   DIMMER than plain .provider-sub — both rules set the same
-   --pico-muted-color at (0,1,0), so .provider-sub.muted was a no-op
-   and a stock bot card read identically to a customized one. Mixing
-   the muted ink toward the card background is the promised one dim
-   line; the workspace summary's warn badge keeps its own colors. */
-.provider-sub.muted { color: color-mix(in srgb, var(--pico-muted-color) 60%, var(--pico-card-background-color)); }
+/* Settings Run 4 (F2): keep `.provider-sub.muted` at full `--pico-muted-color`
+   so 12px defaults lines stay WCAG AA compliant in both light and dark themes
+   (mixing muted ink toward the card background dropped contrast to 2.72:1 / 3.34:1).
+   Differentiate custom overrides by promoting `.provider-sub.override` to
+   full `--pico-color` instead of dimming defaults below AA. */
+.provider-sub.muted { color: var(--pico-muted-color); }
+.provider-sub.override { color: var(--pico-color); }
 /* Wave 5 (F14): identity/meta facts — provider URLs, `provider · model`,
    token counts — read as data, not prose: monospace face and tabular
    figures, riding `.provider-sub` for size, color, and wrap. */
@@ -2858,6 +2860,9 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 .badge { font-size: var(--nexus-text-label); padding: .05rem .4rem; border-radius: 999px; align-self: center;
   border: 1px solid color-mix(in srgb, currentColor 35%, transparent); background:
   color-mix(in srgb, currentColor 6%, transparent); }
+.badge.ok, #app .settings-page .badge.ok { color: var(--nexus-status-ok);
+  border-color: color-mix(in srgb, var(--nexus-status-ok) 45%, transparent);
+  background: color-mix(in srgb, var(--nexus-status-ok) 8%, transparent); }
 .badge.off, #app .settings-page .badge.off { color: var(--nexus-status-warn);
   border-color: color-mix(in srgb, var(--nexus-status-warn) 45%, transparent); }
 /* Wave 5 (F14): the unrestricted-network state is a warning, not a
@@ -3011,7 +3016,7 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   border-color: color-mix(in srgb, var(--pico-primary) 45%, transparent); color: var(--pico-primary); }
 #app .context-window-use:hover:not(:disabled) { border-color: var(--pico-primary);
   background: color-mix(in srgb, var(--pico-primary) 10%, transparent); color: var(--pico-primary); }
-#app .provider-form p.settings-error { margin: 0; }
+.provider-row p.settings-error { margin: 0; }
 .provider-form-buttons { display: flex; gap: .3rem; }
 /* Wave 5 (F26): the old compact button override is gone — these divs
    sit on the editor foot, so `#app .settings-editor-foot button` (sm = the
