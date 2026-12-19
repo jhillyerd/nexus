@@ -917,6 +917,11 @@ fn timestamps_js() -> String {
   <> "    var compact = compactLabel(ms);\n"
   <> "    return compact === 'just now' ? compact : compact + ' ago';\n"
   <> "  };\n"
+  <> "  var expiryLabel = function (ms) {\n"
+  <> "    if (ms <= 0) return 'expired ' + label(-ms);\n"
+  <> "    if (ms < 60000) return 'expires in <1m';\n"
+  <> "    return 'expires in ' + compactLabel(ms);\n"
+  <> "  };\n"
   <> "  var refresh = function () {\n"
   <> "    var root = host.shadowRoot;\n"
   <> "    if (!root) return;\n"
@@ -925,9 +930,11 @@ fn timestamps_js() -> String {
   <> "    for (var i = 0; i < times.length; i++) {\n"
   <> "      var el = times[i];\n"
   <> "      var epoch = parseInt(el.getAttribute('data-epoch'), 10) * 1000;\n"
-  <> "      var text = el.hasAttribute('data-compact')\n"
-  <> "        ? compactLabel(now - epoch)\n"
-  <> "        : label(now - epoch);\n"
+  <> "      var text = el.hasAttribute('data-future')\n"
+  <> "        ? expiryLabel(epoch - now)\n"
+  <> "        : el.hasAttribute('data-compact')\n"
+  <> "          ? compactLabel(now - epoch)\n"
+  <> "          : label(now - epoch);\n"
   <> "      if (el.textContent !== text) el.textContent = text;\n"
   <> "      var title = new Date(epoch).toLocaleString();\n"
   <> "      if (el.getAttribute('title') !== title) el.setAttribute('title', title);\n"
@@ -1112,7 +1119,7 @@ fn inline_focus_js() -> String {
   <> "  var confirmReturnTarget = function (box) {\n"
   <> "    var saved = box.__nexusReturnFocus;\n"
   <> "    if (saved && saved.isConnected && !saved.disabled && isVisible(saved)) return saved;\n"
-  <> "    var row = box.closest('.bot-row, .provider-row, .thread-row, .user-row, .account-sessions-actions, .mcp-oauth-connection');\n"
+  <> "    var row = box.closest('.bot-row, .provider-row, .thread-row, .user-row, .api-key-row, .account-sessions-actions, .mcp-oauth-connection');\n"
   <> "    if (!row) return null;\n"
   <> "    // Wave 7 (F6b): the settings rows' Delete trigger carries\n"
   <> "    // danger-quiet; thread rows keep .danger. Either is a valid\n"
@@ -1153,7 +1160,7 @@ fn inline_focus_js() -> String {
   <> "      var cOpen = !box.hidden && isVisible(box);\n"
   <> "      var cWasOpen = !!box.__nexusConfirmOpen;\n"
   <> "      box.__nexusConfirmOpen = cOpen;\n"
-  <> "      var cRow = box.closest('.bot-row, .provider-row, .thread-row, .user-row, .account-sessions-actions, .mcp-oauth-connection');\n"
+  <> "      var cRow = box.closest('.bot-row, .provider-row, .thread-row, .user-row, .api-key-row, .account-sessions-actions, .mcp-oauth-connection');\n"
   <> "      var cAe = root.activeElement;\n"
   <> "      if (cOpen && !cWasOpen) {\n"
   <> "        var cOurs =\n"
@@ -1165,6 +1172,7 @@ fn inline_focus_js() -> String {
   <> "              ? cAe\n"
   <> "              : (cRow && (cRow.querySelector('.row-controls .ctl.danger')\n"
   <> "                || cRow.querySelector('.row-controls .ctl.danger-quiet')\n"
+  <> "                || cRow.querySelector('.settings-row-actions .ctl.danger-quiet')\n"
   <> "                || cRow.querySelector('.mcp-oauth-connection-row .ctl.danger-quiet')\n"
   <> "                || cRow.querySelector('.thread-main')));\n"
   <> "          var keepBtn = keepButtonOf(box);\n"
@@ -1245,7 +1253,7 @@ fn inline_focus_js() -> String {
   <> "    if (!box || box.hidden || !isVisible(box)) {\n"
   <> "      if (isTextInput(t)) return;\n"
   <> "      box = null;\n"
-  <> "      var row = t && t.closest ? t.closest('.bot-row, .provider-row, .thread-row, .user-row, .account-sessions-actions, .mcp-oauth-connection') : null;\n"
+  <> "      var row = t && t.closest ? t.closest('.bot-row, .provider-row, .thread-row, .user-row, .api-key-row, .account-sessions-actions, .mcp-oauth-connection') : null;\n"
   <> "      var rowBox = row ? row.querySelector('.confirm-delete:not([hidden])') : null;\n"
   <> "      if (rowBox && isVisible(rowBox)) {\n"
   <> "        box = rowBox;\n"
@@ -2624,7 +2632,11 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 #app #account-panel label, #app #users-panel label { display: flex; flex-direction: column;
   gap: .3rem; margin: 0; font-size: var(--nexus-text-sm); }
 #app #account-panel input, #app #account-panel select, #app #users-panel input, #app #users-panel select { margin: 0; }
-#app #account-pw-submit, #app #api-key-create-submit { align-self: flex-start; margin-top: .15rem; }
+#app #account-pw-submit, #app #api-key-create-submit { align-self: flex-start; margin-top: .15rem;
+  background: var(--pico-primary-background); border-color: var(--pico-primary-border);
+  color: var(--pico-primary-inverse); font-weight: 600; }
+#app #account-pw-submit:hover:not(:disabled), #app #api-key-create-submit:hover:not(:disabled) {
+  background: var(--pico-primary-hover-background); border-color: var(--pico-primary-hover-border); }
 @media (min-width: 640px) {
   #app .api-key-create-fields { display: grid;
     grid-template-columns: minmax(0, 1.5fr) minmax(7rem, 1fr) minmax(7rem, 1fr) auto;
@@ -2656,6 +2668,19 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   gap: .6rem; flex-wrap: wrap; }
 .account-sessions-actions { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
 .account-sessions-actions form { margin: 0; }
+.account-sessions-actions button + .account-logout-form { margin-left: auto; }
+#app #account-logout { color: var(--pico-color);
+  border-color: color-mix(in srgb, currentColor 25%, transparent); }
+#app #account-logout:hover:not(:disabled),
+#app #account-logout:focus-visible {
+  color: var(--nexus-status-err);
+  border-color: color-mix(in srgb, var(--nexus-status-err) 45%, transparent);
+  background: color-mix(in srgb, var(--nexus-status-err) 10%, transparent); }
+@media (hover: none) {
+  #app #account-logout {
+    color: var(--nexus-status-err);
+    border-color: color-mix(in srgb, var(--nexus-status-err) 45%, transparent); }
+}
 .account-sessions-actions .confirm-delete { flex-basis: 100%; }
 #app #users-list { list-style: none; margin: 0; padding: 0;
   display: flex; flex-direction: column; gap: .6rem; }
@@ -2669,7 +2694,7 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 .user-reset-pw-form > div { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap;
   margin-top: .25rem; }
 #app .user-reset-pw-form input { width: auto; flex: 1 1 12rem; max-width: 18rem; }
-.confirm-inline { display: inline-flex; align-items: center; gap: .4rem; }
+#app .settings-page time.ts { display: inline; font-variant-numeric: tabular-nums; }
 #app .settings-page .badge { font-size: var(--nexus-text-label); padding: .08rem .45rem;
   border-radius: 999px; background: color-mix(in srgb, currentColor 9%, transparent);
   color: var(--pico-muted-color); }
@@ -2766,14 +2791,17 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 .badge { font-size: var(--nexus-text-label); padding: .05rem .4rem; border-radius: 999px; align-self: center;
   border: 1px solid color-mix(in srgb, currentColor 35%, transparent); background:
   color-mix(in srgb, currentColor 6%, transparent); }
-.badge.off { color: var(--nexus-status-warn);
+.badge.off, #app .settings-page .badge.off { color: var(--nexus-status-warn);
   border-color: color-mix(in srgb, var(--nexus-status-warn) 45%, transparent); }
 /* Wave 5 (F14): the unrestricted-network state is a warning, not a
    fact — Ochre (--nexus-status-warn) pill with a faint tint, so a bot
    that can reach the host network is legible at a glance in the row. */
-.badge.warn { color: var(--nexus-status-warn);
+.badge.warn, #app .settings-page .badge.warn { color: var(--nexus-status-warn);
   border-color: color-mix(in srgb, var(--nexus-status-warn) 45%, transparent);
   background: color-mix(in srgb, var(--nexus-status-warn) 8%, transparent); }
+.badge.err, #app .settings-page .badge.err { color: var(--nexus-status-err);
+  border-color: color-mix(in srgb, var(--nexus-status-err) 45%, transparent);
+  background: color-mix(in srgb, var(--nexus-status-err) 8%, transparent); }
 /* Wave 5 (F23/F10), unified across all Settings tabs: the section-head
    Add buttons take the header buttons' compact scale
    (#new-thread/.open-settings-btn) instead of the full #app button CTA
@@ -3533,6 +3561,25 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
 }
 #app input[type='checkbox'][role='switch']:focus-visible {
   outline-offset: 1px;
+}
+/* Settings re-critique F1: `<a class='ctl' role='button'>` (MCP OAuth
+   Connect/Reconnect) inherits Pico's `[role=button]` solid Signal Blue fill
+   and white `--pico-color` while `#app .ctl` sets muted gray text (~1.4:1).
+   `:where(.ctl)` matches `#app button` at (1,0,1) — beating Pico's
+   `a[role=button]` (0,1,1) without outranking `#app .ctl` (1,1,0) for
+   compact padding/font-size/color — and adds the same solid focus ring. */
+#app a:where(.ctl) { font: inherit; border-radius: var(--pico-border-radius); cursor: pointer;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent); background: transparent;
+  --pico-color: inherit; color: inherit; width: auto; margin: 0; text-decoration: none;
+  display: inline-flex; align-items: center; }
+#app a:where(.ctl:hover) {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  border-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-decoration: none; }
+#app a:where(.ctl):focus-visible {
+  outline: 2px solid var(--pico-primary);
+  outline-offset: 2px;
+  box-shadow: none;
 }
 @media (pointer: coarse) {
   #app button, #app .turn.tool, #app .tag-chip, #app .ctl, #app .toggle,
