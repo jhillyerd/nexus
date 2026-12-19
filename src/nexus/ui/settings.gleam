@@ -431,6 +431,10 @@ pub type State {
     // ---- Plugins (docs/plans/completed/plugin-config.md, Phase 3) ----
     /// Which compiled-in plugin's `<dialog open>` config editor is open.
     plugin_edit: Option(String),
+    /// Draft enabled state for the open plugin config editor's switch (`F13`),
+    /// keeping the sticky footer summary in sync when flipped before saving
+    /// (`None` falls back to `p.enabled`).
+    plugin_edit_enabled_draft: Option(Bool),
     /// Latest plugin mutation error (shown inline inside an open plugin
     /// dialog, or in `#settings-alert` when no plugin dialog is open).
     plugin_last_error: Option(String),
@@ -746,6 +750,9 @@ pub type Msg {
   PluginEditToggled(name: String)
   /// Footer Cancel: unconditional discard of the plugin config dialog (`F1`).
   PluginEditCancelled(name: String)
+  /// The open plugin config editor's Enable switch flipped (`F13`): tracks the
+  /// draft enabled state for the sticky footer summary and marks dirty.
+  PluginEditEnabledToggled(enabled: Bool)
   /// Quick enable/disable toggle on a plugin row.
   PluginEnabledToggled(name: String, enabled: Bool)
   /// Schema-driven configuration form submitted.
@@ -929,6 +936,7 @@ pub fn init_for(role: auth.Role) -> State {
       False -> AccountTab
     },
     plugin_edit: None,
+    plugin_edit_enabled_draft: None,
     plugin_last_error: None,
     edit_plugin_gen: 0,
     mcp_open: False,
@@ -1078,6 +1086,7 @@ fn stand_down_forms(state: State) -> State {
     // survives (still valid for the next open).
     bot_alias_provider: None,
     plugin_edit: None,
+    plugin_edit_enabled_draft: None,
     plugin_last_error: None,
     edit_plugin_gen: bump_if(
       state.edit_plugin_gen,
@@ -2861,6 +2870,7 @@ fn update_authorized(
           State(
             ..s,
             plugin_edit: None,
+            plugin_edit_enabled_draft: None,
             edit_plugin_gen: bump_if(
               s.edit_plugin_gen,
               option.is_some(s.plugin_edit),
@@ -2873,6 +2883,20 @@ fn update_authorized(
           [],
         )
       })
+
+    PluginEditEnabledToggled(enabled) ->
+      case state.plugin_edit {
+        Some(_) -> #(
+          State(
+            ..state,
+            plugin_edit_enabled_draft: Some(enabled),
+            dialog_dirty: True,
+          ),
+          effect.none(),
+          [],
+        )
+        None -> #(state, effect.none(), [])
+      }
 
     PluginEnabledToggled(name, enabled) ->
       case state.pending_op {
@@ -2930,6 +2954,10 @@ fn update_authorized(
           plugin_edit: case closing_this {
             True -> None
             False -> state.plugin_edit
+          },
+          plugin_edit_enabled_draft: case closing_this {
+            True -> None
+            False -> state.plugin_edit_enabled_draft
           },
           edit_plugin_gen: bump_if(state.edit_plugin_gen, closing_this),
           dialog_dirty: case closing_this {
@@ -4640,11 +4668,11 @@ pub fn view(
     settings_nav(
       is_admin,
       active_tab,
-      list.length(bot_list),
-      list.length(provider_list),
-      list.length(plugin_list),
-      list.length(mcp_list),
-      list.length(account_list),
+      nav_count(bots_seen, bot_list),
+      nav_count(providers_seen, provider_list),
+      nav_count(plugins_seen, plugin_list),
+      nav_count(mcp_seen, mcp_list),
+      nav_count(accounts_seen, account_list),
     ),
     html.div([attr.class("settings-body")], [
       settings_offline_banner(),
@@ -5019,14 +5047,21 @@ fn load_retry_for(text: String) -> Option(Msg) {
 /// pair, the panels carry `aria-labelledby`, and `settings_tabs_js()`
 /// moves focus and activation across the tabs with Arrow/Home/End keys
 /// (the same semantics the dialogs' `dlg-tablist` get from `dialog_js`).
+fn nav_count(seen: LoadSeen, items: List(a)) -> Option(Int) {
+  case seen, items {
+    Loading, [] | Retrying, [] | LoadFailed, [] -> None
+    _, _ -> Some(list.length(items))
+  }
+}
+
 fn settings_nav(
   is_admin: Bool,
   active: SettingsTab,
-  bot_count: Int,
-  provider_count: Int,
-  plugin_count: Int,
-  mcp_count: Int,
-  account_count: Int,
+  bot_count: Option(Int),
+  provider_count: Option(Int),
+  plugin_count: Option(Int),
+  mcp_count: Option(Int),
+  account_count: Option(Int),
 ) -> Element(Msg) {
   html.div(
     [
@@ -5044,16 +5079,16 @@ fn settings_nav(
           ],
           [html.text("Assistant")],
         ),
-        tab_button("bots", "Bots", BotsTab, active, Some(bot_count)),
+        tab_button("bots", "Bots", BotsTab, active, bot_count),
         tab_button(
           "providers",
           "Providers",
           ProvidersTab,
           active,
-          Some(provider_count),
+          provider_count,
         ),
-        tab_button("plugins", "Plugins", PluginsTab, active, Some(plugin_count)),
-        tab_button("mcp", "MCP", McpTab, active, Some(mcp_count)),
+        tab_button("plugins", "Plugins", PluginsTab, active, plugin_count),
+        tab_button("mcp", "MCP", McpTab, active, mcp_count),
         html.span(
           [
             attr.class("group-label settings-nav-group"),
@@ -5061,7 +5096,7 @@ fn settings_nav(
           ],
           [html.text("Access")],
         ),
-        tab_button("users", "Users", UsersTab, active, Some(account_count)),
+        tab_button("users", "Users", UsersTab, active, account_count),
         tab_button("account", "Account", AccountTab, active, None),
       ]
       False -> [tab_button("account", "Account", AccountTab, active, None)]
@@ -5402,7 +5437,7 @@ fn account_api_keys_box(
             "api-key-create-" <> int.to_string(state.api_key_form_gen),
             html.div([attr.class("api-key-create-fields")], [
               html.label([], [
-                html.text("Name"),
+                html.span([], [html.text("Name"), required_mark()]),
                 html.input([
                   attr.id("api-key-name"),
                   attr.name("name"),
@@ -5627,7 +5662,6 @@ fn users_section(
               attr.id("user-add-toggle"),
               attr.type_("button"),
               attr.class("settings-add-btn"),
-              attr.aria("expanded", "false"),
               event.on_click(UserAddToggled),
             ],
             [html.text("Add user")],
@@ -6033,7 +6067,7 @@ fn user_row(
                     attr.name("password"),
                     attr.type_("password"),
                     attr.aria("label", "New password for " <> acct.username),
-                    attr.placeholder("New password (min 10 chars)"),
+                    attr.placeholder("New password (at least 10 characters)"),
                     attr.required(True),
                     attr.attribute("minlength", "10"),
                     attr.attribute("autocomplete", "new-password"),
@@ -6178,7 +6212,6 @@ fn providers_section(
               attr.id("add-provider"),
               attr.type_("button"),
               attr.class("settings-add-btn"),
-              attr.aria("expanded", "false"),
               event.on_click(AddToggled),
             ],
             [html.text("Add provider")],
@@ -6269,7 +6302,6 @@ fn bots_section(
                 True -> "Add a provider first"
                 False -> "Add a new bot"
               }),
-              attr.aria("expanded", "false"),
               event.on_click(
                 BotAddToggled(case provider_list {
                   [] -> None
@@ -9147,11 +9179,18 @@ fn provider_row(
           // already-disabled referenced providers tell the user the next
           // step (matching the RefsFailed branch).
           let remedy = case threads > 0, bots > 0 {
-            True, True -> " Re-aim or delete those first."
+            True, True ->
+              case bots {
+                1 ->
+                  " Switch that bot to another provider or delete those first."
+                _ ->
+                  " Switch those bots to another provider or delete those first."
+              }
             False, True ->
               case bots {
-                1 -> " Re-aim or delete it first."
-                _ -> " Re-aim or delete those first."
+                1 -> " Switch that bot to another provider or delete it first."
+                _ ->
+                  " Switch those bots to another provider or delete them first."
               }
             True, False ->
               case threads {
@@ -9174,13 +9213,13 @@ fn provider_row(
             1 ->
               "Delete "
               <> p.name
-              <> "? 1 bot pins this provider (re-aim or delete it first, or disable this provider instead). Threads pinning it also block deletion."
+              <> "? 1 bot pins this provider (switch it to another provider or delete it first, or disable this provider instead). Threads pinning it also block deletion."
             n ->
               "Delete "
               <> p.name
               <> "? "
               <> int.to_string(n)
-              <> " bots pin this provider (re-aim or delete them first, or disable this provider instead). Threads pinning it also block deletion."
+              <> " bots pin this provider (switch them to another provider or delete them first, or disable this provider instead). Threads pinning it also block deletion."
           }
       }
       html.div(
@@ -11183,7 +11222,9 @@ fn plugin_edit_editor(
     Some(_) -> None
     None -> state.plugin_last_error
   }
-  let state_word = case p.enabled {
+  let effective_enabled =
+    option.unwrap(state.plugin_edit_enabled_draft, p.enabled)
+  let state_word = case effective_enabled {
     True -> "enabled"
     False -> "disabled"
   }
@@ -11250,9 +11291,9 @@ fn plugin_edit_editor(
                   attr.type_("checkbox"),
                   attr.role("switch"),
                   attr.name("enabled"),
-                  attr.checked(p.enabled),
+                  attr.checked(effective_enabled),
                   attr.data("editor-autofocus", ""),
-                  touched_input(),
+                  event.on_check(PluginEditEnabledToggled),
                 ]),
                 html.text(" Enable " <> p.title),
               ],
@@ -11530,7 +11571,7 @@ fn mcp_section(
             html.p([attr.class("settings-sec-sub")], [
               html.text(
                 "Connect local (stdio) or remote (HTTP) MCP tool servers. "
-                <> "Enabled server tools appear in the Bot tool picker. "
+                <> "Enabled servers can be attached to bots in Settings → Bots → Tools. "
                 <> "Secrets are encrypted at rest, and local servers receive "
                 <> "only a minimal base environment plus the variables you "
                 <> "configure.",
@@ -11543,7 +11584,6 @@ fn mcp_section(
               attr.type_("button"),
               attr.class("settings-add-btn"),
               attr.disabled(option.is_some(state.pending_op)),
-              attr.aria("expanded", "false"),
               event.on_click(McpAddToggled),
             ],
             [html.text("Add MCP server")],

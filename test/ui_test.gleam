@@ -10591,11 +10591,11 @@ pub fn settings_wave3_disabled_provider_and_pinning_bot_count_test() {
     |> view_string
   should_contain(
     prov_html,
-    "Delete bifrost? 2 bots pin this provider (re-aim or delete them first, or disable this provider instead). Threads pinning it also block deletion.",
+    "Delete bifrost? 2 bots pin this provider (switch them to another provider or delete them first, or disable this provider instead). Threads pinning it also block deletion.",
   )
   should_contain(
     prov_html,
-    "Delete retired-gw? 1 bot pins this provider (re-aim or delete it first, or disable this provider instead). Threads pinning it also block deletion.",
+    "Delete retired-gw? 1 bot pins this provider (switch it to another provider or delete it first, or disable this provider instead). Threads pinning it also block deletion.",
   )
   should_contain(
     prov_html,
@@ -11036,15 +11036,15 @@ pub fn settings_wave5_nav_counts_disclosure_and_header_test() {
   )
 
   // F10/F23: the Add buttons carry the shared compact `.settings-add-btn`
-  // class; closed, no `.on` class and no dangling `aria-controls` to an
-  // unmounted editor.
+  // class and navigate to full-screen editors (no misleading `aria-expanded`
+  // or dangling `aria-controls`).
   should_contain(
     base,
-    "aria-expanded=\"false\" class=\"settings-add-btn\" id=\"add-provider\" type=\"button\">Add provider</button>",
+    "class=\"settings-add-btn\" id=\"add-provider\" type=\"button\">Add provider</button>",
   )
   should_contain(
     base,
-    "aria-expanded=\"false\" class=\"settings-add-btn\" id=\"add-bot\" title=\"Add a new bot\" type=\"button\">Add bot</button>",
+    "class=\"settings-add-btn\" id=\"add-bot\" title=\"Add a new bot\" type=\"button\">Add bot</button>",
   )
   // Without a provider #add-bot is disabled.
   let no_provider_bot =
@@ -11056,7 +11056,7 @@ pub fn settings_wave5_nav_counts_disclosure_and_header_test() {
     string.split_once(no_provider_bot, "id=\"bots-panel\"")
   let assert Ok(#(_, add_fragment)) =
     string.split_once(bots_panel, "id=\"add-bot\"")
-  should.be_true(string.contains(add_fragment, "aria-expanded=\"false\""))
+  should.be_false(string.contains(add_fragment, "aria-expanded=\"false\""))
   // Row Edit buttons do not carry dangling `aria-controls` while closed.
   should_contain(base, "aria-label=\"Edit bot Helper\"")
   should_contain(base, "aria-label=\"Edit provider bifrost\"")
@@ -11084,7 +11084,7 @@ pub fn settings_wave5_nav_counts_disclosure_and_header_test() {
   should_contain(adding, "Back to Providers")
   should_contain(
     adding,
-    "aria-expanded=\"false\" class=\"settings-add-btn\" id=\"add-bot\" title=\"Add a new bot\" type=\"button\">Add bot</button>",
+    "class=\"settings-add-btn\" id=\"add-bot\" title=\"Add a new bot\" type=\"button\">Add bot</button>",
   )
 
   // F8 (chat side): the header goes back to plain — no class, thread
@@ -11933,7 +11933,7 @@ pub fn settings_recritique_r6_referenced_provider_remedy_test() {
   step(armed, ui.Settings(ui_settings.ProviderRefsLoaded("p1", 1, 2, 1)))
   |> view_string
   |> should_contain(
-    "bifrost is in use — 2 threads and 1 bot pin it, so deleting it now is refused. Re-aim or delete those first.",
+    "bifrost is in use — 2 threads and 1 bot pin it, so deleting it now is refused. Switch that bot to another provider or delete those first.",
   )
   // Singular thread
   step(armed, ui.Settings(ui_settings.ProviderRefsLoaded("p1", 1, 1, 0)))
@@ -11955,7 +11955,7 @@ pub fn settings_recritique_r6_referenced_provider_remedy_test() {
     |> view_string
   should_contain(
     disabled_html,
-    "retired-gw is in use — 1 bot pins it, so deleting it now is refused. Re-aim or delete it first.",
+    "retired-gw is in use — 1 bot pins it, so deleting it now is refused. Switch that bot to another provider or delete it first.",
   )
   should_not_contain(disabled_html, "Disable instead")
   should_contain(disabled_html, "aria-label=\"Keep retired-gw\"")
@@ -13749,16 +13749,15 @@ pub fn settings_shell_remediation_headers_scroll_mobile_nav_and_tokens_test() {
     },
   )
 
-  // All 4 Add buttons share `.settings-add-btn` and carry closed
-  // disclosure state at rest (conditional `aria-controls` absent while
-  // the MCP dialog and Users inline form are unmounted).
+  // All 4 Add buttons share `.settings-add-btn` and navigate to full-screen
+  // editors (no misleading `aria-expanded="false"`).
   should_contain(
     settings_html,
-    "aria-expanded=\"false\" class=\"settings-add-btn\" id=\"add-mcp-btn\" type=\"button\">Add MCP server</button>",
+    "class=\"settings-add-btn\" id=\"add-mcp-btn\" type=\"button\">Add MCP server</button>",
   )
   should_contain(
     settings_html,
-    "aria-expanded=\"false\" class=\"settings-add-btn\" id=\"user-add-toggle\" type=\"button\">Add user</button>",
+    "class=\"settings-add-btn\" id=\"user-add-toggle\" type=\"button\">Add user</button>",
   )
 
   // Opening the MCP and Users editors replaces each section's list view with
@@ -13802,18 +13801,16 @@ pub fn settings_shell_remediation_headers_scroll_mobile_nav_and_tokens_test() {
 
   let assert Ok(#(_, mobile_sheet)) =
     string.split_once(sheet, "@media (max-width: 900px) {")
-  should_contain(
-    mobile_sheet,
-    "overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch;",
-  )
-  should_contain(
+  should_contain(mobile_sheet, "flex-wrap: wrap;")
+  should_not_contain(mobile_sheet, "scrollbar-width: none;")
+  should_not_contain(
     mobile_sheet,
     ".settings-nav::-webkit-scrollbar { display: none; }",
   )
   should_contain(mobile_sheet, ".settings-nav-group { display: none; }")
   should_contain(
     mobile_sheet,
-    "#app .settings-tab { flex: 0 0 auto; white-space: nowrap; justify-content: center;\n    text-align: center; border-radius: 7px; }",
+    "#app .settings-tab { flex: 1 0 auto; white-space: nowrap; justify-content: center;\n    text-align: center; border-radius: 7px; }",
   )
 
   should_contain(
@@ -14919,4 +14916,220 @@ pub fn settings_recritique_p0_p1_f1_to_f6_f9_f10_test() {
   let confirmed_user_cancel =
     step(dirty_user_cancel, ui.Settings(ui_settings.DiscardConfirmed))
   confirmed_user_cancel.settings.user_add_open |> should.be_false
+}
+
+/// Settings re-critique P2/P3 polish (`F7`, `F8`, `F11`, `F12`, `F13`, `F14`
+/// + minor observations):
+/// - F7: mobile `.settings-nav` wraps cleanly so Users/Account are never hidden.
+/// - F8: nav count badges are omitted while `Loading`/`Retrying`/`LoadFailed`
+///   with an empty list, shown once `Loaded` (including `0`) or with stale rows.
+/// - F11: `settings_editor_js` handles `Mod+Enter` and `Mod+S` (`preventDefault`).
+/// - F12: `#app .settings-page summary` has 44px coarse touch targets and 2px
+///   `:focus-visible` outline alongside `#app .settings-page a:focus-visible`.
+/// - F13: `plugin_edit_editor` tracks `plugin_edit_enabled_draft` so flipping
+///   the Enable switch updates the sticky footer summary live and marks dirty.
+/// - F14 + minors: plain-language provider delete refusal, updated MCP subtitle,
+///   harmonized 10-char password copy, required mark on Account API key Name,
+///   and no `aria-expanded="false"` on section-header Add buttons.
+pub fn settings_recritique_p2_p3_polish_test() {
+  let sheet = page.html()
+
+  // F11: Editor keyboard save shortcut (Mod+Enter / Mod+S with preventDefault).
+  should_contain(sheet, "(e.key === 'Enter' || e.key === 's' || e.key === 'S')")
+  should_contain(
+    sheet,
+    "form.querySelector('.settings-editor-foot button[type=\"submit\"]')",
+  )
+  should_contain(
+    sheet,
+    "if (e.key === 's' || e.key === 'S') e.preventDefault();",
+  )
+  should_contain(sheet, "form.requestSubmit(submitBtn)")
+
+  // F12: Settings <details> coarse touch target + summary/a focus-visible.
+  should_contain(
+    sheet,
+    "#app .settings-page summary:focus-visible,\n#app .settings-page a:focus-visible {\n  outline: 2px solid var(--pico-primary);\n  outline-offset: 2px;\n  box-shadow: none;\n}",
+  )
+  let assert Ok(#(_, coarse_block)) =
+    string.split_once(sheet, "@media (pointer: coarse) {")
+  let assert Ok(#(coarse_rules, _)) = string.split_once(coarse_block, "@media")
+  should_contain(
+    coarse_rules,
+    "#app .settings-page summary {\n    min-height: max(44px, 2.75rem);\n    padding-block: .45rem;\n  }",
+  )
+
+  // F8: Nav count badges omitted while Loading or LoadFailed with empty list.
+  let loading_nav_html =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> view_string
+  should_contain(loading_nav_html, "type=\"button\">Bots</button>")
+  should_contain(loading_nav_html, "type=\"button\">Providers</button>")
+  should_contain(loading_nav_html, "type=\"button\">Plugins</button>")
+  should_contain(loading_nav_html, "type=\"button\">MCP</button>")
+  should_contain(loading_nav_html, "type=\"button\">Users</button>")
+
+  let failed_empty_nav_html =
+    new_model()
+    |> fn(m) {
+      ui.Model(
+        ..m,
+        bots_seen: ui_settings.LoadFailed,
+        providers_seen: ui_settings.LoadFailed,
+        plugins_seen: ui_settings.LoadFailed,
+        mcp_seen: ui_settings.LoadFailed,
+        accounts_seen: ui_settings.LoadFailed,
+      )
+    }
+    |> step(ui.SettingsToggled)
+    |> view_string
+  should_contain(failed_empty_nav_html, "type=\"button\">Bots</button>")
+  should_contain(failed_empty_nav_html, "type=\"button\">Providers</button>")
+
+  // `ProvidersLoaded([])` triggers first-run auto-open into SettingsView.
+  let loaded_empty_nav_html =
+    new_model()
+    |> step(ui.BotsLoaded([]))
+    |> step(ui.ProvidersLoaded([]))
+    |> view_string
+  should_contain(
+    loaded_empty_nav_html,
+    "type=\"button\">Bots<span class=\"settings-tab-count\">0</span></button>",
+  )
+  should_contain(
+    loaded_empty_nav_html,
+    "type=\"button\">Providers<span class=\"settings-tab-count\">0</span></button>",
+  )
+
+  // F8: Stale non-empty list still shows its count even if a refresh failed.
+  let failed_stale_nav_html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> fn(m) { ui.Model(..m, providers_seen: ui_settings.LoadFailed) }
+    |> step(ui.SettingsToggled)
+    |> view_string
+  should_contain(
+    failed_stale_nav_html,
+    "type=\"button\">Providers<span class=\"settings-tab-count\">1</span></button>",
+  )
+
+  // F13: Live Plugin editor footer summary synced with Enable switch draft.
+  let plugin =
+    plugin_registry.PluginInfo(
+      name: "web_search",
+      title: "Web Search",
+      description: "Search the web",
+      enabled: True,
+      status: plugin_registry.Running,
+      tools: [
+        tool_provider.ToolDef(
+          name: "web_search",
+          title: Some("Web Search"),
+          description: "Search the web",
+          parameters_json: "{\"type\":\"object\",\"properties\":{}}",
+        ),
+      ],
+      config_schema: [],
+      settings: dict.new(),
+      configured_secrets: [],
+    )
+  let plugin_open =
+    new_model()
+    |> fn(m) {
+      ui.Model(..m, plugin_list: [plugin], plugins_seen: ui_settings.Loaded)
+    }
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.PluginsTab)))
+    |> step(ui.Settings(ui_settings.PluginEditToggled("web_search")))
+  let plugin_open_html = view_string(plugin_open)
+  should_contain(
+    plugin_open_html,
+    "class=\"settings-editor-summary\">web_search · enabled · 1 tool</span>",
+  )
+  should_contain(
+    plugin_open_html,
+    "class=\"settings-editor-summary-compact\">enabled · 1 tool</span>",
+  )
+
+  let plugin_flipped =
+    step(plugin_open, ui.Settings(ui_settings.PluginEditEnabledToggled(False)))
+  plugin_flipped.settings.dialog_dirty |> should.be_true
+  plugin_flipped.settings.plugin_edit_enabled_draft
+  |> should.equal(Some(False))
+  let plugin_flipped_html = view_string(plugin_flipped)
+  should_contain(
+    plugin_flipped_html,
+    "class=\"settings-editor-summary\">web_search · disabled · 1 tool</span>",
+  )
+  should_contain(
+    plugin_flipped_html,
+    "class=\"settings-editor-summary-compact\">disabled · 1 tool</span>",
+  )
+
+  let plugin_discarded =
+    plugin_flipped
+    |> step(ui.Settings(ui_settings.PluginEditCancelled("web_search")))
+    |> step(ui.Settings(ui_settings.DiscardConfirmed))
+  plugin_discarded.settings.plugin_edit |> should.be_none
+  plugin_discarded.settings.plugin_edit_enabled_draft |> should.be_none
+
+  // F14 + minors: MCP subtitle, Reset Password placeholder, Account API key
+  // Name required mark, and no aria-expanded on section-header Add buttons.
+  let mcp_html =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.McpTab)))
+    |> view_string
+  should_contain(
+    mcp_html,
+    "Enabled servers can be attached to bots in Settings → Bots → Tools.",
+  )
+  should_not_contain(
+    mcp_html,
+    "Enabled server tools appear in the Bot tool picker.",
+  )
+
+  let acct =
+    auth.Account(
+      id: "acct_2",
+      username: "bob",
+      password_hash: "h",
+      role: auth.Member,
+      disabled_at: None,
+      created_at: 1_700_000_000,
+      updated_at: 1_700_000_000,
+    )
+  let reset_pw_html =
+    new_model()
+    |> fn(m) {
+      ui.Model(..m, account_list: [acct], accounts_seen: ui_settings.Loaded)
+    }
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.UsersTab)))
+    |> step(ui.Settings(ui_settings.UserResetPwToggled("acct_2")))
+    |> view_string
+  should_contain(
+    reset_pw_html,
+    "placeholder=\"New password (at least 10 characters)\"",
+  )
+  should_not_contain(reset_pw_html, "min 10 chars")
+
+  let acct_principal =
+    auth.Principal(
+      account_id: Some("acct_1"),
+      username: "alice",
+      role: auth.Member,
+      method: auth.SessionCookie("tok_1"),
+    )
+  let acct_html =
+    new_model()
+    |> fn(m) { ui.Model(..m, principal: acct_principal) }
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.AccountTab)))
+    |> view_string
+  should_contain(
+    acct_html,
+    "<label><span>Name<span class=\"req-mark\"> (required)</span></span><input id=\"api-key-name\"",
+  )
 }

@@ -1469,6 +1469,8 @@ fn dialog_js() -> String {
 ///   already moved intentionally, e.g. to a settings rail tab).
 /// - Moves focus to the first newly `aria-invalid="true"` field (or first
 ///   focusable descendant for `.tool-picker`) on failed submit.
+/// - Handles `Mod+Enter` and `Mod+S` (with `preventDefault()`) to submit the
+///   active full-screen editor's form when its submit button is enabled.
 /// - Handles `Escape` to trigger the dirty-guarded `[data-editor-back="true"]`
 ///   action when not inside an open combobox or `<select>`.
 /// - Prevents `Enter` inside `.tool-picker-filter` from submitting the form.
@@ -1576,6 +1578,25 @@ fn settings_editor_js() -> String {
   <> "    if (!root || root.querySelector('dialog[open]')) return;\n"
   <> "    var ed = findEditor(root);\n"
   <> "    if (!ed) return;\n"
+  <> "    if (\n"
+  <> "      !e.defaultPrevented &&\n"
+  <> "      !e.repeat &&\n"
+  <> "      (e.metaKey || e.ctrlKey) &&\n"
+  <> "      !e.altKey &&\n"
+  <> "      !e.shiftKey &&\n"
+  <> "      (e.key === 'Enter' || e.key === 's' || e.key === 'S')\n"
+  <> "    ) {\n"
+  <> "      var form = ed.querySelector('form.settings-editor-form');\n"
+  <> "      var submitBtn =\n"
+  <> "        form && form.querySelector('.settings-editor-foot button[type=\"submit\"]');\n"
+  <> "      if (e.key === 's' || e.key === 'S') e.preventDefault();\n"
+  <> "      if (form && submitBtn && !submitBtn.disabled) {\n"
+  <> "        e.preventDefault();\n"
+  <> "        if (typeof form.requestSubmit === 'function') form.requestSubmit(submitBtn);\n"
+  <> "        else submitBtn.click();\n"
+  <> "      }\n"
+  <> "      return;\n"
+  <> "    }\n"
   <> "    if (e.key === 'Enter') {\n"
   <> "      var aeEnter = root.activeElement;\n"
   <> "      if (\n"
@@ -3581,6 +3602,12 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
   outline-offset: 2px;
   box-shadow: none;
 }
+#app .settings-page summary:focus-visible,
+#app .settings-page a:focus-visible {
+  outline: 2px solid var(--pico-primary);
+  outline-offset: 2px;
+  box-shadow: none;
+}
 @media (pointer: coarse) {
   #app button, #app .turn.tool, #app .tag-chip, #app .ctl, #app .toggle,
   #app #show-archived, #app .thread-main, #app .row-menu button,
@@ -3637,6 +3664,10 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
   #app details.turn.reasoning > summary,
   #app details.turn.bot > summary,
   #app details.turn.compaction > summary {
+    min-height: max(44px, 2.75rem);
+    padding-block: .45rem;
+  }
+  #app .settings-page summary {
     min-height: max(44px, 2.75rem);
     padding-block: .45rem;
   }
@@ -3701,22 +3732,19 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
     border: none; background: none; padding: .2rem .4rem;
     font-size: var(--nexus-text-title); line-height: 1; color: var(--pico-muted-color); }
   #app #drawer-close:hover, #app #drawer-close:focus { color: var(--pico-color); }
-  /* Tab rail stacks above the section on mobile: the tabs become a
-     horizontally scrollable row of natural-width buttons along the top
-     of the page, framed as a segmented track (Wave 5, F22; F2 overflow
-     fix for 6 admin tabs + count pills on 390px viewports) — a quiet
-     inset well the active tab tints out of, mirroring the dialog
-     tablist's language. Sticky rail is a desktop-column affordance;
-     off it goes here. */
+  /* Tab rail stacks above the section on mobile: the 6 tabs wrap cleanly
+     into compact rows inside a quiet segmented track (Wave 5 F22; Settings
+     re-critique F7) so Users and Account are always visible without hidden
+     horizontal scrolling on 390px viewports. Sticky rail is a desktop-column
+     affordance; off it goes here. */
   .settings-page { padding: .8rem .8rem 2rem; flex-direction: column; gap: .8rem; }
   .settings-nav { flex-direction: row; width: auto; align-self: stretch; position: static;
     padding: .25rem; gap: .3rem; border-radius: 10px;
     border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
     background: color-mix(in srgb, currentColor 4%, transparent);
-    overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
-  .settings-nav::-webkit-scrollbar { display: none; }
+    flex-wrap: wrap; }
   .settings-nav-group { display: none; }
-  #app .settings-tab { flex: 0 0 auto; white-space: nowrap; justify-content: center;
+  #app .settings-tab { flex: 1 0 auto; white-space: nowrap; justify-content: center;
     text-align: center; border-radius: 7px; }
   /* Wave 5 (F8): below 900px the header context wraps onto its own row;
      in the Settings view it carries only the redundant Settings label
