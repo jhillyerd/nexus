@@ -2999,6 +2999,7 @@ fn update_authorized(
           State(
             ..state,
             mcp_edit_transport: Some(transport),
+            mcp_oauth_confirm_disconnect: None,
             dialog_dirty: True,
             mcp_last_error: None,
           ),
@@ -3014,6 +3015,7 @@ fn update_authorized(
           State(
             ..state,
             mcp_edit_auth_mode: Some(auth_mode),
+            mcp_oauth_confirm_disconnect: None,
             dialog_dirty: True,
             mcp_last_error: None,
           ),
@@ -3026,10 +3028,7 @@ fn update_authorized(
       case state.pending_op {
         Some(_) -> #(state, effect.none(), [])
         None -> #(
-          State(
-            ..stand_down_forms(state),
-            mcp_oauth_confirm_disconnect: Some(name),
-          ),
+          State(..state, mcp_oauth_confirm_disconnect: Some(name)),
           effect.none(),
           [],
         )
@@ -4861,6 +4860,13 @@ fn settings_nav(
     ],
     case is_admin {
       True -> [
+        html.span(
+          [
+            attr.class("group-label settings-nav-group"),
+            attr.aria("hidden", "true"),
+          ],
+          [html.text("Assistant")],
+        ),
         tab_button("bots", "Bots", BotsTab, active, Some(bot_count)),
         tab_button(
           "providers",
@@ -4871,6 +4877,13 @@ fn settings_nav(
         ),
         tab_button("plugins", "Plugins", PluginsTab, active, Some(plugin_count)),
         tab_button("mcp", "MCP", McpTab, active, Some(mcp_count)),
+        html.span(
+          [
+            attr.class("group-label settings-nav-group"),
+            attr.aria("hidden", "true"),
+          ],
+          [html.text("Access")],
+        ),
         tab_button("users", "Users", UsersTab, active, Some(account_count)),
         tab_button("account", "Account", AccountTab, active, None),
       ]
@@ -4978,9 +4991,9 @@ fn account_section(
       ]),
       case has_account {
         False -> element.none()
-        True ->
-          html.div([attr.class("account-password-box")], [
-            html.h3([], [html.text("Change password")]),
+        True -> {
+          let pw_open = option.is_some(state.account_pw_error) || pw_saving
+          element.fragment([
             case state.account_pw_error {
               None -> element.none()
               Some(err) ->
@@ -4993,68 +5006,83 @@ fn account_section(
                   [html.text(err)],
                 )
             },
-            keyed.element(
-              "form",
+            html.details(
               [
-                attr.id("account-password-form"),
-                attr.action("#"),
-                account_password_submitted(),
+                attr.id("account-password-details"),
+                attr.class("account-password-box"),
+                attr.open(pw_open),
               ],
               [
-                #(
-                  "acct-pw-" <> int.to_string(state.account_pw_form_gen),
-                  html.div([], [
-                    html.label([], [
-                      html.text("Current password"),
-                      html.input([
-                        attr.id("account-current-password"),
-                        attr.name("current_password"),
-                        attr.type_("password"),
-                        attr.required(True),
-                        attr.attribute("autocomplete", "current-password"),
-                      ]),
-                    ]),
-                    html.label([], [
-                      html.text("New password (at least 10 characters)"),
-                      html.input([
-                        attr.id("account-new-password"),
-                        attr.name("new_password"),
-                        attr.type_("password"),
-                        attr.required(True),
-                        attr.attribute("minlength", "10"),
-                        attr.attribute("autocomplete", "new-password"),
-                      ]),
-                    ]),
-                    html.label([], [
-                      html.text("Confirm new password"),
-                      html.input([
-                        attr.id("account-confirm-password"),
-                        attr.name("confirm_password"),
-                        attr.type_("password"),
-                        attr.required(True),
-                        attr.attribute("minlength", "10"),
-                        attr.attribute("autocomplete", "new-password"),
-                      ]),
-                    ]),
-                    html.button(
-                      [
-                        attr.id("account-pw-submit"),
-                        attr.type_("submit"),
-                        attr.disabled(busy),
-                        ..busy_attrs(pw_saving)
-                      ],
-                      [
-                        html.text(case pw_saving {
-                          True -> "Saving…"
-                          False -> "Update password"
-                        }),
-                      ],
-                    ),
-                  ]),
-                ),
+                html.summary([attr.class("account-password-summary")], [
+                  html.text("Change password"),
+                ]),
+                html.div([attr.class("account-password-body")], [
+                  keyed.element(
+                    "form",
+                    [
+                      attr.id("account-password-form"),
+                      attr.action("#"),
+                      account_password_submitted(),
+                    ],
+                    [
+                      #(
+                        "acct-pw-" <> int.to_string(state.account_pw_form_gen),
+                        html.div([], [
+                          html.label([], [
+                            html.text("Current password"),
+                            html.input([
+                              attr.id("account-current-password"),
+                              attr.name("current_password"),
+                              attr.type_("password"),
+                              attr.required(True),
+                              attr.attribute("autocomplete", "current-password"),
+                            ]),
+                          ]),
+                          html.label([], [
+                            html.text("New password (at least 10 characters)"),
+                            html.input([
+                              attr.id("account-new-password"),
+                              attr.name("new_password"),
+                              attr.type_("password"),
+                              attr.required(True),
+                              attr.attribute("minlength", "10"),
+                              attr.attribute("autocomplete", "new-password"),
+                            ]),
+                          ]),
+                          html.label([], [
+                            html.text("Confirm new password"),
+                            html.input([
+                              attr.id("account-confirm-password"),
+                              attr.name("confirm_password"),
+                              attr.type_("password"),
+                              attr.required(True),
+                              attr.attribute("minlength", "10"),
+                              attr.attribute("autocomplete", "new-password"),
+                            ]),
+                          ]),
+                          html.button(
+                            [
+                              attr.id("account-pw-submit"),
+                              attr.type_("submit"),
+                              attr.disabled(busy),
+                              ..busy_attrs(pw_saving)
+                            ],
+                            [
+                              html.text(case pw_saving {
+                                True -> "Saving…"
+                                False -> "Update password"
+                              }),
+                            ],
+                          ),
+                        ]),
+                      ),
+                    ],
+                  ),
+                ]),
               ],
             ),
           ])
+        }
       },
       case has_account {
         False -> element.none()
@@ -5068,7 +5096,6 @@ fn account_section(
               [
                 attr.id("account-sign-out-others"),
                 attr.type_("button"),
-                attr.class("secondary"),
                 attr.disabled(busy),
                 event.on_click(AccountSignOutOthersArmed),
               ],
@@ -5080,7 +5107,6 @@ fn account_section(
             [
               attr.id("account-logout"),
               attr.type_("submit"),
-              attr.class("secondary outline"),
             ],
             [html.text("Sign out")],
           ),
@@ -5852,8 +5878,8 @@ fn user_row(
       case acct_keys {
         [] -> element.none()
         keys ->
-          html.div([attr.class("user-api-keys")], [
-            html.p([attr.class("muted")], [
+          html.details([attr.class("user-api-keys")], [
+            html.summary([attr.class("user-api-keys-summary muted")], [
               html.text("API keys (" <> int.to_string(list.length(keys)) <> ")"),
             ]),
             html.ul(
@@ -8505,7 +8531,6 @@ fn settings_editor_shell(
       },
       [
         attr.type_("button"),
-        attr.class("secondary"),
         attr.disabled(cfg.saving),
         event.on_click(cfg.cancel_msg),
       ],
@@ -9909,7 +9934,7 @@ fn bot_workspace_fields(
           ),
           html.option(
             [attr.value("proxy"), attr.selected(net == bot.NetProxy)],
-            "Proxy (SSRF-guarded HTTP/HTTPS)",
+            "Proxy (HTTP/HTTPS only, blocks private networks)",
           ),
           html.option(
             [attr.value("host"), attr.selected(net == bot.NetHost)],
@@ -11235,10 +11260,11 @@ fn mcp_section(
             html.h2([], [html.text("MCP Servers")]),
             html.p([attr.class("settings-sec-sub")], [
               html.text(
-                "Configure stdio or Streamable HTTP MCP servers. Enabled server "
-                <> "tools appear in the Bot tool picker. Environment variables and "
-                <> "HTTP headers are encrypted at rest, and stdio children run with "
-                <> "a scrubbed allowlist environment.",
+                "Connect local (stdio) or remote (HTTP) MCP tool servers. "
+                <> "Enabled server tools appear in the Bot tool picker. "
+                <> "Secrets are encrypted at rest, and local servers receive "
+                <> "only a minimal base environment plus the variables you "
+                <> "configure.",
               ),
             ]),
           ]),
@@ -11288,7 +11314,6 @@ fn mcp_section(
 
 fn mcp_row(state: State, s: McpServerInfo) -> Element(Msg) {
   let is_confirm = state.mcp_confirm == Some(s.name)
-  let is_disconnect_confirm = state.mcp_oauth_confirm_disconnect == Some(s.name)
   let saving = state.pending_op == Some(EditingMcp(s.name))
   let toggling = state.pending_op == Some(TogglingMcp(s.name))
   let deleting = state.pending_op == Some(DeletingMcp(s.name))
@@ -11337,48 +11362,29 @@ fn mcp_row(state: State, s: McpServerInfo) -> Element(Msg) {
       ])
   }
   let oauth_controls = case s.transport {
-    HttpInfo(auth_mode: OAuth, ..) -> {
-      let connect_link =
-        html.a(
-          [
-            attr.class("ctl"),
-            attr.role("button"),
-            attr.href("/mcp/" <> uri.percent_encode(s.name) <> "/oauth/start"),
-            attr.title(case oauth_connected {
-              True -> "Re-authorize this MCP server via OAuth 2.1"
-              False -> "Authorize this MCP server via OAuth 2.1"
-            }),
-            attr.aria("label", case oauth_connected {
-              True -> "Reconnect OAuth for MCP server " <> s.name
-              False -> "Connect OAuth for MCP server " <> s.name
-            }),
-          ],
-          [
-            html.text(case oauth_connected {
-              True -> "Reconnect"
-              False -> "Connect"
-            }),
-          ],
-        )
-      case oauth_connected {
-        True -> [
-          connect_link,
-          settings_control(
-            case disconnecting {
-              True -> "Disconnecting…"
-              False -> "Disconnect"
-            },
-            "Disconnect stored OAuth tokens for this MCP server",
-            "Disconnect OAuth for MCP server " <> s.name,
-            busy,
-            disconnecting,
-            McpOAuthDisconnectArmed(s.name),
-            [],
-          ),
-        ]
-        False -> [connect_link]
-      }
-    }
+    HttpInfo(auth_mode: OAuth, ..) -> [
+      html.a(
+        [
+          attr.class("ctl"),
+          attr.role("button"),
+          attr.href("/mcp/" <> uri.percent_encode(s.name) <> "/oauth/start"),
+          attr.title(case oauth_connected {
+            True -> "Re-authorize this MCP server via OAuth 2.1"
+            False -> "Authorize this MCP server via OAuth 2.1"
+          }),
+          attr.aria("label", case oauth_connected {
+            True -> "Reconnect OAuth for MCP server " <> s.name
+            False -> "Connect OAuth for MCP server " <> s.name
+          }),
+        ],
+        [
+          html.text(case oauth_connected {
+            True -> "Reconnect"
+            False -> "Connect"
+          }),
+        ],
+      ),
+    ]
     _ -> []
   }
   html.div([attr.class("provider-row"), attr.data("mcp-name", s.name)], [
@@ -11491,48 +11497,6 @@ fn mcp_row(state: State, s: McpServerInfo) -> Element(Msg) {
         keep_button(s.name, deleting, McpDeleteCancelled),
       ],
     ),
-    case oauth_connected || disconnecting {
-      True ->
-        html.div(
-          [
-            attr.class("confirm-delete"),
-            attr.role("status"),
-            attr.aria("live", "polite"),
-            attr.hidden(!is_disconnect_confirm),
-          ],
-          [
-            html.span([], [
-              html.text(
-                "Disconnect OAuth tokens for \""
-                <> s.name
-                <> "\"? You will need to re-authorize to use its tools.",
-              ),
-            ]),
-            html.button(
-              [
-                attr.type_("button"),
-                attr.class("danger"),
-                attr.aria("label", "Disconnect OAuth for MCP server " <> s.name),
-                attr.disabled(busy),
-                event.on_click(McpOAuthDisconnectRequested(s.name)),
-                ..busy_attrs(disconnecting)
-              ],
-              [
-                html.text(case disconnecting {
-                  True -> "Disconnecting…"
-                  False -> "Disconnect"
-                }),
-              ],
-            ),
-            keep_button(
-              s.name <> " OAuth connection",
-              disconnecting,
-              McpOAuthDisconnectCancelled,
-            ),
-          ],
-        )
-      False -> element.none()
-    },
   ])
 }
 
@@ -11666,10 +11630,7 @@ fn mcp_add_editor(state: State, saving: Bool) -> Element(Msg) {
           ),
           field_error("add-mcp-env-err", env_err),
           html.small([attr.class("muted")], [
-            html.text(
-              "Values are encrypted at rest with AES-256-GCM and never "
-              <> "returned after saving.",
-            ),
+            html.text("Encrypted at rest; never shown again."),
           ]),
         ]),
       ),
@@ -11759,10 +11720,7 @@ fn mcp_add_editor(state: State, saving: Bool) -> Element(Msg) {
                 ),
                 field_error("add-mcp-headers-err", headers_err),
                 html.small([attr.class("muted")], [
-                  html.text(
-                    "Header values are encrypted at rest with AES-256-GCM and never "
-                    <> "returned after saving.",
-                  ),
+                  html.text("Encrypted at rest; never shown again."),
                 ]),
               ]),
             ),
@@ -11772,10 +11730,9 @@ fn mcp_add_editor(state: State, saving: Bool) -> Element(Msg) {
               "oauth-note-" <> gen,
               html.small([attr.class("muted")], [
                 html.text(
-                  "Save this server, then click Connect on its card to authorize "
-                  <> "via OAuth 2.1 with PKCE. Leave Advanced empty for automatic "
-                  <> "Client ID Metadata Document (Home Assistant) or Dynamic "
-                  <> "Client Registration.",
+                  "Save this server, then click Connect on its card to sign in. "
+                  <> "Leave Advanced empty for automatic setup (recommended for "
+                  <> "most servers, including Home Assistant).",
                 ),
               ]),
             ),
@@ -11797,7 +11754,7 @@ fn mcp_add_editor(state: State, saving: Bool) -> Element(Msg) {
                       attr.value(""),
                       attr.autocomplete("off"),
                       attr.attribute("spellcheck", "false"),
-                      attr.placeholder("Auto (CIMD / DCR)"),
+                      attr.placeholder("Auto-discover (recommended)"),
                       touched_input(),
                       ..invalid_field_attrs(
                         option.is_some(oauth_cid_err),
@@ -11832,14 +11789,13 @@ fn mcp_add_editor(state: State, saving: Bool) -> Element(Msg) {
                     attr.name("oauth_client_secret"),
                     attr.value(""),
                     attr.autocomplete("new-password"),
-                    attr.placeholder("Optional (public PKCE client if blank)"),
+                    attr.placeholder(
+                      "Leave blank unless your provider requires one",
+                    ),
                     touched_input(),
                   ]),
                   html.small([attr.class("muted")], [
-                    html.text(
-                      "Client secrets are encrypted at rest with AES-256-GCM "
-                      <> "and never returned after saving.",
-                    ),
+                    html.text("Encrypted at rest; never shown again."),
                   ]),
                 ]),
               ]),
@@ -11904,7 +11860,7 @@ fn mcp_add_editor(state: State, saving: Bool) -> Element(Msg) {
                       attr.value("http"),
                       attr.selected(active_transport == HttpTransport),
                     ],
-                    "HTTP (Streamable HTTP)",
+                    "HTTP (remote server)",
                   ),
                 ],
               ),
@@ -12062,6 +12018,13 @@ fn mcp_edit_editor(
     Some(OAuthInfo(scopes:, ..)) -> scopes
     None -> ""
   }
+  let oauth_connected = case existing_oauth {
+    Some(OAuthInfo(connected: True, ..)) -> True
+    _ -> False
+  }
+  let is_disconnect_confirm = state.mcp_oauth_confirm_disconnect == Some(s.name)
+  let disconnecting = state.pending_op == Some(DisconnectingMcpOAuth(s.name))
+  let busy = option.is_some(state.pending_op)
   let invalid_field =
     mcp_rendered_invalid_field(
       state.mcp_invalid_field,
@@ -12317,139 +12280,222 @@ fn mcp_edit_editor(
                   headers_err,
                 ),
                 html.small([attr.class("muted")], [
-                  html.text(
-                    "Header values are encrypted at rest with AES-256-GCM and never "
-                    <> "returned after saving.",
-                  ),
+                  html.text("Encrypted at rest; never shown again."),
                 ]),
               ]),
             ),
           ]
-          OAuth -> [
-            #(
-              "oauth-note-" <> gen,
-              html.small([attr.class("muted")], [
-                html.text(
-                  "OAuth 2.1 with PKCE discovery (RFC 9728 / RFC 8414). Leave "
-                  <> "Advanced empty for automatic Client ID Metadata Document "
-                  <> "(Home Assistant) or Dynamic Client Registration.",
+          OAuth ->
+            list.flatten([
+              [
+                #(
+                  "oauth-note-" <> gen,
+                  html.small([attr.class("muted")], [
+                    html.text(
+                      "OAuth endpoints are discovered automatically. Leave "
+                      <> "Advanced empty for automatic setup (recommended for "
+                      <> "most servers, including Home Assistant).",
+                    ),
+                  ]),
                 ),
-              ]),
-            ),
-            #(
-              "oauth-advanced-" <> gen,
-              html.details(
-                [attr.id("edit-mcp-" <> s.name <> "-oauth-advanced")],
-                [
-                  html.summary([], [
-                    html.text("Advanced (optional manual client overrides)"),
-                  ]),
-                  html.div([attr.class("form-grid-2")], [
-                    html.div([attr.class("form-field")], [
-                      html.label(
-                        [attr.for("edit-mcp-" <> s.name <> "-oauth-client-id")],
-                        [html.text("Client ID (optional)")],
-                      ),
-                      html.input([
-                        attr.id("edit-mcp-" <> s.name <> "-oauth-client-id"),
-                        attr.type_("text"),
-                        attr.name("oauth_client_id"),
-                        attr.value(edit_oauth_client_id),
-                        attr.autocomplete("off"),
-                        attr.attribute("spellcheck", "false"),
-                        attr.placeholder(case edit_oauth_has_endpoints {
-                          True ->
-                            "Leave blank to keep / auto-resolve (CIMD / DCR)"
-                          False -> "Auto (CIMD / DCR)"
-                        }),
-                        touched_input(),
-                        ..invalid_field_attrs(
-                          option.is_some(oauth_cid_err),
-                          "edit-mcp-" <> s.name <> "-oauth-cid-err",
-                        )
+              ],
+              case oauth_connected || disconnecting {
+                True -> [
+                  #(
+                    "oauth-disconnect-" <> gen,
+                    html.div([attr.class("mcp-oauth-connection")], [
+                      html.div([attr.class("mcp-oauth-connection-row")], [
+                        html.span([attr.class("provider-sub mono-meta")], [
+                          html.text(case existing_oauth {
+                            Some(OAuthInfo(
+                              connected: True,
+                              token_expires_at: Some(ts),
+                              ..,
+                            )) ->
+                              "OAuth: connected · expires "
+                              <> timing.wall_to_rfc3339(ts)
+                            _ -> "OAuth: connected"
+                          }),
+                        ]),
+                        settings_danger_control(
+                          case disconnecting {
+                            True -> "Disconnecting…"
+                            False -> "Disconnect"
+                          },
+                          "Disconnect stored OAuth tokens for this MCP server",
+                          "Disconnect OAuth for MCP server " <> s.name,
+                          busy,
+                          disconnecting,
+                          McpOAuthDisconnectArmed(s.name),
+                        ),
                       ]),
-                      field_error(
-                        "edit-mcp-" <> s.name <> "-oauth-cid-err",
-                        oauth_cid_err,
+                      html.div(
+                        [
+                          attr.class("confirm-delete"),
+                          attr.role("status"),
+                          attr.aria("live", "polite"),
+                          attr.hidden(!is_disconnect_confirm),
+                        ],
+                        [
+                          html.span([], [
+                            html.text(
+                              "Disconnect OAuth tokens for \""
+                              <> s.name
+                              <> "\"? You will need to re-authorize to use its tools.",
+                            ),
+                          ]),
+                          html.button(
+                            [
+                              attr.type_("button"),
+                              attr.class("danger"),
+                              attr.aria(
+                                "label",
+                                "Disconnect OAuth for MCP server " <> s.name,
+                              ),
+                              attr.disabled(busy),
+                              event.on_click(McpOAuthDisconnectRequested(s.name)),
+                              ..busy_attrs(disconnecting)
+                            ],
+                            [
+                              html.text(case disconnecting {
+                                True -> "Disconnecting…"
+                                False -> "Disconnect"
+                              }),
+                            ],
+                          ),
+                          keep_button(
+                            s.name <> " OAuth connection",
+                            disconnecting,
+                            McpOAuthDisconnectCancelled,
+                          ),
+                        ],
                       ),
                     ]),
-                    html.div([attr.class("form-field")], [
-                      html.label(
-                        [attr.for("edit-mcp-" <> s.name <> "-oauth-scopes")],
-                        [html.text("Scopes (optional)")],
-                      ),
-                      html.input([
-                        attr.id("edit-mcp-" <> s.name <> "-oauth-scopes"),
-                        attr.type_("text"),
-                        attr.name("oauth_scopes"),
-                        attr.value(edit_oauth_scopes),
-                        attr.autocomplete("off"),
-                        attr.attribute("spellcheck", "false"),
-                        attr.placeholder("Space-separated scopes"),
-                        touched_input(),
+                  ),
+                ]
+                False -> []
+              },
+              [
+                #(
+                  "oauth-advanced-" <> gen,
+                  html.details(
+                    [attr.id("edit-mcp-" <> s.name <> "-oauth-advanced")],
+                    [
+                      html.summary([], [
+                        html.text("Advanced (optional manual client overrides)"),
                       ]),
-                    ]),
-                  ]),
-                  case edit_oauth_has_secret {
-                    True ->
+                      html.div([attr.class("form-grid-2")], [
+                        html.div([attr.class("form-field")], [
+                          html.label(
+                            [
+                              attr.for(
+                                "edit-mcp-" <> s.name <> "-oauth-client-id",
+                              ),
+                            ],
+                            [html.text("Client ID (optional)")],
+                          ),
+                          html.input([
+                            attr.id("edit-mcp-" <> s.name <> "-oauth-client-id"),
+                            attr.type_("text"),
+                            attr.name("oauth_client_id"),
+                            attr.value(edit_oauth_client_id),
+                            attr.autocomplete("off"),
+                            attr.attribute("spellcheck", "false"),
+                            attr.placeholder(case edit_oauth_has_endpoints {
+                              True -> "Leave blank to keep or auto-discover"
+                              False -> "Auto-discover (recommended)"
+                            }),
+                            touched_input(),
+                            ..invalid_field_attrs(
+                              option.is_some(oauth_cid_err),
+                              "edit-mcp-" <> s.name <> "-oauth-cid-err",
+                            )
+                          ]),
+                          field_error(
+                            "edit-mcp-" <> s.name <> "-oauth-cid-err",
+                            oauth_cid_err,
+                          ),
+                        ]),
+                        html.div([attr.class("form-field")], [
+                          html.label(
+                            [
+                              attr.for("edit-mcp-" <> s.name <> "-oauth-scopes"),
+                            ],
+                            [html.text("Scopes (optional)")],
+                          ),
+                          html.input([
+                            attr.id("edit-mcp-" <> s.name <> "-oauth-scopes"),
+                            attr.type_("text"),
+                            attr.name("oauth_scopes"),
+                            attr.value(edit_oauth_scopes),
+                            attr.autocomplete("off"),
+                            attr.attribute("spellcheck", "false"),
+                            attr.placeholder("Space-separated scopes"),
+                            touched_input(),
+                          ]),
+                        ]),
+                      ]),
+                      case edit_oauth_has_secret {
+                        True ->
+                          html.div([attr.class("form-field")], [
+                            html.label(
+                              [
+                                attr.for(
+                                  "edit-mcp-"
+                                  <> s.name
+                                  <> "-clear-oauth-client-secret",
+                                ),
+                              ],
+                              [
+                                html.input([
+                                  attr.id(
+                                    "edit-mcp-"
+                                    <> s.name
+                                    <> "-clear-oauth-client-secret",
+                                  ),
+                                  attr.type_("checkbox"),
+                                  attr.name("clear_oauth_client_secret"),
+                                  touched_input(),
+                                ]),
+                                html.text(" Clear saved client secret"),
+                              ],
+                            ),
+                          ])
+                        False -> element.none()
+                      },
                       html.div([attr.class("form-field")], [
                         html.label(
                           [
                             attr.for(
-                              "edit-mcp-"
-                              <> s.name
-                              <> "-clear-oauth-client-secret",
+                              "edit-mcp-" <> s.name <> "-oauth-client-secret",
                             ),
                           ],
-                          [
-                            html.input([
-                              attr.id(
-                                "edit-mcp-"
-                                <> s.name
-                                <> "-clear-oauth-client-secret",
-                              ),
-                              attr.type_("checkbox"),
-                              attr.name("clear_oauth_client_secret"),
-                              touched_input(),
-                            ]),
-                            html.text(" Clear saved client secret"),
-                          ],
+                          [html.text("Client Secret (optional)")],
                         ),
-                      ])
-                    False -> element.none()
-                  },
-                  html.div([attr.class("form-field")], [
-                    html.label(
-                      [
-                        attr.for(
-                          "edit-mcp-" <> s.name <> "-oauth-client-secret",
-                        ),
-                      ],
-                      [html.text("Client Secret (optional)")],
-                    ),
-                    html.input([
-                      attr.id("edit-mcp-" <> s.name <> "-oauth-client-secret"),
-                      attr.type_("password"),
-                      attr.name("oauth_client_secret"),
-                      attr.value(""),
-                      attr.autocomplete("new-password"),
-                      attr.placeholder(case edit_oauth_has_secret {
-                        True -> "Leave blank to keep saved client secret"
-                        False -> "Optional (public PKCE client if blank)"
-                      }),
-                      touched_input(),
-                    ]),
-                    html.small([attr.class("muted")], [
-                      html.text(
-                        "Client secrets are encrypted at rest with AES-256-GCM "
-                        <> "and never returned after saving.",
-                      ),
-                    ]),
-                  ]),
-                ],
-              ),
-            ),
-          ]
+                        html.input([
+                          attr.id(
+                            "edit-mcp-" <> s.name <> "-oauth-client-secret",
+                          ),
+                          attr.type_("password"),
+                          attr.name("oauth_client_secret"),
+                          attr.value(""),
+                          attr.autocomplete("new-password"),
+                          attr.placeholder(case edit_oauth_has_secret {
+                            True -> "Leave blank to keep saved client secret"
+                            False ->
+                              "Leave blank unless your provider requires one"
+                          }),
+                          touched_input(),
+                        ]),
+                        html.small([attr.class("muted")], [
+                          html.text("Encrypted at rest; never shown again."),
+                        ]),
+                      ]),
+                    ],
+                  ),
+                ),
+              ],
+            ])
         },
       ])
   }
@@ -12505,7 +12551,7 @@ fn mcp_edit_editor(
                       attr.value("http"),
                       attr.selected(active_transport == HttpTransport),
                     ],
-                    "HTTP (Streamable HTTP)",
+                    "HTTP (remote server)",
                   ),
                 ],
               ),

@@ -6167,7 +6167,14 @@ fn shortcuts_legend() -> Element(Msg) {
         ),
         shortcut_item([html.kbd([], [html.text("n")])], "New thread"),
         shortcut_item([html.kbd([], [html.text("i")])], "Open thread info"),
-        shortcut_item([html.kbd([], [html.text("Esc")])], "Close or stop"),
+        shortcut_item(
+          [html.kbd([], [html.text("Ctrl/⌘+,")])],
+          "Toggle settings",
+        ),
+        shortcut_item(
+          [html.kbd([], [html.text("Esc")])],
+          "Close, return to chat, or stop",
+        ),
         shortcut_item([html.kbd([], [html.text("Enter")])], "Send message"),
         shortcut_item([html.kbd([], [html.text("Shift+Enter")])], "New line"),
       ]),

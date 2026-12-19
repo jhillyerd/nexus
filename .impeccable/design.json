@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-18T17:19:39Z",
+  "generatedAt": "2026-12-19T03:07:00Z",
   "title": "Design System: nexus",
   "extensions": {
     "colorMeta": {
@@ -371,6 +371,14 @@
       }
     ],
     "breakpoints": [
+      {
+        "name": "compact-footer",
+        "value": "560px"
+      },
+      {
+        "name": "desktop-grid",
+        "value": "640px"
+      },
       {
         "name": "mobile-stack",
         "value": "900px"

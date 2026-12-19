@@ -12865,7 +12865,8 @@ pub fn settings_mcp_oauth_ui_flows_and_no_secret_leak_test() {
     |> step(ui.McpLoaded(2, [needs_auth_srv, connected_srv]))
 
   // Card rendering: NeedsAuth shows Connect (no Disconnect); connected shows
-  // masked expiry, Reconnect link, and Disconnect button; hostile client_id is escaped.
+  // masked expiry and Reconnect link (Disconnect moved to full-screen editor
+  // in F12 to keep at most 4 card actions); hostile client_id is escaped.
   let html = view_string(base)
   should_contain(html, ">oauth</span>")
   should_contain(html, "class=\"badge warn\">needs auth</span>")
@@ -12877,7 +12878,7 @@ pub fn settings_mcp_oauth_ui_flows_and_no_secret_leak_test() {
   should_contain(html, "OAuth: connected · expires 2026-")
   should_contain(html, "href=\"/mcp/linear/oauth/start\"")
   should_contain(html, ">Reconnect</a>")
-  should_contain(html, "Disconnect OAuth for MCP server linear")
+  should_not_contain(html, "Disconnect OAuth for MCP server linear")
   should_not_contain(html, "<script>evil</script>")
   should_contain(html, "cid_&lt;script&gt;evil&lt;/script&gt;")
 
@@ -12905,8 +12906,9 @@ pub fn settings_mcp_oauth_ui_flows_and_no_secret_leak_test() {
   should_contain(add_oauth_html, "type=\"password\"")
   should_contain(add_oauth_html, "id=\"add-mcp-oauth-scopes\"")
 
-  // Edit dialog on connected OAuth server: renders OAuth Advanced overrides,
-  // Clear saved client secret checkbox, and blank password input (no secret leak).
+  // Edit dialog on connected OAuth server: renders OAuth Disconnect section,
+  // OAuth Advanced overrides, Clear saved client secret checkbox, and blank
+  // password input (no secret leak).
   let edit_oauth =
     base
     |> step(
@@ -12917,11 +12919,9 @@ pub fn settings_mcp_oauth_ui_flows_and_no_secret_leak_test() {
     )
   let edit_oauth_html = view_string(edit_oauth)
   should_contain(edit_oauth_html, "id=\"edit-mcp-linear-auth-mode\"")
+  should_contain(edit_oauth_html, "Disconnect OAuth for MCP server linear")
   should_contain(edit_oauth_html, "id=\"edit-mcp-linear-oauth-advanced\"")
-  should_contain(
-    edit_oauth_html,
-    "Leave blank to keep / auto-resolve (CIMD / DCR)",
-  )
+  should_contain(edit_oauth_html, "Leave blank to keep or auto-discover")
   should_contain(edit_oauth_html, "name=\"clear_oauth_client_secret\"")
   should_contain(edit_oauth_html, "Leave blank to keep saved client secret")
   should_contain(edit_oauth_html, "value=\"read write\"")
@@ -13794,9 +13794,10 @@ pub fn settings_shell_remediation_headers_scroll_mobile_nav_and_tokens_test() {
     mobile_sheet,
     ".settings-nav::-webkit-scrollbar { display: none; }",
   )
+  should_contain(mobile_sheet, ".settings-nav-group { display: none; }")
   should_contain(
     mobile_sheet,
-    "#app .settings-tab { flex: 0 0 auto; white-space: nowrap; text-align: center; border-radius: 7px; }",
+    "#app .settings-tab { flex: 0 0 auto; white-space: nowrap; justify-content: center;\n    text-align: center; border-radius: 7px; }",
   )
 
   should_contain(
@@ -13876,11 +13877,24 @@ pub fn settings_phase1_track2_list_account_safety_and_parity_test() {
     "aria-label=\"Keep linear\" data-confirm-cancel type=\"button\">Keep</button>",
   )
 
-  // Arming MCP OAuth disconnect reveals its `.confirm-delete` strip instead of
-  // disconnecting in one click, and Cancel disarms cleanly.
+  // Arming MCP OAuth disconnect inside the full-screen MCP editor reveals its
+  // `.confirm-delete` strip instead of disconnecting in one click, keeps the
+  // editor open, and Cancel disarms cleanly.
+  let mcp_edit_open =
+    step(
+      mcp_base,
+      ui.Settings(ui_settings.McpEditToggled(
+        "linear",
+        mcp_registry.HttpTransport,
+      )),
+    )
   let mcp_disc_armed =
-    step(mcp_base, ui.Settings(ui_settings.McpOAuthDisconnectArmed("linear")))
+    step(
+      mcp_edit_open,
+      ui.Settings(ui_settings.McpOAuthDisconnectArmed("linear")),
+    )
   mcp_disc_armed.settings.pending_op |> should.equal(None)
+  mcp_disc_armed.settings.mcp_edit |> should.equal(Some("linear"))
   mcp_disc_armed.settings.mcp_oauth_confirm_disconnect
   |> should.equal(Some("linear"))
   let mcp_disc_html = view_string(mcp_disc_armed)
@@ -13896,6 +13910,7 @@ pub fn settings_phase1_track2_list_account_safety_and_parity_test() {
     step(mcp_disc_armed, ui.Settings(ui_settings.McpOAuthDisconnectCancelled))
   mcp_disc_cancelled.settings.mcp_oauth_confirm_disconnect
   |> should.equal(None)
+  mcp_disc_cancelled.settings.mcp_edit |> should.equal(Some("linear"))
 
   // --- F4: Copy button on one-time API key banner + delegated JS ---
   let minted =
@@ -14163,7 +14178,7 @@ pub fn settings_phase1_track2_list_account_safety_and_parity_test() {
   let add_open = step(users_base, ui.Settings(ui_settings.UserAddToggled))
   should_contain(
     view_string(add_open),
-    "class=\"secondary\" id=\"user-add-cancel\" type=\"button\">Cancel</button>",
+    "id=\"user-add-cancel\" type=\"button\">Cancel</button>",
   )
   let add_cancelled = step(add_open, ui.Settings(ui_settings.UserAddCancelled))
   add_cancelled.settings.user_add_open |> should.be_false
@@ -14398,4 +14413,193 @@ pub fn settings_phase2_fullscreen_editors_shell_grids_and_validation_test() {
     exit_armed |> step(ui.Settings(ui_settings.DiscardConfirmed))
   exit_confirmed.view |> should.equal(ui.ChatView)
   exit_confirmed.settings.bots_open |> should.be_false
+}
+
+/// Final Settings polish pass (`F8` part 2, `F12`, `F13`, `F14`, `F15`, plus
+/// dead `.secondary`/`.outline` class cleanup):
+/// - Account `Change password` collapses inside `<details>` (auto-opening on
+///   error or active password-change op) and `API Keys` create form uses a
+///   compact desktop multi-column grid;
+/// - Users `user_row` collapses per-user API keys inside `<details>` (`API keys (N)`);
+/// - MCP OAuth `Disconnect` + confirm lives in the full-screen editor OAuth
+///   section (card keeps at most 4 actions);
+/// - `shortcuts_js` supports `Escape` (Settings -> Chat) and `Mod+,` (toggle
+///   Settings), both documented in `#shortcuts-legend`;
+/// - Plain-language copy in MCP and Workspace settings (no raw RFC/crypto jargon);
+/// - Grouped desktop `#settings-nav` (`Assistant` & `Access`), widened to
+///   `10rem`, right-aligned count pills, mobile single-row, and dead
+///   `.secondary`/`.outline` classes removed.
+pub fn settings_final_polish_pass_f8p2_f12_to_f15_test() {
+  // --- F8 part 2: Account Change password <details> + desktop API key grid ---
+  let acct_base =
+    new_model_with_role(auth.Member, "alice")
+    |> step(ui.SettingsToggled)
+  let acct_html = view_string(acct_base)
+  should_contain(
+    acct_html,
+    "<details class=\"account-password-box\" id=\"account-password-details\"><summary class=\"account-password-summary\">Change password</summary>",
+  )
+  should_not_contain(
+    acct_html,
+    "<details class=\"account-password-box\" id=\"account-password-details\" open>",
+  )
+  // No dead `.secondary` / `.outline` button classes on Account actions.
+  should_not_contain(acct_html, "class=\"secondary\"")
+  should_not_contain(acct_html, "class=\"secondary outline\"")
+
+  // Auto-opens when password error is active.
+  let acct_pw_err =
+    step(
+      acct_base,
+      ui.Settings(ui_settings.AccountPasswordSubmitted(
+        "old-secret-pw",
+        "short",
+        "short",
+      )),
+    )
+  let acct_pw_err_html = view_string(acct_pw_err)
+  should_contain(
+    acct_pw_err_html,
+    "<details class=\"account-password-box\" id=\"account-password-details\" open>",
+  )
+  should_contain(acct_pw_err_html, "id=\"account-pw-error\"")
+
+  // Auto-opens while password change is in flight.
+  let acct_pw_busy =
+    step(
+      acct_base,
+      ui.Settings(ui_settings.AccountPasswordSubmitted(
+        "old-secret-pw",
+        "brand-new-secret-pw",
+        "brand-new-secret-pw",
+      )),
+    )
+  should_contain(
+    view_string(acct_pw_busy),
+    "<details class=\"account-password-box\" id=\"account-password-details\" open>",
+  )
+
+  // --- F12 (Users): per-user API keys collapsed inside <details> ---
+  let alice_acct =
+    auth.Account(
+      id: "acct_alice",
+      username: "alice",
+      password_hash: "hash",
+      role: auth.Member,
+      created_at: 1_700_000_000,
+      updated_at: 1_700_000_000,
+      disabled_at: None,
+    )
+  let alice_key =
+    auth.ApiKeyRecord(
+      id: "key_1",
+      account_id: "acct_alice",
+      name: "deploy-bot",
+      key_prefix: "abcd1234",
+      token_hash: "hash",
+      role: auth.Member,
+      created_at: 1_700_000_000,
+      expires_at: None,
+      last_used_at: None,
+    )
+  let users_base =
+    new_model_with_role(auth.Admin, "admin")
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.UsersTab)))
+    |> step(ui.AccountsLoaded(2, [alice_acct]))
+    |> step(ui.ApiKeysLoaded(2, [alice_key]))
+  let users_html = view_string(users_base)
+  should_contain(
+    users_html,
+    "<details class=\"user-api-keys\"><summary class=\"user-api-keys-summary muted\">API keys (1)</summary>",
+  )
+  should_not_contain(users_html, "<details class=\"user-api-keys\" open>")
+
+  // --- F13: shortcuts_js + #shortcuts-legend ---
+  let sheet = page.html()
+  should_contain(sheet, "if (!hasActiveSettingsEditor(root) && !isTyping(t))")
+  should_contain(sheet, "!e.repeat &&\n      (e.metaKey || e.ctrlKey) &&")
+  should_contain(sheet, "e.key === ','")
+  should_contain(sheet, ".account-sessions-actions, .mcp-oauth-connection")
+  let chat_html = view_string(new_model())
+  should_contain(chat_html, "<kbd>Ctrl/⌘+,</kbd></dt><dd>Toggle settings</dd>")
+  should_contain(
+    chat_html,
+    "<kbd>Esc</kbd></dt><dd>Close, return to chat, or stop</dd>",
+  )
+
+  // --- F14: Plain-language MCP & Workspace copy (no raw RFC/crypto jargon) ---
+  let mcp_base =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.McpTab)))
+  let mcp_sec_html = view_string(mcp_base)
+  should_contain(
+    mcp_sec_html,
+    "minimal base environment plus the variables you configure",
+  )
+  should_not_contain(mcp_sec_html, "scrubbed allowlist")
+  should_not_contain(mcp_sec_html, "Streamable HTTP")
+
+  let mcp_add_stdio_html =
+    mcp_base
+    |> step(ui.Settings(ui_settings.McpAddToggled))
+    |> view_string
+  should_contain(mcp_add_stdio_html, "Encrypted at rest; never shown again.")
+  should_not_contain(mcp_add_stdio_html, "AES-256-GCM")
+
+  let mcp_add_oauth_html =
+    mcp_base
+    |> step(ui.Settings(ui_settings.McpAddToggled))
+    |> step(
+      ui.Settings(ui_settings.McpAddTransportChanged(mcp_registry.HttpTransport)),
+    )
+    |> step(ui.Settings(ui_settings.McpAddAuthModeChanged(mcp_registry.OAuth)))
+    |> view_string
+  should_contain(mcp_add_oauth_html, "Auto-discover (recommended)")
+  should_contain(mcp_add_oauth_html, "Encrypted at rest; never shown again.")
+  should_not_contain(mcp_add_oauth_html, "CIMD / DCR")
+  should_not_contain(mcp_add_oauth_html, "RFC 9728")
+  should_not_contain(mcp_add_oauth_html, "AES-256-GCM")
+
+  let bot_ws_html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
+    |> view_string
+  should_contain(
+    bot_ws_html,
+    "Proxy (HTTP/HTTPS only, blocks private networks)",
+  )
+  should_not_contain(bot_ws_html, "SSRF-guarded")
+
+  // --- F15: Grouped desktop #settings-nav + widened rail + count alignment ---
+  let admin_nav_html =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> view_string
+  should_contain(
+    admin_nav_html,
+    "<span aria-hidden=\"true\" class=\"group-label settings-nav-group\">Assistant</span>",
+  )
+  should_contain(
+    admin_nav_html,
+    "<span aria-hidden=\"true\" class=\"group-label settings-nav-group\">Access</span>",
+  )
+  // Non-admin Account-only rail omits group labels.
+  should_not_contain(acct_html, "settings-nav-group")
+
+  should_contain(
+    sheet,
+    ".settings-nav { display: flex; flex-direction: column; gap: .3rem; width: 10rem;",
+  )
+  should_contain(
+    sheet,
+    "#app .settings-tab { display: flex; align-items: center; justify-content: space-between; gap: .4rem;",
+  )
+  should_contain(
+    sheet,
+    "#app .api-key-create-fields { display: grid;\n    grid-template-columns: minmax(0, 1.5fr) minmax(7rem, 1fr) minmax(7rem, 1fr) auto;",
+  )
 }
