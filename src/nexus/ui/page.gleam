@@ -71,6 +71,8 @@ pub fn html() -> String {
     "\n",
     dialog_js(),
     "\n",
+    settings_editor_js(),
+    "\n",
     shortcuts_js(),
     "\n",
     composer_placeholder_js(),
@@ -1371,55 +1373,12 @@ fn dialog_js() -> String {
   <> "    if (!root) return;\n"
   <> "    var dlg = topDialog(root);\n"
   <> "    if (!dlg) return;\n"
-  <> "    if (e.key === 'Enter') {\n"
-  <> "      var aeEnter = root.activeElement;\n"
-  <> "      if (\n"
-  <> "        aeEnter &&\n"
-  <> "        aeEnter.tagName === 'INPUT' &&\n"
-  <> "        aeEnter.closest &&\n"
-  <> "        aeEnter.closest('.tool-picker-filter')\n"
-  <> "      ) {\n"
-  <> "        e.preventDefault();\n"
-  <> "        return;\n"
-  <> "      }\n"
-  <> "    }\n"
   <> "    if (e.key === 'Escape') {\n"
-  <> "      if (e.defaultPrevented || dlg.querySelector('.combo-list.open')) return;\n"
+  <> "      if (e.defaultPrevented) return;\n"
   <> "      e.preventDefault();\n"
   <> "      var closeBtn = dlg.querySelector('.close');\n"
   <> "      if (closeBtn) closeBtn.click();\n"
   <> "      return;\n"
-  <> "    }\n"
-  <> "    if (\n"
-  <> "      e.key === 'ArrowRight' ||\n"
-  <> "      e.key === 'ArrowLeft' ||\n"
-  <> "      e.key === 'Home' ||\n"
-  <> "      e.key === 'End'\n"
-  <> "    ) {\n"
-  <> "      var aeTab = root.activeElement;\n"
-  <> "      if (aeTab && aeTab.getAttribute && aeTab.getAttribute('role') === 'tab') {\n"
-  <> "        var list = aeTab.closest('[role=\"tablist\"]');\n"
-  <> "        if (list && dlg.contains(list)) {\n"
-  <> "          var tabs = Array.prototype.slice.call(\n"
-  <> "            list.querySelectorAll('[role=\"tab\"]:not([disabled])'),\n"
-  <> "          );\n"
-  <> "          var idx = tabs.indexOf(aeTab);\n"
-  <> "          if (idx !== -1 && tabs.length > 1) {\n"
-  <> "            e.preventDefault();\n"
-  <> "            var nextIdx =\n"
-  <> "              e.key === 'ArrowRight'\n"
-  <> "                ? (idx + 1) % tabs.length\n"
-  <> "                : e.key === 'ArrowLeft'\n"
-  <> "                  ? (idx - 1 + tabs.length) % tabs.length\n"
-  <> "                  : e.key === 'Home'\n"
-  <> "                    ? 0\n"
-  <> "                    : tabs.length - 1;\n"
-  <> "            tabs[nextIdx].click();\n"
-  <> "            tabs[nextIdx].focus();\n"
-  <> "            return;\n"
-  <> "          }\n"
-  <> "        }\n"
-  <> "      }\n"
   <> "    }\n"
   <> "    if (e.key === 'Tab') {\n"
   <> "      var focusables = getFocusables(dlg);\n"
@@ -1462,17 +1421,212 @@ fn dialog_js() -> String {
   <> "    };\n"
   <> "    root.addEventListener('focusin', rememberTrigger, true);\n"
   <> "    root.addEventListener('pointerdown', rememberTrigger, true);\n"
-  // Wave 6 (settings F4): when a failed submit marks a field
-  // aria-invalid, focus MOVES to it — the submit button keeps focus
-  // otherwise, leaving keyboard and screen-reader users no signal
-  // where the problem is. This observer fires only on aria-invalid
-  // CHANGES (settled errors never re-fire it across re-renders), so
-  // it never fights the user's focus afterwards.
+  <> "    new MutationObserver(sync).observe(root, {\n"
+  <> "      childList: true,\n"
+  <> "      subtree: true,\n"
+  <> "      attributes: true,\n"
+  <> "      attributeFilter: ['open'],\n"
+  <> "    });\n"
+  <> "    sync();\n"
+  <> "  };\n"
+  <> "  host.addEventListener('lustre:mount', attach);\n"
+  <> "  host.addEventListener('lustre:connect', attach);\n"
+  <> "  attach();\n"
+  <> "})();"
+}
+
+/// Full-screen inline Settings editor keyboard & focus management (Phase 2):
+/// - Autofocuses `[data-editor-autofocus]` (or first focusable form input)
+///   when `[data-settings-editor="true"]` mounts, and resets outer
+///   `#layout.settings-mode` scroll to top so the editor header is visible.
+/// - Restores focus to the trigger when the editor unmounts (unless focus
+///   already moved intentionally, e.g. to a settings rail tab).
+/// - Moves focus to the first newly `aria-invalid="true"` field (or first
+///   focusable descendant for `.tool-picker`) on failed submit.
+/// - Handles `Escape` to trigger the dirty-guarded `[data-editor-back="true"]`
+///   action when not inside an open combobox or `<select>`.
+/// - Prevents `Enter` inside `.tool-picker-filter` from submitting the form.
+/// - Handles `ArrowRight`/`ArrowLeft`/`Home`/`End` across `.editor-tablist`
+///   sub-tabs (Bot General / Tools / Workspace).
+/// Static and token-free.
+fn settings_editor_js() -> String {
+  "(function () {\n"
+  <> "  'use strict';\n"
+  <> "  var host = document.querySelector('lustre-server-component');\n"
+  <> "  if (!host) return;\n"
+  <> "  var FOCUSABLE = 'input:not([disabled]):not([type=\"hidden\"]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [href], summary, [tabindex]:not([tabindex=\"-1\"])';\n"
+  <> "  var TRIGGER = 'button, [href], input, select, textarea, summary, [tabindex]';\n"
+  <> "  var activeEditor = null;\n"
+  <> "  var returnFocus = null;\n"
+  <> "  var returnFocusId = '';\n"
+  <> "  var returnFocusLabel = '';\n"
+  <> "  var lastTrigger = null;\n"
+  <> "  var lastTriggerId = '';\n"
+  <> "  var lastTriggerLabel = '';\n"
+  <> "  var isVisible = function (el) {\n"
+  <> "    if (!el || el.hidden || (el.closest && el.closest('[hidden]'))) return false;\n"
+  <> "    var cs = getComputedStyle(el);\n"
+  <> "    if (cs.display === 'none' || cs.visibility === 'hidden') return false;\n"
+  <> "    return el.offsetWidth > 0 || el.offsetHeight > 0 || el.getClientRects().length > 0;\n"
+  <> "  };\n"
+  <> "  var findEditor = function (root) {\n"
+  <> "    var eds = root.querySelectorAll('[data-settings-editor=\"true\"]');\n"
+  <> "    for (var i = 0; i < eds.length; i++) {\n"
+  <> "      if (isVisible(eds[i])) return eds[i];\n"
+  <> "    }\n"
+  <> "    return null;\n"
+  <> "  };\n"
+  <> "  var focusEditor = function (ed) {\n"
+  <> "    var preferred = ed.querySelector('[data-editor-autofocus]');\n"
+  <> "    if (preferred && !preferred.disabled && isVisible(preferred)) {\n"
+  <> "      preferred.focus();\n"
+  <> "      return;\n"
+  <> "    }\n"
+  <> "    var form = ed.querySelector('form');\n"
+  <> "    var scope = form || ed;\n"
+  <> "    var list = scope.querySelectorAll(FOCUSABLE);\n"
+  <> "    for (var i = 0; i < list.length; i++) {\n"
+  <> "      if (isVisible(list[i])) { list[i].focus(); return; }\n"
+  <> "    }\n"
+  <> "  };\n"
+  <> "  var resolveReturnFocus = function (root, el, id, label) {\n"
+  <> "    if (el && el.isConnected && isVisible(el)) return el;\n"
+  <> "    if (id) {\n"
+  <> "      var byId = root.getElementById(id);\n"
+  <> "      if (byId && isVisible(byId)) return byId;\n"
+  <> "    }\n"
+  <> "    if (label) {\n"
+  <> "      var btns = root.querySelectorAll('button[aria-label]');\n"
+  <> "      for (var i = 0; i < btns.length; i++) {\n"
+  <> "        if (btns[i].getAttribute('aria-label') === label && isVisible(btns[i])) return btns[i];\n"
+  <> "      }\n"
+  <> "    }\n"
+  <> "    return null;\n"
+  <> "  };\n"
+  <> "  var sync = function () {\n"
+  <> "    var root = host.shadowRoot;\n"
+  <> "    if (!root) return;\n"
+  <> "    var current = findEditor(root);\n"
+  <> "    if (current && current !== activeEditor) {\n"
+  <> "      if (!activeEditor) {\n"
+  <> "        var ae = root.activeElement;\n"
+  <> "        if (ae && !current.contains(ae)) {\n"
+  <> "          returnFocus = ae;\n"
+  <> "          returnFocusId = ae.id || '';\n"
+  <> "          returnFocusLabel = (ae.getAttribute && ae.getAttribute('aria-label')) || '';\n"
+  <> "        } else if (lastTrigger && !current.contains(lastTrigger)) {\n"
+  <> "          returnFocus = lastTrigger;\n"
+  <> "          returnFocusId = lastTriggerId;\n"
+  <> "          returnFocusLabel = lastTriggerLabel;\n"
+  <> "        } else {\n"
+  <> "          returnFocus = null;\n"
+  <> "          returnFocusId = '';\n"
+  <> "          returnFocusLabel = '';\n"
+  <> "        }\n"
+  <> "      }\n"
+  <> "      activeEditor = current;\n"
+  <> "      var layout = root.getElementById('layout');\n"
+  <> "      if (layout && layout.classList.contains('settings-mode')) layout.scrollTop = 0;\n"
+  <> "      if (!current.contains(root.activeElement)) focusEditor(current);\n"
+  <> "    } else if (!current && activeEditor) {\n"
+  <> "      activeEditor = null;\n"
+  <> "      var target = resolveReturnFocus(root, returnFocus, returnFocusId, returnFocusLabel);\n"
+  <> "      returnFocus = null;\n"
+  <> "      returnFocusId = '';\n"
+  <> "      returnFocusLabel = '';\n"
+  <> "      var aeAfter = root.activeElement;\n"
+  <> "      if (\n"
+  <> "        target &&\n"
+  <> "        typeof target.focus === 'function' &&\n"
+  <> "        (!aeAfter || aeAfter === document.body || aeAfter === host)\n"
+  <> "      ) {\n"
+  <> "        target.focus();\n"
+  <> "      }\n"
+  <> "    }\n"
+  <> "  };\n"
+  <> "  document.addEventListener('keydown', function (e) {\n"
+  <> "    if (e.isComposing) return;\n"
+  <> "    var root = host.shadowRoot;\n"
+  <> "    if (!root || root.querySelector('dialog[open]')) return;\n"
+  <> "    var ed = findEditor(root);\n"
+  <> "    if (!ed) return;\n"
+  <> "    if (e.key === 'Enter') {\n"
+  <> "      var aeEnter = root.activeElement;\n"
+  <> "      if (\n"
+  <> "        aeEnter &&\n"
+  <> "        aeEnter.tagName === 'INPUT' &&\n"
+  <> "        aeEnter.closest &&\n"
+  <> "        aeEnter.closest('.tool-picker-filter')\n"
+  <> "      ) {\n"
+  <> "        e.preventDefault();\n"
+  <> "        return;\n"
+  <> "      }\n"
+  <> "    }\n"
+  <> "    if (e.key === 'Escape' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {\n"
+  <> "      if (e.defaultPrevented || ed.querySelector('.combo-list.open')) return;\n"
+  <> "      var t = (e.composedPath && e.composedPath()[0]) || root.activeElement || e.target;\n"
+  <> "      if (t && t.tagName && t.tagName.toUpperCase() === 'SELECT') return;\n"
+  <> "      var backBtn = ed.querySelector('[data-editor-back=\"true\"]');\n"
+  <> "      if (backBtn && !backBtn.disabled) {\n"
+  <> "        e.preventDefault();\n"
+  <> "        backBtn.click();\n"
+  <> "      }\n"
+  <> "      return;\n"
+  <> "    }\n"
+  <> "    if (\n"
+  <> "      e.key === 'ArrowRight' ||\n"
+  <> "      e.key === 'ArrowLeft' ||\n"
+  <> "      e.key === 'Home' ||\n"
+  <> "      e.key === 'End'\n"
+  <> "    ) {\n"
+  <> "      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;\n"
+  <> "      var aeTab = root.activeElement;\n"
+  <> "      if (aeTab && aeTab.getAttribute && aeTab.getAttribute('role') === 'tab') {\n"
+  <> "        var list = aeTab.closest('.editor-tablist[role=\"tablist\"]');\n"
+  <> "        if (list && ed.contains(list)) {\n"
+  <> "          var tabs = Array.prototype.slice.call(\n"
+  <> "            list.querySelectorAll('[role=\"tab\"]:not([disabled])'),\n"
+  <> "          );\n"
+  <> "          var idx = tabs.indexOf(aeTab);\n"
+  <> "          if (idx !== -1 && tabs.length > 1) {\n"
+  <> "            e.preventDefault();\n"
+  <> "            var nextIdx =\n"
+  <> "              e.key === 'ArrowRight'\n"
+  <> "                ? (idx + 1) % tabs.length\n"
+  <> "                : e.key === 'ArrowLeft'\n"
+  <> "                  ? (idx - 1 + tabs.length) % tabs.length\n"
+  <> "                  : e.key === 'Home'\n"
+  <> "                    ? 0\n"
+  <> "                    : tabs.length - 1;\n"
+  <> "            tabs[nextIdx].click();\n"
+  <> "            tabs[nextIdx].focus();\n"
+  <> "            return;\n"
+  <> "          }\n"
+  <> "        }\n"
+  <> "      }\n"
+  <> "    }\n"
+  <> "  });\n"
+  <> "  var observed = new WeakSet();\n"
+  <> "  var attach = function () {\n"
+  <> "    var root = host.shadowRoot;\n"
+  <> "    if (!root || observed.has(root)) return;\n"
+  <> "    observed.add(root);\n"
+  <> "    var rememberTrigger = function (e) {\n"
+  <> "      if (activeEditor) return;\n"
+  <> "      var t = e.target && e.target.closest ? e.target.closest(TRIGGER) : null;\n"
+  <> "      if (t && !t.closest('[data-settings-editor=\"true\"]')) {\n"
+  <> "        lastTrigger = t;\n"
+  <> "        lastTriggerId = t.id || '';\n"
+  <> "        lastTriggerLabel = (t.getAttribute && t.getAttribute('aria-label')) || '';\n"
+  <> "      }\n"
+  <> "    };\n"
+  <> "    root.addEventListener('focusin', rememberTrigger, true);\n"
+  <> "    root.addEventListener('pointerdown', rememberTrigger, true);\n"
   <> "    new MutationObserver(function (muts) {\n"
   <> "      var r = host.shadowRoot;\n"
   <> "      if (!r) return;\n"
-  <> "      var dlg = topDialog(r);\n"
-  <> "      if (!dlg) return;\n"
+  <> "      var ed = findEditor(r);\n"
+  <> "      if (!ed) return;\n"
   <> "      var hit = null;\n"
   <> "      for (var i = 0; i < muts.length; i++) {\n"
   <> "        var m = muts[i];\n"
@@ -1481,18 +1635,17 @@ fn dialog_js() -> String {
   <> "          m.attributeName === 'aria-invalid' &&\n"
   <> "          m.target.getAttribute &&\n"
   <> "          m.target.getAttribute('aria-invalid') === 'true' &&\n"
-  <> "          dlg.contains(m.target)\n"
+  <> "          ed.contains(m.target)\n"
   <> "        ) {\n"
   <> "          hit = m.target;\n"
   <> "          break;\n"
   <> "        }\n"
   <> "      }\n"
   <> "      if (!hit) return;\n"
+  <> "      var det = hit.closest ? hit.closest('details') : null;\n"
+  <> "      if (det && !det.open) det.open = true;\n"
   <> "      var ae = r.activeElement;\n"
   <> "      if (ae === hit || (ae && hit.contains(ae))) return;\n"
-  // The mutated target may be a non-focusable CONTAINER (the custom
-  // .tool-picker fieldset, cubic PR review): resolve the first focusable
-  // descendant so its validation error gets the same focus treatment.
   <> "      var focusTarget = hit.matches && hit.matches(FOCUSABLE)\n"
   <> "        ? hit\n"
   <> "        : hit.querySelector\n"
@@ -1508,7 +1661,7 @@ fn dialog_js() -> String {
   <> "      childList: true,\n"
   <> "      subtree: true,\n"
   <> "      attributes: true,\n"
-  <> "      attributeFilter: ['open'],\n"
+  <> "      attributeFilter: ['hidden'],\n"
   <> "    });\n"
   <> "    sync();\n"
   <> "  };\n"
@@ -1610,7 +1763,7 @@ fn shortcuts_js() -> String {
   <> "    var t = (e.composedPath && e.composedPath()[0]) || root.activeElement || e.target;\n"
   <> "    var layout = root.getElementById('layout');\n"
   <> "    var inSettings = !!(layout && layout.classList.contains('settings-mode'));\n"
-  <> "    if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey) {\n"
+  <> "    if (e.key === 'Escape' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {\n"
   <> "      var inlineForm = t && t.closest ? t.closest('form.inline-editor') : null;\n"
   <> "      if (inlineForm && !inlineForm.hidden) return;\n"
   <> "      if (t && t.closest && t.closest('.combo-wrap')) return;\n"
@@ -2340,12 +2493,11 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
    rule — and inline_focus_js focuses the safe action on mount.) */
 .discard-confirm {
   display: flex; flex-wrap: wrap; align-items: center; gap: .6rem;
-  margin: .7rem 1rem 0; padding: .55rem .8rem;
+  margin: 0; padding: .55rem .8rem;
   border: 1px solid color-mix(in srgb, var(--nexus-status-warn) 45%, transparent);
   border-radius: var(--pico-border-radius);
   background: color-mix(in srgb, var(--nexus-status-warn) 10%, transparent);
   font-size: var(--nexus-text-sm); }
-#app .bot-pop .discard-confirm { margin-bottom: .7rem; }
 .discard-confirm-msg { font-weight: 500; }
 .discard-confirm-actions { display: flex; gap: .4rem; margin-left: auto; }
 #app .discard-confirm button { font-size: var(--nexus-text-sm); padding: .26rem .7rem; margin: 0; }
@@ -2405,16 +2557,11 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
   border-radius: 10px; padding: .85rem 1rem; }
 .account-summary p { margin: 0; display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
-#account-password-form > div, .user-add-fields, .api-key-create-fields { display: flex; flex-direction: column; gap: .75rem; }
-.user-add-fields { border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
-  border-radius: 10px; padding: .85rem 1rem; }
+#account-password-form > div, .api-key-create-fields { display: flex; flex-direction: column; gap: .75rem; }
 #app #account-panel label, #app #users-panel label { display: flex; flex-direction: column;
   gap: .3rem; margin: 0; font-size: var(--nexus-text-sm); }
 #app #account-panel input, #app #account-panel select, #app #users-panel input, #app #users-panel select { margin: 0; }
-#app #account-pw-submit, #app #user-add-submit, #app #api-key-create-submit { align-self: flex-start; margin-top: .15rem; }
-.user-add-actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; margin-top: .15rem; }
-#app .user-add-actions button { margin: 0; }
-#app #user-add-form .discard-confirm { margin: 0; }
+#app #account-pw-submit, #app #api-key-create-submit { align-self: flex-start; margin-top: .15rem; }
 .api-key-minted-banner { display: flex; flex-direction: column; gap: .45rem;
   border: 1px solid color-mix(in srgb, var(--pico-primary) 50%, transparent);
   background: color-mix(in srgb, var(--pico-primary) 8%, transparent);
@@ -2468,7 +2615,7 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 #app .models-details { margin: 0; }
 #app .models-details > summary { margin: 0; cursor: pointer; font-size: var(--nexus-text-meta);
   color: var(--nexus-status-ok); }
-#app .models-details-list { margin-top: .3rem; padding: .35rem .5rem; border-radius: 6px;
+#app .models-details-list { margin-top: .3rem; padding: .35rem .5rem; border-radius: 7px;
   border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
   background: color-mix(in srgb, currentColor 4%, transparent); color: var(--pico-color);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--nexus-text-label);
@@ -2572,93 +2719,70 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 /* Settings empty-state action row (Bots tab with 0 providers). */
 .settings-empty-row { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
 .settings-empty-row p { margin: 0; }
-/* Settings Wave 1 (nexus-nb9x): Add/Edit Bot & Provider <dialog open>
-   editors — reuses Pico's dialog backdrop and dialog_js() focus trap/Esc.
-   Sticky header (with optional ARIA tablist on Bot dialogs), independently
-   scrollable body, and sticky Save/Cancel footer with Signal Blue primary
-   submit CTA. #app-prefix per AGENTS.md cascade trap 2. */
-#app dialog.settings-dialog[hidden] { display: none; }
-#app .settings-pop-hit { position: absolute; inset: 0; }
-#app .settings-pop { position: relative; display: flex; flex-direction: column;
-  padding: 0; overflow: hidden; margin: 1rem; width: min(44rem, 94vw);
-  max-width: min(44rem, 94vw); max-height: min(88dvh, 46rem);
-  border: 1px solid color-mix(in srgb, currentColor 15%, transparent); border-radius: 10px; }
-#app .settings-pop.provider-pop { width: min(32rem, 94vw); max-width: min(32rem, 94vw); }
-#app .settings-pop-head { display: flex; flex-direction: column; align-items: stretch; gap: 0;
-  margin: 0; padding: .8rem 1rem .7rem;
-  border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent);
-  background: var(--pico-card-background-color); flex-shrink: 0; }
-#app .settings-pop-head.has-tabs { padding-bottom: 0; }
-#app .settings-pop-title-row { display: flex; align-items: center;
-  justify-content: space-between; gap: .6rem; width: 100%; }
-#app .settings-pop-head.has-tabs .settings-pop-title-row { margin-bottom: .5rem; }
-#app .settings-pop-title-wrap { display: flex; align-items: center; gap: .5rem; min-width: 0; }
-#app .settings-pop-head h3 { margin: 0; font-size: 1.1rem; font-weight: 700;
-  text-transform: none; letter-spacing: normal; color: var(--pico-color); }
-#app .settings-pop-entity { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+/* Settings Phase 2 (F1, F5, F11, F16): shared full-screen inline editor view
+   inside `.settings-page section`, scrolling on `#layout.settings-mode` with
+   zero height cap and zero modal chrome. Header bar (Back + h2 + entity pill +
+   optional 7px-radius sub-tabs), 2-column desktop form grids, and sticky bottom
+   action bar with monospace config summary + Cancel/Save. #app-prefix per
+   AGENTS.md cascade trap 2. */
+#app .settings-editor { display: flex; flex-direction: column; gap: .85rem; width: 100%; }
+#app .settings-editor-head { display: flex; flex-direction: column; align-items: stretch; gap: .45rem;
+  padding-bottom: .7rem;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent); }
+#app .settings-editor-head.has-tabs { padding-bottom: 0; }
+#app .settings-editor-nav { display: flex; align-items: center; }
+#app .settings-editor-back { display: inline-flex; align-items: center; gap: .35rem;
+  padding: .22rem .55rem; margin: 0; border-color: transparent; background: transparent;
+  color: var(--pico-muted-color); font-size: var(--nexus-text-sm); font-weight: 500; }
+#app .settings-editor-back:hover:not(:disabled) { color: var(--pico-color);
+  background: color-mix(in srgb, currentColor 6%, transparent); border-color: transparent; }
+#app .settings-editor-title-row { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap; min-width: 0; }
+#app .settings-editor-entity { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: var(--nexus-text-meta); padding: .08rem .5rem; border-radius: 999px;
   border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
   background: color-mix(in srgb, currentColor 4%, transparent);
   color: var(--pico-muted-color); overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; max-width: 18rem; }
-#app .settings-pop .close { position: static; float: none; background-image: none;
-  width: auto; height: auto; padding: .1rem .4rem; margin: 0; border: none;
-  font-size: var(--nexus-text-title); line-height: 1.2; color: var(--pico-muted-color);
-  flex-shrink: 0; }
-/* dialog_js focuses the ✕ on dialog open (it is the first focusable
-   control), and Pico's plain button:focus rule answered with its blue
-   primary ring — a halo around the close button for every mouse user.
-   Silence it and keep a ring only for :focus-visible (keyboard). Pico
-   applies the focus shadow via the --pico-box-shadow VARIABLE consumed
-   by the base button rule, so both layers must be overridden. */
-#app .settings-pop .close:hover, #app .settings-pop .close:focus { color: var(--pico-color);
-  --pico-box-shadow: none; box-shadow: none; }
-#app .settings-pop .close:focus-visible { color: var(--pico-color);
-  box-shadow: 0 0 0 var(--pico-outline-width) var(--pico-primary-focus); }
-#app .dlg-tablist { display: flex; align-items: center; gap: .15rem; overflow-x: auto;
-  scrollbar-width: none; margin-bottom: -1px; }
-#app .dlg-tablist::-webkit-scrollbar { display: none; }
-#app .dlg-tab { appearance: none; border: none; border-bottom: 2px solid transparent;
-  border-radius: 6px 6px 0 0; background: transparent; margin: 0;
+#app .editor-tablist { display: flex; align-items: center; gap: .15rem; overflow-x: auto;
+  scrollbar-width: none; margin-bottom: -1px; margin-top: .2rem; }
+#app .editor-tablist::-webkit-scrollbar { display: none; }
+#app .editor-tab { appearance: none; border: none; border-bottom: 2px solid transparent;
+  border-radius: 7px 7px 0 0; background: transparent; margin: 0;
   padding: .42rem .72rem .48rem; font-size: var(--nexus-text-sm); font-weight: 500;
   color: var(--pico-muted-color); display: inline-flex; align-items: center; gap: .38rem;
   white-space: nowrap; }
-#app .dlg-tab:hover { color: var(--pico-color);
+#app .editor-tab:hover { color: var(--pico-color);
   background: color-mix(in srgb, currentColor 5%, transparent); border-color: transparent;
   border-bottom-color: transparent; }
-#app .dlg-tab[aria-selected='true'] { color: var(--pico-primary); font-weight: 600;
+#app .editor-tab[aria-selected='true'] { color: var(--pico-primary); font-weight: 600;
   border-bottom-color: var(--pico-primary); }
-#app .dlg-tab[aria-selected='true']:hover { border-bottom-color: var(--pico-primary); }
-#app .dlg-tab:focus:not(:focus-visible) { box-shadow: none; }
-#app .dlg-tab-count { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+#app .editor-tab[aria-selected='true']:hover { border-bottom-color: var(--pico-primary); }
+#app .editor-tab:focus:not(:focus-visible) { box-shadow: none; }
+#app .editor-tab-count { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: var(--nexus-text-label); font-variant-numeric: tabular-nums;
   padding: .02rem .38rem; border-radius: 999px;
   background: color-mix(in srgb, currentColor 9%, transparent); }
-/* Wave 7 (F8): the Workspace tab's tier badge — warn-styled when the
-   tier is the unrestricted host network, matching the row badge. */
-#app .dlg-tab-count.warn { color: var(--nexus-status-warn);
+#app .editor-tab-count.warn { color: var(--nexus-status-warn);
   background: color-mix(in srgb, var(--nexus-status-warn) 14%, transparent); }
-#app .dlg-tab-err { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+#app .editor-tab-err { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: var(--nexus-text-label); font-weight: 700; color: var(--nexus-status-err); }
-#app .settings-pop > form.provider-form { border: none; border-radius: 0; padding: 0; gap: 0;
-  flex: 1; min-height: 0; overflow: hidden; }
-#app .settings-pop-body { flex: 1; min-height: 0; overflow-y: auto; padding: .9rem 1rem;
-  display: flex; flex-direction: column; gap: .7rem; }
-/* Wave 7 (F15): the min-height floor is General-panel-only — the Tools
-   tab folds to a hint plus a collapsed preview, so a 22rem floor left a
-   dead well; the data-tab attribute on the dialog card scopes it. */
-#app .bot-pop[data-tab='general'] .settings-pop-body { min-height: 22rem; }
-#app .dlg-tabpanel { display: flex; flex-direction: column; gap: .7rem; flex-shrink: 0; }
-#app .dlg-tabpanel[hidden] { display: none; }
-#app .form-field { display: flex; flex-direction: column; gap: .25rem; }
+#app .settings-editor > form.settings-editor-form { border: none; border-radius: 0; padding: 0; gap: 0; }
+#app .settings-editor-body { padding: .15rem 0 1rem; display: flex; flex-direction: column; gap: .8rem; }
+#app .editor-tabpanel { display: flex; flex-direction: column; gap: .8rem; flex-shrink: 0; }
+#app .editor-tabpanel[hidden] { display: none; }
+#app .form-grid-2 { display: grid; grid-template-columns: 1fr; gap: .75rem; }
+#app .form-grid-2 > .form-field { min-width: 0; }
+@media (min-width: 640px) {
+  #app .form-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem .9rem; }
+}
+#app .form-field { display: flex; flex-direction: column; gap: .25rem; min-width: 0; }
 #app .form-field > label,
 #app .workspace-field > label { font-size: var(--nexus-text-sm); font-weight: 500;
   color: var(--pico-color); }
-/* Wave 7 (F9): the muted required marker — aria-required has been on
-   these four fields since Wave 3; sighted users get the same fact. */
 #app .req-mark { font-size: var(--nexus-text-label); font-weight: 400;
   color: var(--pico-muted-color); }
-#app .settings-pop textarea { resize: vertical; min-height: 4.5rem; flex: 0 0 auto; }
+#app .settings-editor textarea { resize: vertical; min-height: 4.5rem; flex: 0 0 auto; }
+#app .settings-editor textarea.bot-system-prompt { min-height: 7rem; }
 #app .workspace-fieldset { display: flex; flex-direction: column; gap: .6rem; margin: 0;
   padding: .65rem .75rem .75rem; border-radius: 10px;
   border: 1px solid color-mix(in srgb, currentColor 15%, transparent); }
@@ -2672,26 +2796,25 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   border: 1px solid color-mix(in srgb, var(--nexus-status-warn) 45%, transparent);
   background: color-mix(in srgb, var(--nexus-status-warn) 9%, transparent); }
 #app .workspace-host-warn strong { color: var(--nexus-status-warn); }
-#app .settings-pop-foot { display: flex; align-items: center; justify-content: space-between;
-  gap: .75rem; padding: .65rem 1rem; flex-shrink: 0;
+#app .settings-editor-foot { position: sticky; bottom: 0; z-index: 5;
+  display: flex; align-items: center; justify-content: space-between;
+  gap: .75rem; padding: .75rem 0; margin-top: .25rem;
   border-top: 1px solid color-mix(in srgb, currentColor 14%, transparent);
-  background: color-mix(in srgb, currentColor 2.5%, var(--pico-card-background-color)); }
-#app .settings-pop-summary { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: var(--pico-background-color); }
+#app .settings-editor-summary { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: var(--nexus-text-meta); color: var(--pico-muted-color);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-/* Wave 7 (F13): the compact summary is the under-560px twin — key
-   state only for providers, summary minus provider name for bots. */
-#app .settings-pop-summary-compact { display: none;
+#app .settings-editor-summary-compact { display: none;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: var(--nexus-text-meta); color: var(--pico-muted-color);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-#app .settings-pop-actions { display: flex; align-items: center; gap: .45rem;
+#app .settings-editor-actions { display: flex; align-items: center; gap: .45rem;
   margin-left: auto; flex-shrink: 0; }
-#app .settings-pop-foot button { font-size: var(--nexus-text-sm); padding: .36rem .8rem; }
-#app .settings-pop-foot button[type='submit'] { background: var(--pico-primary-background);
+#app .settings-editor-foot button { font-size: var(--nexus-text-sm); padding: .36rem .8rem; }
+#app .settings-editor-foot button[type='submit'] { background: var(--pico-primary-background);
   border-color: var(--pico-primary-border); color: var(--pico-primary-inverse);
   font-weight: 600; }
-#app .settings-pop-foot button[type='submit']:hover:not(:disabled) {
+#app .settings-editor-foot button[type='submit']:hover:not(:disabled) {
   background: var(--pico-primary-hover-background);
   border-color: var(--pico-primary-hover-border); }
 /* Field margins inside the cards are already zero: the app-wide
@@ -2720,13 +2843,13 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 #app .provider-form p.settings-error { margin: 0; }
 .provider-form-buttons { display: flex; gap: .3rem; }
 /* Wave 5 (F26): the old compact button override is gone — these divs
-   sit on the dialog foot, so `#app .settings-pop-foot button` (sm = the
+   sit on the editor foot, so `#app .settings-editor-foot button` (sm = the
    12px floor, roomier padding) is the one typography owner. */
 /* The bot forms' tool and MCP server pickers (issues #121, #162, #248):
-   Pico fieldsets inside the bot dialog's scrollable `.settings-pop-body`.
+   Pico fieldsets inside the bot editor's `.settings-editor-body`.
    Checkboxes, switches, borders, and focus rings are Pico's; only the
    layout is patched. Lists flow at full height without nested scrollbars
-   so the tools and MCP server toggles scroll together in `.settings-pop-body`. */
+   so the tools and MCP server toggles scroll together on the page. */
 .tool-picker { display: flex; flex-direction: column; gap: .35rem; margin: 0;
   padding: .45rem .55rem; border-radius: 10px; }
 #app .tool-picker[aria-invalid='true'] { border: 1px solid var(--pico-form-element-invalid-border-color); }
@@ -2753,6 +2876,10 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 #app .tool-defaults-preview[open] > summary { margin-bottom: .45rem; }
 #app .tool-defaults-preview .info-tools { margin-top: .1rem; }
 .tool-picker-list { display: flex; flex-direction: column; gap: .35rem; }
+@media (min-width: 640px) {
+  .tool-picker-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem .85rem; }
+  .tool-picker-group-label, .tool-picker-list > .muted { grid-column: 1 / -1; }
+}
 .tool-picker-group-label { font-size: var(--nexus-text-label); font-weight: 600; text-transform: uppercase;
   letter-spacing: .06em; color: var(--pico-muted-color); margin-top: .35rem; }
 .tool-picker-group-label:first-child { margin-top: 0; }
@@ -3347,7 +3474,7 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
      (m3_wave3_sidebar_cards_focus_and_live_ages_test). */
   #app .note-actions button, #app .offline-reload, #app #settings-alert-dismiss,
   #app #settings-status-dismiss, #app .shortcuts-legend > summary,
-  #app .settings-pop .close, #app .dlg-tab, #app #go-to-providers {
+  #app .settings-editor-back, #app .editor-tab, #app #go-to-providers {
     min-height: max(44px, 2.75rem);
   }
   /* Re-critique R1: the Settings load-retry buttons ride their own rule
@@ -3366,7 +3493,7 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
     align-items: center;
     justify-content: center;
   }
-  #app .tool-pop .close, #app .info-pop .close, #app .settings-pop .close,
+  #app .tool-pop .close, #app .info-pop .close,
   #app .filter-box #filter-clear, #app #jump-latest,
   #app #archive-undo-dismiss, #app #settings-alert-dismiss,
   #app #settings-status-dismiss, #app #drawer-close {
@@ -3470,12 +3597,10 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
      in the Settings view it carries only the redundant Settings label
      (info/usage/crumb render nothing there), so the row stands down. */
   #app header.settings-mode .header-context { display: none; }
-  #app .settings-pop { margin: .5rem; max-height: 92dvh; }
-  #app .bot-pop[data-tab='general'] .settings-pop-body { min-height: 16rem; }
 }
 @media (max-width: 560px) {
-  #app .settings-pop-summary { display: none; }
-  #app .settings-pop-summary-compact { display: inline; }
+  #app .settings-editor-summary { display: none; }
+  #app .settings-editor-summary-compact { display: inline; }
 }
 "
 }

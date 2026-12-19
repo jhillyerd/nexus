@@ -194,6 +194,24 @@ pub type BotField {
   BotWorkspaceDomainsField
 }
 
+/// Which field of an open MCP server form failed validation (`F5`).
+pub type McpField {
+  McpNameField
+  McpCommandField
+  McpEnvField
+  McpUrlField
+  McpHeadersField
+  McpTimeoutField
+  McpOAuthClientIdField
+}
+
+/// Which field of the open Add User form failed validation (`F5`, `F11`).
+pub type UserAddField {
+  UserAddUsernameField
+  UserAddRoleField
+  UserAddPasswordField
+}
+
 /// An in-flight Settings CRUD mutation (`F5`): guards against double-submits,
 /// disables active triggers with `aria-busy="true"`, and renders `"Saving…"` /
 /// `"Deleting…"` until the registry reply settles.
@@ -227,6 +245,7 @@ pub type PendingOp {
 pub type DiscardIntent {
   DiscardClose(msg: Msg)
   DiscardSwitchTab(tab: SettingsTab)
+  DiscardExitSettings
 }
 
 /// Reference counts for one provider's delete confirm (`F5`): checking,
@@ -424,6 +443,8 @@ pub type State {
     mcp_confirm: Option(String),
     /// Latest MCP server mutation error.
     mcp_last_error: Option(String),
+    /// Which field on the open MCP server form caused `mcp_last_error`, if any (`F5`).
+    mcp_invalid_field: Option(McpField),
     /// Key generations for Add / Edit MCP server dialogs' uncontrolled inputs.
     add_mcp_form_gen: Int,
     edit_mcp_gen: Int,
@@ -464,6 +485,8 @@ pub type State {
     user_confirm_delete: Option(String),
     /// Latest Users management error (e.g. duplicate username or last-active-admin).
     user_last_error: Option(String),
+    /// Which field on the open Add User form caused `user_last_error`, if any (`F5`).
+    user_add_invalid_field: Option(UserAddField),
     // ---- Scoped API keys (docs/plans/completed/auth.md, Phase 2) ----
     /// Key generation for the Account create-API-key form's uncontrolled inputs.
     api_key_form_gen: Int,
@@ -844,6 +867,9 @@ pub type Signal {
   /// The user dismissed the Settings alert banner; clear parent-held
   /// `settings_error`.
   ErrorCleared
+  /// The user confirmed discarding unsaved editor changes after clicking
+  /// the header's Back-to-chat toggle (`SettingsToggled`).
+  ExitSettings
 }
 
 pub fn init() -> State {
@@ -906,6 +932,7 @@ pub fn init_for(role: auth.Role) -> State {
     mcp_edit: None,
     mcp_confirm: None,
     mcp_last_error: None,
+    mcp_invalid_field: None,
     add_mcp_form_gen: 0,
     edit_mcp_gen: 0,
     mcp_add_transport: StdioTransport,
@@ -924,6 +951,7 @@ pub fn init_for(role: auth.Role) -> State {
     user_confirm_disable: None,
     user_confirm_delete: None,
     user_last_error: None,
+    user_add_invalid_field: None,
     api_key_form_gen: 0,
     api_key_creating: False,
     api_key_error: None,
@@ -1056,6 +1084,7 @@ fn stand_down_forms(state: State) -> State {
     mcp_edit: None,
     mcp_confirm: None,
     mcp_last_error: None,
+    mcp_invalid_field: None,
     add_mcp_form_gen: bump_if(state.add_mcp_form_gen, state.mcp_open),
     edit_mcp_gen: bump_if(state.edit_mcp_gen, option.is_some(state.mcp_edit)),
     mcp_add_transport: StdioTransport,
@@ -1162,6 +1191,21 @@ fn pending_op_watchdog_effect(gen: Int) -> Effect(Msg) {
     })
     Nil
   })
+}
+
+/// Guard exiting `SettingsView` (`SettingsToggled` → `ChatView`) while an
+/// inline editor has unsaved changes: first press arms `DiscardExitSettings`
+/// and returns `False` (stay in `SettingsView`); a second press or clean state
+/// stands down open editors and returns `True` (exit to `ChatView`).
+pub fn guard_exit(state: State) -> #(State, Bool) {
+  case state.dialog_dirty, state.discard_pending {
+    False, _ -> #(stand_down_forms(state), True)
+    True, None -> #(
+      State(..state, discard_pending: Some(DiscardExitSettings)),
+      False,
+    )
+    True, Some(_) -> #(stand_down_forms(state), True)
+  }
 }
 
 /// Switch the active settings tab, standing down any open forms,
@@ -1426,6 +1470,9 @@ fn update_authorized(
           PluginsChanged,
           McpChanged,
           AccountsChanged,
+        ])
+        Some(DiscardExitSettings) -> #(stand_down_forms(state), effect.none(), [
+          ExitSettings,
         ])
       }
 
@@ -3110,7 +3157,12 @@ fn update_authorized(
       }
 
     McpAddSubmitted(Error(reason)) -> #(
-      State(..state, mcp_last_error: Some(reason), status_notice: None),
+      State(
+        ..state,
+        mcp_last_error: Some(reason),
+        mcp_invalid_field: classify_mcp_error(reason, True),
+        status_notice: None,
+      ),
       effect.none(),
       [OpFailed("MCP server operation failed: " <> reason)],
     )
@@ -3126,6 +3178,7 @@ fn update_authorized(
               pending_op: Some(AddingMcp),
               pending_op_gen: next_gen,
               mcp_last_error: None,
+              mcp_invalid_field: None,
               status_notice: None,
             ),
             effect.batch([
@@ -3138,7 +3191,12 @@ fn update_authorized(
       }
 
     McpEditSubmitted(_name, Error(reason)) -> #(
-      State(..state, mcp_last_error: Some(reason), status_notice: None),
+      State(
+        ..state,
+        mcp_last_error: Some(reason),
+        mcp_invalid_field: classify_mcp_error(reason, False),
+        status_notice: None,
+      ),
       effect.none(),
       [OpFailed("MCP server operation failed: " <> reason)],
     )
@@ -3154,6 +3212,7 @@ fn update_authorized(
               pending_op: Some(EditingMcp(name)),
               pending_op_gen: next_gen,
               mcp_last_error: None,
+              mcp_invalid_field: None,
               status_notice: None,
             ),
             effect.batch([
@@ -3191,6 +3250,7 @@ fn update_authorized(
             False -> state.discard_pending
           },
           mcp_last_error: None,
+          mcp_invalid_field: None,
           pending_op: None,
           bot_tools: next_bot_tools,
           status_notice: Some(named_notice("MCP server", info.name, "added")),
@@ -3206,6 +3266,7 @@ fn update_authorized(
         pending_op: None,
         status_notice: None,
         mcp_last_error: Some(reason),
+        mcp_invalid_field: classify_mcp_error(reason, True),
       ),
       effect.none(),
       [OpFailed("MCP server operation failed: " <> reason)],
@@ -3244,6 +3305,7 @@ fn update_authorized(
             False -> state.discard_pending
           },
           mcp_last_error: None,
+          mcp_invalid_field: None,
           pending_op: None,
           bot_tools: next_bot_tools,
           status_notice: Some(named_notice("MCP server", info.name, "saved")),
@@ -3259,6 +3321,7 @@ fn update_authorized(
         pending_op: None,
         status_notice: None,
         mcp_last_error: Some(reason),
+        mcp_invalid_field: classify_mcp_error(reason, False),
       ),
       effect.none(),
       [OpFailed("MCP server operation failed: " <> reason)],
@@ -3579,17 +3642,29 @@ fn update_authorized(
             auth.valid_password(password)
           {
             Error(msg), _, _ -> #(
-              State(..state, user_last_error: Some(msg)),
+              State(
+                ..state,
+                user_last_error: Some(msg),
+                user_add_invalid_field: Some(UserAddUsernameField),
+              ),
               effect.none(),
               [],
             )
             Ok(_), Error(msg), _ -> #(
-              State(..state, user_last_error: Some(msg)),
+              State(
+                ..state,
+                user_last_error: Some(msg),
+                user_add_invalid_field: Some(UserAddRoleField),
+              ),
               effect.none(),
               [],
             )
             Ok(_), Ok(_), Error(msg) -> #(
-              State(..state, user_last_error: Some(msg)),
+              State(
+                ..state,
+                user_last_error: Some(msg),
+                user_add_invalid_field: Some(UserAddPasswordField),
+              ),
               effect.none(),
               [],
             )
@@ -3626,7 +3701,11 @@ fn update_authorized(
                   Nil
                 })
               arm_pending(
-                State(..state, user_last_error: None),
+                State(
+                  ..state,
+                  user_last_error: None,
+                  user_add_invalid_field: None,
+                ),
                 AddingUser,
                 eff,
               )
@@ -3643,6 +3722,7 @@ fn update_authorized(
         dialog_dirty: False,
         discard_pending: None,
         user_last_error: None,
+        user_add_invalid_field: None,
         status_notice: Some(named_notice("User", username, "created")),
       ),
       effect.none(),
@@ -3654,6 +3734,7 @@ fn update_authorized(
         ..state,
         pending_op: None,
         user_last_error: Some(reason),
+        user_add_invalid_field: classify_user_add_error(reason),
         status_notice: None,
       ),
       effect.none(),
@@ -5318,8 +5399,6 @@ fn users_section(
   api_keys: List(auth.ApiKeyRecord),
   seen: LoadSeen,
 ) -> Element(Msg) {
-  let user_add_saving = state.pending_op == Some(AddingUser)
-  let busy = option.is_some(state.pending_op)
   html.section(
     [
       attr.id("users-panel"),
@@ -5327,41 +5406,210 @@ fn users_section(
       attr.aria("labelledby", "tab-users"),
       attr.hidden(state.tab != UsersTab),
     ],
+    case state.user_add_open {
+      True -> [user_add_editor(state)]
+      False -> [
+        html.header([attr.class("settings-sec-head")], [
+          html.div([], [
+            html.h2([], [html.text("Users")]),
+            html.p([attr.class("settings-sec-sub")], [
+              html.text("Manage user accounts and roles for this instance."),
+            ]),
+          ]),
+          html.button(
+            [
+              attr.id("user-add-toggle"),
+              attr.type_("button"),
+              attr.class("settings-add-btn"),
+              attr.aria("expanded", "false"),
+              event.on_click(UserAddToggled),
+            ],
+            [html.text("Add user")],
+          ),
+        ]),
+        case state.user_last_error {
+          None -> element.none()
+          Some(err) ->
+            html.p(
+              [
+                attr.id("users-error"),
+                attr.role("alert"),
+                attr.class("form-error"),
+              ],
+              [html.text(err)],
+            )
+        },
+        case seen, accounts {
+          Loading, [] | Retrying, [] -> loading_line()
+          LoadFailed, [] ->
+            load_failed_row(
+              "Could not load users.",
+              "retry-accounts-load",
+              LoadRetryAccounts,
+            )
+          _, [] ->
+            html.p([attr.class("muted")], [html.text("No user accounts found.")])
+          _, rows ->
+            element.fragment([
+              html.ul(
+                [attr.id("users-list"), attr.class("settings-list")],
+                list.map(rows, fn(acct) {
+                  user_row(state, principal, acct, api_keys)
+                }),
+              ),
+              ..case seen {
+                LoadFailed -> [
+                  stale_refresh_row("retry-accounts-load", LoadRetryAccounts),
+                ]
+                _ -> []
+              }
+            ])
+        },
+      ]
+    },
+  )
+}
+
+fn user_add_editor(state: State) -> Element(Msg) {
+  let user_add_saving = state.pending_op == Some(AddingUser)
+  let busy = option.is_some(state.pending_op)
+  let gen = int.to_string(state.user_add_form_gen)
+  let username_err =
+    active_field_error(
+      True,
+      state.user_last_error,
+      state.user_add_invalid_field,
+      UserAddUsernameField,
+    )
+  let role_err =
+    active_field_error(
+      True,
+      state.user_last_error,
+      state.user_add_invalid_field,
+      UserAddRoleField,
+    )
+  let password_err =
+    active_field_error(
+      True,
+      state.user_last_error,
+      state.user_add_invalid_field,
+      UserAddPasswordField,
+    )
+  let general_err =
+    active_form_error(True, state.user_last_error, state.user_add_invalid_field)
+  settings_editor_shell(
+    EditorShellConfig(
+      id: "add-user-editor",
+      extra_class: "",
+      data_tab: None,
+      title_id: "add-user-editor-title",
+      back_label: "Back to Users",
+      title: "Add user",
+      entity: None,
+      back_msg: UserAddToggled,
+      cancel_msg: UserAddCancelled,
+      cancel_id: Some("user-add-cancel"),
+      form_id: "user-add-form",
+      on_submit: user_add_submitted(),
+      submit_id: Some("user-add-submit"),
+      submit_label: "Create user",
+      submit_title: None,
+      saving: user_add_saving,
+      submit_disabled: busy,
+      sub_tabs: None,
+      discard_pending: state.discard_pending,
+      summary: "new account · local auth",
+      summary_compact: "new account",
+    ),
     [
-      html.header([attr.class("settings-sec-head")], [
-        html.div([], [
-          html.h2([], [html.text("Users")]),
-          html.p([attr.class("settings-sec-sub")], [
-            html.text("Manage user accounts and roles for this instance."),
+      #(
+        "identity-pair",
+        html.div([attr.class("form-grid-2")], [
+          keyed.element("div", [attr.class("form-field")], [
+            #(
+              "lbl",
+              html.label([attr.for("user-add-username")], [
+                html.text("Username"),
+                required_mark(),
+              ]),
+            ),
+            #(
+              "username-" <> gen,
+              html.input([
+                attr.id("user-add-username"),
+                attr.name("username"),
+                attr.type_("text"),
+                attr.required(True),
+                attr.aria("required", "true"),
+                attr.attribute("maxlength", "64"),
+                attr.data("editor-autofocus", ""),
+                event.on_input(fn(_) { DialogTouched }),
+                ..invalid_field_attrs(
+                  option.is_some(username_err),
+                  "user-add-username-err",
+                )
+              ]),
+            ),
+            #("err", field_error("user-add-username-err", username_err)),
+          ]),
+          keyed.element("div", [attr.class("form-field")], [
+            #(
+              "lbl",
+              html.label([attr.for("user-add-role")], [html.text("Role")]),
+            ),
+            #(
+              "role-" <> gen,
+              html.select(
+                [
+                  attr.id("user-add-role"),
+                  attr.name("role"),
+                  event.on_change(fn(_) { DialogTouched }),
+                  ..invalid_field_attrs(
+                    option.is_some(role_err),
+                    "user-add-role-err",
+                  )
+                ],
+                [
+                  html.option([attr.value("member")], "member"),
+                  html.option([attr.value("admin")], "admin"),
+                  html.option([attr.value("readonly")], "readonly"),
+                ],
+              ),
+            ),
+            #("err", field_error("user-add-role-err", role_err)),
           ]),
         ]),
-        html.button(
-          [
-            attr.id("user-add-toggle"),
-            attr.type_("button"),
-            attr.class(case state.user_add_open {
-              True -> "settings-add-btn on"
-              False -> "settings-add-btn"
-            }),
-            attr.aria("expanded", case state.user_add_open {
-              True -> "true"
-              False -> "false"
-            }),
-            event.on_click(UserAddToggled),
-            ..case state.user_add_open {
-              True -> [attr.aria("controls", "user-add-form")]
-              False -> []
-            }
-          ],
-          [
-            html.text(case state.user_add_open {
-              True -> "Close"
-              False -> "Add user"
-            }),
-          ],
-        ),
-      ]),
-      case state.user_last_error {
+      ),
+      #(
+        "password-field",
+        keyed.element("div", [attr.class("form-field")], [
+          #(
+            "lbl",
+            html.label([attr.for("user-add-password")], [
+              html.text("Initial password (at least 10 characters)"),
+              required_mark(),
+            ]),
+          ),
+          #(
+            "password-" <> gen,
+            html.input([
+              attr.id("user-add-password"),
+              attr.name("password"),
+              attr.type_("password"),
+              attr.required(True),
+              attr.aria("required", "true"),
+              attr.attribute("minlength", "10"),
+              event.on_input(fn(_) { DialogTouched }),
+              ..invalid_field_attrs(
+                option.is_some(password_err),
+                "user-add-password-err",
+              )
+            ]),
+          ),
+          #("err", field_error("user-add-password-err", password_err)),
+        ]),
+      ),
+      #("form-err", case general_err {
         None -> element.none()
         Some(err) ->
           html.p(
@@ -5372,119 +5620,7 @@ fn users_section(
             ],
             [html.text(err)],
           )
-      },
-      case state.user_add_open {
-        False -> element.none()
-        True ->
-          keyed.element(
-            "form",
-            [
-              attr.id("user-add-form"),
-              attr.action("#"),
-              user_add_submitted(),
-            ],
-            [
-              #(
-                "user-add-" <> int.to_string(state.user_add_form_gen),
-                html.div([attr.class("user-add-fields")], [
-                  case state.discard_pending {
-                    Some(_) -> discard_confirm_strip()
-                    None -> element.none()
-                  },
-                  html.label([], [
-                    html.text("Username"),
-                    html.input([
-                      attr.id("user-add-username"),
-                      attr.name("username"),
-                      attr.type_("text"),
-                      attr.required(True),
-                      attr.attribute("maxlength", "64"),
-                      event.on_input(fn(_) { DialogTouched }),
-                    ]),
-                  ]),
-                  html.label([], [
-                    html.text("Role"),
-                    html.select(
-                      [
-                        attr.id("user-add-role"),
-                        attr.name("role"),
-                        event.on_change(fn(_) { DialogTouched }),
-                      ],
-                      [
-                        html.option([attr.value("member")], "member"),
-                        html.option([attr.value("admin")], "admin"),
-                        html.option([attr.value("readonly")], "readonly"),
-                      ],
-                    ),
-                  ]),
-                  html.label([], [
-                    html.text("Initial password (at least 10 characters)"),
-                    html.input([
-                      attr.id("user-add-password"),
-                      attr.name("password"),
-                      attr.type_("password"),
-                      attr.required(True),
-                      attr.attribute("minlength", "10"),
-                      event.on_input(fn(_) { DialogTouched }),
-                    ]),
-                  ]),
-                  html.div([attr.class("user-add-actions")], [
-                    html.button(
-                      [
-                        attr.id("user-add-submit"),
-                        attr.type_("submit"),
-                        attr.disabled(busy),
-                        ..busy_attrs(user_add_saving)
-                      ],
-                      [
-                        html.text(case user_add_saving {
-                          True -> "Saving…"
-                          False -> "Create user"
-                        }),
-                      ],
-                    ),
-                    html.button(
-                      [
-                        attr.id("user-add-cancel"),
-                        attr.type_("button"),
-                        attr.class("secondary"),
-                        attr.disabled(user_add_saving),
-                        event.on_click(UserAddCancelled),
-                      ],
-                      [html.text("Cancel")],
-                    ),
-                  ]),
-                ]),
-              ),
-            ],
-          )
-      },
-      case seen, accounts {
-        Loading, [] | Retrying, [] -> loading_line()
-        LoadFailed, [] ->
-          load_failed_row(
-            "Could not load users.",
-            "retry-accounts-load",
-            LoadRetryAccounts,
-          )
-        _, [] ->
-          html.p([attr.class("muted")], [html.text("No user accounts found.")])
-        _, rows ->
-          element.fragment([
-            html.ul(
-              [attr.id("users-list"), attr.class("settings-list")],
-              list.map(rows, fn(acct) {
-                user_row(state, principal, acct, api_keys)
-              }),
-            ),
-            ..case seen {
-              LoadFailed -> [
-                stale_refresh_row("retry-accounts-load", LoadRetryAccounts),
-              ]
-              _ -> []
-            }
-          ])
-      },
+      }),
     ],
   )
 }
@@ -5790,6 +5926,11 @@ fn providers_section(
   bot_list: List(Bot),
   providers_seen: LoadSeen,
 ) -> Element(Msg) {
+  let editing_provider = case state.edit {
+    Some(id) ->
+      list.find(provider_list, fn(p) { p.id == id }) |> option.from_result
+    None -> None
+  }
   html.section(
     [
       attr.id("providers-panel"),
@@ -5797,89 +5938,61 @@ fn providers_section(
       attr.aria("labelledby", "tab-providers"),
       attr.hidden(state.tab != ProvidersTab),
     ],
-    [
-      // One header row: title + subtitle left, Add right (standardized
-      // across all 6 Settings tabs). The page itself is the settings
-      // surface the header button toggles, so the section head names only
-      // its category — the rail carries the between-category navigation.
-      html.header([attr.class("settings-sec-head")], [
-        html.div([], [
-          html.h2([], [html.text("Providers")]),
-          html.p([attr.class("settings-sec-sub")], [
-            // The no-break space binds the last two words (Wave 5, F28): at
-            // phone widths the paragraph used to orphan "back." on its own
-            // line.
-            html.text(
-              "Providers are OpenAI-compatible endpoints. Keys are encrypted "
-              <> "at rest and never shown\u{a0}back.",
-            ),
+    case state.open, editing_provider {
+      True, _ -> [add_provider_form(state)]
+      False, Some(p) -> [provider_edit_form(state, p)]
+      False, None -> [
+        html.header([attr.class("settings-sec-head")], [
+          html.div([], [
+            html.h2([], [html.text("Providers")]),
+            html.p([attr.class("settings-sec-sub")], [
+              html.text(
+                "Providers are OpenAI-compatible endpoints. Keys are encrypted "
+                <> "at rest and never shown\u{a0}back.",
+              ),
+            ]),
           ]),
+          html.button(
+            [
+              attr.id("add-provider"),
+              attr.type_("button"),
+              attr.class("settings-add-btn"),
+              attr.aria("expanded", "false"),
+              event.on_click(AddToggled),
+            ],
+            [html.text("Add")],
+          ),
         ]),
-        // Wave 5 (F23/F10): the header buttons' compact scale plus the
-        // disclosure contract — the button announces and visually holds
-        // the add dialog's open state.
-        html.button(
-          [
-            attr.id("add-provider"),
-            attr.type_("button"),
-            attr.class(case state.open {
-              True -> "settings-add-btn on"
-              False -> "settings-add-btn"
-            }),
-            attr.aria("controls", "add-provider-dialog"),
-            attr.aria("expanded", case state.open {
-              True -> "true"
-              False -> "false"
-            }),
-            event.on_click(AddToggled),
-          ],
-          [html.text("Add")],
-        ),
-      ]),
-      add_provider_form(state),
-      ..case provider_list, providers_seen {
-        // Before the connection's FIRST provider load settles, an empty
-        // list is not yet known to be empty (`F11`): render loading
-        // instead of the false-empty "No providers yet". A retry in
-        // flight (`Retrying`) reads the same — the distinction matters
-        // only to the shell's first-load rules, which match `Loading`
-        // alone.
-        [], Loading -> [loading_line()]
-        [], Retrying -> [loading_line()]
-        // Re-critique R1: a FAILED load is settled too, but it settled
-        // with no answer — the section admits the failure (with its own
-        // Retry) instead of claiming the list is empty.
-        [], LoadFailed -> [
-          load_failed_row(
-            "Providers could not be loaded.",
-            "retry-providers-load",
-            LoadRetryProviders,
-          ),
-        ]
-        [], Loaded -> [
-          html.p([attr.class("muted")], [
-            html.text("No providers yet. Add one to start chatting."),
-          ]),
-        ]
-        // Wave 5 (F19): the cards sit in a .provider-list with the bot
-        // list's gap, so both tabs stack rows with the same rhythm. A
-        // failed REFRESH keeps the stale cards (a stale list beats no
-        // list) AND carries its own retry strip, so dismissing the
-        // banner never strands recovery (OCR review of R1).
-        providers, _ -> [
-          html.div(
-            [attr.class("provider-list")],
-            list.map(providers, provider_row(state, _, bot_list)),
-          ),
-          ..case providers_seen {
-            LoadFailed -> [
-              stale_refresh_row("retry-providers-load", LoadRetryProviders),
-            ]
-            _ -> []
-          }
-        ]
-      }
-    ],
+        ..case provider_list, providers_seen {
+          [], Loading -> [loading_line()]
+          [], Retrying -> [loading_line()]
+          [], LoadFailed -> [
+            load_failed_row(
+              "Providers could not be loaded.",
+              "retry-providers-load",
+              LoadRetryProviders,
+            ),
+          ]
+          [], Loaded -> [
+            html.p([attr.class("muted")], [
+              html.text("No providers yet. Add one to start chatting."),
+            ]),
+          ]
+          providers, _ -> [
+            html.div(
+              [attr.class("provider-list")],
+              list.map(providers, provider_row(state, _, bot_list)),
+            ),
+            ..case providers_seen {
+              LoadFailed -> [
+                stale_refresh_row("retry-providers-load", LoadRetryProviders),
+              ]
+              _ -> []
+            }
+          ]
+        }
+      ]
+    },
   )
 }
 
@@ -5897,6 +6010,10 @@ fn bots_section(
   mcp_seen: LoadSeen,
 ) -> Element(Msg) {
   let no_providers = provider_list == []
+  let editing_bot = case state.bot_edit {
+    Some(id) -> list.find(bot_list, fn(b) { b.id == id }) |> option.from_result
+    None -> None
+  }
   html.section(
     [
       attr.id("bots-panel"),
@@ -5904,146 +6021,102 @@ fn bots_section(
       attr.aria("labelledby", "tab-bots"),
       attr.hidden(state.tab != BotsTab),
     ],
-    [
-      html.header([attr.class("settings-sec-head")], [
-        html.div([], [
-          html.h2([], [html.text("Bots")]),
-          html.p([attr.class("settings-sec-sub")], [
-            html.text(
-              "A bot is a named profile — provider, model, system prompt — "
-              <> "that a new thread is created from. Existing threads keep "
-              <> "what they froze at creation.",
-            ),
-          ]),
-        ]),
-        // Wave 5 (F23/F10): same compact scale and disclosure contract
-        // as the Providers Add button above; the click still carries the
-        // select's default (the first provider) so the model combobox
-        // can scope to it on open.
-        html.button(
-          [
-            attr.id("add-bot"),
-            attr.type_("button"),
-            attr.class(case no_providers, state.bots_open {
-              False, True -> "settings-add-btn on"
-              _, _ -> "settings-add-btn"
-            }),
-            attr.disabled(no_providers),
-            attr.title(case no_providers {
-              True -> "Add a provider first"
-              False -> "Add a new bot"
-            }),
-            attr.aria("expanded", case state.bots_open {
-              True -> "true"
-              False -> "false"
-            }),
-            event.on_click(
-              BotAddToggled(case provider_list {
-                [] -> None
-                [first, ..] -> Some(first.id)
-              }),
-            ),
-            // One trailing spread: aria-controls only while the
-            // controlled dialog is actually rendered — without a
-            // provider the add-bot dialog does not exist (cubic PR
-            // review).
-            ..case no_providers {
-              True -> []
-              False -> [attr.aria("controls", "add-bot-dialog")]
-            }
-          ],
-          [html.text("Add")],
-        ),
-      ]),
-      case provider_list, bot_list, providers_seen, bots_seen {
-        // Providers lead: without a settled provider list nothing else on
-        // this tab is actionable. Each load state has its own settled
-        // shape (`F11` + re-critique R1): loading (initial or retrying),
-        // the failed-settled retry row, then — and only then — the
-        // true-empty dependency row.
-        [], _, Loading, _ -> loading_line()
-        [], _, Retrying, _ -> loading_line()
-        [], _, LoadFailed, _ ->
-          // The id carries a -bots suffix: `view` keeps BOTH sections
-          // mounted (the inactive one attr.hidden), so this row and the
-          // Providers panel's would otherwise render one id twice —
-          // invalid HTML, and DOM order would make getElementById
-          // resolve to the hidden copy (R1 review).
-          load_failed_row(
-            "Providers could not be loaded.",
-            "retry-providers-load-bots",
-            LoadRetryProviders,
-          )
-        // Without a provider there is nothing to template: offer a direct
-        // jump to the Providers tab instead of leaving #add-bot silently dead.
-        [], _, Loaded, _ ->
-          html.div([attr.class("settings-empty-row")], [
-            html.p([attr.class("muted")], [
-              html.text("No providers yet — add one before creating bots."),
+    case state.bots_open && !no_providers, editing_bot {
+      True, _ -> [add_bot_form(state, provider_list, mcp_list, mcp_seen)]
+      False, Some(b) -> [
+        bot_edit_form(state, b, provider_list, mcp_list, mcp_seen),
+      ]
+      False, None -> [
+        html.header([attr.class("settings-sec-head")], [
+          html.div([], [
+            html.h2([], [html.text("Bots")]),
+            html.p([attr.class("settings-sec-sub")], [
+              html.text(
+                "A bot is a named profile — provider, model, system prompt — "
+                <> "that a new thread is created from. Existing threads keep "
+                <> "what they froze at creation.",
+              ),
             ]),
-            html.button(
-              [
-                attr.id("go-to-providers"),
-                attr.type_("button"),
-                attr.class("open-settings-btn"),
-                event.on_click(TabSelected(ProvidersTab)),
-              ],
-              [html.text("Go to Providers")],
-            ),
-          ])
-        // Providers exist (or at least settled): the bot list's own
-        // lifecycle — loading (initial or retrying), the failed-settled
-        // retry row, then the true-empty copy.
-        _, [], _, Loading -> loading_line()
-        _, [], _, Retrying -> loading_line()
-        _, [], _, LoadFailed ->
-          load_failed_row(
-            "Bots could not be loaded.",
-            "retry-bots-load",
-            LoadRetryBots,
-          )
-        _, [], _, Loaded ->
-          html.p([attr.class("muted")], [
-            html.text(
-              "No bots yet. Add one to start threads from a preset "
-              <> "provider, model, and prompt.",
-            ),
-          ])
-        _, bots, _, _ ->
-          // Keyed by bot id (the keyed composer's precedent in ui.gleam):
-          // rows reorder when a rename re-sorts the list, and an unkeyed
-          // positional diff would hand a reused DOM node — dirty textarea
-          // included — to whichever bot now sorts into its slot. A saved
-          // edit could then store one bot's prompt under another bot's
-          // name. A failed REFRESH keeps the stale rows and appends the
-          // same retry strip as the providers tab (banner dismissal must
-          // never strand recovery).
-          element.fragment([
-            keyed.element(
-              "div",
-              [attr.class("bot-list")],
-              list.map(bots, fn(bot) {
-                #(
-                  bot.id,
-                  bot_row(state, bot, provider_list, mcp_list, mcp_seen),
-                )
+          ]),
+          html.button(
+            [
+              attr.id("add-bot"),
+              attr.type_("button"),
+              attr.class("settings-add-btn"),
+              attr.disabled(no_providers),
+              attr.title(case no_providers {
+                True -> "Add a provider first"
+                False -> "Add a new bot"
               }),
-            ),
-            ..case bots_seen {
-              LoadFailed -> [
-                stale_refresh_row("retry-bots-load", LoadRetryBots),
-              ]
-              _ -> []
-            }
-          ])
-      },
-      // Without a provider there is nothing to template (the empty state
-      // above says so): the add dialog stays unrendered until a provider exists.
-      case provider_list {
-        [] -> element.none()
-        _ -> add_bot_form(state, provider_list, mcp_list, mcp_seen)
-      },
-    ],
+              attr.aria("expanded", "false"),
+              event.on_click(
+                BotAddToggled(case provider_list {
+                  [] -> None
+                  [first, ..] -> Some(first.id)
+                }),
+              ),
+            ],
+            [html.text("Add")],
+          ),
+        ]),
+        case provider_list, bot_list, providers_seen, bots_seen {
+          [], _, Loading, _ -> loading_line()
+          [], _, Retrying, _ -> loading_line()
+          [], _, LoadFailed, _ ->
+            load_failed_row(
+              "Providers could not be loaded.",
+              "retry-providers-load-bots",
+              LoadRetryProviders,
+            )
+          [], _, Loaded, _ ->
+            html.div([attr.class("settings-empty-row")], [
+              html.p([attr.class("muted")], [
+                html.text("No providers yet — add one before creating bots."),
+              ]),
+              html.button(
+                [
+                  attr.id("go-to-providers"),
+                  attr.type_("button"),
+                  attr.class("open-settings-btn"),
+                  event.on_click(TabSelected(ProvidersTab)),
+                ],
+                [html.text("Go to Providers")],
+              ),
+            ])
+          _, [], _, Loading -> loading_line()
+          _, [], _, Retrying -> loading_line()
+          _, [], _, LoadFailed ->
+            load_failed_row(
+              "Bots could not be loaded.",
+              "retry-bots-load",
+              LoadRetryBots,
+            )
+          _, [], _, Loaded ->
+            html.p([attr.class("muted")], [
+              html.text(
+                "No bots yet. Add one to start threads from a preset "
+                <> "provider, model, and prompt.",
+              ),
+            ])
+          _, bots, _, _ ->
+            element.fragment([
+              keyed.element(
+                "div",
+                [attr.class("bot-list")],
+                list.map(bots, fn(bot) {
+                  #(bot.id, bot_row(state, bot, provider_list))
+                }),
+              ),
+              ..case bots_seen {
+                LoadFailed -> [
+                  stale_refresh_row("retry-bots-load", LoadRetryBots),
+                ]
+                _ -> []
+              }
+            ])
+        },
+      ]
+    },
   )
 }
 
@@ -6055,11 +6128,8 @@ fn bot_row(
   state: State,
   b: Bot,
   provider_list: List(Provider),
-  mcp_list: List(McpServerInfo),
-  mcp_seen: LoadSeen,
 ) -> Element(Msg) {
   let id = b.id
-  let is_edit = state.bot_edit == Some(id)
   let provider_name = case
     list.find(provider_list, fn(p) { p.id == b.provider_id })
   {
@@ -6144,15 +6214,11 @@ fn bot_row(
         "Edit",
         "Edit this bot",
         "Edit bot " <> b.name,
-        // `F14`: only THIS row's in-flight op blocks opening its editor;
-        // unrelated rows' ops leave Edit usable.
         pending_targets_bot(state.pending_op, id),
         False,
         BotEditToggled(id, b.provider_id, b.model, b.tools, b.mcp_servers),
-        edit_disclosure(is_edit, "edit-bot-" <> id <> "-dialog"),
+        [],
       ),
-      // The row Delete's chrome steps down to ink until hover/focus
-      // (`F6b`): the danger color is the confirm's, not the trigger's.
       settings_danger_control(
         "Delete",
         "Delete this bot forever",
@@ -6162,10 +6228,6 @@ fn bot_row(
         BotDeleteRequested(id),
       ),
     ]),
-    // Inline editor: prefilled name/model/prompt; the provider select
-    // offers every provider (a bot's provider can be disabled — it only
-    // blocks NEW threads, and re-aiming the bot is the cure).
-    bot_edit_form(state, b, provider_list, mcp_list, mcp_seen),
     // Two-step delete: no guard behind it — a bot's threads keep their
     // frozen columns (bot_id SET NULL), which the copy makes explicit.
     {
@@ -6408,429 +6470,353 @@ fn bot_edit_form(
   let general_err =
     active_form_error(is_open, state.bot_last_error, state.bot_invalid_field)
   let prefix = "edit-bot-" <> id
-  let title_id = prefix <> "-dialog-title"
+  let title_id = prefix <> "-editor-title"
   let edit_gen = int.to_string(state.edit_bot_gen)
-  let cw_key = case is_open {
-    True -> "cw-" <> edit_gen <> "-" <> int.to_string(state.bot_cw_gen)
-    False -> "cw-" <> edit_gen
-  }
+  let cw_key = "cw-" <> edit_gen <> "-" <> int.to_string(state.bot_cw_gen)
   let saving = state.pending_op == Some(EditingBot(id))
   let busy = option.is_some(state.pending_op)
-  html.dialog(
-    [
-      attr.id(prefix <> "-dialog"),
-      attr.class("settings-dialog"),
-      attr.open(is_open),
-      attr.hidden(!is_open),
-      attr.aria("modal", "true"),
-      attr.aria("labelledby", title_id),
-    ],
-    [
-      html.div(
-        [
-          attr.class("settings-pop-hit"),
-          attr.aria("hidden", "true"),
-          event.on_click(close_msg),
-        ],
-        [],
+  settings_editor_shell(
+    EditorShellConfig(
+      id: prefix <> "-editor",
+      extra_class: "bot-editor",
+      data_tab: Some(dialog_tab_slug(active_tab)),
+      title_id: title_id,
+      back_label: "Back to Bots",
+      title: "Edit bot",
+      entity: Some(b.name),
+      back_msg: close_msg,
+      cancel_msg: BotEditCancelled(id),
+      cancel_id: None,
+      form_id: prefix <> "-form",
+      on_submit: bot_edit_submitted(id),
+      submit_id: None,
+      submit_label: "Save",
+      submit_title: case waiting_for_tool_defaults(state) {
+        True -> Some("Waiting for tool list to load…")
+        False -> None
+      },
+      saving: saving,
+      submit_disabled: busy || waiting_for_tool_defaults(state),
+      sub_tabs: Some(bot_editor_subtabs(
+        prefix,
+        active_tab,
+        state,
+        True,
+        effective_net,
+      )),
+      discard_pending: state.discard_pending,
+      summary: bot_dialog_summary(
+        effective_provider_name,
+        state,
+        effective_mode,
+        effective_net,
       ),
-      // `F15`: the active dialog tab rides a data attribute so CSS can
-      // scope the body's min-height to the General panel (the tallest
-      // common case) and let the Tools/Workspace panels size to
-      // content — no dead well under a short tool list.
-      html.article(
-        [
-          attr.class("settings-pop bot-pop"),
-          attr.data("tab", dialog_tab_slug(active_tab)),
-        ],
-        [
-          bot_dialog_header(
-            prefix,
-            title_id,
-            "Edit bot",
-            Some(b.name),
-            active_tab,
-            state,
-            is_open,
-            close_msg,
-            saving,
-            effective_net,
-          ),
-          case state.discard_pending {
-            Some(_) -> discard_confirm_strip()
-            None -> element.none()
-          },
-          html.form(
-            [
-              attr.class("provider-form"),
-              attr.action("#"),
-              attr.hidden(!is_open),
-              bot_edit_submitted(id),
-            ],
-            [
-              html.div([attr.class("settings-pop-body")], [
-                keyed.element(
-                  "div",
-                  [
-                    attr.id(prefix <> "-panel-general"),
-                    attr.class("dlg-tabpanel"),
-                    attr.role("tabpanel"),
-                    attr.aria("labelledby", prefix <> "-tab-general"),
-                    attr.hidden(active_tab != BotGeneralTab),
-                  ],
-                  [
-                    #(
-                      "name-field",
-                      keyed.element("div", [attr.class("form-field")], [
-                        #(
-                          "lbl",
-                          html.label([attr.for("bot-name-" <> id)], [
-                            html.text("Name"),
-                            required_mark(),
-                          ]),
-                        ),
-                        #(
-                          "name-" <> edit_gen,
-                          html.input([
-                            attr.id("bot-name-" <> id),
-                            attr.type_("text"),
-                            attr.name("name"),
-                            attr.aria("required", "true"),
-                            attr.value(b.name),
-                            attr.placeholder("Name"),
-                            attr.aria("label", "Name for " <> b.name),
-                            attr.data("dialog-autofocus", ""),
-                            touched_input(),
-                            ..invalid_field_attrs(
-                              option.is_some(name_err),
-                              "bot-" <> id <> "-name-err",
-                            )
-                          ]),
-                        ),
-                        #(
-                          "name-err",
-                          field_error("bot-" <> id <> "-name-err", name_err),
-                        ),
-                      ]),
+      summary_compact: bot_dialog_summary(
+        "",
+        state,
+        effective_mode,
+        effective_net,
+      ),
+    ),
+    [
+      #(
+        "general",
+        keyed.element(
+          "div",
+          [
+            attr.id(prefix <> "-panel-general"),
+            attr.class("editor-tabpanel"),
+            attr.role("tabpanel"),
+            attr.aria("labelledby", prefix <> "-tab-general"),
+            attr.hidden(active_tab != BotGeneralTab),
+          ],
+          [
+            #(
+              "name-desc-pair",
+              html.div([attr.class("form-grid-2")], [
+                keyed.element("div", [attr.class("form-field")], [
+                  #(
+                    "lbl",
+                    html.label([attr.for("bot-name-" <> id)], [
+                      html.text("Name"),
+                      required_mark(),
+                    ]),
+                  ),
+                  #(
+                    "name-" <> edit_gen,
+                    html.input([
+                      attr.id("bot-name-" <> id),
+                      attr.type_("text"),
+                      attr.name("name"),
+                      attr.aria("required", "true"),
+                      attr.value(b.name),
+                      attr.placeholder("Name"),
+                      attr.aria("label", "Name for " <> b.name),
+                      attr.data("editor-autofocus", ""),
+                      touched_input(),
+                      ..invalid_field_attrs(
+                        option.is_some(name_err),
+                        "bot-" <> id <> "-name-err",
+                      )
+                    ]),
+                  ),
+                  #(
+                    "name-err",
+                    field_error("bot-" <> id <> "-name-err", name_err),
+                  ),
+                ]),
+                keyed.element("div", [attr.class("form-field")], [
+                  #(
+                    "lbl",
+                    html.label([attr.for("bot-description-" <> id)], [
+                      html.text("Description (optional)"),
+                    ]),
+                  ),
+                  #(
+                    "desc-" <> edit_gen,
+                    html.input([
+                      attr.id("bot-description-" <> id),
+                      attr.type_("text"),
+                      attr.name("description"),
+                      attr.value(b.description),
+                      attr.placeholder("Short summary shown in bot picker"),
+                      attr.aria("label", "Description for " <> b.name),
+                      touched_input(),
+                    ]),
+                  ),
+                ]),
+              ]),
+            ),
+            #(
+              "prov-model-pair",
+              html.div([attr.class("form-grid-2")], [
+                keyed.element("div", [attr.class("form-field")], [
+                  #(
+                    "prov-lbl",
+                    html.label([attr.for("bot-provider-" <> id)], [
+                      html.text("Provider"),
+                    ]),
+                  ),
+                  #(
+                    "prov-" <> edit_gen,
+                    html.select(
+                      [
+                        attr.id("bot-provider-" <> id),
+                        attr.name("provider"),
+                        attr.aria("label", "Provider for " <> b.name),
+                        bot_edit_provider_change(id),
+                      ],
+                      list.map(provider_list, fn(p) {
+                        html.option(
+                          [
+                            attr.value(p.id),
+                            attr.selected(p.id == b.provider_id),
+                          ],
+                          provider_option_label(p),
+                        )
+                      }),
                     ),
-                    #(
-                      "desc-field",
-                      keyed.element("div", [attr.class("form-field")], [
-                        #(
-                          "lbl",
-                          html.label([attr.for("bot-description-" <> id)], [
-                            html.text("Description (optional)"),
-                          ]),
-                        ),
-                        #(
-                          "desc-" <> edit_gen,
-                          html.input([
-                            attr.id("bot-description-" <> id),
-                            attr.type_("text"),
-                            attr.name("description"),
-                            attr.value(b.description),
-                            attr.placeholder(
-                              "Short summary shown in bot picker",
-                            ),
-                            attr.aria("label", "Description for " <> b.name),
-                            touched_input(),
-                          ]),
-                        ),
-                      ]),
-                    ),
-                    #(
-                      "prov-field",
-                      keyed.element("div", [attr.class("form-field")], [
-                        #(
-                          "prov-lbl",
-                          html.label([attr.for("bot-provider-" <> id)], [
-                            html.text("Provider"),
-                          ]),
-                        ),
-                        #(
-                          "prov-" <> edit_gen,
-                          html.select(
-                            [
-                              attr.id("bot-provider-" <> id),
-                              attr.name("provider"),
-                              attr.aria("label", "Provider for " <> b.name),
-                              bot_edit_provider_change(id),
-                            ],
-                            list.map(provider_list, fn(p) {
-                              html.option(
-                                [
-                                  attr.value(p.id),
-                                  attr.selected(p.id == b.provider_id),
-                                ],
-                                provider_option_label(p),
-                              )
-                            }),
-                          ),
-                        ),
-                        #(
-                          "prov-warn",
-                          disabled_provider_warning(selected_provider_disabled),
-                        ),
-                      ]),
-                    ),
-                    #(
-                      "model-field",
-                      keyed.element("div", [attr.class("form-field")], [
-                        #(
-                          "lbl",
-                          html.label([attr.for("bot-model-" <> id)], [
-                            html.text("Model"),
-                            required_mark(),
-                          ]),
-                        ),
-                        #(
-                          "model-" <> edit_gen,
-                          html.div([attr.class("combo-wrap")], [
-                            html.input([
-                              attr.id("bot-model-" <> id),
-                              attr.type_("text"),
-                              attr.name("model"),
-                              attr.value(b.model),
-                              // Combobox: the scoped provider's live models suggest,
-                              // free entry stays possible. Failed/empty scopes drop
-                              // the affordance (`F3`) — chevron-less plain field.
-                              attr.class(case model_combo_live(state) {
-                                True -> "combo"
-                                False -> "combo combo-plain"
-                              }),
-                              attr.attribute("autocomplete", "off"),
-                              attr.placeholder("Pick or type a model"),
-                              attr.aria("label", "Model for " <> b.name),
-                              bot_model_changed(),
-                              ..case model_combo_live(state) {
-                                True ->
-                                  combobox_field_attrs(
-                                    "bot-model-" <> id <> "-list",
-                                    option.is_some(model_err),
-                                    "bot-" <> id <> "-model-err",
-                                  )
-                                False ->
-                                  list.append(
-                                    [attr.aria("required", "true")],
-                                    invalid_field_attrs(
-                                      option.is_some(model_err),
-                                      "bot-" <> id <> "-model-err",
-                                    ),
-                                  )
-                              }
-                            ]),
-                            bot_model_suggestions(
-                              state,
-                              is_open,
+                  ),
+                  #(
+                    "prov-warn",
+                    disabled_provider_warning(selected_provider_disabled),
+                  ),
+                ]),
+                keyed.element("div", [attr.class("form-field")], [
+                  #(
+                    "lbl",
+                    html.label([attr.for("bot-model-" <> id)], [
+                      html.text("Model"),
+                      required_mark(),
+                    ]),
+                  ),
+                  #(
+                    "model-" <> edit_gen,
+                    html.div([attr.class("combo-wrap")], [
+                      html.input([
+                        attr.id("bot-model-" <> id),
+                        attr.type_("text"),
+                        attr.name("model"),
+                        attr.value(b.model),
+                        attr.class(case model_combo_live(state) {
+                          True -> "combo"
+                          False -> "combo combo-plain"
+                        }),
+                        attr.attribute("autocomplete", "off"),
+                        attr.placeholder("Pick or type a model"),
+                        attr.aria("label", "Model for " <> b.name),
+                        bot_model_changed(),
+                        ..case model_combo_live(state) {
+                          True ->
+                            combobox_field_attrs(
                               "bot-model-" <> id <> "-list",
-                            ),
-                          ]),
-                        ),
-                        #(
-                          "model-err",
-                          field_error("bot-" <> id <> "-model-err", model_err),
-                        ),
-                        #(
-                          "model-opts",
-                          bot_model_options(
-                            state,
-                            is_open,
-                            combobox_provider_name(
-                              provider_list,
-                              state.bot_alias_provider,
-                            ),
-                          ),
-                        ),
-                      ]),
-                    ),
-                    #(
-                      "cw-field",
-                      keyed.element("div", [attr.class("form-field")], [
-                        #(
-                          "cw-lbl",
-                          html.label([attr.for("bot-context-window-" <> id)], [
-                            html.text("Context window (tokens, optional)"),
-                          ]),
-                        ),
-                        #(
-                          cw_key,
-                          html.input([
-                            attr.id("bot-context-window-" <> id),
-                            attr.type_("number"),
-                            attr.name("context_window"),
-                            attr.value(cw_value),
-                            attr.attribute(
-                              "min",
-                              int.to_string(bot.min_context_window),
-                            ),
-                            attr.attribute(
-                              "max",
-                              int.to_string(bot.max_context_window),
-                            ),
-                            attr.attribute("step", "1"),
-                            attr.placeholder(
-                              "e.g. 131072 (blank = server default)",
-                            ),
-                            attr.aria(
-                              "label",
-                              "Context window in tokens for " <> b.name,
-                            ),
-                            touched_input(),
-                            ..invalid_field_attrs(
-                              option.is_some(cw_err),
-                              "bot-" <> id <> "-cw-err",
+                              option.is_some(model_err),
+                              "bot-" <> id <> "-model-err",
                             )
-                          ]),
-                        ),
-                        #(
-                          "cw-err",
-                          field_error("bot-" <> id <> "-cw-err", cw_err),
-                        ),
-                        #(
-                          "cw-hint",
-                          bot_context_window_hint(
-                            state,
-                            is_open,
-                            dict.get(state.bot_edit_model_drafts, id)
-                              |> result.unwrap(b.model),
-                          ),
-                        ),
-                      ]),
-                    ),
-                    #(
-                      "prompt-field",
-                      keyed.element("div", [attr.class("form-field")], [
-                        #(
-                          "lbl",
-                          html.label([attr.for("bot-system-prompt-" <> id)], [
-                            html.text("System prompt (optional)"),
-                          ]),
-                        ),
-                        #(
-                          "prompt-" <> edit_gen,
-                          html.textarea(
-                            [
-                              attr.id("bot-system-prompt-" <> id),
-                              attr.name("system_prompt"),
-                              attr.rows(4),
-                              attr.placeholder(
-                                "Leave blank to use the default system prompt",
+                          False ->
+                            list.append(
+                              [attr.aria("required", "true")],
+                              invalid_field_attrs(
+                                option.is_some(model_err),
+                                "bot-" <> id <> "-model-err",
                               ),
-                              attr.aria("label", "System prompt for " <> b.name),
-                              touched_input(),
-                            ],
-                            case b.system_prompt {
-                              Some(prompt) -> prompt
-                              None -> ""
-                            },
-                          ),
-                        ),
+                            )
+                        }
                       ]),
-                    ),
-                  ],
-                ),
-                html.div(
-                  [
-                    attr.id(prefix <> "-panel-tools"),
-                    attr.class("dlg-tabpanel"),
-                    attr.role("tabpanel"),
-                    attr.aria("labelledby", prefix <> "-tab-tools"),
-                    attr.hidden(active_tab != BotToolsTab),
-                  ],
-                  [
-                    bot_tools_picker(
+                      bot_model_suggestions(
+                        state,
+                        True,
+                        "bot-model-" <> id <> "-list",
+                      ),
+                    ]),
+                  ),
+                  #(
+                    "model-err",
+                    field_error("bot-" <> id <> "-model-err", model_err),
+                  ),
+                  #(
+                    "model-opts",
+                    bot_model_options(
                       state,
-                      tools_err,
-                      edit_gen,
-                      "bot-tools-raw-" <> id,
-                      "bot-" <> id <> "-tools-err",
-                    ),
-                    bot_mcp_picker(state, mcp_list, mcp_seen),
-                    field_error("bot-" <> id <> "-tools-err", tools_err),
-                  ],
-                ),
-                keyed.element(
-                  "div",
-                  [
-                    attr.id(prefix <> "-panel-workspace"),
-                    attr.class("dlg-tabpanel"),
-                    attr.role("tabpanel"),
-                    attr.aria("labelledby", prefix <> "-tab-workspace"),
-                    attr.hidden(active_tab != BotWorkspaceTab),
-                  ],
-                  [
-                    #(
-                      "ws-" <> edit_gen,
-                      bot_workspace_fields(
-                        "bot-ws-" <> id,
-                        b.name,
-                        effective_mode,
-                        effective_net,
-                        b.workspace_domains,
-                        ws_mode_err,
-                        ws_net_err,
-                        ws_domains_err,
+                      True,
+                      combobox_provider_name(
+                        provider_list,
+                        state.bot_alias_provider,
                       ),
                     ),
-                  ],
+                  ),
+                ]),
+              ]),
+            ),
+            #(
+              "cw-field",
+              keyed.element("div", [attr.class("form-field")], [
+                #(
+                  "cw-lbl",
+                  html.label([attr.for("bot-context-window-" <> id)], [
+                    html.text("Context window (tokens, optional)"),
+                  ]),
                 ),
-                form_error("bot operation failed: ", general_err),
-              ]),
-              html.div([attr.class("settings-pop-foot provider-form-buttons")], [
-                html.span([attr.class("settings-pop-summary")], [
-                  html.text(bot_dialog_summary(
-                    effective_provider_name,
+                #(
+                  cw_key,
+                  html.input([
+                    attr.id("bot-context-window-" <> id),
+                    attr.type_("number"),
+                    attr.name("context_window"),
+                    attr.value(cw_value),
+                    attr.attribute("min", int.to_string(bot.min_context_window)),
+                    attr.attribute("max", int.to_string(bot.max_context_window)),
+                    attr.attribute("step", "1"),
+                    attr.placeholder("e.g. 131072 (blank = server default)"),
+                    attr.aria(
+                      "label",
+                      "Context window in tokens for " <> b.name,
+                    ),
+                    touched_input(),
+                    ..invalid_field_attrs(
+                      option.is_some(cw_err),
+                      "bot-" <> id <> "-cw-err",
+                    )
+                  ]),
+                ),
+                #("cw-err", field_error("bot-" <> id <> "-cw-err", cw_err)),
+                #(
+                  "cw-hint",
+                  bot_context_window_hint(
                     state,
-                    effective_mode,
-                    effective_net,
-                  )),
-                ]),
-                // The compact variant (`F13`): same summary minus the
-                // provider name, shown only under 560px where the full
-                // line would ellipsize into noise.
-                html.span([attr.class("settings-pop-summary-compact")], [
-                  html.text(bot_dialog_summary(
-                    "",
-                    state,
-                    effective_mode,
-                    effective_net,
-                  )),
-                ]),
-                html.div([attr.class("settings-pop-actions")], [
-                  html.button(
-                    [
-                      attr.type_("button"),
-                      attr.disabled(saving),
-                      // Footer Cancel is the unconditional discard (`F1`).
-                      event.on_click(BotEditCancelled(id)),
-                    ],
-                    [html.text("Cancel")],
+                    is_open,
+                    dict.get(state.bot_edit_model_drafts, id)
+                      |> result.unwrap(b.model),
                   ),
-                  html.button(
-                    [
-                      attr.type_("submit"),
-                      attr.disabled(busy || waiting_for_tool_defaults(state)),
-                      ..list.append(
-                        case waiting_for_tool_defaults(state) {
-                          True -> [attr.title("Waiting for tool list to load…")]
-                          False -> []
-                        },
-                        busy_attrs(saving),
-                      )
-                    ],
-                    [
-                      html.text(case saving {
-                        True -> "Saving…"
-                        False -> "Save"
-                      }),
-                    ],
-                  ),
-                ]),
+                ),
               ]),
-            ],
-          ),
-        ],
+            ),
+            #(
+              "prompt-field",
+              keyed.element("div", [attr.class("form-field")], [
+                #(
+                  "lbl",
+                  html.label([attr.for("bot-system-prompt-" <> id)], [
+                    html.text("System prompt (optional)"),
+                  ]),
+                ),
+                #(
+                  "prompt-" <> edit_gen,
+                  html.textarea(
+                    [
+                      attr.id("bot-system-prompt-" <> id),
+                      attr.name("system_prompt"),
+                      attr.class("bot-system-prompt"),
+                      attr.rows(6),
+                      attr.placeholder(
+                        "Leave blank to use the default system prompt",
+                      ),
+                      attr.aria("label", "System prompt for " <> b.name),
+                      touched_input(),
+                    ],
+                    case b.system_prompt {
+                      Some(prompt) -> prompt
+                      None -> ""
+                    },
+                  ),
+                ),
+              ]),
+            ),
+          ],
+        ),
       ),
+      #(
+        "tools",
+        html.div(
+          [
+            attr.id(prefix <> "-panel-tools"),
+            attr.class("editor-tabpanel"),
+            attr.role("tabpanel"),
+            attr.aria("labelledby", prefix <> "-tab-tools"),
+            attr.hidden(active_tab != BotToolsTab),
+          ],
+          [
+            bot_tools_picker(
+              state,
+              tools_err,
+              edit_gen,
+              "bot-tools-raw-" <> id,
+              "bot-" <> id <> "-tools-err",
+            ),
+            bot_mcp_picker(state, mcp_list, mcp_seen),
+            field_error("bot-" <> id <> "-tools-err", tools_err),
+          ],
+        ),
+      ),
+      #(
+        "workspace",
+        keyed.element(
+          "div",
+          [
+            attr.id(prefix <> "-panel-workspace"),
+            attr.class("editor-tabpanel"),
+            attr.role("tabpanel"),
+            attr.aria("labelledby", prefix <> "-tab-workspace"),
+            attr.hidden(active_tab != BotWorkspaceTab),
+          ],
+          [
+            #(
+              "ws-" <> edit_gen,
+              bot_workspace_fields(
+                "bot-ws-" <> id,
+                b.name,
+                effective_mode,
+                effective_net,
+                b.workspace_domains,
+                ws_mode_err,
+                ws_net_err,
+                ws_domains_err,
+              ),
+            ),
+          ],
+        ),
+      ),
+      #("form-err", form_error("bot operation failed: ", general_err)),
     ],
   )
 }
@@ -6933,431 +6919,347 @@ fn add_bot_form(
   let general_err =
     active_form_error(is_open, state.bot_last_error, state.bot_invalid_field)
   let prefix = "add-bot"
-  let title_id = "add-bot-dialog-title"
+  let title_id = "add-bot-editor-title"
   let saving = state.pending_op == Some(AddingBot)
   let busy = option.is_some(state.pending_op)
-  html.dialog(
-    [
-      attr.id("add-bot-dialog"),
-      attr.class("settings-dialog"),
-      attr.open(is_open),
-      attr.hidden(!is_open),
-      attr.aria("modal", "true"),
-      attr.aria("labelledby", title_id),
-    ],
-    [
-      html.div(
-        [
-          attr.class("settings-pop-hit"),
-          attr.aria("hidden", "true"),
-          event.on_click(close_msg),
-        ],
-        [],
+  settings_editor_shell(
+    EditorShellConfig(
+      id: "add-bot-editor",
+      extra_class: "bot-editor",
+      data_tab: Some(dialog_tab_slug(active_tab)),
+      title_id: title_id,
+      back_label: "Back to Bots",
+      title: "Add bot",
+      entity: None,
+      back_msg: close_msg,
+      cancel_msg: BotAddCancelled,
+      cancel_id: None,
+      form_id: "add-bot-form",
+      on_submit: bot_submitted(),
+      submit_id: None,
+      submit_label: "Add bot",
+      submit_title: case waiting_for_tool_defaults(state) {
+        True -> Some("Waiting for tool list to load…")
+        False -> None
+      },
+      saving: saving,
+      submit_disabled: busy || waiting_for_tool_defaults(state),
+      sub_tabs: Some(bot_editor_subtabs(
+        prefix,
+        active_tab,
+        state,
+        True,
+        effective_net,
+      )),
+      discard_pending: state.discard_pending,
+      summary: bot_dialog_summary(
+        effective_provider_name,
+        state,
+        effective_mode,
+        effective_net,
       ),
-      // `F15`: same data-tab scoping as the edit dialog above.
-      html.article(
-        [
-          attr.class("settings-pop bot-pop"),
-          attr.data("tab", dialog_tab_slug(active_tab)),
-        ],
-        [
-          bot_dialog_header(
-            prefix,
-            title_id,
-            "Add bot",
-            None,
-            active_tab,
-            state,
-            is_open,
-            close_msg,
-            saving,
-            effective_net,
-          ),
-          case state.discard_pending {
-            Some(_) -> discard_confirm_strip()
-            None -> element.none()
-          },
-          html.form(
-            [
-              attr.id("add-bot-form"),
-              attr.class("provider-form"),
-              attr.action("#"),
-              attr.hidden(!is_open),
-              bot_submitted(),
-            ],
-            [
-              html.div([attr.class("settings-pop-body")], [
-                keyed.element(
-                  "div",
-                  [
-                    attr.id(prefix <> "-panel-general"),
-                    attr.class("dlg-tabpanel"),
-                    attr.role("tabpanel"),
-                    attr.aria("labelledby", prefix <> "-tab-general"),
-                    attr.hidden(active_tab != BotGeneralTab),
-                  ],
-                  [
-                    #(
-                      "name-field",
-                      keyed.element("div", [attr.class("form-field")], [
-                        #(
-                          "lbl",
-                          html.label([attr.for("add-bot-name")], [
-                            html.text("Name"),
-                            required_mark(),
-                          ]),
-                        ),
-                        #(
-                          "name-" <> gen,
-                          html.input([
-                            attr.id("add-bot-name"),
-                            attr.type_("text"),
-                            attr.name("name"),
-                            attr.aria("required", "true"),
-                            attr.placeholder("e.g. research assistant"),
-                            attr.aria("label", "New bot name"),
-                            attr.data("dialog-autofocus", ""),
-                            touched_input(),
-                            ..invalid_field_attrs(
-                              option.is_some(name_err),
-                              "add-bot-name-err",
+      summary_compact: bot_dialog_summary(
+        "",
+        state,
+        effective_mode,
+        effective_net,
+      ),
+    ),
+    [
+      #(
+        "general",
+        keyed.element(
+          "div",
+          [
+            attr.id(prefix <> "-panel-general"),
+            attr.class("editor-tabpanel"),
+            attr.role("tabpanel"),
+            attr.aria("labelledby", prefix <> "-tab-general"),
+            attr.hidden(active_tab != BotGeneralTab),
+          ],
+          [
+            #(
+              "name-desc-pair",
+              html.div([attr.class("form-grid-2")], [
+                keyed.element("div", [attr.class("form-field")], [
+                  #(
+                    "lbl",
+                    html.label([attr.for("add-bot-name")], [
+                      html.text("Name"),
+                      required_mark(),
+                    ]),
+                  ),
+                  #(
+                    "name-" <> gen,
+                    html.input([
+                      attr.id("add-bot-name"),
+                      attr.type_("text"),
+                      attr.name("name"),
+                      attr.aria("required", "true"),
+                      attr.placeholder("e.g. research assistant"),
+                      attr.aria("label", "New bot name"),
+                      attr.data("editor-autofocus", ""),
+                      touched_input(),
+                      ..invalid_field_attrs(
+                        option.is_some(name_err),
+                        "add-bot-name-err",
+                      )
+                    ]),
+                  ),
+                  #("name-err", field_error("add-bot-name-err", name_err)),
+                ]),
+                keyed.element("div", [attr.class("form-field")], [
+                  #(
+                    "lbl",
+                    html.label([attr.for("add-bot-description")], [
+                      html.text("Description (optional)"),
+                    ]),
+                  ),
+                  #(
+                    "desc-" <> gen,
+                    html.input([
+                      attr.id("add-bot-description"),
+                      attr.type_("text"),
+                      attr.name("description"),
+                      attr.placeholder("Short summary shown in bot picker"),
+                      attr.aria("label", "New bot description"),
+                      touched_input(),
+                    ]),
+                  ),
+                ]),
+              ]),
+            ),
+            #(
+              "prov-model-pair",
+              html.div([attr.class("form-grid-2")], [
+                keyed.element("div", [attr.class("form-field")], [
+                  #(
+                    "prov-lbl",
+                    html.label([attr.for("add-bot-provider")], [
+                      html.text("Provider"),
+                    ]),
+                  ),
+                  #(
+                    "prov-" <> gen,
+                    html.select(
+                      [
+                        attr.id("add-bot-provider"),
+                        attr.name("provider"),
+                        attr.aria("label", "Provider"),
+                        bot_add_provider_change(),
+                      ],
+                      case provider_list {
+                        [] -> [
+                          html.option([attr.value("")], "no providers"),
+                        ]
+                        [first, ..] as providers ->
+                          list.map(providers, fn(p) {
+                            html.option(
+                              [
+                                attr.value(p.id),
+                                attr.selected(p.id == first.id),
+                              ],
+                              provider_option_label(p),
                             )
-                          ]),
-                        ),
-                        #("name-err", field_error("add-bot-name-err", name_err)),
-                      ]),
+                          })
+                      },
                     ),
-                    #(
-                      "desc-field",
-                      keyed.element("div", [attr.class("form-field")], [
-                        #(
-                          "lbl",
-                          html.label([attr.for("add-bot-description")], [
-                            html.text("Description (optional)"),
-                          ]),
-                        ),
-                        #(
-                          "desc-" <> gen,
-                          html.input([
-                            attr.id("add-bot-description"),
-                            attr.type_("text"),
-                            attr.name("description"),
-                            attr.placeholder(
-                              "Short summary shown in bot picker",
-                            ),
-                            attr.aria("label", "New bot description"),
-                            touched_input(),
-                          ]),
-                        ),
-                      ]),
-                    ),
-                    #(
-                      "prov-field",
-                      keyed.element("div", [attr.class("form-field")], [
-                        #(
-                          "prov-lbl",
-                          html.label([attr.for("add-bot-provider")], [
-                            html.text("Provider"),
-                          ]),
-                        ),
-                        #(
-                          "prov-" <> gen,
-                          html.select(
-                            [
-                              attr.id("add-bot-provider"),
-                              attr.name("provider"),
-                              attr.aria("label", "Provider"),
-                              bot_add_provider_change(),
-                            ],
-                            case provider_list {
-                              [] -> [
-                                html.option([attr.value("")], "no providers"),
-                              ]
-                              [first, ..] as providers ->
-                                list.map(providers, fn(p) {
-                                  html.option(
-                                    [
-                                      attr.value(p.id),
-                                      attr.selected(p.id == first.id),
-                                    ],
-                                    provider_option_label(p),
-                                  )
-                                })
-                            },
-                          ),
-                        ),
-                        #(
-                          "prov-warn",
-                          disabled_provider_warning(selected_provider_disabled),
-                        ),
-                      ]),
-                    ),
-                    #(
-                      "model-field",
-                      keyed.element("div", [attr.class("form-field")], [
-                        #(
-                          "lbl",
-                          html.label([attr.for("add-bot-model")], [
-                            html.text("Model"),
-                            required_mark(),
-                          ]),
-                        ),
-                        #(
-                          "model-" <> gen,
-                          html.div([attr.class("combo-wrap")], [
-                            html.input([
-                              attr.id("add-bot-model"),
-                              attr.type_("text"),
-                              attr.name("model"),
-                              // Combobox over a live list; chevron-less plain
-                              // field when the scope failed or is empty (`F3`).
-                              attr.class(case model_combo_live(state) {
-                                True -> "combo"
-                                False -> "combo combo-plain"
-                              }),
-                              attr.attribute("autocomplete", "off"),
-                              attr.placeholder("Pick or type a model"),
-                              attr.aria("label", "New bot model"),
-                              bot_model_changed(),
-                              ..case model_combo_live(state) {
-                                True ->
-                                  combobox_field_attrs(
-                                    "add-bot-model-list",
-                                    option.is_some(model_err),
-                                    "add-bot-model-err",
-                                  )
-                                False ->
-                                  list.append(
-                                    [attr.aria("required", "true")],
-                                    invalid_field_attrs(
-                                      option.is_some(model_err),
-                                      "add-bot-model-err",
-                                    ),
-                                  )
-                              }
-                            ]),
-                            bot_model_suggestions(
-                              state,
-                              is_open,
+                  ),
+                  #(
+                    "prov-warn",
+                    disabled_provider_warning(selected_provider_disabled),
+                  ),
+                ]),
+                keyed.element("div", [attr.class("form-field")], [
+                  #(
+                    "lbl",
+                    html.label([attr.for("add-bot-model")], [
+                      html.text("Model"),
+                      required_mark(),
+                    ]),
+                  ),
+                  #(
+                    "model-" <> gen,
+                    html.div([attr.class("combo-wrap")], [
+                      html.input([
+                        attr.id("add-bot-model"),
+                        attr.type_("text"),
+                        attr.name("model"),
+                        attr.class(case model_combo_live(state) {
+                          True -> "combo"
+                          False -> "combo combo-plain"
+                        }),
+                        attr.attribute("autocomplete", "off"),
+                        attr.placeholder("Pick or type a model"),
+                        attr.aria("label", "New bot model"),
+                        bot_model_changed(),
+                        ..case model_combo_live(state) {
+                          True ->
+                            combobox_field_attrs(
                               "add-bot-model-list",
-                            ),
-                          ]),
-                        ),
-                        #(
-                          "model-err",
-                          field_error("add-bot-model-err", model_err),
-                        ),
-                        #(
-                          "model-opts",
-                          bot_model_options(
-                            state,
-                            is_open,
-                            combobox_provider_name(
-                              provider_list,
-                              state.bot_alias_provider,
-                            ),
-                          ),
-                        ),
-                      ]),
-                    ),
-                    #(
-                      "cw-field",
-                      keyed.element("div", [attr.class("form-field")], [
-                        #(
-                          "cw-lbl",
-                          html.label([attr.for("add-bot-context-window")], [
-                            html.text("Context window (tokens, optional)"),
-                          ]),
-                        ),
-                        #(
-                          cw_key,
-                          html.input([
-                            attr.id("add-bot-context-window"),
-                            attr.type_("number"),
-                            attr.name("context_window"),
-                            attr.value(cw_value),
-                            attr.attribute(
-                              "min",
-                              int.to_string(bot.min_context_window),
-                            ),
-                            attr.attribute(
-                              "max",
-                              int.to_string(bot.max_context_window),
-                            ),
-                            attr.attribute("step", "1"),
-                            attr.placeholder(
-                              "e.g. 131072 (blank = server default)",
-                            ),
-                            attr.aria(
-                              "label",
-                              "New bot context window in tokens",
-                            ),
-                            touched_input(),
-                            ..invalid_field_attrs(
-                              option.is_some(cw_err),
-                              "add-bot-cw-err",
+                              option.is_some(model_err),
+                              "add-bot-model-err",
                             )
-                          ]),
-                        ),
-                        #("cw-err", field_error("add-bot-cw-err", cw_err)),
-                        #(
-                          "cw-hint",
-                          bot_context_window_hint(
-                            state,
-                            is_open,
-                            state.bot_add_model_draft,
-                          ),
-                        ),
-                      ]),
-                    ),
-                    #(
-                      "prompt-field",
-                      keyed.element("div", [attr.class("form-field")], [
-                        #(
-                          "lbl",
-                          html.label([attr.for("add-bot-system-prompt")], [
-                            html.text("System prompt (optional)"),
-                          ]),
-                        ),
-                        #(
-                          "prompt-" <> gen,
-                          html.textarea(
-                            [
-                              attr.id("add-bot-system-prompt"),
-                              attr.name("system_prompt"),
-                              attr.rows(4),
-                              attr.placeholder(
-                                "Leave blank to use the default system prompt",
+                          False ->
+                            list.append(
+                              [attr.aria("required", "true")],
+                              invalid_field_attrs(
+                                option.is_some(model_err),
+                                "add-bot-model-err",
                               ),
-                              attr.aria("label", "New bot system prompt"),
-                              touched_input(),
-                            ],
-                            "",
-                          ),
-                        ),
+                            )
+                        }
                       ]),
-                    ),
-                  ],
-                ),
-                html.div(
-                  [
-                    attr.id(prefix <> "-panel-tools"),
-                    attr.class("dlg-tabpanel"),
-                    attr.role("tabpanel"),
-                    attr.aria("labelledby", prefix <> "-tab-tools"),
-                    attr.hidden(active_tab != BotToolsTab),
-                  ],
-                  [
-                    bot_tools_picker(
+                      bot_model_suggestions(state, True, "add-bot-model-list"),
+                    ]),
+                  ),
+                  #("model-err", field_error("add-bot-model-err", model_err)),
+                  #(
+                    "model-opts",
+                    bot_model_options(
                       state,
-                      tools_err,
-                      gen,
-                      "add-bot-tools-raw",
-                      "add-bot-tools-err",
-                    ),
-                    bot_mcp_picker(state, mcp_list, mcp_seen),
-                    field_error("add-bot-tools-err", tools_err),
-                  ],
-                ),
-                keyed.element(
-                  "div",
-                  [
-                    attr.id(prefix <> "-panel-workspace"),
-                    attr.class("dlg-tabpanel"),
-                    attr.role("tabpanel"),
-                    attr.aria("labelledby", prefix <> "-tab-workspace"),
-                    attr.hidden(active_tab != BotWorkspaceTab),
-                  ],
-                  [
-                    #(
-                      "ws-" <> gen,
-                      bot_workspace_fields(
-                        "add-bot-ws",
-                        "new bot",
-                        effective_mode,
-                        effective_net,
-                        [],
-                        ws_mode_err,
-                        ws_net_err,
-                        ws_domains_err,
+                      True,
+                      combobox_provider_name(
+                        provider_list,
+                        state.bot_alias_provider,
                       ),
                     ),
-                  ],
+                  ),
+                ]),
+              ]),
+            ),
+            #(
+              "cw-field",
+              keyed.element("div", [attr.class("form-field")], [
+                #(
+                  "cw-lbl",
+                  html.label([attr.for("add-bot-context-window")], [
+                    html.text("Context window (tokens, optional)"),
+                  ]),
                 ),
-                form_error("bot operation failed: ", general_err),
-              ]),
-              html.div([attr.class("settings-pop-foot provider-form-buttons")], [
-                html.span([attr.class("settings-pop-summary")], [
-                  html.text(bot_dialog_summary(
-                    effective_provider_name,
+                #(
+                  cw_key,
+                  html.input([
+                    attr.id("add-bot-context-window"),
+                    attr.type_("number"),
+                    attr.name("context_window"),
+                    attr.value(cw_value),
+                    attr.attribute("min", int.to_string(bot.min_context_window)),
+                    attr.attribute("max", int.to_string(bot.max_context_window)),
+                    attr.attribute("step", "1"),
+                    attr.placeholder("e.g. 131072 (blank = server default)"),
+                    attr.aria("label", "New bot context window in tokens"),
+                    touched_input(),
+                    ..invalid_field_attrs(
+                      option.is_some(cw_err),
+                      "add-bot-cw-err",
+                    )
+                  ]),
+                ),
+                #("cw-err", field_error("add-bot-cw-err", cw_err)),
+                #(
+                  "cw-hint",
+                  bot_context_window_hint(
                     state,
-                    effective_mode,
-                    effective_net,
-                  )),
-                ]),
-                // The compact variant (`F13`): same summary minus the
-                // provider name, shown only under 560px where the full
-                // line would ellipsize into noise.
-                html.span([attr.class("settings-pop-summary-compact")], [
-                  html.text(bot_dialog_summary(
+                    is_open,
+                    state.bot_add_model_draft,
+                  ),
+                ),
+              ]),
+            ),
+            #(
+              "prompt-field",
+              keyed.element("div", [attr.class("form-field")], [
+                #(
+                  "lbl",
+                  html.label([attr.for("add-bot-system-prompt")], [
+                    html.text("System prompt (optional)"),
+                  ]),
+                ),
+                #(
+                  "prompt-" <> gen,
+                  html.textarea(
+                    [
+                      attr.id("add-bot-system-prompt"),
+                      attr.name("system_prompt"),
+                      attr.class("bot-system-prompt"),
+                      attr.rows(6),
+                      attr.placeholder(
+                        "Leave blank to use the default system prompt",
+                      ),
+                      attr.aria("label", "New bot system prompt"),
+                      touched_input(),
+                    ],
                     "",
-                    state,
-                    effective_mode,
-                    effective_net,
-                  )),
-                ]),
-                html.div([attr.class("settings-pop-actions")], [
-                  html.button(
-                    [
-                      attr.type_("button"),
-                      attr.disabled(saving),
-                      // Footer Cancel is the unconditional discard (`F1`).
-                      event.on_click(BotAddCancelled),
-                    ],
-                    [html.text("Cancel")],
                   ),
-                  html.button(
-                    [
-                      attr.type_("submit"),
-                      attr.disabled(busy || waiting_for_tool_defaults(state)),
-                      ..list.append(
-                        case waiting_for_tool_defaults(state) {
-                          True -> [attr.title("Waiting for tool list to load…")]
-                          False -> []
-                        },
-                        busy_attrs(saving),
-                      )
-                    ],
-                    [
-                      html.text(case saving {
-                        True -> "Saving…"
-                        False -> "Add bot"
-                      }),
-                    ],
-                  ),
-                ]),
+                ),
               ]),
-            ],
-          ),
-        ],
+            ),
+          ],
+        ),
       ),
+      #(
+        "tools",
+        html.div(
+          [
+            attr.id(prefix <> "-panel-tools"),
+            attr.class("editor-tabpanel"),
+            attr.role("tabpanel"),
+            attr.aria("labelledby", prefix <> "-tab-tools"),
+            attr.hidden(active_tab != BotToolsTab),
+          ],
+          [
+            bot_tools_picker(
+              state,
+              tools_err,
+              gen,
+              "add-bot-tools-raw",
+              "add-bot-tools-err",
+            ),
+            bot_mcp_picker(state, mcp_list, mcp_seen),
+            field_error("add-bot-tools-err", tools_err),
+          ],
+        ),
+      ),
+      #(
+        "workspace",
+        keyed.element(
+          "div",
+          [
+            attr.id(prefix <> "-panel-workspace"),
+            attr.class("editor-tabpanel"),
+            attr.role("tabpanel"),
+            attr.aria("labelledby", prefix <> "-tab-workspace"),
+            attr.hidden(active_tab != BotWorkspaceTab),
+          ],
+          [
+            #(
+              "ws-" <> gen,
+              bot_workspace_fields(
+                "add-bot-ws",
+                "new bot",
+                effective_mode,
+                effective_net,
+                [],
+                ws_mode_err,
+                ws_net_err,
+                ws_domains_err,
+              ),
+            ),
+          ],
+        ),
+      ),
+      #("form-err", form_error("bot operation failed: ", general_err)),
     ],
   )
 }
 
-/// Sticky header + horizontal ARIA tablist shared by Add Bot and Edit Bot
-/// dialogs. Future bot option categories (`Skills`, `MCP`, `Plugins`) append
-/// cleanly here as additional tabs.
-fn bot_dialog_header(
+/// Horizontal ARIA tablist shared by Add Bot and Edit Bot editors (`F16`).
+fn bot_editor_subtabs(
   prefix: String,
-  title_id: String,
-  title: String,
-  entity_name: Option(String),
   active_tab: BotDialogTab,
   state: State,
   is_open: Bool,
-  close_msg: Msg,
-  close_disabled: Bool,
   net: bot.WorkspaceNet,
 ) -> Element(Msg) {
   let err_tab = case is_open, state.bot_invalid_field {
@@ -7378,76 +7280,49 @@ fn bot_dialog_header(
     1 -> base_tools_badge <> " + 1 MCP"
     m -> base_tools_badge <> " + " <> int.to_string(m) <> " MCPs"
   }
-  html.header([attr.class("settings-pop-head has-tabs")], [
-    html.div([attr.class("settings-pop-title-row")], [
-      html.div([attr.class("settings-pop-title-wrap")], [
-        html.h3([attr.id(title_id)], [html.text(title)]),
-        case entity_name {
-          Some(name) ->
-            html.span([attr.class("settings-pop-entity")], [html.text(name)])
-          None -> element.none()
-        },
-      ]),
-      html.button(
-        [
-          attr.type_("button"),
-          attr.class("close"),
-          attr.aria("label", "Close dialog"),
-          attr.title("Close (Esc)"),
-          attr.disabled(close_disabled),
-          event.on_click(close_msg),
-        ],
-        [html.text("×")],
+  html.div(
+    [
+      attr.class("editor-tablist"),
+      attr.role("tablist"),
+      attr.aria("label", "Bot configuration sections"),
+    ],
+    [
+      bot_dialog_tab_btn(
+        prefix,
+        "general",
+        "General",
+        None,
+        False,
+        BotGeneralTab,
+        active_tab,
+        err_tab == Some(BotGeneralTab),
       ),
-    ]),
-    html.div(
-      [
-        attr.class("dlg-tablist"),
-        attr.role("tablist"),
-        attr.aria("label", "Bot configuration sections"),
-      ],
-      [
-        bot_dialog_tab_btn(
-          prefix,
-          "general",
-          "General",
-          None,
-          False,
-          BotGeneralTab,
-          active_tab,
-          err_tab == Some(BotGeneralTab),
-        ),
-        bot_dialog_tab_btn(
-          prefix,
-          "tools",
-          "Tools",
-          Some(tools_badge),
-          False,
-          BotToolsTab,
-          active_tab,
-          err_tab == Some(BotToolsTab),
-        ),
-        // The Workspace tab carries the resolved network tier as its
-        // state badge (`F8`) — like the Tools tab's count — warn-styled
-        // when the tier is the unrestricted host network (the same
-        // ochre the row's host badge uses).
-        bot_dialog_tab_btn(
-          prefix,
-          "workspace",
-          "Workspace",
-          Some(case net {
-            bot.NetNone -> "offline"
-            bot.NetProxy -> "proxy"
-            bot.NetHost -> "host"
-          }),
-          net == bot.NetHost,
-          BotWorkspaceTab,
-          active_tab,
-          err_tab == Some(BotWorkspaceTab),
-        ),
-      ],
-    ),
-  ])
+      bot_dialog_tab_btn(
+        prefix,
+        "tools",
+        "Tools",
+        Some(tools_badge),
+        False,
+        BotToolsTab,
+        active_tab,
+        err_tab == Some(BotToolsTab),
+      ),
+      bot_dialog_tab_btn(
+        prefix,
+        "workspace",
+        "Workspace",
+        Some(case net {
+          bot.NetNone -> "offline"
+          bot.NetProxy -> "proxy"
+          bot.NetHost -> "host"
+        }),
+        net == bot.NetHost,
+        BotWorkspaceTab,
+        active_tab,
+        err_tab == Some(BotWorkspaceTab),
+      ),
+    ],
+  )
 }
 
 fn bot_dialog_tab_btn(
@@ -7466,8 +7341,8 @@ fn bot_dialog_tab_btn(
       attr.id(prefix <> "-tab-" <> slug),
       attr.type_("button"),
       attr.class(case has_error {
-        True -> "dlg-tab has-error"
-        False -> "dlg-tab"
+        True -> "editor-tab has-error"
+        False -> "editor-tab"
       }),
       attr.role("tab"),
       attr.aria("selected", case selected {
@@ -7488,8 +7363,8 @@ fn bot_dialog_tab_btn(
           html.span(
             [
               attr.class(case badge_warn {
-                True -> "dlg-tab-count warn"
-                False -> "dlg-tab-count"
+                True -> "editor-tab-count warn"
+                False -> "editor-tab-count"
               }),
             ],
             [html.text(text)],
@@ -7500,7 +7375,7 @@ fn bot_dialog_tab_btn(
         True ->
           html.span(
             [
-              attr.class("dlg-tab-err"),
+              attr.class("editor-tab-err"),
               attr.aria("label", "has validation error"),
             ],
             [html.text("!")],
@@ -8241,222 +8116,613 @@ fn tool_checkbox(
 /// cleanly for the next add.
 fn add_provider_form(state: State) -> Element(Msg) {
   let gen = int.to_string(state.add_provider_form_gen)
-  let is_open = state.open
   let name_err =
     active_field_error(
-      is_open,
+      True,
       state.last_error,
       state.provider_invalid_field,
       ProviderNameField,
     )
   let url_err =
     active_field_error(
-      is_open,
+      True,
       state.last_error,
       state.provider_invalid_field,
       ProviderBaseUrlField,
     )
   let key_err =
     active_field_error(
-      is_open,
+      True,
       state.last_error,
       state.provider_invalid_field,
       ProviderApiKeyField,
     )
   let general_err =
-    active_form_error(is_open, state.last_error, state.provider_invalid_field)
-  let title_id = "add-provider-dialog-title"
+    active_form_error(True, state.last_error, state.provider_invalid_field)
   let saving = state.pending_op == Some(AddingProvider)
   let busy = option.is_some(state.pending_op)
-  html.dialog(
-    [
-      attr.id("add-provider-dialog"),
-      attr.class("settings-dialog"),
-      attr.open(is_open),
-      attr.hidden(!is_open),
-      attr.aria("modal", "true"),
-      attr.aria("labelledby", title_id),
-    ],
-    [
-      html.div(
-        [
-          attr.class("settings-pop-hit"),
-          attr.aria("hidden", "true"),
-          event.on_click(AddToggled),
-        ],
-        [],
+  settings_editor_shell(
+    EditorShellConfig(
+      id: "add-provider-editor",
+      extra_class: "",
+      data_tab: None,
+      title_id: "add-provider-editor-title",
+      back_label: "Back to Providers",
+      title: "Add provider",
+      entity: None,
+      back_msg: AddToggled,
+      cancel_msg: AddCancelled,
+      cancel_id: None,
+      form_id: "add-provider-form",
+      on_submit: provider_submitted(),
+      submit_id: None,
+      submit_label: "Add provider",
+      submit_title: None,
+      saving: saving,
+      submit_disabled: busy,
+      sub_tabs: None,
+      discard_pending: state.discard_pending,
+      summary: provider_dialog_summary(
+        state.provider_url_draft,
+        state.provider_key_field_has_text,
+        state.provider_key_stored,
       ),
-      html.article([attr.class("settings-pop provider-pop")], [
-        provider_dialog_header(
-          title_id,
-          "Add provider",
-          None,
-          AddToggled,
-          saving,
-        ),
-        case state.discard_pending {
-          Some(_) -> discard_confirm_strip()
-          None -> element.none()
-        },
-        html.form(
-          [
-            attr.id("add-provider-form"),
-            attr.class("provider-form"),
-            attr.action("#"),
-            attr.hidden(!is_open),
-            provider_submitted(),
-          ],
-          [
-            keyed.element("div", [attr.class("settings-pop-body")], [
-              #(
-                "name-field",
-                keyed.element("div", [attr.class("form-field")], [
-                  #(
-                    "lbl",
-                    html.label([attr.for("add-provider-name")], [
-                      html.text("Name"),
-                      required_mark(),
-                    ]),
-                  ),
-                  #(
-                    "name-" <> gen,
-                    html.input([
-                      attr.id("add-provider-name"),
-                      attr.type_("text"),
-                      attr.name("name"),
-                      attr.aria("required", "true"),
-                      attr.placeholder("e.g. bifrost"),
-                      attr.aria("label", "New provider name"),
-                      attr.data("dialog-autofocus", ""),
-                      touched_input(),
-                      ..invalid_field_attrs(
-                        option.is_some(name_err),
-                        "add-provider-name-err",
-                      )
-                    ]),
-                  ),
-                  #("name-err", field_error("add-provider-name-err", name_err)),
-                ]),
-              ),
-              #(
-                "url-field",
-                keyed.element("div", [attr.class("form-field")], [
-                  #(
-                    "lbl",
-                    html.label([attr.for("add-provider-base-url")], [
-                      html.text("Base URL"),
-                      required_mark(),
-                    ]),
-                  ),
-                  #(
-                    "url-" <> gen,
-                    html.input([
-                      attr.id("add-provider-base-url"),
-                      attr.type_("text"),
-                      attr.name("base_url"),
-                      attr.aria("required", "true"),
-                      attr.placeholder("https://…/v1"),
-                      attr.aria("label", "New provider base URL"),
-                      // Live-tracks the footer summary's base URL (`F7`);
-                      // the dirty guard rides along.
-                      event.on_input(ProviderUrlTouched),
-                      ..invalid_field_attrs(
-                        option.is_some(url_err),
-                        "add-provider-url-err",
-                      )
-                    ]),
-                  ),
-                  #("url-err", field_error("add-provider-url-err", url_err)),
-                ]),
-              ),
-              #(
-                "key-field",
-                keyed.element("div", [attr.class("form-field")], [
-                  #(
-                    "lbl",
-                    html.label([attr.for("add-provider-api-key")], [
-                      html.text("API key (optional)"),
-                    ]),
-                  ),
-                  #(
-                    "key-" <> gen,
-                    html.input([
-                      attr.id("add-provider-api-key"),
-                      attr.type_("password"),
-                      attr.name("api_key"),
-                      attr.placeholder("Leave blank for keyless endpoint"),
-                      attr.aria("label", "New provider API key"),
-                      attr.autocomplete("off"),
-                      // Live-tracks the footer summary's key PRESENCE
-                      // (`F7`) — the typed text is dropped in update.
-                      event.on_input(ProviderKeyTouched),
-                      ..invalid_field_attrs(
-                        option.is_some(key_err),
-                        "add-provider-key-err",
-                      )
-                    ]),
-                  ),
-                  #("key-err", field_error("add-provider-key-err", key_err)),
-                ]),
-              ),
-              #(
-                "form-err",
-                form_error("provider operation failed: ", general_err),
-              ),
+      summary_compact: provider_dialog_summary_key(
+        state.provider_key_field_has_text,
+        state.provider_key_stored,
+      ),
+    ),
+    [
+      #(
+        "identity-pair",
+        html.div([attr.class("form-grid-2")], [
+          keyed.element("div", [attr.class("form-field")], [
+            #(
+              "lbl",
+              html.label([attr.for("add-provider-name")], [
+                html.text("Name"),
+                required_mark(),
+              ]),
+            ),
+            #(
+              "name-" <> gen,
+              html.input([
+                attr.id("add-provider-name"),
+                attr.type_("text"),
+                attr.name("name"),
+                attr.aria("required", "true"),
+                attr.placeholder("e.g. bifrost"),
+                attr.aria("label", "New provider name"),
+                attr.data("editor-autofocus", ""),
+                touched_input(),
+                ..invalid_field_attrs(
+                  option.is_some(name_err),
+                  "add-provider-name-err",
+                )
+              ]),
+            ),
+            #("name-err", field_error("add-provider-name-err", name_err)),
+          ]),
+          keyed.element("div", [attr.class("form-field")], [
+            #(
+              "lbl",
+              html.label([attr.for("add-provider-base-url")], [
+                html.text("Base URL"),
+                required_mark(),
+              ]),
+            ),
+            #(
+              "url-" <> gen,
+              html.input([
+                attr.id("add-provider-base-url"),
+                attr.type_("text"),
+                attr.name("base_url"),
+                attr.aria("required", "true"),
+                attr.placeholder("https://…/v1"),
+                attr.aria("label", "New provider base URL"),
+                event.on_input(ProviderUrlTouched),
+                ..invalid_field_attrs(
+                  option.is_some(url_err),
+                  "add-provider-url-err",
+                )
+              ]),
+            ),
+            #("url-err", field_error("add-provider-url-err", url_err)),
+          ]),
+        ]),
+      ),
+      #(
+        "key-field",
+        keyed.element("div", [attr.class("form-field")], [
+          #(
+            "lbl",
+            html.label([attr.for("add-provider-api-key")], [
+              html.text("API key (optional)"),
             ]),
-            html.div([attr.class("settings-pop-foot provider-form-buttons")], [
-              // The mono footer summary (`F7`), matching the bot
-              // dialogs': key state (presence-only) and the draft base
-              // URL. The compact variant rides for under 560px (`F13`).
-              html.span([attr.class("settings-pop-summary")], [
-                html.text(provider_dialog_summary(
-                  state.provider_url_draft,
-                  state.provider_key_field_has_text,
-                  state.provider_key_stored,
-                )),
-              ]),
-              html.span([attr.class("settings-pop-summary-compact")], [
-                html.text(provider_dialog_summary_key(
-                  state.provider_key_field_has_text,
-                  state.provider_key_stored,
-                )),
-              ]),
-              html.div([attr.class("settings-pop-actions")], [
-                html.button(
-                  [
-                    attr.type_("button"),
-                    attr.disabled(saving),
-                    // Footer Cancel is the unconditional discard (`F1`):
-                    // a deliberate click, unlike the guarded ✕/backdrop.
-                    event.on_click(AddCancelled),
-                  ],
-                  [html.text("Cancel")],
-                ),
-                html.button(
-                  [
-                    attr.type_("submit"),
-                    attr.disabled(busy),
-                    ..busy_attrs(saving)
-                  ],
-                  [
-                    html.text(case saving {
-                      True -> "Saving…"
-                      False -> "Add provider"
-                    }),
-                  ],
-                ),
-              ]),
+          ),
+          #(
+            "key-" <> gen,
+            html.input([
+              attr.id("add-provider-api-key"),
+              attr.type_("password"),
+              attr.name("api_key"),
+              attr.placeholder("Leave blank for keyless endpoint"),
+              attr.aria("label", "New provider API key"),
+              attr.autocomplete("off"),
+              event.on_input(ProviderKeyTouched),
+              ..invalid_field_attrs(
+                option.is_some(key_err),
+                "add-provider-key-err",
+              )
             ]),
-          ],
-        ),
-      ]),
+          ),
+          #("key-err", field_error("add-provider-key-err", key_err)),
+        ]),
+      ),
+      #("form-err", form_error("provider operation failed: ", general_err)),
     ],
   )
 }
 
+fn provider_edit_form(state: State, p: Provider) -> Element(Msg) {
+  let id = p.id
+  let name_err =
+    active_field_error(
+      True,
+      state.last_error,
+      state.provider_invalid_field,
+      ProviderNameField,
+    )
+  let url_err =
+    active_field_error(
+      True,
+      state.last_error,
+      state.provider_invalid_field,
+      ProviderBaseUrlField,
+    )
+  let key_err =
+    active_field_error(
+      True,
+      state.last_error,
+      state.provider_invalid_field,
+      ProviderApiKeyField,
+    )
+  let general_err =
+    active_form_error(True, state.last_error, state.provider_invalid_field)
+  let edit_gen = int.to_string(state.edit_provider_gen)
+  let saving = state.pending_op == Some(EditingProvider(id))
+  let busy = option.is_some(state.pending_op)
+  settings_editor_shell(
+    EditorShellConfig(
+      id: "edit-provider-" <> id <> "-editor",
+      extra_class: "",
+      data_tab: None,
+      title_id: "edit-provider-" <> id <> "-editor-title",
+      back_label: "Back to Providers",
+      title: "Edit provider",
+      entity: Some(p.name),
+      back_msg: EditToggled(id, p.base_url, p.has_key),
+      cancel_msg: EditCancelled(id),
+      cancel_id: None,
+      form_id: "edit-provider-" <> id <> "-form",
+      on_submit: provider_edit_submitted(id),
+      submit_id: None,
+      submit_label: "Save",
+      submit_title: None,
+      saving: saving,
+      submit_disabled: busy,
+      sub_tabs: None,
+      discard_pending: state.discard_pending,
+      summary: provider_dialog_summary(
+        state.provider_url_draft,
+        state.provider_key_field_has_text,
+        state.provider_key_stored,
+      ),
+      summary_compact: provider_dialog_summary_key(
+        state.provider_key_field_has_text,
+        state.provider_key_stored,
+      ),
+    ),
+    [
+      #(
+        "identity-pair",
+        html.div([attr.class("form-grid-2")], [
+          keyed.element("div", [attr.class("form-field")], [
+            #(
+              "lbl",
+              html.label([attr.for("edit-provider-" <> id <> "-name")], [
+                html.text("Name"),
+                required_mark(),
+              ]),
+            ),
+            #(
+              "name-" <> edit_gen,
+              html.input([
+                attr.id("edit-provider-" <> id <> "-name"),
+                attr.type_("text"),
+                attr.name("name"),
+                attr.aria("required", "true"),
+                attr.value(p.name),
+                attr.placeholder("Name"),
+                attr.aria("label", "Name for " <> p.name),
+                attr.data("editor-autofocus", ""),
+                touched_input(),
+                ..invalid_field_attrs(
+                  option.is_some(name_err),
+                  "edit-provider-" <> id <> "-name-err",
+                )
+              ]),
+            ),
+            #(
+              "name-err",
+              field_error("edit-provider-" <> id <> "-name-err", name_err),
+            ),
+          ]),
+          keyed.element("div", [attr.class("form-field")], [
+            #(
+              "lbl",
+              html.label([attr.for("edit-provider-" <> id <> "-base-url")], [
+                html.text("Base URL"),
+                required_mark(),
+              ]),
+            ),
+            #(
+              "url-" <> edit_gen,
+              html.input([
+                attr.id("edit-provider-" <> id <> "-base-url"),
+                attr.type_("text"),
+                attr.name("base_url"),
+                attr.aria("required", "true"),
+                attr.value(p.base_url),
+                attr.placeholder("https://…/v1"),
+                attr.aria("label", "Base URL for " <> p.name),
+                event.on_input(ProviderUrlTouched),
+                ..invalid_field_attrs(
+                  option.is_some(url_err),
+                  "edit-provider-" <> id <> "-url-err",
+                )
+              ]),
+            ),
+            #(
+              "url-err",
+              field_error("edit-provider-" <> id <> "-url-err", url_err),
+            ),
+          ]),
+        ]),
+      ),
+      #(
+        "key-field",
+        keyed.element("div", [attr.class("form-field")], [
+          #(
+            "lbl",
+            html.label([attr.for("edit-provider-" <> id <> "-api-key")], [
+              html.text("API key (optional)"),
+            ]),
+          ),
+          #(
+            "key-" <> edit_gen,
+            html.input([
+              attr.id("edit-provider-" <> id <> "-api-key"),
+              attr.type_("password"),
+              attr.name("api_key"),
+              attr.placeholder(case p.has_key {
+                True -> "Enter a new API key"
+                False -> "Enter an API key"
+              }),
+              attr.aria("label", "Replacement API key for " <> p.name),
+              attr.autocomplete("off"),
+              event.on_input(ProviderKeyTouched),
+              ..invalid_field_attrs(
+                option.is_some(key_err),
+                "edit-provider-" <> id <> "-key-err",
+              )
+            ]),
+          ),
+          #(
+            "key-err",
+            field_error("edit-provider-" <> id <> "-key-err", key_err),
+          ),
+          #(
+            "key-hint",
+            html.small([attr.class("muted")], [
+              html.text(case p.has_key {
+                True ->
+                  "A key is stored (encrypted at rest). Leave blank to keep it, or enter a new key to replace it."
+                False ->
+                  "No key is stored (keyless). Enter a key to add authentication, or leave blank to stay keyless."
+              }),
+            ]),
+          ),
+        ]),
+      ),
+      #("form-err", form_error("provider operation failed: ", general_err)),
+    ],
+  )
+}
+
+/// Configuration for the shared full-screen inline Settings editor shell
+/// (`F1`, `F5`, `F11`, `F16`). Renders inline inside the active Settings
+/// section (replacing the list view while editing) with a Back button, `<h2>`
+/// title, optional entity-name pill, optional sub-tabs, `.discard-confirm`
+/// strip, keyed form body, and sticky bottom action bar with monospace config
+/// summary + Cancel/Save actions.
+type EditorShellConfig {
+  EditorShellConfig(
+    id: String,
+    extra_class: String,
+    data_tab: Option(String),
+    title_id: String,
+    back_label: String,
+    title: String,
+    entity: Option(String),
+    back_msg: Msg,
+    cancel_msg: Msg,
+    cancel_id: Option(String),
+    form_id: String,
+    on_submit: attr.Attribute(Msg),
+    submit_id: Option(String),
+    submit_label: String,
+    submit_title: Option(String),
+    saving: Bool,
+    submit_disabled: Bool,
+    sub_tabs: Option(Element(Msg)),
+    discard_pending: Option(DiscardIntent),
+    summary: String,
+    summary_compact: String,
+  )
+}
+
+fn settings_editor_shell(
+  cfg: EditorShellConfig,
+  body_children: List(#(String, Element(Msg))),
+) -> Element(Msg) {
+  let root_class = case cfg.extra_class {
+    "" -> "settings-editor"
+    extra -> "settings-editor " <> extra
+  }
+  let head_class = case cfg.sub_tabs {
+    Some(_) -> "settings-editor-head has-tabs"
+    None -> "settings-editor-head"
+  }
+  let root_attrs =
+    list.flatten([
+      [
+        attr.id(cfg.id),
+        attr.class(root_class),
+        attr.attribute("data-settings-editor", "true"),
+        attr.aria("labelledby", cfg.title_id),
+      ],
+      case cfg.data_tab {
+        Some(tab_slug) -> [attr.data("tab", tab_slug)]
+        None -> []
+      },
+    ])
+  let cancel_attrs =
+    list.flatten([
+      case cfg.cancel_id {
+        Some(cid) -> [attr.id(cid)]
+        None -> []
+      },
+      [
+        attr.type_("button"),
+        attr.class("secondary"),
+        attr.disabled(cfg.saving),
+        event.on_click(cfg.cancel_msg),
+      ],
+    ])
+  let submit_attrs =
+    list.flatten([
+      case cfg.submit_id {
+        Some(sid) -> [attr.id(sid)]
+        None -> []
+      },
+      case cfg.submit_title {
+        Some(t) -> [attr.title(t)]
+        None -> []
+      },
+      [attr.type_("submit"), attr.disabled(cfg.submit_disabled)],
+      busy_attrs(cfg.saving),
+    ])
+  html.div(root_attrs, [
+    html.header([attr.class(head_class)], [
+      html.div([attr.class("settings-editor-nav")], [
+        html.button(
+          [
+            attr.type_("button"),
+            attr.class("settings-editor-back"),
+            attr.attribute("data-editor-back", "true"),
+            attr.disabled(cfg.saving),
+            event.on_click(cfg.back_msg),
+          ],
+          [
+            html.span([attr.aria("hidden", "true")], [html.text("←")]),
+            html.text(" " <> cfg.back_label),
+          ],
+        ),
+      ]),
+      html.div([attr.class("settings-editor-title-row")], [
+        html.h2([attr.id(cfg.title_id)], [html.text(cfg.title)]),
+        case cfg.entity {
+          Some(name) ->
+            html.span([attr.class("settings-editor-entity")], [html.text(name)])
+          None -> element.none()
+        },
+      ]),
+      case cfg.sub_tabs {
+        Some(tabs) -> tabs
+        None -> element.none()
+      },
+    ]),
+    case cfg.discard_pending {
+      Some(_) -> discard_confirm_strip()
+      None -> element.none()
+    },
+    html.form(
+      [
+        attr.id(cfg.form_id),
+        attr.class("settings-editor-form provider-form"),
+        attr.action("#"),
+        cfg.on_submit,
+      ],
+      [
+        keyed.element(
+          "div",
+          [attr.class("settings-editor-body")],
+          body_children,
+        ),
+        html.footer([attr.class("settings-editor-foot")], [
+          html.span([attr.class("settings-editor-summary")], [
+            html.text(cfg.summary),
+          ]),
+          html.span([attr.class("settings-editor-summary-compact")], [
+            html.text(cfg.summary_compact),
+          ]),
+          html.div([attr.class("settings-editor-actions")], [
+            html.button(cancel_attrs, [html.text("Cancel")]),
+            html.button(submit_attrs, [
+              html.text(case cfg.saving {
+                True -> "Saving…"
+                False -> cfg.submit_label
+              }),
+            ]),
+          ]),
+        ]),
+      ],
+    ),
+  ])
+}
+
+fn mcp_rendered_invalid_field(
+  field: Option(McpField),
+  allow_name: Bool,
+  transport: TransportKind,
+  auth_mode: HttpAuthMode,
+) -> Option(McpField) {
+  case field {
+    None -> None
+    Some(McpNameField) ->
+      case allow_name {
+        True -> Some(McpNameField)
+        False -> None
+      }
+    Some(McpCommandField) | Some(McpEnvField) ->
+      case transport {
+        StdioTransport -> field
+        HttpTransport -> None
+      }
+    Some(McpUrlField) ->
+      case transport {
+        HttpTransport -> field
+        StdioTransport -> None
+      }
+    Some(McpHeadersField) ->
+      case transport, auth_mode {
+        HttpTransport, StaticHeaders -> field
+        _, _ -> None
+      }
+    Some(McpOAuthClientIdField) ->
+      case transport, auth_mode {
+        HttpTransport, OAuth -> field
+        _, _ -> None
+      }
+    Some(McpTimeoutField) -> field
+  }
+}
+
+fn classify_mcp_error(reason: String, allow_name: Bool) -> Option(McpField) {
+  let lower = string.lowercase(reason)
+  case
+    string.contains(lower, "environment variable")
+    || string.contains(lower, "env ")
+  {
+    True -> Some(McpEnvField)
+    False ->
+      case string.contains(lower, "header") {
+        True -> Some(McpHeadersField)
+        False ->
+          case
+            string.starts_with(lower, "timeout")
+            || string.contains(lower, "timeout_ms")
+          {
+            True -> Some(McpTimeoutField)
+            False ->
+              case string.contains(lower, "command") {
+                True -> Some(McpCommandField)
+                False ->
+                  case
+                    string.contains(lower, "url")
+                    || string.contains(lower, "http://")
+                    || string.contains(lower, "https://")
+                    || string.contains(lower, "endpoint")
+                  {
+                    True -> Some(McpUrlField)
+                    False ->
+                      case string.contains(lower, "client_id") {
+                        True -> Some(McpOAuthClientIdField)
+                        False ->
+                          case
+                            allow_name
+                            && {
+                              string.contains(lower, "name")
+                              || string.contains(lower, "already exists")
+                            }
+                          {
+                            True -> Some(McpNameField)
+                            False -> None
+                          }
+                      }
+                  }
+              }
+          }
+      }
+  }
+}
+
+fn classify_user_add_error(reason: String) -> Option(UserAddField) {
+  let lower = string.lowercase(reason)
+  case
+    string.contains(lower, "username")
+    || string.contains(lower, "already exists")
+    || string.contains(lower, "taken")
+  {
+    True -> Some(UserAddUsernameField)
+    False ->
+      case string.contains(lower, "password") {
+        True -> Some(UserAddPasswordField)
+        False ->
+          case string.contains(lower, "role") {
+            True -> Some(UserAddRoleField)
+            False -> None
+          }
+      }
+  }
+}
+
+fn match_plugin_error_field(
+  err: Option(String),
+  schema: List(ConfigField),
+) -> Option(String) {
+  case err {
+    None -> None
+    Some(reason) -> {
+      let lower = string.lowercase(reason)
+      list.find(schema, fn(f) {
+        let lbl = string.lowercase(f.label)
+        let key = string.lowercase(f.key)
+        string.starts_with(lower, lbl <> " ")
+        || string.starts_with(lower, key <> " ")
+        || string.contains(lower, lbl)
+        || string.contains(lower, key)
+      })
+      |> result.map(fn(f) { f.key })
+      |> option.from_result
+    }
+  }
+}
+
 /// The one-step inline discard confirm (`F1`): rendered inside the open
-/// dialog between header and form when a close attempt (Esc/✕/backdrop/
-/// rail tab switch) landed while the dialog held uncommitted input.
+/// editor between header and form when a close attempt (Esc/Back/rail tab
+/// switch) landed while the editor held uncommitted input.
 /// `role="alert"` announces the question; the buttons sit between the
 /// header's ✕ and the body in DOM order, so Tab from wherever focus was
 /// reaches them first. "Discard" replays the armed intent; "Keep
@@ -8502,38 +8768,6 @@ fn discard_confirm_strip() -> Element(Msg) {
   )
 }
 
-fn provider_dialog_header(
-  title_id: String,
-  title: String,
-  entity_name: Option(String),
-  close_msg: Msg,
-  close_disabled: Bool,
-) -> Element(Msg) {
-  html.header([attr.class("settings-pop-head")], [
-    html.div([attr.class("settings-pop-title-row")], [
-      html.div([attr.class("settings-pop-title-wrap")], [
-        html.h3([attr.id(title_id)], [html.text(title)]),
-        case entity_name {
-          Some(name) ->
-            html.span([attr.class("settings-pop-entity")], [html.text(name)])
-          None -> element.none()
-        },
-      ]),
-      html.button(
-        [
-          attr.type_("button"),
-          attr.class("close"),
-          attr.aria("label", "Close dialog"),
-          attr.title("Close (Esc)"),
-          attr.disabled(close_disabled),
-          event.on_click(close_msg),
-        ],
-        [html.text("×")],
-      ),
-    ]),
-  ])
-}
-
 /// One provider row: name, badges (key/keyless, off), base URL, the
 /// enable/disable + edit + test + delete controls, the hidden inline
 /// editor, the two-step delete confirmation, and (after a Test) the
@@ -8552,31 +8786,6 @@ fn provider_row(
     Ok(ModelsLoading(_)) -> True
     _ -> False
   }
-  let name_err =
-    active_field_error(
-      is_edit,
-      state.last_error,
-      state.provider_invalid_field,
-      ProviderNameField,
-    )
-  let url_err =
-    active_field_error(
-      is_edit,
-      state.last_error,
-      state.provider_invalid_field,
-      ProviderBaseUrlField,
-    )
-  let key_err =
-    active_field_error(
-      is_edit,
-      state.last_error,
-      state.provider_invalid_field,
-      ProviderApiKeyField,
-    )
-  let general_err =
-    active_form_error(is_edit, state.last_error, state.provider_invalid_field)
-  let edit_gen = int.to_string(state.edit_provider_gen)
-  let saving = state.pending_op == Some(EditingProvider(id))
   let toggling = state.pending_op == Some(TogglingProvider(id))
   let deleting = state.pending_op == Some(DeletingProvider(id))
   let busy = option.is_some(state.pending_op)
@@ -8624,20 +8833,11 @@ fn provider_row(
         "Edit",
         "Edit this provider",
         "Edit provider " <> p.name,
-        // `F14`: only THIS row's in-flight op blocks opening its
-        // editor; unrelated rows' ops leave Edit usable (opening arms
-        // no mutation).
         pending_targets_provider(state.pending_op, id),
         False,
-        // The stored base URL and key presence seed the opened
-        // dialog's footer summary (`F7`).
         EditToggled(id, p.base_url, p.has_key),
-        edit_disclosure(is_edit, "edit-provider-" <> id <> "-dialog"),
+        [],
       ),
-      // The on-demand connection test, now row-scoped (`F14`):
-      // independent rows test in parallel; the interlocks stay — never
-      // test a row being deleted or whose editor is open (the dialog
-      // would fight the refresh). Active row shows "Testing…" (`F16`).
       html.button(
         [
           attr.class("ctl"),
@@ -8655,8 +8855,6 @@ fn provider_row(
           }),
         ],
       ),
-      // The row Delete's chrome steps down to ink until hover/focus
-      // (`F6b`): the danger color is the confirm's, not the trigger's.
       settings_danger_control(
         "Delete",
         "Delete this provider forever",
@@ -8666,229 +8864,6 @@ fn provider_row(
         DeleteRequested(id),
       ),
     ]),
-    // Provider edit dialog: name and base URL start from the stored values;
-    // the key field is blank by construction — blank keeps the stored
-    // envelope, so the stored key can be replaced but never read. All inputs
-    // key on `edit_provider_gen` so Cancel guarantees clean DOM reset (`F2`).
-    html.dialog(
-      [
-        attr.id("edit-provider-" <> id <> "-dialog"),
-        attr.class("settings-dialog"),
-        attr.open(is_edit),
-        attr.hidden(!is_edit),
-        attr.aria("modal", "true"),
-        attr.aria("labelledby", "edit-provider-" <> id <> "-dialog-title"),
-      ],
-      [
-        html.div(
-          [
-            attr.class("settings-pop-hit"),
-            attr.aria("hidden", "true"),
-            // The guarded close attempt (`F1`); the payloads are
-            // ignored on the close path.
-            event.on_click(EditToggled(id, p.base_url, p.has_key)),
-          ],
-          [],
-        ),
-        html.article([attr.class("settings-pop provider-pop")], [
-          provider_dialog_header(
-            "edit-provider-" <> id <> "-dialog-title",
-            "Edit provider",
-            Some(p.name),
-            // The guarded close attempt (`F1`); the payloads are
-            // ignored on the close path.
-            EditToggled(id, p.base_url, p.has_key),
-            saving,
-          ),
-          case state.discard_pending {
-            Some(_) -> discard_confirm_strip()
-            None -> element.none()
-          },
-          html.form(
-            [
-              attr.class("provider-form"),
-              attr.action("#"),
-              attr.hidden(!is_edit),
-              provider_edit_submitted(id),
-            ],
-            [
-              keyed.element("div", [attr.class("settings-pop-body")], [
-                #(
-                  "name-field",
-                  keyed.element("div", [attr.class("form-field")], [
-                    #(
-                      "lbl",
-                      html.label([attr.for("edit-provider-" <> id <> "-name")], [
-                        html.text("Name"),
-                        required_mark(),
-                      ]),
-                    ),
-                    #(
-                      "name-" <> edit_gen,
-                      html.input([
-                        attr.id("edit-provider-" <> id <> "-name"),
-                        attr.type_("text"),
-                        attr.name("name"),
-                        attr.aria("required", "true"),
-                        attr.value(p.name),
-                        attr.placeholder("Name"),
-                        attr.aria("label", "Name for " <> p.name),
-                        attr.data("dialog-autofocus", ""),
-                        touched_input(),
-                        ..invalid_field_attrs(
-                          option.is_some(name_err),
-                          "edit-provider-" <> id <> "-name-err",
-                        )
-                      ]),
-                    ),
-                    #(
-                      "name-err",
-                      field_error(
-                        "edit-provider-" <> id <> "-name-err",
-                        name_err,
-                      ),
-                    ),
-                  ]),
-                ),
-                #(
-                  "url-field",
-                  keyed.element("div", [attr.class("form-field")], [
-                    #(
-                      "lbl",
-                      html.label(
-                        [attr.for("edit-provider-" <> id <> "-base-url")],
-                        [html.text("Base URL"), required_mark()],
-                      ),
-                    ),
-                    #(
-                      "url-" <> edit_gen,
-                      html.input([
-                        attr.id("edit-provider-" <> id <> "-base-url"),
-                        attr.type_("text"),
-                        attr.name("base_url"),
-                        attr.aria("required", "true"),
-                        attr.value(p.base_url),
-                        attr.placeholder("https://…/v1"),
-                        attr.aria("label", "Base URL for " <> p.name),
-                        // Live-tracks the footer summary's base URL (`F7`).
-                        event.on_input(ProviderUrlTouched),
-                        ..invalid_field_attrs(
-                          option.is_some(url_err),
-                          "edit-provider-" <> id <> "-url-err",
-                        )
-                      ]),
-                    ),
-                    #(
-                      "url-err",
-                      field_error("edit-provider-" <> id <> "-url-err", url_err),
-                    ),
-                  ]),
-                ),
-                #(
-                  "key-field",
-                  keyed.element("div", [attr.class("form-field")], [
-                    #(
-                      "lbl",
-                      html.label(
-                        [attr.for("edit-provider-" <> id <> "-api-key")],
-                        [html.text("API key (optional)")],
-                      ),
-                    ),
-                    #(
-                      "key-" <> edit_gen,
-                      html.input([
-                        attr.id("edit-provider-" <> id <> "-api-key"),
-                        attr.type_("password"),
-                        attr.name("api_key"),
-                        // Wave 7 re-critique R7: drop the duplicate key-fact
-                        // from the transient placeholder and retain the TWO
-                        // persistent carriers — the key-hint `<small>` below
-                        // (explaining blank-keeps / text-replaces) and the
-                        // footer summary's presence indicator.
-                        attr.placeholder(case p.has_key {
-                          True -> "Enter a new API key"
-                          False -> "Enter an API key"
-                        }),
-                        attr.aria("label", "Replacement API key for " <> p.name),
-                        attr.autocomplete("off"),
-                        // Live-tracks the footer summary's key PRESENCE
-                        // (`F7`) — the typed text is dropped in update.
-                        event.on_input(ProviderKeyTouched),
-                        ..invalid_field_attrs(
-                          option.is_some(key_err),
-                          "edit-provider-" <> id <> "-key-err",
-                        )
-                      ]),
-                    ),
-                    #(
-                      "key-err",
-                      field_error("edit-provider-" <> id <> "-key-err", key_err),
-                    ),
-                    #(
-                      "key-hint",
-                      html.small([attr.class("muted")], [
-                        html.text(case p.has_key {
-                          True ->
-                            "A key is stored (encrypted at rest). Leave blank to keep it, or enter a new key to replace it."
-                          False ->
-                            "No key is stored (keyless). Enter a key to add authentication, or leave blank to stay keyless."
-                        }),
-                      ]),
-                    ),
-                  ]),
-                ),
-                #(
-                  "form-err",
-                  form_error("provider operation failed: ", general_err),
-                ),
-              ]),
-              html.div([attr.class("settings-pop-foot provider-form-buttons")], [
-                // The mono footer summary (`F7`), seeded from the stored
-                // row and live-tracked while typing; the compact variant
-                // rides for under 560px (`F13`).
-                html.span([attr.class("settings-pop-summary")], [
-                  html.text(provider_dialog_summary(
-                    state.provider_url_draft,
-                    state.provider_key_field_has_text,
-                    state.provider_key_stored,
-                  )),
-                ]),
-                html.span([attr.class("settings-pop-summary-compact")], [
-                  html.text(provider_dialog_summary_key(
-                    state.provider_key_field_has_text,
-                    state.provider_key_stored,
-                  )),
-                ]),
-                html.div([attr.class("settings-pop-actions")], [
-                  html.button(
-                    [
-                      attr.type_("button"),
-                      attr.disabled(saving),
-                      // Footer Cancel is the unconditional discard (`F1`).
-                      event.on_click(EditCancelled(id)),
-                    ],
-                    [html.text("Cancel")],
-                  ),
-                  html.button(
-                    [
-                      attr.type_("submit"),
-                      attr.disabled(busy),
-                      ..busy_attrs(saving)
-                    ],
-                    [
-                      html.text(case saving {
-                        True -> "Saving…"
-                        False -> "Save"
-                      }),
-                    ],
-                  ),
-                ]),
-              ]),
-            ],
-          ),
-        ]),
-      ],
-    ),
     // Two-step delete confirmation, restructured by the reference ask
     // (Wave 6 `F5`): while threads or bots pin the provider (either FK
     // is RESTRICT — the delete would deterministically 409), the
@@ -9165,19 +9140,6 @@ fn settings_control(
     ],
     [html.text(label)],
   )
-}
-
-/// The disclosure attribute pair for an Edit button that opens the row's
-/// dialog (Wave 5, F10): `aria-expanded` tracks open state, `aria-controls`
-/// names the dialog the press reveals.
-fn edit_disclosure(open: Bool, dialog_id: String) -> List(attr.Attribute(Msg)) {
-  [
-    attr.aria("controls", dialog_id),
-    attr.aria("expanded", case open {
-      True -> "true"
-      False -> "false"
-    }),
-  ]
 }
 
 fn settings_danger_control(
@@ -10784,6 +10746,11 @@ fn plugins_section(
   plugin_list: List(PluginInfo),
   plugins_seen: LoadSeen,
 ) -> Element(Msg) {
+  let editing_plugin = case state.plugin_edit {
+    Some(name) ->
+      list.find(plugin_list, fn(p) { p.name == name }) |> option.from_result
+    None -> None
+  }
   html.section(
     [
       attr.id("plugins-panel"),
@@ -10791,51 +10758,59 @@ fn plugins_section(
       attr.aria("labelledby", "tab-plugins"),
       attr.hidden(state.tab != PluginsTab),
     ],
-    [
-      html.header([attr.class("settings-sec-head")], [
-        html.div([], [
-          html.h2([], [html.text("Plugins")]),
-          html.p([attr.class("settings-sec-sub")], [
-            html.text(
-              "Enable and configure compiled-in plugins. Enabled plugin tools "
-              <> "appear in the Bot tool picker.",
-            ),
+    case editing_plugin {
+      Some(p) -> [
+        plugin_edit_editor(
+          state,
+          p,
+          state.pending_op == Some(ConfiguringPlugin(p.name)),
+        ),
+      ]
+      None -> [
+        html.header([attr.class("settings-sec-head")], [
+          html.div([], [
+            html.h2([], [html.text("Plugins")]),
+            html.p([attr.class("settings-sec-sub")], [
+              html.text(
+                "Enable and configure compiled-in plugins. Enabled plugin tools "
+                <> "appear in the Bot tool picker.",
+              ),
+            ]),
           ]),
         ]),
-      ]),
-      case plugin_list, plugins_seen {
-        [], Loading | [], Retrying -> loading_line()
-        [], LoadFailed ->
-          load_failed_row(
-            "Plugins could not be loaded.",
-            "retry-plugins-load",
-            LoadRetryPlugins,
-          )
-        [], Loaded ->
-          html.p([attr.class("muted")], [
-            html.text("No compiled-in plugins are available."),
-          ])
-        plugins, _ ->
-          element.fragment([
-            keyed.element(
-              "div",
-              [attr.class("provider-list")],
-              list.map(plugins, fn(p) { #(p.name, plugin_row(state, p)) }),
-            ),
-            ..case plugins_seen {
-              LoadFailed -> [
-                stale_refresh_row("retry-plugins-load", LoadRetryPlugins),
-              ]
-              _ -> []
-            }
-          ])
-      },
-    ],
+        case plugin_list, plugins_seen {
+          [], Loading | [], Retrying -> loading_line()
+          [], LoadFailed ->
+            load_failed_row(
+              "Plugins could not be loaded.",
+              "retry-plugins-load",
+              LoadRetryPlugins,
+            )
+          [], Loaded ->
+            html.p([attr.class("muted")], [
+              html.text("No compiled-in plugins are available."),
+            ])
+          plugins, _ ->
+            element.fragment([
+              keyed.element(
+                "div",
+                [attr.class("provider-list")],
+                list.map(plugins, fn(p) { #(p.name, plugin_row(state, p)) }),
+              ),
+              ..case plugins_seen {
+                LoadFailed -> [
+                  stale_refresh_row("retry-plugins-load", LoadRetryPlugins),
+                ]
+                _ -> []
+              }
+            ])
+        },
+      ]
+    },
   )
 }
 
 fn plugin_row(state: State, p: PluginInfo) -> Element(Msg) {
-  let is_edit = state.plugin_edit == Some(p.name)
   let saving = state.pending_op == Some(ConfiguringPlugin(p.name))
   let toggling = state.pending_op == Some(TogglingPlugin(p.name))
   let busy = option.is_some(state.pending_op)
@@ -10894,145 +10869,129 @@ fn plugin_row(state: State, p: PluginInfo) -> Element(Msg) {
         saving || toggling,
         False,
         PluginEditToggled(p.name),
-        edit_disclosure(is_edit, "edit-plugin-" <> p.name <> "-dialog"),
+        [],
       ),
     ]),
-    case is_edit {
-      True -> plugin_edit_dialog(state, p, saving)
-      False -> element.none()
-    },
   ])
 }
 
-fn plugin_edit_dialog(
+fn plugin_edit_editor(
   state: State,
   p: PluginInfo,
   saving: Bool,
 ) -> Element(Msg) {
   let edit_gen = int.to_string(state.edit_plugin_gen)
-  let dialog_id = "edit-plugin-" <> p.name <> "-dialog"
-  let title_id = dialog_id <> "-title"
-  html.dialog(
-    [
-      attr.id(dialog_id),
-      attr.class("settings-dialog"),
-      attr.open(True),
-      attr.aria("labelledby", title_id),
-    ],
-    [
-      html.div(
-        [
-          attr.class("settings-pop-hit"),
-          attr.aria("hidden", "true"),
-          event.on_click(PluginEditToggled(p.name)),
-        ],
-        [],
+  let editor_id = "edit-plugin-" <> p.name <> "-editor"
+  let title_id = editor_id <> "-title"
+  let invalid_key =
+    match_plugin_error_field(state.plugin_last_error, p.config_schema)
+  let general_err = case invalid_key {
+    Some(_) -> None
+    None -> state.plugin_last_error
+  }
+  let state_word = case p.enabled {
+    True -> "enabled"
+    False -> "disabled"
+  }
+  let tool_count = list.length(p.tools)
+  let tools_label = case tool_count {
+    1 -> "1 tool"
+    n -> int.to_string(n) <> " tools"
+  }
+  let schema_section = case p.config_schema {
+    [] -> []
+    fields -> [
+      #(
+        "config-fields-" <> edit_gen,
+        html.div(
+          [attr.class("form-grid-2")],
+          list.map(fields, fn(field) {
+            let err = case invalid_key == Some(field.key) {
+              True -> state.plugin_last_error
+              False -> None
+            }
+            plugin_config_field(p, field, err)
+          }),
+        ),
       ),
-      html.article([attr.class("settings-pop provider-pop")], [
-        provider_dialog_header(
-          title_id,
-          "Configure plugin",
-          Some(p.title),
-          PluginEditToggled(p.name),
-          saving,
-        ),
-        case state.discard_pending {
-          Some(_) -> discard_confirm_strip()
-          None -> element.none()
-        },
-        html.form(
-          [
-            attr.id("edit-plugin-" <> p.name <> "-form"),
-            attr.class("provider-form"),
-            attr.action("#"),
-            plugin_config_submitted(p.name, p.config_schema),
-          ],
-          [
-            keyed.element("div", [attr.class("settings-pop-body")], [
-              #(
-                "enabled-" <> edit_gen,
-                html.div([attr.class("form-field")], [
-                  html.label(
-                    [
-                      attr.class("checkbox-field"),
-                      attr.for("edit-plugin-" <> p.name <> "-enabled"),
-                    ],
-                    [
-                      html.input([
-                        attr.id("edit-plugin-" <> p.name <> "-enabled"),
-                        attr.type_("checkbox"),
-                        attr.role("switch"),
-                        attr.name("enabled"),
-                        attr.checked(p.enabled),
-                        touched_input(),
-                      ]),
-                      html.text(" Enable " <> p.title),
-                    ],
-                  ),
+    ]
+  }
+  settings_editor_shell(
+    EditorShellConfig(
+      id: editor_id,
+      extra_class: "",
+      data_tab: None,
+      title_id: title_id,
+      back_label: "Back to Plugins",
+      title: "Configure plugin",
+      entity: Some(p.title),
+      back_msg: PluginEditToggled(p.name),
+      cancel_msg: PluginEditCancelled(p.name),
+      cancel_id: None,
+      form_id: "edit-plugin-" <> p.name <> "-form",
+      on_submit: plugin_config_submitted(p.name, p.config_schema),
+      submit_id: None,
+      submit_label: "Save",
+      submit_title: None,
+      saving: saving,
+      submit_disabled: saving,
+      sub_tabs: None,
+      discard_pending: state.discard_pending,
+      summary: p.name <> " · " <> state_word <> " · " <> tools_label,
+      summary_compact: state_word <> " · " <> tools_label,
+    ),
+    list.flatten([
+      [
+        #(
+          "enabled-" <> edit_gen,
+          html.div([attr.class("form-field")], [
+            html.label(
+              [
+                attr.class("checkbox-field"),
+                attr.for("edit-plugin-" <> p.name <> "-enabled"),
+              ],
+              [
+                html.input([
+                  attr.id("edit-plugin-" <> p.name <> "-enabled"),
+                  attr.type_("checkbox"),
+                  attr.role("switch"),
+                  attr.name("enabled"),
+                  attr.checked(p.enabled),
+                  attr.data("editor-autofocus", ""),
+                  touched_input(),
                 ]),
-              ),
-              ..list.append(
-                list.map(p.config_schema, fn(field) {
-                  #(
-                    "field-" <> field.key <> "-" <> edit_gen,
-                    plugin_config_field(p, field),
-                  )
-                }),
-                [
-                  #("plugin-err", case state.plugin_last_error {
-                    Some(err) ->
-                      html.p(
-                        [
-                          attr.id("edit-plugin-" <> p.name <> "-error"),
-                          attr.class("field-error"),
-                          attr.role("alert"),
-                        ],
-                        [html.text(err)],
-                      )
-                    None -> element.none()
-                  }),
-                ],
-              )
-            ]),
-            html.footer([attr.class("settings-pop-foot")], [
-              html.div([attr.class("settings-pop-actions")], [
-                html.button(
-                  [
-                    attr.type_("button"),
-                    attr.class("secondary"),
-                    attr.disabled(saving),
-                    // Footer Cancel is the unconditional discard (`F1`).
-                    event.on_click(PluginEditCancelled(p.name)),
-                  ],
-                  [html.text("Cancel")],
-                ),
-                html.button(
-                  [
-                    attr.type_("submit"),
-                    attr.disabled(saving),
-                    attr.aria("busy", case saving {
-                      True -> "true"
-                      False -> "false"
-                    }),
-                  ],
-                  [
-                    html.text(case saving {
-                      True -> "Saving…"
-                      False -> "Save"
-                    }),
-                  ],
-                ),
-              ]),
-            ]),
-          ],
+                html.text(" Enable " <> p.title),
+              ],
+            ),
+          ]),
         ),
-      ]),
-    ],
+      ],
+      schema_section,
+      [
+        #("plugin-err", case general_err {
+          Some(err) ->
+            html.p(
+              [
+                attr.id("edit-plugin-" <> p.name <> "-error"),
+                attr.class("field-error"),
+                attr.role("alert"),
+              ],
+              [html.text(err)],
+            )
+          None -> element.none()
+        }),
+      ],
+    ]),
   )
 }
 
-fn plugin_config_field(p: PluginInfo, field: ConfigField) -> Element(Msg) {
+fn plugin_config_field(
+  p: PluginInfo,
+  field: ConfigField,
+  err: Option(String),
+) -> Element(Msg) {
   let input_id = "edit-plugin-" <> p.name <> "-field-" <> field.key
+  let err_id = input_id <> "-err"
   let current =
     dict.get(p.settings, field.key)
     |> result.unwrap(option.unwrap(field.default, ""))
@@ -11047,9 +11006,11 @@ fn plugin_config_field(p: PluginInfo, field: ConfigField) -> Element(Msg) {
             attr.name("bool:" <> field.key),
             attr.checked(checked),
             touched_input(),
+            ..invalid_field_attrs(option.is_some(err), err_id)
           ]),
           html.text(" " <> field.label),
         ]),
+        field_error(err_id, err),
         html.small([attr.class("muted")], [html.text(field.description)]),
       ])
     }
@@ -11075,7 +11036,9 @@ fn plugin_config_field(p: PluginInfo, field: ConfigField) -> Element(Msg) {
           }),
           attr.autocomplete("new-password"),
           touched_input(),
+          ..invalid_field_attrs(option.is_some(err), err_id)
         ]),
+        field_error(err_id, err),
         html.small([attr.class("muted")], [html.text(field.description)]),
         case has_secret {
           True ->
@@ -11117,7 +11080,9 @@ fn plugin_config_field(p: PluginInfo, field: ConfigField) -> Element(Msg) {
             False -> "false"
           }),
           touched_input(),
+          ..invalid_field_attrs(option.is_some(err), err_id)
         ]),
+        field_error(err_id, err),
         html.small([attr.class("muted")], [html.text(field.description)]),
       ])
     }
@@ -11247,6 +11212,11 @@ fn mcp_section(
   mcp_seen: LoadSeen,
 ) -> Element(Msg) {
   let adding = state.pending_op == Some(AddingMcp)
+  let editing_mcp = case state.mcp_edit {
+    Some(name) ->
+      list.find(mcp_list, fn(s) { s.name == name }) |> option.from_result
+    None -> None
+  }
   html.section(
     [
       attr.id("mcp-panel"),
@@ -11254,76 +11224,69 @@ fn mcp_section(
       attr.aria("labelledby", "tab-mcp"),
       attr.hidden(state.tab != McpTab),
     ],
-    [
-      html.header([attr.class("settings-sec-head")], [
-        html.div([], [
-          html.h2([], [html.text("MCP Servers")]),
-          html.p([attr.class("settings-sec-sub")], [
-            html.text(
-              "Configure stdio or Streamable HTTP MCP servers. Enabled server "
-              <> "tools appear in the Bot tool picker. Environment variables and "
-              <> "HTTP headers are encrypted at rest, and stdio children run with "
-              <> "a scrubbed allowlist environment.",
-            ),
+    case state.mcp_open, editing_mcp {
+      True, _ -> [mcp_add_editor(state, adding)]
+      False, Some(s) -> [
+        mcp_edit_editor(state, s, state.pending_op == Some(EditingMcp(s.name))),
+      ]
+      False, None -> [
+        html.header([attr.class("settings-sec-head")], [
+          html.div([], [
+            html.h2([], [html.text("MCP Servers")]),
+            html.p([attr.class("settings-sec-sub")], [
+              html.text(
+                "Configure stdio or Streamable HTTP MCP servers. Enabled server "
+                <> "tools appear in the Bot tool picker. Environment variables and "
+                <> "HTTP headers are encrypted at rest, and stdio children run with "
+                <> "a scrubbed allowlist environment.",
+              ),
+            ]),
           ]),
+          html.button(
+            [
+              attr.id("add-mcp-btn"),
+              attr.type_("button"),
+              attr.class("settings-add-btn"),
+              attr.disabled(option.is_some(state.pending_op)),
+              attr.aria("expanded", "false"),
+              event.on_click(McpAddToggled),
+            ],
+            [html.text("Add MCP server")],
+          ),
         ]),
-        html.button(
-          [
-            attr.id("add-mcp-btn"),
-            attr.type_("button"),
-            attr.class(case state.mcp_open {
-              True -> "settings-add-btn on"
-              False -> "settings-add-btn"
-            }),
-            attr.disabled(option.is_some(state.pending_op)),
-            attr.aria("expanded", case state.mcp_open {
-              True -> "true"
-              False -> "false"
-            }),
-            event.on_click(McpAddToggled),
-            ..case state.mcp_open {
-              True -> [attr.aria("controls", "add-mcp-dialog")]
-              False -> []
-            }
-          ],
-          [html.text("Add MCP server")],
-        ),
-      ]),
-      case state.mcp_open {
-        True -> mcp_add_dialog(state, adding)
-        False -> element.none()
-      },
-      case mcp_list, mcp_seen {
-        [], Loading | [], Retrying -> loading_line()
-        [], LoadFailed ->
-          load_failed_row(
-            "MCP servers could not be loaded.",
-            "retry-mcp-load",
-            LoadRetryMcp,
-          )
-        [], Loaded ->
-          html.p([attr.class("muted")], [
-            html.text("No MCP servers configured yet."),
-          ])
-        servers, _ ->
-          element.fragment([
-            keyed.element(
-              "div",
-              [attr.class("provider-list")],
-              list.map(servers, fn(s) { #(s.name, mcp_row(state, s)) }),
-            ),
-            ..case mcp_seen {
-              LoadFailed -> [stale_refresh_row("retry-mcp-load", LoadRetryMcp)]
-              _ -> []
-            }
-          ])
-      },
-    ],
+        case mcp_list, mcp_seen {
+          [], Loading | [], Retrying -> loading_line()
+          [], LoadFailed ->
+            load_failed_row(
+              "MCP servers could not be loaded.",
+              "retry-mcp-load",
+              LoadRetryMcp,
+            )
+          [], Loaded ->
+            html.p([attr.class("muted")], [
+              html.text("No MCP servers configured yet."),
+            ])
+          servers, _ ->
+            element.fragment([
+              keyed.element(
+                "div",
+                [attr.class("provider-list")],
+                list.map(servers, fn(s) { #(s.name, mcp_row(state, s)) }),
+              ),
+              ..case mcp_seen {
+                LoadFailed -> [
+                  stale_refresh_row("retry-mcp-load", LoadRetryMcp),
+                ]
+                _ -> []
+              }
+            ])
+        },
+      ]
+    },
   )
 }
 
 fn mcp_row(state: State, s: McpServerInfo) -> Element(Msg) {
-  let is_edit = state.mcp_edit == Some(s.name)
   let is_confirm = state.mcp_confirm == Some(s.name)
   let is_disconnect_confirm = state.mcp_oauth_confirm_disconnect == Some(s.name)
   let saving = state.pending_op == Some(EditingMcp(s.name))
@@ -11486,7 +11449,7 @@ fn mcp_row(state: State, s: McpServerInfo) -> Element(Msg) {
             StdioInfo(..) -> StdioTransport
             HttpInfo(..) -> HttpTransport
           }),
-          edit_disclosure(is_edit, "edit-mcp-" <> s.name <> "-dialog"),
+          [],
         ),
         settings_danger_control(
           "Delete",
@@ -11570,19 +11533,75 @@ fn mcp_row(state: State, s: McpServerInfo) -> Element(Msg) {
         )
       False -> element.none()
     },
-    case is_edit {
-      True -> mcp_edit_dialog(state, s, saving)
-      False -> element.none()
-    },
   ])
 }
 
-fn mcp_add_dialog(state: State, saving: Bool) -> Element(Msg) {
+fn mcp_editor_summary(
+  entity: Option(String),
+  transport: TransportKind,
+  auth_mode: HttpAuthMode,
+) -> #(String, String) {
+  let #(full_mode, compact_mode) = case transport, auth_mode {
+    StdioTransport, _ -> #("stdio", "stdio")
+    HttpTransport, StaticHeaders -> #("http · static headers", "http · headers")
+    HttpTransport, OAuth -> #("http · oauth 2.1", "http · oauth")
+  }
+  case entity {
+    Some(name) -> #(name <> " · " <> full_mode, compact_mode)
+    None -> #(full_mode <> " · new server", compact_mode)
+  }
+}
+
+fn mcp_add_editor(state: State, saving: Bool) -> Element(Msg) {
   let gen = int.to_string(state.add_mcp_form_gen)
-  let dialog_id = "add-mcp-dialog"
-  let title_id = dialog_id <> "-title"
+  let editor_id = "add-mcp-editor"
+  let title_id = editor_id <> "-title"
   let active_transport = state.mcp_add_transport
   let active_auth_mode = state.mcp_add_auth_mode
+  let invalid_field =
+    mcp_rendered_invalid_field(
+      state.mcp_invalid_field,
+      True,
+      active_transport,
+      active_auth_mode,
+    )
+  let name_err =
+    active_field_error(True, state.mcp_last_error, invalid_field, McpNameField)
+  let command_err =
+    active_field_error(
+      True,
+      state.mcp_last_error,
+      invalid_field,
+      McpCommandField,
+    )
+  let env_err =
+    active_field_error(True, state.mcp_last_error, invalid_field, McpEnvField)
+  let url_err =
+    active_field_error(True, state.mcp_last_error, invalid_field, McpUrlField)
+  let headers_err =
+    active_field_error(
+      True,
+      state.mcp_last_error,
+      invalid_field,
+      McpHeadersField,
+    )
+  let timeout_err =
+    active_field_error(
+      True,
+      state.mcp_last_error,
+      invalid_field,
+      McpTimeoutField,
+    )
+  let oauth_cid_err =
+    active_field_error(
+      True,
+      state.mcp_last_error,
+      invalid_field,
+      McpOAuthClientIdField,
+    )
+  let general_err = active_form_error(True, state.mcp_last_error, invalid_field)
+  let #(summary, summary_compact) =
+    mcp_editor_summary(None, active_transport, active_auth_mode)
   let transport_fields = case active_transport {
     StdioTransport -> [
       #(
@@ -11600,7 +11619,12 @@ fn mcp_add_dialog(state: State, saving: Bool) -> Element(Msg) {
             attr.placeholder("e.g. npx or /usr/local/bin/mcp-server"),
             attr.aria("required", "true"),
             touched_input(),
+            ..invalid_field_attrs(
+              option.is_some(command_err),
+              "add-mcp-command-err",
+            )
           ]),
+          field_error("add-mcp-command-err", command_err),
         ]),
       ),
       #(
@@ -11636,9 +11660,11 @@ fn mcp_add_dialog(state: State, saving: Bool) -> Element(Msg) {
               attr.attribute("spellcheck", "false"),
               attr.placeholder("GITHUB_PERSONAL_ACCESS_TOKEN=ghp_..."),
               touched_input(),
+              ..invalid_field_attrs(option.is_some(env_err), "add-mcp-env-err")
             ],
             "",
           ),
+          field_error("add-mcp-env-err", env_err),
           html.small([attr.class("muted")], [
             html.text(
               "Values are encrypted at rest with AES-256-GCM and never "
@@ -11652,54 +11678,58 @@ fn mcp_add_dialog(state: State, saving: Bool) -> Element(Msg) {
       list.flatten([
         [
           #(
-            "url-" <> gen,
-            html.div([attr.class("form-field")], [
-              html.label([attr.for("add-mcp-url")], [
-                html.text("Endpoint URL"),
-                required_mark(),
+            "http-pair-" <> gen,
+            html.div([attr.class("form-grid-2")], [
+              html.div([attr.class("form-field")], [
+                html.label([attr.for("add-mcp-url")], [
+                  html.text("Endpoint URL"),
+                  required_mark(),
+                ]),
+                html.input([
+                  attr.id("add-mcp-url"),
+                  attr.type_("text"),
+                  attr.name("url"),
+                  attr.value(""),
+                  attr.autocomplete("off"),
+                  attr.attribute("spellcheck", "false"),
+                  attr.placeholder("https://mcp.example.com/mcp"),
+                  attr.aria("required", "true"),
+                  touched_input(),
+                  ..invalid_field_attrs(
+                    option.is_some(url_err),
+                    "add-mcp-url-err",
+                  )
+                ]),
+                field_error("add-mcp-url-err", url_err),
               ]),
-              html.input([
-                attr.id("add-mcp-url"),
-                attr.type_("text"),
-                attr.name("url"),
-                attr.value(""),
-                attr.autocomplete("off"),
-                attr.attribute("spellcheck", "false"),
-                attr.placeholder("https://mcp.example.com/mcp"),
-                attr.aria("required", "true"),
-                touched_input(),
+              html.div([attr.class("form-field")], [
+                html.label([attr.for("add-mcp-auth-mode")], [
+                  html.text("Authentication"),
+                ]),
+                html.select(
+                  [
+                    attr.id("add-mcp-auth-mode"),
+                    attr.name("auth_mode"),
+                    mcp_add_auth_mode_change(),
+                  ],
+                  [
+                    html.option(
+                      [
+                        attr.value("headers"),
+                        attr.selected(active_auth_mode == StaticHeaders),
+                      ],
+                      "Static headers",
+                    ),
+                    html.option(
+                      [
+                        attr.value("oauth"),
+                        attr.selected(active_auth_mode == OAuth),
+                      ],
+                      "OAuth 2.1",
+                    ),
+                  ],
+                ),
               ]),
-            ]),
-          ),
-          #(
-            "auth-mode-" <> gen,
-            html.div([attr.class("form-field")], [
-              html.label([attr.for("add-mcp-auth-mode")], [
-                html.text("Authentication"),
-              ]),
-              html.select(
-                [
-                  attr.id("add-mcp-auth-mode"),
-                  attr.name("auth_mode"),
-                  mcp_add_auth_mode_change(),
-                ],
-                [
-                  html.option(
-                    [
-                      attr.value("headers"),
-                      attr.selected(active_auth_mode == StaticHeaders),
-                    ],
-                    "Static headers",
-                  ),
-                  html.option(
-                    [
-                      attr.value("oauth"),
-                      attr.selected(active_auth_mode == OAuth),
-                    ],
-                    "OAuth 2.1",
-                  ),
-                ],
-              ),
             ]),
           ),
         ],
@@ -11720,9 +11750,14 @@ fn mcp_add_dialog(state: State, saving: Bool) -> Element(Msg) {
                     attr.attribute("spellcheck", "false"),
                     attr.placeholder("Authorization: Bearer ..."),
                     touched_input(),
+                    ..invalid_field_attrs(
+                      option.is_some(headers_err),
+                      "add-mcp-headers-err",
+                    )
                   ],
                   "",
                 ),
+                field_error("add-mcp-headers-err", headers_err),
                 html.small([attr.class("muted")], [
                   html.text(
                     "Header values are encrypted at rest with AES-256-GCM and never "
@@ -11750,19 +11785,41 @@ fn mcp_add_dialog(state: State, saving: Bool) -> Element(Msg) {
                 html.summary([], [
                   html.text("Advanced (optional manual client overrides)"),
                 ]),
-                html.div([attr.class("form-field")], [
-                  html.label([attr.for("add-mcp-oauth-client-id")], [
-                    html.text("Client ID (optional)"),
+                html.div([attr.class("form-grid-2")], [
+                  html.div([attr.class("form-field")], [
+                    html.label([attr.for("add-mcp-oauth-client-id")], [
+                      html.text("Client ID (optional)"),
+                    ]),
+                    html.input([
+                      attr.id("add-mcp-oauth-client-id"),
+                      attr.type_("text"),
+                      attr.name("oauth_client_id"),
+                      attr.value(""),
+                      attr.autocomplete("off"),
+                      attr.attribute("spellcheck", "false"),
+                      attr.placeholder("Auto (CIMD / DCR)"),
+                      touched_input(),
+                      ..invalid_field_attrs(
+                        option.is_some(oauth_cid_err),
+                        "add-mcp-oauth-cid-err",
+                      )
+                    ]),
+                    field_error("add-mcp-oauth-cid-err", oauth_cid_err),
                   ]),
-                  html.input([
-                    attr.id("add-mcp-oauth-client-id"),
-                    attr.type_("text"),
-                    attr.name("oauth_client_id"),
-                    attr.value(""),
-                    attr.autocomplete("off"),
-                    attr.attribute("spellcheck", "false"),
-                    attr.placeholder("Auto (CIMD / DCR)"),
-                    touched_input(),
+                  html.div([attr.class("form-field")], [
+                    html.label([attr.for("add-mcp-oauth-scopes")], [
+                      html.text("Scopes (optional)"),
+                    ]),
+                    html.input([
+                      attr.id("add-mcp-oauth-scopes"),
+                      attr.type_("text"),
+                      attr.name("oauth_scopes"),
+                      attr.value(""),
+                      attr.autocomplete("off"),
+                      attr.attribute("spellcheck", "false"),
+                      attr.placeholder("Space-separated scopes"),
+                      touched_input(),
+                    ]),
                   ]),
                 ]),
                 html.div([attr.class("form-field")], [
@@ -11785,21 +11842,6 @@ fn mcp_add_dialog(state: State, saving: Bool) -> Element(Msg) {
                     ),
                   ]),
                 ]),
-                html.div([attr.class("form-field")], [
-                  html.label([attr.for("add-mcp-oauth-scopes")], [
-                    html.text("Scopes (optional)"),
-                  ]),
-                  html.input([
-                    attr.id("add-mcp-oauth-scopes"),
-                    attr.type_("text"),
-                    attr.name("oauth_scopes"),
-                    attr.value(""),
-                    attr.autocomplete("off"),
-                    attr.attribute("spellcheck", "false"),
-                    attr.placeholder("Space-separated scopes"),
-                    touched_input(),
-                  ]),
-                ]),
               ]),
             ),
           ]
@@ -11810,25 +11852,61 @@ fn mcp_add_dialog(state: State, saving: Bool) -> Element(Msg) {
     list.flatten([
       [
         #(
-          "name-" <> gen,
-          html.div([attr.class("form-field")], [
-            html.label([attr.for("add-mcp-name")], [
-              html.text("Server name"),
-              required_mark(),
+          "identity-pair-" <> gen,
+          html.div([attr.class("form-grid-2")], [
+            html.div([attr.class("form-field")], [
+              html.label([attr.for("add-mcp-name")], [
+                html.text("Server name"),
+                required_mark(),
+              ]),
+              html.input([
+                attr.id("add-mcp-name"),
+                attr.type_("text"),
+                attr.name("name"),
+                attr.value(""),
+                attr.placeholder("e.g. github"),
+                attr.aria("required", "true"),
+                attr.data("editor-autofocus", ""),
+                touched_input(),
+                ..invalid_field_attrs(
+                  option.is_some(name_err),
+                  "add-mcp-name-err",
+                )
+              ]),
+              field_error("add-mcp-name-err", name_err),
+              html.small([attr.class("muted")], [
+                html.text(
+                  "Prefix for qualified tool names (<name>__<tool>). "
+                  <> "Letters, digits, '-' or '_' (no '__').",
+                ),
+              ]),
             ]),
-            html.input([
-              attr.id("add-mcp-name"),
-              attr.type_("text"),
-              attr.name("name"),
-              attr.value(""),
-              attr.placeholder("e.g. github"),
-              attr.aria("required", "true"),
-              touched_input(),
-            ]),
-            html.small([attr.class("muted")], [
-              html.text(
-                "Prefix for qualified tool names (<name>__<tool>). "
-                <> "Letters, digits, '-' or '_' (no '__').",
+            html.div([attr.class("form-field")], [
+              html.label([attr.for("add-mcp-transport")], [
+                html.text("Transport"),
+              ]),
+              html.select(
+                [
+                  attr.id("add-mcp-transport"),
+                  attr.name("transport"),
+                  mcp_add_transport_change(),
+                ],
+                [
+                  html.option(
+                    [
+                      attr.value("stdio"),
+                      attr.selected(active_transport == StdioTransport),
+                    ],
+                    "Stdio (local subprocess)",
+                  ),
+                  html.option(
+                    [
+                      attr.value("http"),
+                      attr.selected(active_transport == HttpTransport),
+                    ],
+                    "HTTP (Streamable HTTP)",
+                  ),
+                ],
               ),
             ]),
           ]),
@@ -11852,37 +11930,6 @@ fn mcp_add_dialog(state: State, saving: Bool) -> Element(Msg) {
             ),
           ]),
         ),
-        #(
-          "transport-" <> gen,
-          html.div([attr.class("form-field")], [
-            html.label([attr.for("add-mcp-transport")], [
-              html.text("Transport"),
-            ]),
-            html.select(
-              [
-                attr.id("add-mcp-transport"),
-                attr.name("transport"),
-                mcp_add_transport_change(),
-              ],
-              [
-                html.option(
-                  [
-                    attr.value("stdio"),
-                    attr.selected(active_transport == StdioTransport),
-                  ],
-                  "Stdio (local subprocess)",
-                ),
-                html.option(
-                  [
-                    attr.value("http"),
-                    attr.selected(active_transport == HttpTransport),
-                  ],
-                  "HTTP (Streamable HTTP)",
-                ),
-              ],
-            ),
-          ]),
-        ),
       ],
       transport_fields,
       [
@@ -11899,10 +11946,15 @@ fn mcp_add_dialog(state: State, saving: Bool) -> Element(Msg) {
               attr.value(""),
               attr.placeholder("Default"),
               touched_input(),
+              ..invalid_field_attrs(
+                option.is_some(timeout_err),
+                "add-mcp-timeout-err",
+              )
             ]),
+            field_error("add-mcp-timeout-err", timeout_err),
           ]),
         ),
-        #("mcp-add-err", case state.mcp_last_error {
+        #("mcp-add-err", case general_err {
           Some(err) ->
             html.p(
               [
@@ -11916,87 +11968,42 @@ fn mcp_add_dialog(state: State, saving: Bool) -> Element(Msg) {
         }),
       ],
     ])
-  html.dialog(
-    [
-      attr.id(dialog_id),
-      attr.class("settings-dialog"),
-      attr.open(True),
-      attr.aria("labelledby", title_id),
-    ],
-    [
-      html.div(
-        [
-          attr.class("settings-pop-hit"),
-          attr.aria("hidden", "true"),
-          event.on_click(McpAddToggled),
-        ],
-        [],
-      ),
-      html.article([attr.class("settings-pop provider-pop")], [
-        provider_dialog_header(
-          title_id,
-          "Add MCP server",
-          None,
-          McpAddToggled,
-          saving,
-        ),
-        case state.discard_pending {
-          Some(_) -> discard_confirm_strip()
-          None -> element.none()
-        },
-        html.form(
-          [
-            attr.id("add-mcp-form"),
-            attr.class("provider-form"),
-            attr.action("#"),
-            mcp_add_submitted(active_transport, active_auth_mode),
-          ],
-          [
-            keyed.element("div", [attr.class("settings-pop-body")], body_fields),
-            html.footer([attr.class("settings-pop-foot")], [
-              html.div([attr.class("settings-pop-actions")], [
-                html.button(
-                  [
-                    attr.type_("button"),
-                    attr.class("secondary"),
-                    attr.disabled(saving),
-                    event.on_click(McpAddCancelled),
-                  ],
-                  [html.text("Cancel")],
-                ),
-                html.button(
-                  [
-                    attr.type_("submit"),
-                    attr.disabled(saving),
-                    attr.aria("busy", case saving {
-                      True -> "true"
-                      False -> "false"
-                    }),
-                  ],
-                  [
-                    html.text(case saving {
-                      True -> "Saving…"
-                      False -> "Add server"
-                    }),
-                  ],
-                ),
-              ]),
-            ]),
-          ],
-        ),
-      ]),
-    ],
+  settings_editor_shell(
+    EditorShellConfig(
+      id: editor_id,
+      extra_class: "",
+      data_tab: None,
+      title_id: title_id,
+      back_label: "Back to MCP",
+      title: "Add MCP server",
+      entity: None,
+      back_msg: McpAddToggled,
+      cancel_msg: McpAddCancelled,
+      cancel_id: None,
+      form_id: "add-mcp-form",
+      on_submit: mcp_add_submitted(active_transport, active_auth_mode),
+      submit_id: None,
+      submit_label: "Add server",
+      submit_title: None,
+      saving: saving,
+      submit_disabled: saving,
+      sub_tabs: None,
+      discard_pending: state.discard_pending,
+      summary: summary,
+      summary_compact: summary_compact,
+    ),
+    body_fields,
   )
 }
 
-fn mcp_edit_dialog(
+fn mcp_edit_editor(
   state: State,
   s: McpServerInfo,
   saving: Bool,
 ) -> Element(Msg) {
   let gen = int.to_string(state.edit_mcp_gen)
-  let dialog_id = "edit-mcp-" <> s.name <> "-dialog"
-  let title_id = dialog_id <> "-title"
+  let editor_id = "edit-mcp-" <> s.name <> "-editor"
+  let title_id = editor_id <> "-title"
   let timeout_val = case s.timeout_ms {
     Some(ms) -> int.to_string(ms)
     None -> ""
@@ -12038,9 +12045,6 @@ fn mcp_edit_dialog(
     option.unwrap(state.mcp_edit_transport, stored_transport)
   let active_auth_mode =
     option.unwrap(state.mcp_edit_auth_mode, existing_auth_mode)
-  // Only prefill genuine pre-connect manual overrides; once authorized,
-  // `OAuthInfo.client_id` may hold a CIMD/DCR-discovered id, and prefilling
-  // it would re-pin a stale discovered id across a URL change.
   let edit_oauth_has_endpoints = case existing_oauth {
     Some(OAuthInfo(authorization_endpoint: Some(_), ..)) -> True
     _ -> False
@@ -12058,6 +12062,48 @@ fn mcp_edit_dialog(
     Some(OAuthInfo(scopes:, ..)) -> scopes
     None -> ""
   }
+  let invalid_field =
+    mcp_rendered_invalid_field(
+      state.mcp_invalid_field,
+      False,
+      active_transport,
+      active_auth_mode,
+    )
+  let command_err =
+    active_field_error(
+      True,
+      state.mcp_last_error,
+      invalid_field,
+      McpCommandField,
+    )
+  let env_err =
+    active_field_error(True, state.mcp_last_error, invalid_field, McpEnvField)
+  let url_err =
+    active_field_error(True, state.mcp_last_error, invalid_field, McpUrlField)
+  let headers_err =
+    active_field_error(
+      True,
+      state.mcp_last_error,
+      invalid_field,
+      McpHeadersField,
+    )
+  let timeout_err =
+    active_field_error(
+      True,
+      state.mcp_last_error,
+      invalid_field,
+      McpTimeoutField,
+    )
+  let oauth_cid_err =
+    active_field_error(
+      True,
+      state.mcp_last_error,
+      invalid_field,
+      McpOAuthClientIdField,
+    )
+  let general_err = active_form_error(True, state.mcp_last_error, invalid_field)
+  let #(summary, summary_compact) =
+    mcp_editor_summary(Some(s.name), active_transport, active_auth_mode)
   let transport_fields = case active_transport {
     StdioTransport -> [
       #(
@@ -12075,7 +12121,12 @@ fn mcp_edit_dialog(
             attr.placeholder("e.g. npx or /usr/local/bin/mcp-server"),
             attr.aria("required", "true"),
             touched_input(),
+            ..invalid_field_attrs(
+              option.is_some(command_err),
+              "edit-mcp-" <> s.name <> "-command-err",
+            )
           ]),
+          field_error("edit-mcp-" <> s.name <> "-command-err", command_err),
         ]),
       ),
       #(
@@ -12131,9 +12182,14 @@ fn mcp_edit_dialog(
               attr.attribute("spellcheck", "false"),
               attr.placeholder("Leave blank to keep existing values"),
               touched_input(),
+              ..invalid_field_attrs(
+                option.is_some(env_err),
+                "edit-mcp-" <> s.name <> "-env-err",
+              )
             ],
             "",
           ),
+          field_error("edit-mcp-" <> s.name <> "-env-err", env_err),
         ]),
       ),
     ]
@@ -12141,69 +12197,73 @@ fn mcp_edit_dialog(
       list.flatten([
         [
           #(
-            "url-" <> gen,
-            html.div([attr.class("form-field")], [
-              html.label([attr.for("edit-mcp-" <> s.name <> "-url")], [
-                html.text("Endpoint URL"),
-                required_mark(),
+            "http-pair-" <> gen,
+            html.div([attr.class("form-grid-2")], [
+              html.div([attr.class("form-field")], [
+                html.label([attr.for("edit-mcp-" <> s.name <> "-url")], [
+                  html.text("Endpoint URL"),
+                  required_mark(),
+                ]),
+                html.input([
+                  attr.id("edit-mcp-" <> s.name <> "-url"),
+                  attr.type_("text"),
+                  attr.name("url"),
+                  attr.value(edit_url),
+                  attr.autocomplete("off"),
+                  attr.attribute("spellcheck", "false"),
+                  attr.placeholder("https://mcp.example.com/mcp"),
+                  attr.aria("required", "true"),
+                  touched_input(),
+                  ..invalid_field_attrs(
+                    option.is_some(url_err),
+                    "edit-mcp-" <> s.name <> "-url-err",
+                  )
+                ]),
+                field_error("edit-mcp-" <> s.name <> "-url-err", url_err),
               ]),
-              html.input([
-                attr.id("edit-mcp-" <> s.name <> "-url"),
-                attr.type_("text"),
-                attr.name("url"),
-                attr.value(edit_url),
-                attr.autocomplete("off"),
-                attr.attribute("spellcheck", "false"),
-                attr.placeholder("https://mcp.example.com/mcp"),
-                attr.aria("required", "true"),
-                touched_input(),
+              html.div([attr.class("form-field")], [
+                html.label([attr.for("edit-mcp-" <> s.name <> "-auth-mode")], [
+                  html.text("Authentication"),
+                ]),
+                html.select(
+                  [
+                    attr.id("edit-mcp-" <> s.name <> "-auth-mode"),
+                    attr.name("auth_mode"),
+                    mcp_edit_auth_mode_change(),
+                  ],
+                  [
+                    html.option(
+                      [
+                        attr.value("headers"),
+                        attr.selected(active_auth_mode == StaticHeaders),
+                      ],
+                      "Static headers",
+                    ),
+                    html.option(
+                      [
+                        attr.value("oauth"),
+                        attr.selected(active_auth_mode == OAuth),
+                      ],
+                      "OAuth 2.1",
+                    ),
+                  ],
+                ),
+                case
+                  stored_transport == HttpTransport
+                  && active_auth_mode != existing_auth_mode
+                {
+                  True ->
+                    html.small([attr.class("muted")], [
+                      html.text(case active_auth_mode {
+                        StaticHeaders ->
+                          "Switching to static headers clears stored OAuth tokens and credentials."
+                        OAuth ->
+                          "Save changes, then click Connect on the server card to authorize via OAuth 2.1."
+                      }),
+                    ])
+                  False -> element.none()
+                },
               ]),
-            ]),
-          ),
-          #(
-            "auth-mode-" <> gen,
-            html.div([attr.class("form-field")], [
-              html.label([attr.for("edit-mcp-" <> s.name <> "-auth-mode")], [
-                html.text("Authentication"),
-              ]),
-              html.select(
-                [
-                  attr.id("edit-mcp-" <> s.name <> "-auth-mode"),
-                  attr.name("auth_mode"),
-                  mcp_edit_auth_mode_change(),
-                ],
-                [
-                  html.option(
-                    [
-                      attr.value("headers"),
-                      attr.selected(active_auth_mode == StaticHeaders),
-                    ],
-                    "Static headers",
-                  ),
-                  html.option(
-                    [
-                      attr.value("oauth"),
-                      attr.selected(active_auth_mode == OAuth),
-                    ],
-                    "OAuth 2.1",
-                  ),
-                ],
-              ),
-              case
-                stored_transport == HttpTransport
-                && active_auth_mode != existing_auth_mode
-              {
-                True ->
-                  html.small([attr.class("muted")], [
-                    html.text(case active_auth_mode {
-                      StaticHeaders ->
-                        "Switching to static headers clears stored OAuth tokens and credentials."
-                      OAuth ->
-                        "Save changes, then click Connect on the server card to authorize via OAuth 2.1."
-                    }),
-                  ])
-                False -> element.none()
-              },
             ]),
           ),
         ],
@@ -12245,8 +12305,16 @@ fn mcp_edit_dialog(
                     attr.attribute("spellcheck", "false"),
                     attr.placeholder("Leave blank to keep existing values"),
                     touched_input(),
+                    ..invalid_field_attrs(
+                      option.is_some(headers_err),
+                      "edit-mcp-" <> s.name <> "-headers-err",
+                    )
                   ],
                   "",
+                ),
+                field_error(
+                  "edit-mcp-" <> s.name <> "-headers-err",
+                  headers_err,
                 ),
                 html.small([attr.class("muted")], [
                   html.text(
@@ -12276,24 +12344,50 @@ fn mcp_edit_dialog(
                   html.summary([], [
                     html.text("Advanced (optional manual client overrides)"),
                   ]),
-                  html.div([attr.class("form-field")], [
-                    html.label(
-                      [attr.for("edit-mcp-" <> s.name <> "-oauth-client-id")],
-                      [html.text("Client ID (optional)")],
-                    ),
-                    html.input([
-                      attr.id("edit-mcp-" <> s.name <> "-oauth-client-id"),
-                      attr.type_("text"),
-                      attr.name("oauth_client_id"),
-                      attr.value(edit_oauth_client_id),
-                      attr.autocomplete("off"),
-                      attr.attribute("spellcheck", "false"),
-                      attr.placeholder(case edit_oauth_has_endpoints {
-                        True ->
-                          "Leave blank to keep / auto-resolve (CIMD / DCR)"
-                        False -> "Auto (CIMD / DCR)"
-                      }),
-                      touched_input(),
+                  html.div([attr.class("form-grid-2")], [
+                    html.div([attr.class("form-field")], [
+                      html.label(
+                        [attr.for("edit-mcp-" <> s.name <> "-oauth-client-id")],
+                        [html.text("Client ID (optional)")],
+                      ),
+                      html.input([
+                        attr.id("edit-mcp-" <> s.name <> "-oauth-client-id"),
+                        attr.type_("text"),
+                        attr.name("oauth_client_id"),
+                        attr.value(edit_oauth_client_id),
+                        attr.autocomplete("off"),
+                        attr.attribute("spellcheck", "false"),
+                        attr.placeholder(case edit_oauth_has_endpoints {
+                          True ->
+                            "Leave blank to keep / auto-resolve (CIMD / DCR)"
+                          False -> "Auto (CIMD / DCR)"
+                        }),
+                        touched_input(),
+                        ..invalid_field_attrs(
+                          option.is_some(oauth_cid_err),
+                          "edit-mcp-" <> s.name <> "-oauth-cid-err",
+                        )
+                      ]),
+                      field_error(
+                        "edit-mcp-" <> s.name <> "-oauth-cid-err",
+                        oauth_cid_err,
+                      ),
+                    ]),
+                    html.div([attr.class("form-field")], [
+                      html.label(
+                        [attr.for("edit-mcp-" <> s.name <> "-oauth-scopes")],
+                        [html.text("Scopes (optional)")],
+                      ),
+                      html.input([
+                        attr.id("edit-mcp-" <> s.name <> "-oauth-scopes"),
+                        attr.type_("text"),
+                        attr.name("oauth_scopes"),
+                        attr.value(edit_oauth_scopes),
+                        attr.autocomplete("off"),
+                        attr.attribute("spellcheck", "false"),
+                        attr.placeholder("Space-separated scopes"),
+                        touched_input(),
+                      ]),
                     ]),
                   ]),
                   case edit_oauth_has_secret {
@@ -12352,22 +12446,6 @@ fn mcp_edit_dialog(
                       ),
                     ]),
                   ]),
-                  html.div([attr.class("form-field")], [
-                    html.label(
-                      [attr.for("edit-mcp-" <> s.name <> "-oauth-scopes")],
-                      [html.text("Scopes (optional)")],
-                    ),
-                    html.input([
-                      attr.id("edit-mcp-" <> s.name <> "-oauth-scopes"),
-                      attr.type_("text"),
-                      attr.name("oauth_scopes"),
-                      attr.value(edit_oauth_scopes),
-                      attr.autocomplete("off"),
-                      attr.attribute("spellcheck", "false"),
-                      attr.placeholder("Space-separated scopes"),
-                      touched_input(),
-                    ]),
-                  ]),
                 ],
               ),
             ),
@@ -12393,6 +12471,7 @@ fn mcp_edit_dialog(
                   attr.role("switch"),
                   attr.name("enabled"),
                   attr.checked(s.enabled),
+                  attr.data("editor-autofocus", ""),
                   touched_input(),
                 ]),
                 html.text(" Enable " <> s.name),
@@ -12401,73 +12480,77 @@ fn mcp_edit_dialog(
           ]),
         ),
         #(
-          "transport-" <> gen,
-          html.div([attr.class("form-field")], [
-            html.label([attr.for("edit-mcp-" <> s.name <> "-transport")], [
-              html.text("Transport"),
+          "transport-timeout-pair-" <> gen,
+          html.div([attr.class("form-grid-2")], [
+            html.div([attr.class("form-field")], [
+              html.label([attr.for("edit-mcp-" <> s.name <> "-transport")], [
+                html.text("Transport"),
+              ]),
+              html.select(
+                [
+                  attr.id("edit-mcp-" <> s.name <> "-transport"),
+                  attr.name("transport"),
+                  mcp_edit_transport_change(),
+                ],
+                [
+                  html.option(
+                    [
+                      attr.value("stdio"),
+                      attr.selected(active_transport == StdioTransport),
+                    ],
+                    "Stdio (local subprocess)",
+                  ),
+                  html.option(
+                    [
+                      attr.value("http"),
+                      attr.selected(active_transport == HttpTransport),
+                    ],
+                    "HTTP (Streamable HTTP)",
+                  ),
+                ],
+              ),
+              case active_transport != stored_transport {
+                True ->
+                  html.small([attr.class("muted")], [
+                    html.text(case active_transport {
+                      HttpTransport ->
+                        "Switching to HTTP clears any saved stdio environment variables."
+                      StdioTransport ->
+                        case existing_auth_mode {
+                          OAuth ->
+                            "Switching to Stdio clears any saved HTTP headers and OAuth credentials."
+                          StaticHeaders ->
+                            "Switching to Stdio clears any saved HTTP headers."
+                        }
+                    }),
+                  ])
+                False -> element.none()
+              },
             ]),
-            html.select(
-              [
-                attr.id("edit-mcp-" <> s.name <> "-transport"),
-                attr.name("transport"),
-                mcp_edit_transport_change(),
-              ],
-              [
-                html.option(
-                  [
-                    attr.value("stdio"),
-                    attr.selected(active_transport == StdioTransport),
-                  ],
-                  "Stdio (local subprocess)",
-                ),
-                html.option(
-                  [
-                    attr.value("http"),
-                    attr.selected(active_transport == HttpTransport),
-                  ],
-                  "HTTP (Streamable HTTP)",
-                ),
-              ],
-            ),
-            case active_transport != stored_transport {
-              True ->
-                html.small([attr.class("muted")], [
-                  html.text(case active_transport {
-                    HttpTransport ->
-                      "Switching to HTTP clears any saved stdio environment variables."
-                    StdioTransport ->
-                      case existing_auth_mode {
-                        OAuth ->
-                          "Switching to Stdio clears any saved HTTP headers and OAuth credentials."
-                        StaticHeaders ->
-                          "Switching to Stdio clears any saved HTTP headers."
-                      }
-                  }),
-                ])
-              False -> element.none()
-            },
+            html.div([attr.class("form-field")], [
+              html.label([attr.for("edit-mcp-" <> s.name <> "-timeout")], [
+                html.text("Timeout override (ms, optional)"),
+              ]),
+              html.input([
+                attr.id("edit-mcp-" <> s.name <> "-timeout"),
+                attr.type_("number"),
+                attr.name("timeout_ms"),
+                attr.value(timeout_val),
+                attr.placeholder("Default"),
+                touched_input(),
+                ..invalid_field_attrs(
+                  option.is_some(timeout_err),
+                  "edit-mcp-" <> s.name <> "-timeout-err",
+                )
+              ]),
+              field_error("edit-mcp-" <> s.name <> "-timeout-err", timeout_err),
+            ]),
           ]),
         ),
       ],
       transport_fields,
       [
-        #(
-          "timeout-" <> gen,
-          html.div([attr.class("form-field")], [
-            html.label([attr.for("edit-mcp-" <> s.name <> "-timeout")], [
-              html.text("Timeout override (ms, optional)"),
-            ]),
-            html.input([
-              attr.id("edit-mcp-" <> s.name <> "-timeout"),
-              attr.type_("number"),
-              attr.name("timeout_ms"),
-              attr.value(timeout_val),
-              attr.placeholder("Default"),
-              touched_input(),
-            ]),
-          ]),
-        ),
-        #("mcp-edit-err", case state.mcp_last_error {
+        #("mcp-edit-err", case general_err {
           Some(err) ->
             html.p(
               [
@@ -12481,83 +12564,38 @@ fn mcp_edit_dialog(
         }),
       ],
     ])
-  html.dialog(
-    [
-      attr.id(dialog_id),
-      attr.class("settings-dialog"),
-      attr.open(True),
-      attr.aria("labelledby", title_id),
-    ],
-    [
-      html.div(
-        [
-          attr.class("settings-pop-hit"),
-          attr.aria("hidden", "true"),
-          event.on_click(McpEditToggled(s.name, stored_transport)),
-        ],
-        [],
+  settings_editor_shell(
+    EditorShellConfig(
+      id: editor_id,
+      extra_class: "",
+      data_tab: None,
+      title_id: title_id,
+      back_label: "Back to MCP",
+      title: "Edit MCP server",
+      entity: Some(s.name),
+      back_msg: McpEditToggled(s.name, stored_transport),
+      cancel_msg: McpEditCancelled(s.name),
+      cancel_id: None,
+      form_id: "edit-mcp-" <> s.name <> "-form",
+      on_submit: mcp_edit_submitted(
+        s.name,
+        stored_transport,
+        active_transport,
+        edit_env_keys,
+        edit_header_names,
+        active_auth_mode,
       ),
-      html.article([attr.class("settings-pop provider-pop")], [
-        provider_dialog_header(
-          title_id,
-          "Edit MCP server",
-          Some(s.name),
-          McpEditToggled(s.name, stored_transport),
-          saving,
-        ),
-        case state.discard_pending {
-          Some(_) -> discard_confirm_strip()
-          None -> element.none()
-        },
-        html.form(
-          [
-            attr.id("edit-mcp-" <> s.name <> "-form"),
-            attr.class("provider-form"),
-            attr.action("#"),
-            mcp_edit_submitted(
-              s.name,
-              stored_transport,
-              active_transport,
-              edit_env_keys,
-              edit_header_names,
-              active_auth_mode,
-            ),
-          ],
-          [
-            keyed.element("div", [attr.class("settings-pop-body")], body_fields),
-            html.footer([attr.class("settings-pop-foot")], [
-              html.div([attr.class("settings-pop-actions")], [
-                html.button(
-                  [
-                    attr.type_("button"),
-                    attr.class("secondary"),
-                    attr.disabled(saving),
-                    event.on_click(McpEditCancelled(s.name)),
-                  ],
-                  [html.text("Cancel")],
-                ),
-                html.button(
-                  [
-                    attr.type_("submit"),
-                    attr.disabled(saving),
-                    attr.aria("busy", case saving {
-                      True -> "true"
-                      False -> "false"
-                    }),
-                  ],
-                  [
-                    html.text(case saving {
-                      True -> "Saving…"
-                      False -> "Save"
-                    }),
-                  ],
-                ),
-              ]),
-            ]),
-          ],
-        ),
-      ]),
-    ],
+      submit_id: None,
+      submit_label: "Save",
+      submit_title: None,
+      saving: saving,
+      submit_disabled: saving,
+      sub_tabs: None,
+      discard_pending: state.discard_pending,
+      summary: summary,
+      summary_compact: summary_compact,
+    ),
+    body_fields,
   )
 }
 
