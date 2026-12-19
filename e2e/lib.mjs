@@ -1,7 +1,9 @@
 //// Shared Postgres harness helpers for the deterministic e2e suites
 //// (browser.spec.mjs, node.spec.mjs — validation only).
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 
 /// Canonical table truncation list covering every mutable schema table across
 /// `0001_initial.sql` through `0011_mcp_http_transport.sql`. Kept in one place
@@ -45,6 +47,40 @@ export function resetDatabase(databaseUrl) {
         : reject(new Error(`database reset failed (${code}):\n${out}`)),
     );
   });
+}
+
+const builtRoots = new Set();
+
+/// Build the dev Erlang artefacts once per test-runner process before launching
+/// BEAM directly. `gleam build` is incremental (a fast no-op when already
+/// fresh), so running it unconditionally avoids silently booting stale BEAM
+/// files after local edits or branch switches while still avoiding concurrent
+/// `gleam run` build-lock contention across multiple instances.
+export function ensureBeamBuilt(root) {
+  if (builtRoots.has(root)) return;
+  const res = spawnSync("gleam", ["build"], { cwd: root, stdio: "inherit" });
+  if (res.status !== 0) {
+    throw new Error(`gleam build failed (${res.status ?? res.error})`);
+  }
+  builtRoots.add(root);
+}
+
+/// Build `erl` CLI arguments to boot a compiled Gleam module directly from
+/// `build/dev/erlang/*/ebin`, avoiding concurrent `gleam run` build-lock
+/// contention when multiple Nexus instances start in parallel.
+export function beamArgs(root, moduleName = "nexus") {
+  ensureBeamBuilt(root);
+  const erlangDir = join(root, "build", "dev", "erlang");
+  const pa = readdirSync(erlangDir)
+    .map((dir) => join(erlangDir, dir, "ebin"))
+    .filter((ebin) => existsSync(ebin));
+  return [
+    "-pa",
+    ...pa,
+    "-noshell",
+    "-eval",
+    `'nexus@@main':run('${moduleName}').`,
+  ];
 }
 
 /// Seed an enabled compiled-in plugin row (non-secret settings only) directly

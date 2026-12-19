@@ -49,8 +49,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright";
-import { pgEnvFromUrl, resetDatabase as resetDb, seedPlugin } from "./lib.mjs";
-import { startServices, REASONING_LONG_STEPS, UTILITY_REPLY_DELAY_MS } from "./services.mjs";
+import { beamArgs, pgEnvFromUrl, resetDatabase as resetDb, seedPlugin } from "./lib.mjs";
+import { startServices, REASONING_LONG_STEPS } from "./services.mjs";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const TOKEN = "e2e-token";
@@ -302,9 +302,17 @@ async function poll(fn, { timeout = 30_000, interval = 250, message = "poll" } =
   throw new Error(`poll timeout: ${message}${lastErr ? ` (last error: ${lastErr.message})` : ""}`);
 }
 
-async function waitHealthy(port, timeoutMs = 30_000) {
+async function waitHealthy(port, nexus = null, timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    const dead =
+      nexus?.child &&
+      (nexus.child.exitCode !== null || nexus.child.signalCode !== null);
+    if (dead) {
+      const how = nexus.child.signalCode ?? `code ${nexus.child.exitCode}`;
+      const logs = nexus.log ? `\n--- nexus :${port} logs ---\n${nexus.log()}\n--- end ---` : "";
+      throw new Error(`nexus on :${port} exited prematurely (${how})${logs}`);
+    }
     try {
       const res = await fetch(`http://127.0.0.1:${port}/healthz`);
       if (res.ok) return;
@@ -313,7 +321,8 @@ async function waitHealthy(port, timeoutMs = 30_000) {
     }
     await new Promise((r) => setTimeout(r, 300));
   }
-  throw new Error(`nexus on :${port} never became healthy`);
+  const logs = nexus?.log ? `\n--- nexus :${port} logs ---\n${nexus.log()}\n--- end ---` : "";
+  throw new Error(`nexus on :${port} never became healthy${logs}`);
 }
 
 const ENC_KEY = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
@@ -425,7 +434,7 @@ function startNexus({ port, maxToolIterations, workspaceRoot }) {
     // every instance (config treats "" as unset).
     NEXUS_WORKSPACE_ROOT: workspaceRoot ?? "",
   };
-  const child = spawn("gleam", ["run"], {
+  const child = spawn("erl", beamArgs(ROOT), {
     cwd: ROOT,
     env,
     stdio: ["ignore", "pipe", "pipe"],
@@ -629,9 +638,9 @@ async function main() {
   let browser = null;
   let exitCode = 0;
   try {
-    await waitHealthy(18081);
-    await waitHealthy(guardPort);
-    await waitHealthy(pairPort);
+    await waitHealthy(18081, main);
+    await waitHealthy(guardPort, guard);
+    await waitHealthy(pairPort, pair);
     console.log("nexus up; launching chromium…");
     browser = await chromium.launch({
       headless: true,
@@ -867,6 +876,11 @@ async function main() {
         });
       }
 
+      // Hold the first utility-branch reply on a deterministic gate so the
+      // manual rename + tags save below is guaranteed to land before the
+      // utility reply completes (staged for the freeze test right after).
+      services.armGate("utility:first");
+
       // Auto-title: the row title becomes the collapsed first message.
       await sendAndWaitIdle(page, "hello   organize world");
       let s = await byModel("smart");
@@ -939,10 +953,13 @@ async function main() {
         message: "two tag chips",
       });
       // Freeze-race premise saved: the utility reply for this thread's
-      // first exchange is still held at the fake (UTILITY_REPLY_DELAY_MS),
-      // so this is the moment the manual columns flipped while the apply
-      // was in flight. The freeze test below asserts against it.
+      // first exchange is still held at the `"utility:first"` gate, so
+      // this is the moment the manual columns flipped while the apply was
+      // in flight. Release the gate right away so the held SSE stream does
+      // not sit idle across archive/restore/delete below; completion still
+      // strictly post-dates `manualSavedAt`, which the freeze test asserts.
       manualSavedAt = Date.now();
+      services.releaseGate("utility:first");
 
       // Chip click filters the list; the clear button brings rows back.
       await smartRow.locator(".tag-chip", { hasText: "ops" }).first().click();
@@ -1014,10 +1031,24 @@ async function main() {
       await smartRow
         .getByRole("button", { name: "Restore Renamed thread", exact: true })
         .click();
-      await poll(async () => await smartRow.locator(".thread-main").isVisible(), {
-        timeout: 10_000,
-        message: "restored row back in the list",
-      });
+      // Wait for a post-transition state that was FALSE while archived:
+      // `smartRow` must leave `.archive-group` and appear in an active
+      // `.thread-group` before clicking `.thread-main`, so the click cannot
+      // race the Lustre WebSocket patch.
+      const archivedSmart = page.locator(
+        `.archive-group .thread-row[data-thread-id="${smart.id}"]`,
+      );
+      const activeSmart = page.locator(
+        `.thread-group:not(.archive-group) .thread-row[data-thread-id="${smart.id}"] .thread-main`,
+      );
+      await poll(
+        async () =>
+          (await archivedSmart.count()) === 0 && (await activeSmart.isVisible()),
+        {
+          timeout: 10_000,
+          message: "restored row moved out of archive-group into active list",
+        },
+      );
       // #67 contract: archiving the OPEN thread deliberately deselects
       // (`deselect` + sticky `suppress_autoselect`) and restoring does not
       // re-select — the chat pane stays blank (showing the compose-new bot
@@ -1067,64 +1098,73 @@ async function main() {
     // -- 3c. utility tags: manual freeze refuses the racing apply --------
     // The organize test's first exchange armed the smart thread's
     // once-per-thread utility attempt; the branch request left at the
-    // debounce and the fake HOLDS its reply UTILITY_REPLY_DELAY_MS, so
-    // the manual rename + tags save above had already flipped both
-    // provenance columns to 'manual' while the apply was still in
-    // flight. Wait the held reply out: the store's both-column guard
-    // (auto_meta_upgrade) must refuse the late apply — title AND tags
-    // stay exactly the manual set (utility-tags plan §3.5).
+    // debounce and the fake held its reply on the `"utility:first"` gate
+    // until after the manual rename + tags save above had flipped both
+    // provenance columns to 'manual'. Wait for the reply to finish: the
+    // store's both-column guard (auto_meta_upgrade) must refuse the late
+    // apply — title AND tags stay exactly the manual set (utility-tags
+    // plan §3.5).
     await test("utility: manual tags freeze refuses the racing model apply", async () => {
       const headers = { authorization: `Bearer ${TOKEN}` };
-      // The smart thread's is the suite's FIRST utility request — its
-      // exchange is the first committed turn of the run (the guard and
-      // ui-made threads have not sent one yet).
-      await poll(
-        async () =>
-          services.requests.filter(
-            (r) => r.url === "/v1/chat/completions" && r.body.includes(UTILITY_DELTA),
-          ).length >= 1,
-        { timeout: 15_000, message: "utility branch request recorded" },
-      );
-      // The premise was OBSERVED in organize: `manualSavedAt` is when the
-      // manual tags save poll completed — the tags save is the later of
-      // the two saves — while the held reply was still in flight. That
-      // timestamp must beat the held reply's completion — proving the
-      // freeze was really in place while the apply was still in flight;
-      // if a run ever loses that race, fail here rather than passing
-      // vacuously afterwards.
-      const manualAt = manualSavedAt;
-      assert(
-        manualAt > 0,
-        "organize did not record the manual save time",
-      );
-      // Outlast the held reply plus the worker's parse/apply.
-      await sleep(UTILITY_REPLY_DELAY_MS + 2000);
-      const reply = services.utilityTimeline[0];
-      assert(reply?.completedAt, "held reply timeline recorded");
-      assert(
-        manualAt < reply.completedAt,
-        `manual save (${manualAt}) must precede the held reply's completion ` +
-          `(${reply.completedAt}) — this run did not stage the race; ` +
-          `increase UTILITY_REPLY_DELAY_MS`,
-      );
-      const smart = (
-        await (await page.request.get(`${base}/threads`, { headers })).json()
-      ).threads.find((s) => s.model === "smart");
-      eq(smart.title, "Renamed thread", "manual title survived the utility apply");
-      eq(smart.title_source, "manual", "title still manual");
-      eq(smart.tags.join(","), "ops,infra", `manual tags survived the apply: ${smart.tags}`);
-      // The sidebar agrees: exactly the two manual chips — no model tag
-      // (hostile or plain) ever landed on the row.
-      const row = page.locator(`.thread-row[data-thread-id="${smart.id}"]`);
-      await poll(async () => (await row.locator(".tag-chip").count()) === 2, {
-        timeout: 10_000,
-        message: "exactly the two manual chips",
-      });
-      const chips = await row.locator(".tag-chip").allTextContents();
-      assert(
-        chips.includes("ops") && chips.includes("infra"),
-        `manual chips only: ${chips}`,
-      );
+      try {
+        // The smart thread's is the suite's FIRST utility request — its
+        // exchange is the first committed turn of the run (the guard and
+        // ui-made threads have not sent one yet).
+        await poll(
+          async () =>
+            services.requests.filter(
+              (r) => r.url === "/v1/chat/completions" && r.body.includes(UTILITY_DELTA),
+            ).length >= 1,
+          { timeout: 15_000, message: "utility branch request recorded" },
+        );
+        // The premise was OBSERVED in organize: `manualSavedAt` is when the
+        // manual tags save poll completed — the tags save is the later of
+        // the two saves — right before `"utility:first"` was released. That
+        // timestamp must beat the held reply's completion — proving the
+        // freeze was really in place while the apply was still in flight.
+        const manualAt = manualSavedAt;
+        assert(
+          manualAt > 0,
+          "organize did not record the manual save time",
+        );
+        services.releaseGate("utility:first");
+        const reply = await poll(
+          () => (services.utilityTimeline[0]?.completedAt ? services.utilityTimeline[0] : false),
+          { timeout: 15_000, interval: 50, message: "held utility reply completed" },
+        );
+        assert(
+          manualAt < reply.completedAt,
+          `manual save (${manualAt}) must precede the held reply's completion ` +
+            `(${reply.completedAt}) — this run did not stage the race`,
+        );
+        // The store refusal leaves no API-visible marker, so sample across
+        // a brief post-completion window to ensure a late apply never flips
+        // the manual title/tags.
+        let smart = null;
+        for (let i = 0; i < 6; i++) {
+          if (i > 0) await sleep(200);
+          smart = (
+            await (await page.request.get(`${base}/threads`, { headers })).json()
+          ).threads.find((s) => s.model === "smart");
+          eq(smart.title, "Renamed thread", `manual title survived the utility apply (read ${i})`);
+          eq(smart.title_source, "manual", `title still manual (read ${i})`);
+          eq(smart.tags.join(","), "ops,infra", `manual tags survived the apply (read ${i}): ${smart.tags}`);
+        }
+        // The sidebar agrees: exactly the two manual chips — no model tag
+        // (hostile or plain) ever landed on the row.
+        const row = page.locator(`.thread-row[data-thread-id="${smart.id}"]`);
+        await poll(async () => (await row.locator(".tag-chip").count()) === 2, {
+          timeout: 10_000,
+          message: "exactly the two manual chips",
+        });
+        const chips = await row.locator(".tag-chip").allTextContents();
+        assert(
+          chips.includes("ops") && chips.includes("infra"),
+          `manual chips only: ${chips}`,
+        );
+      } finally {
+        services.releaseGate("utility:first");
+      }
     });
 
     // -- 4. text-only turn ---------------------------------------------------
@@ -1138,28 +1178,34 @@ async function main() {
 
     // -- 4b. reasoning (chain of thought) -------------------------------------
     await test("reasoning: streams live, commits collapsed, replays on reload", async () => {
-      await page.fill("#input", "case:reasoning think it through");
-      await page.press("#input", "Enter");
-      // Live: an OPEN details block labelled "thinking…" whose body grows.
-      await poll(
-        async () => {
-          const live = page.locator("details.turn.reasoning.live");
-          if ((await live.count()) === 0) return false;
-          const state = await live.last().evaluate((el) => ({
-            open: el.open,
-            label: el.querySelector("summary")?.textContent ?? "",
-            body: el.querySelector(".reasoning-body")?.textContent ?? "",
-          }));
-          return (
-            state.open && state.label.includes("thinking") && state.body.includes("weighing")
-          );
-        },
-        { timeout: 30_000, interval: 100, message: "live thinking block streaming" },
-      );
-      await poll(() => page.locator("#send").evaluate((el) => !el.disabled), {
-        timeout: 120_000,
-        message: "send re-enabled after reasoning turn",
-      });
+      services.armGate("reasoning:live");
+      try {
+        await page.fill("#input", "case:reasoning think it through");
+        await page.press("#input", "Enter");
+        // Live: an OPEN details block labelled "thinking…" whose body grows.
+        await poll(
+          async () => {
+            const live = page.locator("details.turn.reasoning.live");
+            if ((await live.count()) === 0) return false;
+            const state = await live.last().evaluate((el) => ({
+              open: el.open,
+              label: el.querySelector("summary")?.textContent ?? "",
+              body: el.querySelector(".reasoning-body")?.textContent ?? "",
+            }));
+            return (
+              state.open && state.label.includes("thinking") && state.body.includes("weighing")
+            );
+          },
+          { timeout: 30_000, interval: 100, message: "live thinking block streaming" },
+        );
+        services.releaseGate("reasoning:live");
+        await poll(() => page.locator("#send").evaluate((el) => !el.disabled), {
+          timeout: 120_000,
+          message: "send re-enabled after reasoning turn",
+        });
+      } finally {
+        services.releaseGate("reasoning:live");
+      }
       // Committed: a CLOSED block also labelled "thinking" (one label for
       // both states, F8), rendered above the assistant text it preceded.
       const committed = await page.$$eval("details.turn.reasoning", (els) =>
@@ -1229,6 +1275,7 @@ async function main() {
           ch: el.clientHeight,
           top: el.scrollTop,
           fromBottom: el.scrollHeight - el.scrollTop - el.clientHeight,
+          pinned: el.getAttribute("data-pinned"),
         }));
       const logState = () =>
         page.evaluate(() => {
@@ -1238,29 +1285,35 @@ async function main() {
           return {
             fromBottom: log ? log.scrollHeight - log.scrollTop - log.clientHeight : -1,
             jumpShown: jump ? !jump.hidden : null,
+            pinned: log ? log.getAttribute("data-pinned") : null,
           };
         });
+      const releaseAllReasoningGates = () => {
+        services.releaseGate("reasoning_long:paused");
+        services.releaseGate("reasoning_long:resume");
+        services.releaseGate("reasoning_long:reopen");
+        services.releaseGate("reasoning_long:finish");
+      };
+      services.armGate("reasoning_long:paused");
+      services.armGate("reasoning_long:resume");
+      services.armGate("reasoning_long:reopen");
+      services.armGate("reasoning_long:finish");
       let failed = true;
       try {
         await page.fill("#input", "case:reasoning_long think at length");
         await page.press("#input", "Enter");
-        // Following: the body overflows its cap AND sits at its bottom.
+        // Following: the body overflows its cap AND sits at its bottom, pinned.
         let first;
         await poll(
           async () => {
             first = await bodyState();
-            return first.sh > first.ch + 1 && first.fromBottom < 4;
+            return first.sh > first.ch + 1 && first.fromBottom < 4 && first.pinned === "true";
           },
           { timeout: 30_000, interval: 100, message: "live body overflows and follows" },
         );
         assert(first, `live body state: ${JSON.stringify(first)}`);
-        // The user reads back — right away, while the body has only a line
-        // or two of room, so the wheel-up clamps it AT its top: the hard
-        // case for the log's gesture guard, whose passive listener runs
-        // after the compositor scrolled and so reads the body at 0. The
-        // trace scrolls (it has room upward), which pauses the body's
-        // follow — and is not a gesture against #log, whose pin must
-        // survive it.
+        // The user reads back: wheeling up inside the trace pauses the body's
+        // follow — and is not a gesture against #log, whose pin must survive.
         const box = await body.boundingBox();
         assert(box, "live body has a bounding box");
         await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -1268,19 +1321,24 @@ async function main() {
         const paused = await poll(
           async () => {
             const s = await bodyState();
-            return (s.top === 0 || s.top < first.top - 20) && s.fromBottom > 4
+            return s.pinned === "false" &&
+              (s.top === 0 || s.top < first.top - 20) &&
+              s.fromBottom > 4
               ? s
               : false;
           },
           { timeout: 10_000, interval: 100, message: "scroll-up inside the trace pauses its follow" },
         );
         assert(paused, `body did not pause: ${JSON.stringify(paused)}`);
-        // Paused means paused: the trace keeps growing below, the view
-        // stays where the user left it.
+        // Release batch 2: paused means paused — the trace keeps growing
+        // below while the view stays where the user left it.
+        services.releaseGate("reasoning_long:paused");
         const drifted = await poll(
           async () => {
             const s = await bodyState();
-            return s.sh > paused.sh + 8 && s.top <= paused.top + 1 ? s : false;
+            return s.sh > paused.sh + 8 && s.top <= paused.top + 1 && s.pinned === "false"
+              ? s
+              : false;
           },
           { timeout: 10_000, interval: 100, message: "paused body stays put while the trace grows" },
         );
@@ -1289,15 +1347,23 @@ async function main() {
         // Strict on purpose: the probe answers null when the shadow root or
         // #jump-latest is missing, and `!null` would pass vacuously.
         assert(
-          log.jumpShown === false,
+          log.jumpShown === false && log.pinned === "true",
           `a wheel-up inside the trace unpinned #log: ${JSON.stringify(log)}`,
         );
-        // Back to the end: the follow resumes near the bottom.
+        // Back to the end: wait for pin to restore, then release batch 3 to
+        // prove follow resumes near the bottom.
         await page.mouse.wheel(0, 10_000);
+        await poll(
+          async () => (await bodyState()).pinned === "true",
+          { timeout: 10_000, interval: 100, message: "body re-pinned at bottom" },
+        );
+        services.releaseGate("reasoning_long:resume");
         const resumed = await poll(
           async () => {
             const s = await bodyState();
-            return s.sh > drifted.sh + 8 && s.fromBottom < 4 ? s : false;
+            return s.sh > drifted.sh + 8 && s.fromBottom < 4 && s.pinned === "true"
+              ? s
+              : false;
           },
           { timeout: 10_000, interval: 100, message: "follow resumes near the trace's end" },
         );
@@ -1311,16 +1377,25 @@ async function main() {
           message: "live block collapsed",
         });
         await live.locator("summary").click();
+        services.releaseGate("reasoning_long:reopen");
         const reopened = await poll(
           async () => {
             const s = await bodyState();
-            return s.sh > resumed.sh + 8 && s.fromBottom < 4 ? s : false;
+            return s.sh > resumed.sh + 8 && s.fromBottom < 4 && s.pinned === "true"
+              ? s
+              : false;
           },
           { timeout: 10_000, interval: 100, message: "reopened live block follows from its end" },
         );
         assert(reopened, `reopened block did not follow: ${JSON.stringify(reopened)}`);
+        // Restore the viewport while the long reasoning turn is still paused
+        // mid-stream so #log's clientHeight grows and clamps scrollTop
+        // downward; then release the final batch and verify #log stayed pinned.
+        await page.setViewportSize(pane);
+        services.releaseGate("reasoning_long:finish");
         failed = false;
       } finally {
+        releaseAllReasoningGates();
         await page.setViewportSize(pane);
         // Let the long turn settle before the suite moves on — on failure
         // too: test() swallows the rejection and keeps running, and a
@@ -1340,7 +1415,7 @@ async function main() {
       // auto-follow must survive that clamp without unpinning.
       const afterRestore = await logState();
       assert(
-        afterRestore.jumpShown === false,
+        afterRestore.jumpShown === false && afterRestore.pinned === "true",
         `viewport restore + live trace commit unpinned #log: ${JSON.stringify(afterRestore)}`,
       );
       // The committed chip still carries the whole trace, collapsed.
@@ -1354,26 +1429,31 @@ async function main() {
 
     // -- 5. stop during streaming ---------------------------------------------
     await test("stop: mid-stream stop commits partial text", async () => {
-      await page.fill("#input", "case:slow stream slowly");
-      await page.press("#input", "Enter");
-      // Wait until some streamed text is visible and Stop is enabled.
-      await poll(
-        async () => {
-          const last = page.locator(".turn.assistant").last();
-          const text = (await last.count()) > 0 ? await last.evaluate((el) => el.textContent.trim()) : "";
-          const stopEnabled = await page.locator("#stop").evaluate((el) => !el.disabled);
-          return text.length > 0 && stopEnabled;
-        },
-        { timeout: 30_000, message: "streaming bubble visible with stop enabled" },
-      );
-      const partial = await page.locator(".turn.assistant").last().evaluate((el) => el.textContent);
-      await page.click("#stop");
-      await poll(() => page.locator("#send").evaluate((el) => !el.disabled), {
-        timeout: 30_000,
-        message: "send re-enabled after stop",
-      });
-      const committed = await page.$$eval(".turn.assistant", (els) => els.map((e) => e.textContent));
-      assert(committed.some((t) => t.startsWith(partial.trim().slice(0, 8))), `partial committed: ${committed}`);
+      services.armGate("slow:stop");
+      try {
+        await page.fill("#input", "case:slow stream slowly");
+        await page.press("#input", "Enter");
+        // Wait until some streamed text is visible and Stop is enabled.
+        await poll(
+          async () => {
+            const last = page.locator(".turn.assistant").last();
+            const text = (await last.count()) > 0 ? await last.evaluate((el) => el.textContent.trim()) : "";
+            const stopEnabled = await page.locator("#stop").evaluate((el) => !el.disabled);
+            return text.length > 0 && stopEnabled;
+          },
+          { timeout: 30_000, message: "streaming bubble visible with stop enabled" },
+        );
+        const partial = await page.locator(".turn.assistant").last().evaluate((el) => el.textContent);
+        await page.click("#stop");
+        await poll(() => page.locator("#send").evaluate((el) => !el.disabled), {
+          timeout: 30_000,
+          message: "send re-enabled after stop",
+        });
+        const committed = await page.$$eval(".turn.assistant", (els) => els.map((e) => e.textContent));
+        assert(committed.some((t) => t.startsWith(partial.trim().slice(0, 8))), `partial committed: ${committed}`);
+      } finally {
+        services.releaseGate("slow:stop");
+      }
     });
 
     // -- 6. web_fetch tool loop ----------------------------------------------
@@ -1489,13 +1569,15 @@ async function main() {
               return {
                 fromBottom: log ? log.scrollHeight - log.scrollTop - log.clientHeight : -1,
                 jumpShown: jump ? !jump.hidden : null,
+                pinned: log ? log.getAttribute("data-pinned") : null,
               };
             });
-            return follow.fromBottom >= 0 && follow.fromBottom < 80;
+            return follow.fromBottom >= 0 && follow.fromBottom < 80 && follow.pinned === "true";
           },
           { timeout: 5_000, interval: 100, message: "auto-follow settled" },
         ).catch(() => {});
         assert(follow.fromBottom < 80, `auto-follow died mid-turn: ${JSON.stringify(follow)}`);
+        assert(follow.pinned === "true", `auto-follow data-pinned not true: ${JSON.stringify(follow)}`);
         // Strict (=== false): the probe answers null when the shadow root or
         // #jump-latest is missing, and `!null` would pass vacuously.
         assert(
@@ -1541,44 +1623,49 @@ async function main() {
               .evaluate((el) => el.classList.contains("sr-only"))),
         { timeout: 90_000, message: "previous turn settled" },
       );
-      await page.fill("#input", "case:fetch fetch http://127.0.0.1:" + services.docPort + "/doc.json");
-      await page.press("#input", "Enter");
-      // `#loop-status` stays mounted as an always-exposed polite live region
-      // and hides visually via `.sr-only` when idle or completed (Wave 4 F10).
-      let chip = "";
-      await poll(
-        async () => {
-          const state = await page.locator("#loop-status").evaluate((el) => ({
-            visible: !el.classList.contains("sr-only"),
-            text: (el.textContent ?? "").trim(),
-          }));
-          if (state.visible) {
-            chip = state.text;
-            return true;
-          }
-          return false;
-        },
-        // A 50ms interval stays inside the scripted fetch round-trip window.
-        { timeout: 60_000, interval: 50, message: "loop chip visible" },
-      );
-      // The scripted model streams fast, so the chip may already have moved
-      // past iteration 1 — assert the humanized shape and cap, not the exact step.
-      assert(
-        /Step \d+\/8 · (Waiting for model|Running tools|Limit reached|Working)/.test(chip),
-        `chip text: ${chip}`,
-      );
-      await poll(
-        () =>
-          page
-            .locator("#loop-status")
-            .evaluate((el) => el.classList.contains("sr-only")),
-        {
-          timeout: 90_000,
-          message: "loop chip hidden after turn",
-        },
-      );
-      const doneNotice = (await page.textContent("#loop-status"))?.trim() ?? "";
-      eq(doneNotice, "Reply complete", "sr-only completion notice after turn");
+      services.armGate("fetch:round2");
+      try {
+        await page.fill("#input", "case:fetch fetch http://127.0.0.1:" + services.docPort + "/doc.json");
+        await page.press("#input", "Enter");
+        // `#loop-status` stays mounted as an always-exposed polite live region
+        // and hides visually via `.sr-only` when idle or completed (Wave 4 F10).
+        let chip = "";
+        await poll(
+          async () => {
+            const state = await page.locator("#loop-status").evaluate((el) => ({
+              visible: !el.classList.contains("sr-only"),
+              text: (el.textContent ?? "").trim(),
+            }));
+            if (state.visible) {
+              chip = state.text;
+              return true;
+            }
+            return false;
+          },
+          { timeout: 60_000, interval: 50, message: "loop chip visible" },
+        );
+        // The scripted model streams fast, so the chip may already have moved
+        // past iteration 1 — assert the humanized shape and cap, not the exact step.
+        assert(
+          /Step \d+\/8 · (Waiting for model|Running tools|Limit reached|Working)/.test(chip),
+          `chip text: ${chip}`,
+        );
+        services.releaseGate("fetch:round2");
+        await poll(
+          () =>
+            page
+              .locator("#loop-status")
+              .evaluate((el) => el.classList.contains("sr-only")),
+          {
+            timeout: 90_000,
+            message: "loop chip hidden after turn",
+          },
+        );
+        const doneNotice = (await page.textContent("#loop-status"))?.trim() ?? "";
+        eq(doneNotice, "Reply complete", "sr-only completion notice after turn");
+      } finally {
+        services.releaseGate("fetch:round2");
+      }
     });
 
     // -- 9. reconnect / replay ---------------------------------------------------
@@ -1630,65 +1717,71 @@ async function main() {
       // This thread already carries earlier tests' turns, so the new turn's
       // cards are identified positionally (the DOM renders oldest-first).
       const cardsBefore = await page.$$eval(".turn.tool[data-call-id]", (els) => els.length);
-      await page.fill(
-        "#input",
-        `case:fetchslow fetch http://127.0.0.1:${services.docPort}/doc.json`,
-      );
-      await page.press("#input", "Enter");
-      const myChips = () =>
-        page.$$eval(".turn.tool[data-call-id]", (els, before) =>
-          els
-            .slice(before)
-            .map((el) => ({
-              done: el.classList.contains("done"),
-              label: el.getAttribute("aria-label") ?? "",
-            })),
-        cardsBefore,
-      );
-      // Round 1 done: one completed fetch chip, pre-reload.
-      await poll(
-        async () => {
-          const chips = await myChips();
-          return chips.length === 1 && chips[0].done;
-        },
-        { timeout: 30_000, interval: 100, message: "round 1 chip completed" },
-      );
-      // Reload while the final round holds the stream open. The thread
-      // re-opens via the route query (page shell persistence).
-      await page.reload();
-      await connected(page);
-      // The finished round replays from the thread's in-flight mirror:
-      // same single completed chip. Its popup carries the result.
-      await poll(
-        async () => {
-          const chips = await myChips();
-          return chips.length === 1 && chips[0].done;
-        },
-        { timeout: 30_000, interval: 100, message: "in-flight round replayed after reload" },
-      );
-      await page.locator(".turn.tool[data-call-id]").last().click();
-      const pop = page.locator("dialog[open] article.tool-pop");
-      await pop.waitFor({ timeout: 10_000 });
-      const result = await pop.locator("pre").last().textContent();
-      assert(result.includes("nexus-e2e-doc"), `replayed result in popup: ${result}`);
-      await pop.locator("button.close").click();
-      await poll(
-        () => page.locator("dialog[open]").count().then((c) => c === 0),
-        { timeout: 10_000, message: "popup closed" },
-      );
-      // The turn was NOT restarted: the held final text lands live and the
-      // send re-enables when the same turn finishes.
-      await poll(() => page.locator("#send").evaluate((el) => !el.disabled), {
-        timeout: 60_000,
-        message: "turn finished live after mid-turn reload",
-      });
-      const texts = await page.$$eval(".turn.assistant", (els) =>
-        els.map((e) => e.textContent),
-      );
-      assert(
-        texts.some((t) => t.includes("nexus-e2e-doc")),
-        `final text streamed live: ${texts}`,
-      );
+      services.armGate("fetchslow:round2");
+      try {
+        await page.fill(
+          "#input",
+          `case:fetchslow fetch http://127.0.0.1:${services.docPort}/doc.json`,
+        );
+        await page.press("#input", "Enter");
+        const myChips = () =>
+          page.$$eval(".turn.tool[data-call-id]", (els, before) =>
+            els
+              .slice(before)
+              .map((el) => ({
+                done: el.classList.contains("done"),
+                label: el.getAttribute("aria-label") ?? "",
+              })),
+          cardsBefore,
+        );
+        // Round 1 done: one completed fetch chip, pre-reload.
+        await poll(
+          async () => {
+            const chips = await myChips();
+            return chips.length === 1 && chips[0].done;
+          },
+          { timeout: 30_000, interval: 100, message: "round 1 chip completed" },
+        );
+        // Reload while the final round holds the stream open. The thread
+        // re-opens via the route query (page shell persistence).
+        await page.reload();
+        await connected(page);
+        // The finished round replays from the thread's in-flight mirror:
+        // same single completed chip. Its popup carries the result.
+        await poll(
+          async () => {
+            const chips = await myChips();
+            return chips.length === 1 && chips[0].done;
+          },
+          { timeout: 30_000, interval: 100, message: "in-flight round replayed after reload" },
+        );
+        await page.locator(".turn.tool[data-call-id]").last().click();
+        const pop = page.locator("dialog[open] article.tool-pop");
+        await pop.waitFor({ timeout: 10_000 });
+        const result = await pop.locator("pre").last().textContent();
+        assert(result.includes("nexus-e2e-doc"), `replayed result in popup: ${result}`);
+        await pop.locator("button.close").click();
+        await poll(
+          () => page.locator("dialog[open]").count().then((c) => c === 0),
+          { timeout: 10_000, message: "popup closed" },
+        );
+        // Release round 2: the turn was NOT restarted — the held final text
+        // lands live and #send re-enables when the same turn finishes.
+        services.releaseGate("fetchslow:round2");
+        await poll(() => page.locator("#send").evaluate((el) => !el.disabled), {
+          timeout: 60_000,
+          message: "turn finished live after mid-turn reload",
+        });
+        const texts = await page.$$eval(".turn.assistant", (els) =>
+          els.map((e) => e.textContent),
+        );
+        assert(
+          texts.some((t) => t.includes("nexus-e2e-doc")),
+          `final text streamed live: ${texts}`,
+        );
+      } finally {
+        services.releaseGate("fetchslow:round2");
+      }
     });
 
     // -- 10. iteration guard (max=2 instance) -------------------------------------
@@ -2178,7 +2271,7 @@ async function main() {
       );
 
       guard = startNexus({ port: guardPort, maxToolIterations: 2 });
-      await waitHealthy(guardPort);
+      await waitHealthy(guardPort, guard);
       // The client runtime auto-reconnects (500ms backoff) and remounts the
       // server view, whose dot renders live again.
       await connected(ipage);
@@ -3771,7 +3864,6 @@ async function main() {
         authorization: `Bearer ${TOKEN}`,
         "content-type": "application/json",
       };
-      services.setUtilityDelayMs(50);
       const botId = await createBot("smart", "autocompact-bot", base, {
         context_window: 4096,
       });
@@ -3896,7 +3988,6 @@ async function main() {
           { timeout: 15_000, message: "overflow divider + recovered turn replayed on reload" },
         );
       } finally {
-        services.setUtilityDelayMs(UTILITY_REPLY_DELAY_MS);
         for (const id of createdThreads) {
           await page.request.delete(`${base}/threads/${id}`, { headers }).catch(() => null);
         }
