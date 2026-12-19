@@ -14517,8 +14517,10 @@ pub fn settings_final_polish_pass_f8p2_f12_to_f15_test() {
 
   // --- F13: shortcuts_js + #shortcuts-legend ---
   let sheet = page.html()
-  should_contain(sheet, "hasActiveSettingsEditor(root) && !isTyping(t)")
+  should_contain(sheet, "if (!hasActiveSettingsEditor(root) && !isTyping(t))")
+  should_contain(sheet, "!e.repeat &&\n      (e.metaKey || e.ctrlKey) &&")
   should_contain(sheet, "e.key === ','")
+  should_contain(sheet, ".account-sessions-actions, .mcp-oauth-connection")
   let chat_html = view_string(new_model())
   should_contain(chat_html, "<kbd>Ctrl/⌘+,</kbd></dt><dd>Toggle settings</dd>")
   should_contain(

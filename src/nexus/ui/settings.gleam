@@ -4993,93 +4993,95 @@ fn account_section(
         False -> element.none()
         True -> {
           let pw_open = option.is_some(state.account_pw_error) || pw_saving
-          html.details(
-            [
-              attr.id("account-password-details"),
-              attr.class("account-password-box"),
-              attr.open(pw_open),
-            ],
-            [
-              html.summary([attr.class("account-password-summary")], [
-                html.text("Change password"),
-              ]),
-              html.div([attr.class("account-password-body")], [
-                case state.account_pw_error {
-                  None -> element.none()
-                  Some(err) ->
-                    html.p(
-                      [
-                        attr.id("account-pw-error"),
-                        attr.role("alert"),
-                        attr.class("form-error"),
-                      ],
-                      [html.text(err)],
-                    )
-                },
-                keyed.element(
-                  "form",
+          element.fragment([
+            case state.account_pw_error {
+              None -> element.none()
+              Some(err) ->
+                html.p(
                   [
-                    attr.id("account-password-form"),
-                    attr.action("#"),
-                    account_password_submitted(),
+                    attr.id("account-pw-error"),
+                    attr.role("alert"),
+                    attr.class("form-error"),
                   ],
-                  [
-                    #(
-                      "acct-pw-" <> int.to_string(state.account_pw_form_gen),
-                      html.div([], [
-                        html.label([], [
-                          html.text("Current password"),
-                          html.input([
-                            attr.id("account-current-password"),
-                            attr.name("current_password"),
-                            attr.type_("password"),
-                            attr.required(True),
-                            attr.attribute("autocomplete", "current-password"),
+                  [html.text(err)],
+                )
+            },
+            html.details(
+              [
+                attr.id("account-password-details"),
+                attr.class("account-password-box"),
+                attr.open(pw_open),
+              ],
+              [
+                html.summary([attr.class("account-password-summary")], [
+                  html.text("Change password"),
+                ]),
+                html.div([attr.class("account-password-body")], [
+                  keyed.element(
+                    "form",
+                    [
+                      attr.id("account-password-form"),
+                      attr.action("#"),
+                      account_password_submitted(),
+                    ],
+                    [
+                      #(
+                        "acct-pw-" <> int.to_string(state.account_pw_form_gen),
+                        html.div([], [
+                          html.label([], [
+                            html.text("Current password"),
+                            html.input([
+                              attr.id("account-current-password"),
+                              attr.name("current_password"),
+                              attr.type_("password"),
+                              attr.required(True),
+                              attr.attribute("autocomplete", "current-password"),
+                            ]),
                           ]),
-                        ]),
-                        html.label([], [
-                          html.text("New password (at least 10 characters)"),
-                          html.input([
-                            attr.id("account-new-password"),
-                            attr.name("new_password"),
-                            attr.type_("password"),
-                            attr.required(True),
-                            attr.attribute("minlength", "10"),
-                            attr.attribute("autocomplete", "new-password"),
+                          html.label([], [
+                            html.text("New password (at least 10 characters)"),
+                            html.input([
+                              attr.id("account-new-password"),
+                              attr.name("new_password"),
+                              attr.type_("password"),
+                              attr.required(True),
+                              attr.attribute("minlength", "10"),
+                              attr.attribute("autocomplete", "new-password"),
+                            ]),
                           ]),
-                        ]),
-                        html.label([], [
-                          html.text("Confirm new password"),
-                          html.input([
-                            attr.id("account-confirm-password"),
-                            attr.name("confirm_password"),
-                            attr.type_("password"),
-                            attr.required(True),
-                            attr.attribute("minlength", "10"),
-                            attr.attribute("autocomplete", "new-password"),
+                          html.label([], [
+                            html.text("Confirm new password"),
+                            html.input([
+                              attr.id("account-confirm-password"),
+                              attr.name("confirm_password"),
+                              attr.type_("password"),
+                              attr.required(True),
+                              attr.attribute("minlength", "10"),
+                              attr.attribute("autocomplete", "new-password"),
+                            ]),
                           ]),
+                          html.button(
+                            [
+                              attr.id("account-pw-submit"),
+                              attr.type_("submit"),
+                              attr.disabled(busy),
+                              ..busy_attrs(pw_saving)
+                            ],
+                            [
+                              html.text(case pw_saving {
+                                True -> "Saving…"
+                                False -> "Update password"
+                              }),
+                            ],
+                          ),
                         ]),
-                        html.button(
-                          [
-                            attr.id("account-pw-submit"),
-                            attr.type_("submit"),
-                            attr.disabled(busy),
-                            ..busy_attrs(pw_saving)
-                          ],
-                          [
-                            html.text(case pw_saving {
-                              True -> "Saving…"
-                              False -> "Update password"
-                            }),
-                          ],
-                        ),
-                      ]),
-                    ),
-                  ],
-                ),
-              ]),
-            ],
-          )
+                      ),
+                    ],
+                  ),
+                ]),
+              ],
+            ),
+          ])
         }
       },
       case has_account {
