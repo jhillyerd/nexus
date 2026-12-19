@@ -17,25 +17,13 @@
 
 import { createServer } from "node:http";
 
-/// How long the fake holds a utility-branch reply before streaming it.
-/// The browser suite stages a manual tag save inside this window so the
-/// registry/store both-provenance guard must refuse the late model apply
-/// (the freeze test) — the plain happy path just applies after it. Well
-/// under the server's SSE idle timeout, so the held stream never trips it.
-// Held long enough to cover organize's post-turn steps (rename + tags
-// save, ~seconds) so the freeze race is genuinely staged, and short
-// enough that the freeze test's sleep + the chips test's polls stay
-// quick. Raise it if a run ever records a manual save AFTER the reply
-// completed (the freeze test fails loudly on exactly that).
-export const UTILITY_REPLY_DELAY_MS = 15000;
-
-/// How many reasoning fragments the `case:reasoning_long` scenario streams
-/// (one line each, 80ms apart — ~12s): long enough that the live thinking
-/// block's body outgrows its 40vh cap while browser.spec.mjs is watching,
-/// with margin for its follow/pause/resume/reopen steps. Exported so the
+/// How many reasoning fragments the `case:reasoning_long` scenario streams.
+/// Batched across deterministic gates (`reasoning_long:paused`, `:resume`,
+/// `:reopen`, `:finish`) so browser.spec.mjs observes every follow/pause/
+/// resume/reopen/resize transition without wall-clock races. Exported so the
 /// suite's committed-tail check (`step ${REASONING_LONG_STEPS - 1}:`) moves
 /// with the loop bound instead of failing as an opaque poll timeout.
-export const REASONING_LONG_STEPS = 150;
+export const REASONING_LONG_STEPS = 60;
 
 /// Must mirror `src/nexus/thread/utility.gleam` `utility_token_cap` (and
 /// `e2e/browser.spec.mjs` `UTILITY_DELTA`): utility title/tags side calls are
@@ -51,7 +39,68 @@ export function startServices() {
       utilityTimeline: [],
       mcpHttpRequests: [],
       failRateLimit: true,
-      utilityDelayMs: UTILITY_REPLY_DELAY_MS,
+      gates: new Map(),
+    };
+
+    const getOrCreateGate = (name) => {
+      let g = state.gates.get(name);
+      if (!g) {
+        let release;
+        let markReached;
+        const promise = new Promise((r) => {
+          release = r;
+        });
+        const reached = new Promise((r) => {
+          markReached = r;
+        });
+        g = { promise, release, reached, markReached, released: false };
+        state.gates.set(name, g);
+      }
+      return g;
+    };
+
+    const armGate = (name) => {
+      const prev = state.gates.get(name);
+      if (prev && !prev.released) {
+        prev.released = true;
+        prev.markReached();
+        prev.release();
+      }
+      state.gates.delete(name);
+      getOrCreateGate(name);
+    };
+
+    const releaseGate = (name) => {
+      const g = state.gates.get(name);
+      if (g && !g.released) {
+        g.released = true;
+        g.markReached();
+        g.release();
+      }
+    };
+
+    const releaseAllGates = () => {
+      for (const g of state.gates.values()) {
+        if (!g.released) {
+          g.released = true;
+          g.markReached();
+          g.release();
+        }
+      }
+    };
+
+    const gateReached = (name, timeoutMs = 30_000) => {
+      const g = getOrCreateGate(name);
+      let timer;
+      return Promise.race([
+        g.reached,
+        new Promise((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`gateReached(${name}) timed out after ${timeoutMs}ms`)),
+            timeoutMs,
+          );
+        }),
+      ]).finally(() => clearTimeout(timer));
     };
 
     const doc = createServer((req, res) => {
@@ -339,15 +388,18 @@ export function startServices() {
             setRateLimitFail: (flag) => {
               state.failRateLimit = Boolean(flag);
             },
-            setUtilityDelayMs: (ms) => {
-              state.utilityDelayMs = ms;
-            },
-            close: () =>
-              Promise.all(
+            armGate,
+            releaseGate,
+            releaseAllGates,
+            gateReached,
+            close: () => {
+              releaseAllGates();
+              return Promise.all(
                 servers.map(
                   (s) => new Promise((done) => s.close(() => done())),
                 ),
-              ),
+              );
+            },
           });
         }
       });
@@ -395,6 +447,25 @@ function usageChunk({
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/// Pause a scripted scenario at a named gate if (and only if) the test armed
+/// it. Unarmed or already-released gates resolve immediately, and a client
+/// disconnect (`res` close) also unblocks the wait so cancelled turns never
+/// leak dangling handlers.
+async function waitGate(state, name, res) {
+  const g = state.gates.get(name);
+  if (!g || g.released) return;
+  g.markReached();
+  if (!res || res.destroyed || res.writableEnded) return;
+  await new Promise((resolve) => {
+    const done = () => {
+      res.off("close", done);
+      resolve();
+    };
+    res.once("close", done);
+    g.promise.then(done);
+  });
+}
 
 async function playScenario(res, request, state) {
   const lastUserIndex = request.messages.findLastIndex((m) => m.role === "user");
@@ -485,9 +556,9 @@ async function playScenario(res, request, state) {
   // list LED by a <script> payload tag so the suite can prove the UI
   // renders model tags as inert text nodes (the parser keeps the first
   // two corpus-absent tags — the K cap — so the payload must come first
-  // to land). Held for UTILITY_REPLY_DELAY_MS so the suite can save a
-  // manual tag set before the apply lands (the store guard must then
-  // refuse it).
+  // to land). The first utility reply is held on the `"utility:first"` gate
+  // when armed so the suite can save a manual tag set before the apply lands
+  // (the store guard must then refuse it).
   if (isUtility) {
     // Timeline entry: when the branch request arrived and when its held
     // reply finished streaming. The freeze test uses the pair to prove
@@ -495,7 +566,10 @@ async function playScenario(res, request, state) {
     // race it stages) instead of assuming the ordering.
     const timing = { requestedAt: Date.now(), completedAt: null };
     state.utilityTimeline.push(timing);
-    await sleep(state.utilityDelayMs);
+    if (state.utilityTimeline.length === 1) {
+      await waitGate(state, "utility:first", res);
+    }
+    if (res.destroyed || res.writableEnded) return;
     sse(res, chunk({ role: "assistant", content: "" }));
     await streamText("Fix login redirect loop");
     sse(res, chunk({ content: "\n" }));
@@ -539,11 +613,18 @@ async function playScenario(res, request, state) {
     case "reasoning": {
       // DeepSeek-R1 / vLLM shape: reasoning_content fragments stream before
       // any content, so the UI's live thinking block is exercised live and
-      // the committed block above.
+      // the committed block above. Held at `reasoning:live` while the test
+      // observes the open live block.
       sse(res, chunk({ role: "assistant", reasoning_content: "" }));
-      for (const part of ["weighing ", "the ", "evidence ", "carefully "]) {
+      for (const part of ["weighing ", "the "]) {
         sse(res, chunk({ reasoning_content: part }));
-        await sleep(350);
+        await sleep(10);
+      }
+      await waitGate(state, "reasoning:live", res);
+      if (res.destroyed || res.writableEnded) return;
+      for (const part of ["evidence ", "carefully "]) {
+        sse(res, chunk({ reasoning_content: part }));
+        await sleep(10);
       }
       await streamText("Reasoned answer from the scripted model.");
       sse(res, chunk({}, "stop"));
@@ -551,21 +632,33 @@ async function playScenario(res, request, state) {
       return;
     }
     case "reasoning_long": {
-      // Same reasoning_content shape, but long enough and slow enough that
-      // the live block's body outgrows its 40vh cap while the suite is
-      // watching: browser.spec.mjs asserts the body follows its own
-      // scroll container, pauses when the user scrolls it up, and resumes
-      // near its end. ~12s of stream at REASONING_LONG_STEPS x 80ms.
+      // Same reasoning_content shape, batched across deterministic gates so
+      // browser.spec.mjs asserts follow, scroll-up pause, paused-growth,
+      // resume, collapse/reopen, and viewport-restore-while-streaming without
+      // wall-clock races.
       sse(res, chunk({ role: "assistant", reasoning_content: "" }));
-      for (let i = 0; i < REASONING_LONG_STEPS; i++) {
-        sse(
-          res,
-          chunk({
-            reasoning_content: `step ${i}: weighing the evidence carefully, line by line\n`,
-          }),
-        );
-        await sleep(80);
-      }
+      const emitRange = async (start, end) => {
+        for (let i = start; i < end; i++) {
+          if (res.destroyed || res.writableEnded) return false;
+          sse(
+            res,
+            chunk({
+              reasoning_content: `step ${i}: weighing the evidence carefully, line by line\n`,
+            }),
+          );
+          await sleep(5);
+        }
+        return true;
+      };
+      if (!(await emitRange(0, 20))) return;
+      await waitGate(state, "reasoning_long:paused", res);
+      if (!(await emitRange(20, 32))) return;
+      await waitGate(state, "reasoning_long:resume", res);
+      if (!(await emitRange(32, 44))) return;
+      await waitGate(state, "reasoning_long:reopen", res);
+      if (!(await emitRange(44, 52))) return;
+      await waitGate(state, "reasoning_long:finish", res);
+      if (!(await emitRange(52, REASONING_LONG_STEPS))) return;
       await streamText("Reasoned answer from the scripted model.");
       sse(res, chunk({}, "stop"));
       finish();
@@ -573,10 +666,18 @@ async function playScenario(res, request, state) {
     }
     case "slow": {
       sse(res, chunk({ role: "assistant", content: "" }));
-      for (let i = 0; i < 40; i++) {
+      for (let i = 0; i < 3; i++) {
+        if (res.destroyed || res.writableEnded) return;
         sse(res, chunk({ content: `word${i} ` }));
-        await sleep(600);
+        await sleep(10);
       }
+      await waitGate(state, "slow:stop", res);
+      for (let i = 3; i < 40; i++) {
+        if (res.destroyed || res.writableEnded) return;
+        sse(res, chunk({ content: `word${i} ` }));
+        await sleep(50);
+      }
+      if (res.destroyed || res.writableEnded) return;
       sse(res, chunk({}, "stop"));
       finish();
       return;
@@ -588,6 +689,8 @@ async function playScenario(res, request, state) {
         await streamToolCall("web_fetch", JSON.stringify({ url: target }));
         finish();
       } else {
+        await waitGate(state, "fetch:round2", res);
+        if (res.destroyed || res.writableEnded) return;
         await streamText("Fetch complete: the document says nexus-e2e-doc.");
         sse(res, chunk({}, "stop"));
         finish();
@@ -595,8 +698,8 @@ async function playScenario(res, request, state) {
       return;
     }
     case "fetchslow": {
-      // fetch with a long pause before the final round's text, so the
-      // browser can reload MID-TURN with round 1's tool card already
+      // fetch held at `fetchslow:round2` before the final round's text, so
+      // the browser can reload MID-TURN with round 1's tool card already
       // broadcast — the in-flight replay (thread display mirror) case.
       const target = /https?:\/\/\S+/.exec(userText)?.[0] ?? "http://127.0.0.1/doc.json";
       if (!hasToolResult) {
@@ -604,7 +707,8 @@ async function playScenario(res, request, state) {
         await streamToolCall("web_fetch", JSON.stringify({ url: target }));
         finish();
       } else {
-        await sleep(8000);
+        await waitGate(state, "fetchslow:round2", res);
+        if (res.destroyed || res.writableEnded) return;
         await streamText("Fetch complete: the document says nexus-e2e-doc.");
         sse(res, chunk({}, "stop"));
         finish();

@@ -38,7 +38,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
-import { pgEnvFromUrl, resetDatabase as resetDb } from "./lib.mjs";
+import { beamArgs, pgEnvFromUrl, resetDatabase as resetDb } from "./lib.mjs";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const TOKEN = "smoke-token-node-" + Date.now();
@@ -242,7 +242,7 @@ function startNexus(providerPort, workspaceRoot) {
     NEXUS_SYSTEM_PROMPT: "You are nexus under node-protocol e2e test.",
     ...pgEnvFromUrl(DATABASE_URL),
   };
-  const child = spawn("gleam", ["run"], {
+  const child = spawn("erl", beamArgs(ROOT), {
     cwd: ROOT,
     env,
     stdio: ["ignore", "pipe", "pipe"],
@@ -253,6 +253,7 @@ function startNexus(providerPort, workspaceRoot) {
   collect(child.stdout);
   collect(child.stderr);
   return {
+    child,
     log: () => log.join(""),
     stop: () =>
       new Promise((done) => {
@@ -271,18 +272,27 @@ function startNexus(providerPort, workspaceRoot) {
   };
 }
 
-async function waitHealthy() {
-  await poll(
-    async () => {
-      try {
-        const res = await fetch(`${BASE}/healthz`);
-        return res.ok;
-      } catch {
-        return false;
-      }
-    },
-    { timeout: 60_000, message: "nexus never became healthy" },
-  );
+async function waitHealthy(nexus = null, timeoutMs = 60_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const dead =
+      nexus?.child &&
+      (nexus.child.exitCode !== null || nexus.child.signalCode !== null);
+    if (dead) {
+      const how = nexus.child.signalCode ?? `code ${nexus.child.exitCode}`;
+      const logs = nexus.log ? `\n--- nexus :${PORT} logs ---\n${nexus.log()}\n--- end ---` : "";
+      throw new Error(`nexus on :${PORT} exited prematurely (${how})${logs}`);
+    }
+    try {
+      const res = await fetch(`${BASE}/healthz`);
+      if (res.ok) return;
+    } catch {
+      /* not up yet */
+    }
+    await sleep(250);
+  }
+  const logs = nexus?.log ? `\n--- nexus :${PORT} logs ---\n${nexus.log()}\n--- end ---` : "";
+  throw new Error(`nexus on :${PORT} never became healthy${logs}`);
 }
 
 async function api(method, path, body) {
@@ -421,7 +431,7 @@ async function main() {
   await seedProvider(provider.port);
   const workspaceRoot = mkdtempSync(join(tmpdir(), "nexus-node-e2e-"));
   nexus = startNexus(provider.port, workspaceRoot);
-  await waitHealthy();
+  await waitHealthy(nexus);
 
   // --- Pairing + thread setup -------------------------------------------
   // Threads are bot-only: create a bot template with the desired toolset

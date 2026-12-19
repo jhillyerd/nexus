@@ -762,6 +762,11 @@ pub fn m3_page_autoscroll_script_test() {
     "return !(log.scrollTop < lastSetTop - 4);",
   ))
   should.be_false(string.contains(html, "if (e.deltaY < 0) unpin();"))
+  // Observable pin state on both #log and the live .reasoning-body lets
+  // browser tests assert pin transitions deterministically without relying
+  // on timing heuristics alone.
+  should.be_true(string.contains(html, "log.setAttribute('data-pinned', want)"))
+  should.be_true(string.contains(html, "el.setAttribute('data-pinned', want)"))
 }
 
 /// thread_js mirrors the selection into the address bar so a thread has
@@ -853,6 +858,10 @@ pub fn m3_page_thread_url_script_test() {
     ".thread-row[data-thread-id=\"' + safe + '\"] .thread-main",
   ))
   should.be_true(string.contains(html, "row.click();"))
+  // Unrelated childList mutations (e.g. a utility title arriving while a
+  // popstate channel reload is pending) must not re-fire writeUrl for an
+  // unchanged data-selected id.
+  should.be_true(string.contains(html, "if (id === lastId) return;"))
   // A hidden row (tag filter, archived hidden) is un-hidden first.
   should.be_true(string.contains(html, "getElementById('filter-clear')"))
   should.be_true(string.contains(html, "getElementById('show-archived')"))
