@@ -2129,7 +2129,7 @@ pub fn view_settings_page_structured_test() {
   let name_at = position_of(html, "class=\"provider-name\"")
   // The row badge specifically: the provider dialogs' compact summaries
   // (F13) also render ">keyless<" earlier in the DOM.
-  let badge_at = position_of(html, "badge \">keyless<")
+  let badge_at = position_of(html, "class=\"badge\">keyless<")
   // Presence first: position_of is -1 on a miss, and a -1 would make the
   // ordering comparisons below pass vacuously.
   should.be_true(head_at >= 0)
@@ -2142,7 +2142,7 @@ pub fn view_settings_page_structured_test() {
   should.be_true(badge_at < sub_at)
   // Editors are unmounted until opened; opening Add/Edit renders the
   // full-screen editor shell with an <h2> heading.
-  should_not_contain(html, ">Add provider<")
+  should_not_contain(html, "id=\"add-provider-editor\"")
   let adding =
     new_model()
     |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, False)]))
@@ -9646,9 +9646,10 @@ pub fn settings_wave1_bot_tabbed_dialog_and_workspace_fields_test() {
 
   // Closing the Add editor unmounts it and returns to the Bots list. The
   // editor is dirty here (workspace picks bumped it in Wave 6 F1), so
-  // the close goes through the unconditional footer Cancel.
+  // footer Cancel arms the discard guard (`F9`) and DiscardConfirmed closes it.
   let after_close =
     step(tools_failed, ui.Settings(ui_settings.BotAddCancelled))
+    |> step(ui.Settings(ui_settings.DiscardConfirmed))
     |> view_string
   should_not_contain(after_close, "id=\"add-bot-editor\"")
   should_contain(after_close, "id=\"add-bot\"")
@@ -9901,10 +9902,11 @@ pub fn settings_wave2_generation_keys_reset_on_cancel_save_and_tab_switch_test()
   let b_cancelled =
     step(
       b_failed,
-      // The dialog is dirty (the model draft), so the close rides the
-      // unconditional footer Cancel (Wave 6 F1).
+      // The dialog is dirty (the model draft), so footer Cancel arms the
+      // discard guard (`F9`) and DiscardConfirmed closes it.
       ui.Settings(ui_settings.BotEditCancelled("b1")),
     )
+    |> step(ui.Settings(ui_settings.DiscardConfirmed))
   b_cancelled.settings.bot_edit |> should.be_none
   b_cancelled.settings.edit_bot_gen |> should.equal(1)
   dict.get(b_cancelled.settings.bot_edit_model_drafts, "b1")
@@ -9958,8 +9960,9 @@ pub fn settings_wave2_generation_keys_reset_on_cancel_save_and_tab_switch_test()
       ui.Settings(ui_settings.BotDialogTabSelected(ui_settings.BotWorkspaceTab)),
     )
     |> step(ui.Settings(ui_settings.BotWorkspaceNetPicked(bot.NetHost)))
-    // Dirty dialog closes via the unconditional footer Cancel (Wave 6 F1).
+    // Dirty dialog: footer Cancel arms discard guard (`F9`); DiscardConfirmed closes it.
     |> step(ui.Settings(ui_settings.BotAddCancelled))
+    |> step(ui.Settings(ui_settings.DiscardConfirmed))
   add_b_cancelled.settings.bots_open |> should.be_false
   add_b_cancelled.settings.add_bot_form_gen |> should.equal(1)
   add_b_cancelled.settings.bot_add_model_draft |> should.equal("")
@@ -10787,9 +10790,11 @@ pub fn settings_wave3_copy_clarity_use_context_window_and_workspace_gc_test() {
   |> should_contain("value=\"131072\"")
 
   // Cancelling clears bot_cw_draft so reopening starts blank. The
-  // dialog is dirty (the Use-X fill bumped it, Wave 6 F1), so the close
-  // rides the unconditional footer Cancel.
-  let cancelled = step(applied, ui.Settings(ui_settings.BotAddCancelled))
+  // dialog is dirty (the Use-X fill bumped it, Wave 6 F1), so footer
+  // Cancel arms the discard guard (`F9`) and DiscardConfirmed closes it.
+  let cancelled =
+    step(applied, ui.Settings(ui_settings.BotAddCancelled))
+    |> step(ui.Settings(ui_settings.DiscardConfirmed))
   cancelled.settings.bot_cw_draft |> should.be_none
 
   // Out-of-range provider-reported context length keeps text hint without a broken Use button.
@@ -11035,11 +11040,11 @@ pub fn settings_wave5_nav_counts_disclosure_and_header_test() {
   // unmounted editor.
   should_contain(
     base,
-    "aria-expanded=\"false\" class=\"settings-add-btn\" id=\"add-provider\" type=\"button\">Add</button>",
+    "aria-expanded=\"false\" class=\"settings-add-btn\" id=\"add-provider\" type=\"button\">Add provider</button>",
   )
   should_contain(
     base,
-    "aria-expanded=\"false\" class=\"settings-add-btn\" id=\"add-bot\" title=\"Add a new bot\" type=\"button\">Add</button>",
+    "aria-expanded=\"false\" class=\"settings-add-btn\" id=\"add-bot\" title=\"Add a new bot\" type=\"button\">Add bot</button>",
   )
   // Without a provider #add-bot is disabled.
   let no_provider_bot =
@@ -11079,7 +11084,7 @@ pub fn settings_wave5_nav_counts_disclosure_and_header_test() {
   should_contain(adding, "Back to Providers")
   should_contain(
     adding,
-    "aria-expanded=\"false\" class=\"settings-add-btn\" id=\"add-bot\" title=\"Add a new bot\" type=\"button\">Add</button>",
+    "aria-expanded=\"false\" class=\"settings-add-btn\" id=\"add-bot\" title=\"Add a new bot\" type=\"button\">Add bot</button>",
   )
 
   // F8 (chat side): the header goes back to plain — no class, thread
@@ -11246,11 +11251,16 @@ pub fn settings_wave6_discard_guard_add_dialog_test() {
   closed.settings.add_provider_form_gen
   |> should.equal(armed.settings.add_provider_form_gen + 1)
 
-  // The footer Cancel is UNCONDITIONAL: even dirty it closes at once —
-  // a deliberate click is the conventional discard.
+  // Footer Cancel routes through `guard_close` when dirty (`F9`): first click
+  // arms the discard confirm, and DiscardConfirmed (or a second Cancel) closes.
   let open2 = step(base, ui.Settings(ui_settings.AddToggled))
   let dirty2 = step(open2, ui.Settings(ui_settings.DialogTouched))
-  let cancelled = step(dirty2, ui.Settings(ui_settings.AddCancelled))
+  let cancel_armed = step(dirty2, ui.Settings(ui_settings.AddCancelled))
+  cancel_armed.settings.open |> should.be_true
+  cancel_armed.settings.dialog_dirty |> should.be_true
+  cancel_armed.settings.discard_pending
+  |> should.equal(Some(ui_settings.DiscardClose(ui_settings.AddCancelled)))
+  let cancelled = step(cancel_armed, ui.Settings(ui_settings.DiscardConfirmed))
   cancelled.settings.open |> should.be_false
   cancelled.settings.dialog_dirty |> should.be_false
   cancelled.settings.discard_pending |> should.be_none
@@ -12875,7 +12885,8 @@ pub fn settings_mcp_oauth_ui_flows_and_no_secret_leak_test() {
   should_contain(html, ">Connect</a>")
   should_not_contain(html, "Disconnect OAuth for MCP server home_assistant")
 
-  should_contain(html, "OAuth: connected · expires 2026-")
+  should_contain(html, "OAuth: connected · ")
+  should_contain(html, "<time class=\"ts\" data-epoch=\"1797537600\"")
   should_contain(html, "href=\"/mcp/linear/oauth/start\"")
   should_contain(html, ">Reconnect</a>")
   should_not_contain(html, "Disconnect OAuth for MCP server linear")
@@ -13670,7 +13681,12 @@ pub fn ui_account_and_users_api_keys_test() {
       admin_in_users,
       ui.Settings(ui_settings.UserApiKeyRevokeArmed("key_bob_1")),
     )
-  should_contain(view_string(armed), "Confirm revoke")
+  let armed_html = view_string(armed)
+  should_contain(
+    armed_html,
+    "Revoke API key &quot;bob-script&quot;? Scripts using it will lose access immediately.",
+  )
+  should_contain(armed_html, "data-confirm-cancel")
 }
 
 /// Settings shell remediation (nexus-5gxk):
@@ -14462,7 +14478,8 @@ pub fn settings_final_polish_pass_f8p2_f12_to_f15_test() {
     acct_pw_err_html,
     "<details class=\"account-password-box\" id=\"account-password-details\" open>",
   )
-  should_contain(acct_pw_err_html, "id=\"account-pw-error\"")
+  should_contain(acct_pw_err_html, "id=\"settings-alert\"")
+  should_not_contain(acct_pw_err_html, "id=\"account-pw-error\"")
 
   // Auto-opens while password change is in flight.
   let acct_pw_busy =
@@ -14602,4 +14619,268 @@ pub fn settings_final_polish_pass_f8p2_f12_to_f15_test() {
     sheet,
     "#app .api-key-create-fields { display: grid;\n    grid-template-columns: minmax(0, 1.5fr) minmax(7rem, 1fr) minmax(7rem, 1fr) auto;",
   )
+}
+
+/// Settings UI re-critique P0/P1 fixes (F1-F6, F9, F10):
+/// - F1 (P0): `<a class="ctl" role="button">` resets Pico's solid blue fill and
+///   adds solid `:focus-visible` outline in `page.css()`.
+/// - F2/F10: `api_key_row` Revoke & `user_row` Delete use `.confirm-delete`
+///   strips with `keep_button`, `.api-key-row` is in `inline_focus_js`, and
+///   `PendingOp` tracks `DeletingUser`, `RevokingApiKey`, and `UpdatingUserRole`.
+/// - F3: Users, Account password, and Account API key errors route through
+///   `#settings-alert` (suppressed while `user_add_editor` displays inline).
+/// - F4: `.badge.err` for `Errored(_)` plugin/MCP rows, `.badge.off` for
+///   disabled users & expired API keys, standardized Add CTAs.
+/// - F5: API key & MCP OAuth timestamps render as `<time class="ts" ...>`
+///   handled by `timestamps_js` (including `futureLabel`).
+/// - F6/F10: admin password `autocomplete`, `"Sign out"` separation, Signal
+///   Blue primary submit styling on `#account-pw-submit` and `#api-key-create-submit`.
+/// - F9: editor footer `Cancel` routes through `guard_close` when dirty.
+pub fn settings_recritique_p0_p1_f1_to_f6_f9_f10_test() {
+  let doc = page.html()
+  let sheet = doc
+
+  // F1 (P0): MCP OAuth `<a class="ctl" role="button">` contrast & focus-visible.
+  should_contain(sheet, "#app a:where(.ctl) {")
+  should_contain(sheet, "--pico-color: inherit; color: inherit;")
+  should_contain(sheet, "text-decoration: none;")
+  should_contain(sheet, "#app a:where(.ctl:hover) {")
+  should_contain(sheet, "#app a:where(.ctl):focus-visible {")
+
+  // F2: `.api-key-row` in `inline_focus_js` and `.confirm-inline` removed.
+  should_contain(doc, ".user-row, .api-key-row, .account-sessions-actions")
+  should_not_contain(sheet, ".confirm-inline")
+
+  // F5: `timestamps_js` handles expiry timestamps (`data-future`) including
+  // past-expiry transition (`expired ...`).
+  should_contain(doc, "var expiryLabel = function (ms)")
+  should_contain(doc, "if (ms <= 0) return 'expired ' + label(-ms);")
+  should_contain(doc, "el.hasAttribute('data-future')")
+
+  // F6/F10: primary submit styling & Sign out separation.
+  should_contain(
+    sheet,
+    "#app #account-pw-submit, #app #api-key-create-submit { align-self: flex-start; margin-top: .15rem;\n  background: var(--pico-primary-background); border-color: var(--pico-primary-border);\n  color: var(--pico-primary-inverse); font-weight: 600; }",
+  )
+  should_contain(
+    sheet,
+    ".account-sessions-actions button + .account-logout-form { margin-left: auto; }",
+  )
+  should_contain(sheet, "#app #account-logout:hover:not(:disabled),")
+
+  // F4: `.badge.err` CSS rule at settings-page specificity.
+  should_contain(
+    sheet,
+    ".badge.err, #app .settings-page .badge.err { color: var(--nexus-status-err);",
+  )
+
+  // F4: standardized Add CTAs across all 4 tabs.
+  let nav_html =
+    new_model()
+    |> step(ui.ProvidersLoaded([prov("p1", "bifrost", True, True)]))
+    |> step(ui.SettingsToggled)
+    |> view_string
+  should_contain(nav_html, "id=\"add-provider\"")
+  should_contain(nav_html, ">Add provider</button>")
+  should_contain(nav_html, "id=\"add-bot\"")
+  should_contain(nav_html, ">Add bot</button>")
+  should_contain(nav_html, "id=\"add-mcp-btn\"")
+  should_contain(nav_html, ">Add MCP server</button>")
+  should_contain(nav_html, "id=\"user-add-toggle\"")
+  should_contain(nav_html, ">Add user</button>")
+
+  // F4: `Errored(_)` uses `.badge.err` on both plugin_row and mcp_row.
+  let errored_plugin =
+    plugin_registry.PluginInfo(
+      name: "broken_plug",
+      title: "Broken Plugin",
+      description: "Test",
+      enabled: True,
+      status: plugin_registry.Errored("boom"),
+      tools: [],
+      config_schema: [],
+      settings: dict.new(),
+      configured_secrets: [],
+    )
+  let errored_mcp =
+    mcp_registry.McpServerInfo(
+      name: "broken_mcp",
+      enabled: True,
+      status: mcp_registry.Errored("conn refused"),
+      transport: mcp_registry.HttpInfo(
+        url: "https://mcp.example.com",
+        configured_header_names: [],
+        auth_mode: mcp_registry.StaticHeaders,
+        oauth: None,
+      ),
+      timeout_ms: None,
+      tools: [],
+    )
+  let err_badges_html =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.PluginsLoaded(1, [errored_plugin]))
+    |> step(ui.McpLoaded(1, [errored_mcp]))
+    |> view_string
+  should_contain(err_badges_html, "class=\"badge err\">error</span>")
+  should_not_contain(err_badges_html, "class=\"badge off\">error</span>")
+
+  // F2 + F3 + F4 + F5 + F6 + F10 on Users tab.
+  let disabled_acct =
+    auth.Account(
+      id: "acct_dis",
+      username: "bob",
+      password_hash: "hash",
+      role: auth.Member,
+      created_at: 1_700_000_000,
+      updated_at: 1_700_000_000,
+      disabled_at: Some(1_700_000_100),
+    )
+  let expired_key =
+    auth.ApiKeyRecord(
+      id: "key_exp",
+      account_id: "acct_dis",
+      name: "old-ci",
+      key_prefix: "deadbeef",
+      token_hash: "hash",
+      role: auth.Member,
+      created_at: 1_700_000_000,
+      expires_at: Some(1_700_000_500),
+      last_used_at: Some(1_700_000_200),
+    )
+  let users_base =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.UsersTab)))
+    |> step(ui.AccountsLoaded(2, [disabled_acct]))
+    |> step(ui.ApiKeysLoaded(2, [expired_key]))
+  let users_html = view_string(users_base)
+  // F4: disabled user and expired API key use `.badge.off`.
+  should_contain(users_html, "class=\"badge off\">disabled</span>")
+  should_contain(users_html, "class=\"badge off\">expired</span>")
+  // F5: API key timestamps use `<time class="ts" ... data-epoch=...>`.
+  should_contain(users_html, "<time class=\"ts\" data-epoch=\"1700000200\"")
+  should_contain(users_html, "<time class=\"ts\" data-epoch=\"1700000500\"")
+
+  // F2: User Delete uses `.confirm-delete` strip and `DeletingUser` PendingOp.
+  let del_armed =
+    step(users_base, ui.Settings(ui_settings.UserDeleteArmed("acct_dis")))
+  let del_armed_html = view_string(del_armed)
+  should_contain(
+    del_armed_html,
+    "Delete bob? This permanently removes the account and its API keys.",
+  )
+  should_contain(del_armed_html, "data-confirm-cancel")
+  let del_busy =
+    step(del_armed, ui.Settings(ui_settings.UserDeleteConfirmed("acct_dis")))
+  del_busy.settings.pending_op
+  |> should.equal(Some(ui_settings.DeletingUser("acct_dis")))
+  let del_busy_html = view_string(del_busy)
+  should_contain(del_busy_html, "aria-busy=\"true\"")
+  should_contain(del_busy_html, ">Deleting…</button>")
+  // Duplicate delete/role ops are ignored while busy.
+  let del_dup =
+    step(
+      del_busy,
+      ui.Settings(ui_settings.UserRoleChanged("acct_dis", "admin")),
+    )
+  del_dup.settings.pending_op
+  |> should.equal(Some(ui_settings.DeletingUser("acct_dis")))
+  // Error from delete routes into `#settings-alert` (F3), not `#users-error`.
+  let del_err =
+    step(del_busy, ui.Settings(ui_settings.UserDeleted("acct_dis", Ok(False))))
+  del_err.settings.pending_op |> should.be_none
+  let del_err_html = view_string(del_err)
+  should_contain(del_err_html, "id=\"settings-alert\"")
+  should_contain(del_err_html, "Cannot delete the last active admin account.")
+  should_not_contain(del_err_html, "id=\"users-error\"")
+  // Dismissing `#settings-alert` clears `user_last_error`.
+  let del_dismissed = step(del_err, ui.Settings(ui_settings.ErrorDismissed))
+  del_dismissed.settings.user_last_error |> should.be_none
+  should_not_contain(view_string(del_dismissed), "id=\"settings-alert\"")
+
+  // F10: `UpdatingUserRole` PendingOp disables Role `<select>` with `aria-busy`.
+  let role_busy =
+    step(
+      users_base,
+      ui.Settings(ui_settings.UserRoleChanged("acct_dis", "admin")),
+    )
+  role_busy.settings.pending_op
+  |> should.equal(Some(ui_settings.UpdatingUserRole("acct_dis")))
+  should_contain(
+    view_string(role_busy),
+    "aria-busy=\"true\" aria-label=\"Role for bob\" disabled",
+  )
+
+  // F2: `RevokingApiKey` PendingOp shows `"Revoking…"` and `aria-busy="true"`.
+  let revoke_busy =
+    users_base
+    |> step(ui.Settings(ui_settings.UserApiKeyRevokeArmed("key_exp")))
+    |> step(ui.Settings(ui_settings.UserApiKeyRevokeConfirmed("key_exp")))
+  revoke_busy.settings.pending_op
+  |> should.equal(Some(ui_settings.RevokingApiKey("key_exp")))
+  should_contain(view_string(revoke_busy), ">Revoking…</button>")
+
+  // F6: `autocomplete` on `#user-add-username`, `#user-add-password`, and
+  // inline password reset; F3: `#settings-alert` suppressed while
+  // `user_add_editor` displays inline error.
+  let user_add_open =
+    users_base
+    |> step(ui.Settings(ui_settings.UserAddToggled))
+  let user_add_html = view_string(user_add_open)
+  should_contain(user_add_html, "autocomplete=\"off\"")
+  should_contain(user_add_html, "autocomplete=\"new-password\"")
+  let user_add_err =
+    step(
+      user_add_open,
+      ui.Settings(ui_settings.UserCreated("bob", Error("store is unavailable"))),
+    )
+  let user_add_err_html = view_string(user_add_err)
+  should_contain(user_add_err_html, "id=\"users-error\"")
+  should_not_contain(user_add_err_html, "id=\"settings-alert\"")
+
+  let reset_pw_html =
+    step(users_base, ui.Settings(ui_settings.UserResetPwToggled("acct_dis")))
+    |> view_string
+  should_contain(
+    reset_pw_html,
+    "aria-label=\"New password for bob\" autocomplete=\"new-password\"",
+  )
+
+  // F3 + F6 on Account tab: API key error routes to `#settings-alert`, and
+  // Sign out form carries `.account-logout-form`.
+  let acct_principal =
+    auth.Principal(
+      account_id: Some("acct_1"),
+      username: "alice",
+      role: auth.Member,
+      method: auth.SessionCookie("tok_1"),
+    )
+  let acct_base =
+    new_model()
+    |> fn(m) { ui.Model(..m, principal: acct_principal) }
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.AccountTab)))
+  should_contain(view_string(acct_base), "class=\"account-logout-form\"")
+  let acct_key_err =
+    step(
+      acct_base,
+      ui.Settings(ui_settings.AccountApiKeyRevoked("k1", Ok(False))),
+    )
+  let acct_key_err_html = view_string(acct_key_err)
+  should_contain(acct_key_err_html, "id=\"settings-alert\"")
+  should_contain(acct_key_err_html, "API key not found.")
+  should_not_contain(acct_key_err_html, "id=\"api-key-error\"")
+
+  // F9: dirty `UserAddCancelled` routes through `guard_close`.
+  let dirty_user_cancel =
+    user_add_open
+    |> step(ui.Settings(ui_settings.DialogTouched))
+    |> step(ui.Settings(ui_settings.UserAddCancelled))
+  dirty_user_cancel.settings.user_add_open |> should.be_true
+  dirty_user_cancel.settings.discard_pending
+  |> should.equal(Some(ui_settings.DiscardClose(ui_settings.UserAddCancelled)))
+  let confirmed_user_cancel =
+    step(dirty_user_cancel, ui.Settings(ui_settings.DiscardConfirmed))
+  confirmed_user_cancel.settings.user_add_open |> should.be_false
 }
