@@ -14942,7 +14942,7 @@ pub fn settings_recritique_p2_p3_polish_test() {
   )
   should_contain(
     sheet,
-    "if (e.key === 's' || e.key === 'S') e.preventDefault();",
+    "if (e.key === 's' || e.key === 'S') e.preventDefault();\n      if (e.repeat) return;",
   )
   should_contain(sheet, "form.requestSubmit(submitBtn)")
 
