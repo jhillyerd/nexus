@@ -14818,8 +14818,25 @@ pub fn settings_recritique_p0_p1_f1_to_f6_f9_f10_test() {
     |> step(ui.Settings(ui_settings.UserApiKeyRevokeArmed("key_exp")))
     |> step(ui.Settings(ui_settings.UserApiKeyRevokeConfirmed("key_exp")))
   revoke_busy.settings.pending_op
-  |> should.equal(Some(ui_settings.RevokingApiKey("key_exp")))
+  |> should.equal(
+    Some(ui_settings.RevokingApiKey("key_exp", ui_settings.UsersTab)),
+  )
   should_contain(view_string(revoke_busy), ">Revoking…</button>")
+
+  // Revoke timeout routes by operation origin (UsersTab), not current tab.
+  let revoke_timed_out =
+    revoke_busy
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.AccountTab)))
+    |> step(
+      ui.Settings(ui_settings.PendingOpTimedOut(
+        revoke_busy.settings.pending_op_gen,
+      )),
+    )
+  revoke_timed_out.settings.user_last_error
+  |> should.equal(Some(
+    "Could not revoke API key: operation timed out — please retry",
+  ))
+  revoke_timed_out.settings.api_key_error |> should.be_none
 
   // F6: `autocomplete` on `#user-add-username`, `#user-add-password`, and
   // inline password reset; F3: `#settings-alert` suppressed while
@@ -14871,6 +14888,25 @@ pub fn settings_recritique_p0_p1_f1_to_f6_f9_f10_test() {
   should_contain(acct_key_err_html, "id=\"settings-alert\"")
   should_contain(acct_key_err_html, "API key not found.")
   should_not_contain(acct_key_err_html, "id=\"api-key-error\"")
+
+  // Account password error is cleared when a later API key revocation fails
+  // (no stale password error shadowing the newer API key error), and Account
+  // operation failures remain visible even when a load error is in shell_error.
+  let acct_with_load_and_pw_err =
+    acct_base
+    |> fn(m) { ui.Model(..m, settings_error: Some("Could not load API keys.")) }
+    |> step(
+      ui.Settings(ui_settings.AccountPasswordChanged(Error("bad password"))),
+    )
+  let acct_pw_over_load_html = view_string(acct_with_load_and_pw_err)
+  should_contain(acct_pw_over_load_html, "bad password")
+  let acct_revoke_over_pw =
+    step(
+      acct_with_load_and_pw_err,
+      ui.Settings(ui_settings.AccountApiKeyRevoked("k1", Ok(False))),
+    )
+  acct_revoke_over_pw.settings.account_pw_error |> should.be_none
+  should_contain(view_string(acct_revoke_over_pw), "API key not found.")
 
   // F9: dirty `UserAddCancelled` routes through `guard_close`.
   let dirty_user_cancel =

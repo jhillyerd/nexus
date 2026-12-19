@@ -237,7 +237,7 @@ pub type PendingOp {
   ResettingUserPassword(id: String)
   DisablingUser(id: String)
   DeletingUser(id: String)
-  RevokingApiKey(id: String)
+  RevokingApiKey(id: String, origin: SettingsTab)
   UpdatingUserRole(id: String)
 }
 
@@ -2675,6 +2675,7 @@ fn update_authorized(
                 pending_op: None,
                 pending_op_gen: next_gen,
                 account_pw_error: Some("Password change " <> reason <> "."),
+                api_key_error: None,
                 status_notice: None,
               ),
               effect.none(),
@@ -2750,35 +2751,31 @@ fn update_authorized(
               effect.none(),
               [],
             )
-            RevokingApiKey(_) ->
-              case state.tab {
-                UsersTab -> #(
-                  State(
-                    ..state,
-                    pending_op: None,
-                    pending_op_gen: next_gen,
-                    api_key_confirm_revoke: None,
-                    user_last_error: Some(
-                      "Could not revoke API key: " <> reason,
-                    ),
-                    status_notice: None,
-                  ),
-                  effect.none(),
-                  [],
-                )
-                _ -> #(
-                  State(
-                    ..state,
-                    pending_op: None,
-                    pending_op_gen: next_gen,
-                    api_key_confirm_revoke: None,
-                    api_key_error: Some("Could not revoke API key: " <> reason),
-                    status_notice: None,
-                  ),
-                  effect.none(),
-                  [],
-                )
-              }
+            RevokingApiKey(_, UsersTab) -> #(
+              State(
+                ..state,
+                pending_op: None,
+                pending_op_gen: next_gen,
+                api_key_confirm_revoke: None,
+                user_last_error: Some("Could not revoke API key: " <> reason),
+                status_notice: None,
+              ),
+              effect.none(),
+              [],
+            )
+            RevokingApiKey(_, _) -> #(
+              State(
+                ..state,
+                pending_op: None,
+                pending_op_gen: next_gen,
+                api_key_confirm_revoke: None,
+                account_pw_error: None,
+                api_key_error: Some("Could not revoke API key: " <> reason),
+                status_notice: None,
+              ),
+              effect.none(),
+              [],
+            )
           }
         }
         _, _ -> #(state, effect.none(), [])
@@ -3482,6 +3479,7 @@ fn update_authorized(
                 account_pw_error: Some(
                   "Password change is unavailable for static token sessions.",
                 ),
+                api_key_error: None,
               ),
               effect.none(),
               [],
@@ -3489,7 +3487,11 @@ fn update_authorized(
             Some(account_id) ->
               case auth.valid_password(next_pw), next_pw == confirm {
                 Error(msg), _ -> #(
-                  State(..state, account_pw_error: Some(msg)),
+                  State(
+                    ..state,
+                    account_pw_error: Some(msg),
+                    api_key_error: None,
+                  ),
                   effect.none(),
                   [],
                 )
@@ -3497,6 +3499,7 @@ fn update_authorized(
                   State(
                     ..state,
                     account_pw_error: Some("New passwords do not match."),
+                    api_key_error: None,
                   ),
                   effect.none(),
                   [],
@@ -3588,7 +3591,7 @@ fn update_authorized(
                       Nil
                     })
                   arm_pending(
-                    State(..state, account_pw_error: None),
+                    State(..state, account_pw_error: None, api_key_error: None),
                     ChangingAccountPassword,
                     eff,
                   )
@@ -3616,6 +3619,7 @@ fn update_authorized(
         ..state,
         pending_op: None,
         account_pw_error: Some(reason),
+        api_key_error: None,
         status_notice: None,
       ),
       effect.none(),
@@ -4229,6 +4233,7 @@ fn update_authorized(
             None -> #(
               State(
                 ..state,
+                account_pw_error: None,
                 api_key_error: Some(
                   "API key creation is unavailable for static token sessions.",
                 ),
@@ -4244,17 +4249,29 @@ fn update_authorized(
                 parse_api_key_expiry(expiry_days_raw, now_s)
               {
                 Error(msg), _, _ -> #(
-                  State(..state, api_key_error: Some(msg)),
+                  State(
+                    ..state,
+                    account_pw_error: None,
+                    api_key_error: Some(msg),
+                  ),
                   effect.none(),
                   [],
                 )
                 Ok(_), Error(msg), _ -> #(
-                  State(..state, api_key_error: Some(msg)),
+                  State(
+                    ..state,
+                    account_pw_error: None,
+                    api_key_error: Some(msg),
+                  ),
                   effect.none(),
                   [],
                 )
                 Ok(_), Ok(_), Error(msg) -> #(
-                  State(..state, api_key_error: Some(msg)),
+                  State(
+                    ..state,
+                    account_pw_error: None,
+                    api_key_error: Some(msg),
+                  ),
                   effect.none(),
                   [],
                 )
@@ -4263,6 +4280,7 @@ fn update_authorized(
                     False -> #(
                       State(
                         ..state,
+                        account_pw_error: None,
                         api_key_error: Some(
                           "Cannot mint a key with a higher role than your account.",
                         ),
@@ -4354,6 +4372,7 @@ fn update_authorized(
       State(
         ..state,
         api_key_creating: False,
+        account_pw_error: None,
         api_key_error: Some(reason),
         status_notice: None,
       ),
@@ -4371,7 +4390,12 @@ fn update_authorized(
       case option.is_some(state.pending_op) {
         True -> #(state, effect.none(), [])
         False -> #(
-          State(..state, api_key_confirm_revoke: Some(id), api_key_error: None),
+          State(
+            ..state,
+            api_key_confirm_revoke: Some(id),
+            account_pw_error: None,
+            api_key_error: None,
+          ),
           effect.none(),
           [],
         )
@@ -4408,8 +4432,8 @@ fn update_authorized(
               Nil
             })
           arm_pending(
-            State(..state, api_key_error: None),
-            RevokingApiKey(id),
+            State(..state, account_pw_error: None, api_key_error: None),
+            RevokingApiKey(id, AccountTab),
             eff,
           )
         }
@@ -4438,6 +4462,7 @@ fn update_authorized(
           True -> None
           False -> state.api_key_confirm_revoke
         },
+        account_pw_error: None,
         api_key_error: Some("API key not found."),
         status_notice: None,
       ),
@@ -4453,6 +4478,7 @@ fn update_authorized(
           True -> None
           False -> state.api_key_confirm_revoke
         },
+        account_pw_error: None,
         api_key_error: Some("Could not revoke API key: " <> reason),
         status_notice: None,
       ),
@@ -4499,7 +4525,7 @@ fn update_authorized(
             })
           arm_pending(
             State(..state, user_last_error: None),
-            RevokingApiKey(id),
+            RevokingApiKey(id, UsersTab),
             eff,
           )
         }
@@ -4820,31 +4846,33 @@ fn settings_alert_banner(
           }
       }
   }
-  let banner_text = case shell_error, inline_covered {
-    Some(text), Some(covered) if text == covered -> None
-    Some(text), _ -> Some(text)
-    None, Some(_) -> None
-    None, None ->
-      case active_tab {
-        ProvidersTab ->
-          option.map(state.last_error, fn(err) {
-            "provider operation failed: " <> err
-          })
-        BotsTab ->
-          option.map(state.bot_last_error, fn(err) {
-            "bot operation failed: " <> err
-          })
-        PluginsTab ->
-          option.map(state.plugin_last_error, fn(err) {
-            "plugin operation failed: " <> err
-          })
-        McpTab ->
-          option.map(state.mcp_last_error, fn(err) {
-            "MCP server operation failed: " <> err
-          })
-        UsersTab -> state.user_last_error
-        AccountTab -> option.or(state.account_pw_error, state.api_key_error)
-      }
+  let tab_error = case active_tab {
+    ProvidersTab ->
+      option.map(state.last_error, fn(err) {
+        "provider operation failed: " <> err
+      })
+    BotsTab ->
+      option.map(state.bot_last_error, fn(err) {
+        "bot operation failed: " <> err
+      })
+    PluginsTab ->
+      option.map(state.plugin_last_error, fn(err) {
+        "plugin operation failed: " <> err
+      })
+    McpTab ->
+      option.map(state.mcp_last_error, fn(err) {
+        "MCP server operation failed: " <> err
+      })
+    UsersTab -> state.user_last_error
+    AccountTab -> option.or(state.account_pw_error, state.api_key_error)
+  }
+  let banner_text = case shell_error, inline_covered, tab_error {
+    Some(text), Some(covered), _ if text == covered -> None
+    Some(text), Some(_), _ -> Some(text)
+    None, Some(_), _ -> None
+    _, None, Some(err) -> Some(err)
+    Some(text), None, None -> Some(text)
+    None, None, None -> None
   }
   case banner_text {
     None -> element.none()
@@ -5479,7 +5507,10 @@ fn api_key_row(
   on_cancel: Msg,
 ) -> Element(Msg) {
   let confirming = state.api_key_confirm_revoke == Some(k.id)
-  let revoking = state.pending_op == Some(RevokingApiKey(k.id))
+  let revoking = case state.pending_op {
+    Some(RevokingApiKey(id, _)) if id == k.id -> True
+    _ -> False
+  }
   let busy = option.is_some(state.pending_op)
   let expired = !auth.api_key_live(k, now_s)
   let effective_role = auth.clamp_role(k.role, owner_role)
