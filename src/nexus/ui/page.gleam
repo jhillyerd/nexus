@@ -1687,18 +1687,21 @@ fn settings_editor_js() -> String {
   <> "})();"
 }
 
-/// Global operator keyboard shortcuts (Wave 6 F19):
+/// Global operator keyboard shortcuts (Wave 6 F19; Settings polish F13):
 /// - `/` (outside inputs) or `Mod+K` (`Cmd+K` / `Ctrl+K`): focus `#tag-filter`
 ///   (opening the mobile drawer first when `#sidebar` is collapsed);
+/// - `Mod+,` (`Cmd+,` / `Ctrl+,`): toggle Settings (`#settings`);
 /// - `n` (outside inputs): start a new thread (`#new-thread`);
 /// - `i` (outside inputs): open Thread Info (`#info-btn`);
 /// - `?` (outside inputs): toggle the compact `#shortcuts-legend` disclosure;
-/// - `Escape`: defers to `dialog_js` (open `<dialog>`), `inline_focus_js`
-///   (open inline sidebar editors), and `combobox_js` (`.combo-wrap`) so
-///   `Escape` is never double-handled; otherwise dismisses the mobile sidebar
-///   drawer (restoring focus to `#drawer-toggle`), collapses `#shortcuts-legend`
-///   when focused inside it, or clicks `#stop` while streaming/compacting when
-///   outside inputs (or in an empty `#input`).
+/// - `Escape`: defers to `dialog_js` (open `<dialog>`), `settings_editor_js`
+///   (open full-screen Settings editors), `inline_focus_js` (open inline
+///   sidebar editors), and `combobox_js` (`.combo-wrap`) so `Escape` is never
+///   double-handled; otherwise dismisses the mobile sidebar drawer (restoring
+///   focus to `#drawer-toggle`), collapses `#shortcuts-legend` when focused
+///   inside it, returns to Chat (`#settings`) when in Settings outside inputs
+///   with no active full-screen editor, or clicks `#stop` while
+///   streaming/compacting when outside inputs (or in an empty `#input`).
 /// Static and token-free.
 fn shortcuts_js() -> String {
   "(function () {\n"
@@ -1723,6 +1726,13 @@ fn shortcuts_js() -> String {
   <> "    var tag = el.tagName ? el.tagName.toUpperCase() : '';\n"
   <> "    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;\n"
   <> "    return !!(el.closest && el.closest('[contenteditable=\"true\"], [contenteditable=\"\"]'));\n"
+  <> "  };\n"
+  <> "  var hasActiveSettingsEditor = function (root) {\n"
+  <> "    var eds = root.querySelectorAll('[data-settings-editor=\"true\"]');\n"
+  <> "    for (var i = 0; i < eds.length; i++) {\n"
+  <> "      if (isVisible(eds[i]) && !(eds[i].closest && eds[i].closest('[hidden]'))) return true;\n"
+  <> "    }\n"
+  <> "    return false;\n"
   <> "  };\n"
   <> "  var waitForVisible = function (root, findEl, action) {\n"
   <> "    cancelPending();\n"
@@ -1799,7 +1809,16 @@ fn shortcuts_js() -> String {
   <> "        if (summary && typeof summary.focus === 'function') summary.focus();\n"
   <> "        return;\n"
   <> "      }\n"
-  <> "      if (inSettings) return;\n"
+  <> "      if (inSettings) {\n"
+  <> "        if (!hasActiveSettingsEditor(root) && !isTyping(t)) {\n"
+  <> "          var settingsBtn = root.getElementById('settings');\n"
+  <> "          if (settingsBtn && !settingsBtn.disabled) {\n"
+  <> "            e.preventDefault();\n"
+  <> "            settingsBtn.click();\n"
+  <> "          }\n"
+  <> "        }\n"
+  <> "        return;\n"
+  <> "      }\n"
   <> "      var stopBtn = root.getElementById('stop');\n"
   <> "      if (\n"
   <> "        stopBtn &&\n"
@@ -1809,6 +1828,20 @@ fn shortcuts_js() -> String {
   <> "      ) {\n"
   <> "        e.preventDefault();\n"
   <> "        stopBtn.click();\n"
+  <> "      }\n"
+  <> "      return;\n"
+  <> "    }\n"
+  <> "    // Mod+, (Cmd+, / Ctrl+,): toggle Settings from anywhere (except open dialogs).\n"
+  <> "    if (\n"
+  <> "      (e.metaKey || e.ctrlKey) &&\n"
+  <> "      !e.altKey &&\n"
+  <> "      !e.shiftKey &&\n"
+  <> "      e.key === ','\n"
+  <> "    ) {\n"
+  <> "      var toggleSettingsBtn = root.getElementById('settings');\n"
+  <> "      if (toggleSettingsBtn && !toggleSettingsBtn.disabled) {\n"
+  <> "        e.preventDefault();\n"
+  <> "        toggleSettingsBtn.click();\n"
   <> "      }\n"
   <> "      return;\n"
   <> "    }\n"
@@ -2552,11 +2585,14 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
    against `#layout.settings-mode`'s scrollport (align-self: flex-start keeps
    the sticky box at its natural height instead of stretching to the
    page's, which is what makes sticky work in a flex row at all). */
-.settings-nav { display: flex; flex-direction: column; gap: .3rem; width: 8.5rem; flex-shrink: 0;
+.settings-nav { display: flex; flex-direction: column; gap: .3rem; width: 10rem; flex-shrink: 0;
   align-self: flex-start; position: sticky; top: 1.2rem; }
+.settings-nav-group { margin: .65rem 0 .1rem; padding: 0 .6rem; }
+.settings-nav-group:first-child { margin-top: 0; }
 .settings-body { display: flex; flex-direction: column; gap: 1rem; flex: 1; min-width: 0; }
 .settings-page section[hidden] { display: none; }
-#app .settings-tab { text-align: left; font-size: var(--nexus-text-sm); padding: .32rem .6rem;
+#app .settings-tab { display: flex; align-items: center; justify-content: space-between; gap: .4rem;
+  text-align: left; font-size: var(--nexus-text-sm); padding: .32rem .6rem;
   border-color: transparent; background: transparent; color: var(--pico-muted-color); }
 #app .settings-tab.on { border-color: var(--pico-primary); color: var(--pico-primary);
   background: color-mix(in srgb, var(--pico-primary) 8%, transparent); }
@@ -2569,15 +2605,29 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 .settings-sec-head > div { flex: 1 1 14rem; min-width: 0; }
 .settings-sec-sub { margin: .15rem 0 0; font-size: var(--nexus-text-sm);
   color: var(--pico-muted-color); }
-.account-summary, .account-password-box, .account-api-keys-box { display: flex; flex-direction: column; gap: .75rem;
+.account-summary, .account-api-keys-box { display: flex; flex-direction: column; gap: .75rem;
   border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
   border-radius: 10px; padding: .85rem 1rem; }
+#app details.account-password-box { margin: 0; padding: .85rem 1rem;
+  border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  border-radius: 10px; }
+#app details.account-password-box > summary { margin: 0; font-size: 1rem; font-weight: 600;
+  color: var(--pico-color); cursor: pointer; }
+#app details.account-password-box[open] > summary { margin-bottom: .75rem; }
+.account-password-body { display: flex; flex-direction: column; gap: .75rem; }
 .account-summary p { margin: 0; display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
 #account-password-form > div, .api-key-create-fields { display: flex; flex-direction: column; gap: .75rem; }
+#app .api-key-create-fields > label { min-width: 0; }
 #app #account-panel label, #app #users-panel label { display: flex; flex-direction: column;
   gap: .3rem; margin: 0; font-size: var(--nexus-text-sm); }
 #app #account-panel input, #app #account-panel select, #app #users-panel input, #app #users-panel select { margin: 0; }
 #app #account-pw-submit, #app #api-key-create-submit { align-self: flex-start; margin-top: .15rem; }
+@media (min-width: 640px) {
+  #app .api-key-create-fields { display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(7rem, 1fr) minmax(7rem, 1fr) auto;
+    align-items: end; gap: .65rem; }
+  #app #api-key-create-submit { align-self: end; margin-top: 0; white-space: nowrap; }
+}
 .api-key-minted-banner { display: flex; flex-direction: column; gap: .45rem;
   border: 1px solid color-mix(in srgb, var(--pico-primary) 50%, transparent);
   background: color-mix(in srgb, var(--pico-primary) 8%, transparent);
@@ -2591,9 +2641,16 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
   border-radius: 8px; padding: .55rem .75rem; }
 .api-key-meta { font-size: var(--nexus-text-meta); }
-.user-api-keys { display: flex; flex-direction: column; gap: .4rem;
-  padding-top: .45rem; border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
-.user-api-keys > p { margin: 0; font-size: var(--nexus-text-meta); }
+#app details.user-api-keys { margin: 0; padding: .45rem 0 0; border-bottom: none;
+  border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
+#app details.user-api-keys > summary { margin: 0; font-size: var(--nexus-text-meta);
+  color: var(--pico-muted-color); cursor: pointer; }
+#app details.user-api-keys[open] > summary { margin-bottom: .45rem; }
+.mcp-oauth-connection { display: flex; flex-direction: column; gap: .5rem;
+  padding: .6rem .75rem; border-radius: 8px;
+  border: 1px solid color-mix(in srgb, currentColor 15%, transparent); }
+.mcp-oauth-connection-row { display: flex; align-items: center; justify-content: space-between;
+  gap: .6rem; flex-wrap: wrap; }
 .account-sessions-actions { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
 .account-sessions-actions form { margin: 0; }
 .account-sessions-actions .confirm-delete { flex-basis: 100%; }
@@ -3608,7 +3665,9 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
     background: color-mix(in srgb, currentColor 4%, transparent);
     overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
   .settings-nav::-webkit-scrollbar { display: none; }
-  #app .settings-tab { flex: 0 0 auto; white-space: nowrap; text-align: center; border-radius: 7px; }
+  .settings-nav-group { display: none; }
+  #app .settings-tab { flex: 0 0 auto; white-space: nowrap; justify-content: center;
+    text-align: center; border-radius: 7px; }
   /* Wave 5 (F8): below 900px the header context wraps onto its own row;
      in the Settings view it carries only the redundant Settings label
      (info/usage/crumb render nothing there), so the row stands down. */
