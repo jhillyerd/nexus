@@ -14365,4 +14365,37 @@ pub fn settings_phase2_fullscreen_editors_shell_grids_and_validation_test() {
     |> view_string
   should_contain(user_bad_pw_html, "id=\"user-add-password-err\"")
   should_contain(user_bad_pw_html, "aria-invalid=\"true\"")
+
+  // MCP duplicate env key containing "TIMEOUT" highlights Env, not Timeout.
+  let mcp_dup_env_html =
+    base
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.McpTab)))
+    |> step(ui.Settings(ui_settings.McpAddToggled))
+    |> step(
+      ui.Settings(
+        ui_settings.McpAddSubmitted(Error(
+          "duplicate environment variable key: TIMEOUT",
+        )),
+      ),
+    )
+    |> view_string
+  should_contain(mcp_dup_env_html, "id=\"add-mcp-env-err\"")
+  should_not_contain(mcp_dup_env_html, "id=\"add-mcp-timeout-err\"")
+
+  // Header "Back to chat" (`SettingsToggled`) is dirty-guarded when an inline
+  // editor has unsaved edits; confirming discard exits to ChatView cleanly.
+  let dirty_bot =
+    base
+    |> step(ui.Settings(ui_settings.BotAddToggled(Some("p1"))))
+    |> step(ui.Settings(ui_settings.DialogTouched))
+  let exit_armed = step(dirty_bot, ui.SettingsToggled)
+  exit_armed.view |> should.equal(ui.SettingsView)
+  should_contain(view_string(exit_armed), "Discard changes?")
+  let exit_kept = step(exit_armed, ui.Settings(ui_settings.DiscardCancelled))
+  exit_kept.view |> should.equal(ui.SettingsView)
+  exit_kept.settings.bots_open |> should.be_true
+  let exit_confirmed =
+    exit_armed |> step(ui.Settings(ui_settings.DiscardConfirmed))
+  exit_confirmed.view |> should.equal(ui.ChatView)
+  exit_confirmed.settings.bots_open |> should.be_false
 }

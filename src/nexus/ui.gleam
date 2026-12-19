@@ -1601,64 +1601,66 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         }
       }
 
-    SettingsToggled -> {
-      // Manual toggle, both directions: it also latches `settings_manual`,
-      // which stops the first-run auto-open rule from re-opening the
-      // settings page on every empty-list refresh. The info pane closes:
-      // it is chat-context display state (like `pop`), and re-opening is
-      // one click away on the way back.
-      //
-      // Re-ask on every view transition (the PaneToggled freshness rule):
-      // another session can create providers, bots, or threads while this
-      // connection sits in Settings or Chat, so entering Settings reloads
-      // providers + bots and returning to Chat reloads providers + bots +
-      // threads (sidebar, compose-new bot picker, and active selection).
-      let next_view = case model.view {
-        ChatView -> SettingsView
-        SettingsView -> ChatView
-      }
-      let next =
-        Model(
-          ..model,
-          view: next_view,
-          plugins_gen: case next_view {
-            SettingsView -> model.plugins_gen + 1
-            ChatView -> model.plugins_gen
-          },
-          mcp_gen: case next_view {
-            SettingsView -> model.mcp_gen + 1
-            ChatView -> model.mcp_gen
-          },
-          accounts_gen: case next_view {
-            SettingsView -> model.accounts_gen + 1
-            ChatView -> model.accounts_gen
-          },
-          api_keys_gen: case next_view {
-            SettingsView -> model.api_keys_gen + 1
-            ChatView -> model.api_keys_gen
-          },
-          settings: case auth.can_admin(model.principal.role) {
-            True -> ui_settings.clear_status(model.settings)
-            False ->
-              ui_settings.select_tab(model.settings, ui_settings.AccountTab)
-              |> ui_settings.clear_status
-          },
-          settings_manual: True,
-          settings_error: case next_view {
-            ChatView -> None
-            SettingsView -> model.settings_error
-          },
-          pane_open: False,
-          drawer_open: False,
-          // Settings closes the pane: the mint display retires with it
-          // (the same "shown once" rule the toggle close carries).
-          grant_minted: None,
-          env_loading: False,
-          confirm_revoke: None,
-        )
-      let eff = case next_view {
+    SettingsToggled ->
+      case model.view {
         SettingsView ->
-          case auth.can_admin(model.principal.role) {
+          case ui_settings.guard_exit(model.settings) {
+            #(guarded, False) -> #(
+              Model(..model, settings: guarded),
+              effect.none(),
+            )
+            #(guarded, True) -> {
+              let next =
+                Model(
+                  ..model,
+                  view: ChatView,
+                  settings: case auth.can_admin(model.principal.role) {
+                    True -> ui_settings.clear_status(guarded)
+                    False ->
+                      ui_settings.select_tab(guarded, ui_settings.AccountTab)
+                      |> ui_settings.clear_status
+                  },
+                  settings_manual: True,
+                  settings_error: None,
+                  pane_open: False,
+                  drawer_open: False,
+                  grant_minted: None,
+                  env_loading: False,
+                  confirm_revoke: None,
+                )
+              #(
+                next,
+                effect.batch([
+                  providers_effect(next),
+                  bots_effect(next),
+                  threads_effect(next),
+                ]),
+              )
+            }
+          }
+        ChatView -> {
+          let next =
+            Model(
+              ..model,
+              view: SettingsView,
+              plugins_gen: model.plugins_gen + 1,
+              mcp_gen: model.mcp_gen + 1,
+              accounts_gen: model.accounts_gen + 1,
+              api_keys_gen: model.api_keys_gen + 1,
+              settings: case auth.can_admin(model.principal.role) {
+                True -> ui_settings.clear_status(model.settings)
+                False ->
+                  ui_settings.select_tab(model.settings, ui_settings.AccountTab)
+                  |> ui_settings.clear_status
+              },
+              settings_manual: True,
+              pane_open: False,
+              drawer_open: False,
+              grant_minted: None,
+              env_loading: False,
+              confirm_revoke: None,
+            )
+          let eff = case auth.can_admin(model.principal.role) {
             True ->
               effect.batch([
                 providers_effect(next),
@@ -1670,15 +1672,9 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               ])
             False -> api_keys_effect(next)
           }
-        ChatView ->
-          effect.batch([
-            providers_effect(next),
-            bots_effect(next),
-            threads_effect(next),
-          ])
+          #(next, eff)
+        }
       }
-      #(next, eff)
-    }
 
     OpenSettings(tab) -> {
       let effective_tab = case auth.can_admin(model.principal.role) {
@@ -1985,6 +1981,27 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                 Model(..model, settings_error: None),
                 effs,
               )
+              ui_settings.ExitSettings -> {
+                let next =
+                  Model(
+                    ..model,
+                    view: ChatView,
+                    settings: ui_settings.clear_status(model.settings),
+                    settings_manual: True,
+                    settings_error: None,
+                    pane_open: False,
+                    drawer_open: False,
+                    grant_minted: None,
+                    env_loading: False,
+                    confirm_revoke: None,
+                  )
+                #(next, [
+                  providers_effect(next),
+                  bots_effect(next),
+                  threads_effect(next),
+                  ..effs
+                ])
+              }
             }
           },
         )

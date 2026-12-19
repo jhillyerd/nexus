@@ -1985,4 +1985,7 @@ pub fn settings_phase2_fullscreen_editor_css_and_js_test() {
   should.be_true(string.contains(html, "[data-editor-back=\"true\"]"))
   should.be_true(string.contains(html, "t.tagName.toUpperCase() === 'SELECT'"))
   should.be_true(string.contains(html, ".editor-tablist[role=\"tablist\"]"))
+  should.be_true(string.contains(html, "!e.repeat"))
+  should.be_true(string.contains(html, "resolveReturnFocus"))
+  should.be_true(string.contains(html, "if (det && !det.open) det.open = true;"))
 }

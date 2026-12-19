@@ -245,6 +245,7 @@ pub type PendingOp {
 pub type DiscardIntent {
   DiscardClose(msg: Msg)
   DiscardSwitchTab(tab: SettingsTab)
+  DiscardExitSettings
 }
 
 /// Reference counts for one provider's delete confirm (`F5`): checking,
@@ -866,6 +867,9 @@ pub type Signal {
   /// The user dismissed the Settings alert banner; clear parent-held
   /// `settings_error`.
   ErrorCleared
+  /// The user confirmed discarding unsaved editor changes after clicking
+  /// the header's Back-to-chat toggle (`SettingsToggled`).
+  ExitSettings
 }
 
 pub fn init() -> State {
@@ -1189,6 +1193,21 @@ fn pending_op_watchdog_effect(gen: Int) -> Effect(Msg) {
   })
 }
 
+/// Guard exiting `SettingsView` (`SettingsToggled` → `ChatView`) while an
+/// inline editor has unsaved changes: first press arms `DiscardExitSettings`
+/// and returns `False` (stay in `SettingsView`); a second press or clean state
+/// stands down open editors and returns `True` (exit to `ChatView`).
+pub fn guard_exit(state: State) -> #(State, Bool) {
+  case state.dialog_dirty, state.discard_pending {
+    False, _ -> #(stand_down_forms(state), True)
+    True, None -> #(
+      State(..state, discard_pending: Some(DiscardExitSettings)),
+      False,
+    )
+    True, Some(_) -> #(stand_down_forms(state), True)
+  }
+}
+
 /// Switch the active settings tab, standing down any open forms,
 /// editors, and delete confirmations if the tab actually changed. Used
 /// both by `TabSelected` and by the parent's first-run empty-provider
@@ -1451,6 +1470,9 @@ fn update_authorized(
           PluginsChanged,
           McpChanged,
           AccountsChanged,
+        ])
+        Some(DiscardExitSettings) -> #(stand_down_forms(state), effect.none(), [
+          ExitSettings,
         ])
       }
 
@@ -8609,17 +8631,20 @@ fn mcp_rendered_invalid_field(
 
 fn classify_mcp_error(reason: String, allow_name: Bool) -> Option(McpField) {
   let lower = string.lowercase(reason)
-  case string.contains(lower, "timeout") {
-    True -> Some(McpTimeoutField)
+  case
+    string.contains(lower, "environment variable")
+    || string.contains(lower, "env ")
+  {
+    True -> Some(McpEnvField)
     False ->
-      case
-        string.contains(lower, "environment variable")
-        || string.contains(lower, "env ")
-      {
-        True -> Some(McpEnvField)
+      case string.contains(lower, "header") {
+        True -> Some(McpHeadersField)
         False ->
-          case string.contains(lower, "header") {
-            True -> Some(McpHeadersField)
+          case
+            string.starts_with(lower, "timeout")
+            || string.contains(lower, "timeout_ms")
+          {
+            True -> Some(McpTimeoutField)
             False ->
               case string.contains(lower, "command") {
                 True -> Some(McpCommandField)
