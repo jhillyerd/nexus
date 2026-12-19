@@ -14460,7 +14460,7 @@ pub fn settings_final_polish_pass_f8p2_f12_to_f15_test() {
   should_not_contain(acct_html, "class=\"secondary\"")
   should_not_contain(acct_html, "class=\"secondary outline\"")
 
-  // Auto-opens when password error is active.
+  // Auto-opens when password error is active and renders inline (F2).
   let acct_pw_err =
     step(
       acct_base,
@@ -14475,7 +14475,12 @@ pub fn settings_final_polish_pass_f8p2_f12_to_f15_test() {
     acct_pw_err_html,
     "<details class=\"account-password-box\" id=\"account-password-details\" open>",
   )
-  should_contain(acct_pw_err_html, "id=\"settings-alert\"")
+  should_contain(acct_pw_err_html, "id=\"account-new-pw-err\"")
+  should_contain(
+    acct_pw_err_html,
+    "aria-describedby=\"account-new-pw-err\" aria-invalid=\"true\"",
+  )
+  should_not_contain(acct_pw_err_html, "id=\"settings-alert\"")
   should_not_contain(acct_pw_err_html, "id=\"account-pw-error\"")
 
   // Auto-opens while password change is in flight.
@@ -14796,11 +14801,20 @@ pub fn settings_recritique_p0_p1_f1_to_f6_f9_f10_test() {
   del_dismissed.settings.user_last_error |> should.be_none
   should_not_contain(view_string(del_dismissed), "id=\"settings-alert\"")
 
-  // F10: `UpdatingUserRole` PendingOp disables Role `<select>` with `aria-busy`.
-  let role_busy =
+  // F10 + Run 3 F5: `UserRoleChanged` arms confirmation; `UserRoleConfirmed`
+  // starts `UpdatingUserRole` PendingOp and disables Role `<select>` with `aria-busy`.
+  let role_armed =
     step(
       users_base,
       ui.Settings(ui_settings.UserRoleChanged("acct_dis", "admin")),
+    )
+  role_armed.settings.pending_op |> should.be_none
+  role_armed.settings.user_confirm_role
+  |> should.equal(Some(#("acct_dis", auth.Admin)))
+  let role_busy =
+    step(
+      role_armed,
+      ui.Settings(ui_settings.UserRoleConfirmed("acct_dis", auth.Admin)),
     )
   role_busy.settings.pending_op
   |> should.equal(Some(ui_settings.UpdatingUserRole("acct_dis")))
@@ -15109,10 +15123,8 @@ pub fn settings_recritique_p2_p3_polish_test() {
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.UsersTab)))
     |> step(ui.Settings(ui_settings.UserResetPwToggled("acct_2")))
     |> view_string
-  should_contain(
-    reset_pw_html,
-    "placeholder=\"New password (at least 10 characters)\"",
-  )
+  should_contain(reset_pw_html, "<span>New password for bob</span>")
+  should_contain(reset_pw_html, "placeholder=\"At least 10 characters\"")
   should_not_contain(reset_pw_html, "min 10 chars")
 
   let acct_principal =
@@ -15131,5 +15143,289 @@ pub fn settings_recritique_p2_p3_polish_test() {
   should_contain(
     acct_html,
     "<label><span>Name<span class=\"req-mark\"> (required)</span></span><input id=\"api-key-name\"",
+  )
+}
+
+/// Settings Run 3 critique P1 findings (`F1`–`F6`):
+/// - F1: `settings_editor_shell` exposes `role="region"` with `aria-labelledby`.
+/// - F2: Inline `field_error`/`form_error` + `aria-invalid` on Account password
+///   and API key create forms, suppressing duplicate `#settings-alert`.
+/// - F3: Visible `<label>`, inline `field_error` + `aria-invalid`, and
+///   autofocus/`Escape`/focus-return wiring on Users inline `Reset password`.
+/// - F4: Entity-qualified `aria-label` on Users `Disable`/`Enable` and
+///   `Reset password` buttons.
+/// - F5: Two-step confirmation before committing User Role `<select>` changes.
+/// - F6: Hide mobile `.settings-nav` below `900px` while a full-screen editor
+///   is active.
+pub fn settings_critique_r3_p1_f1_to_f6_test() {
+  // --- F1: role="region" on settings_editor_shell ---
+  let prov_editor_html =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProvidersTab)))
+    |> step(ui.Settings(ui_settings.AddToggled))
+    |> view_string
+  should_contain(
+    prov_editor_html,
+    "aria-labelledby=\"add-provider-editor-title\" class=\"settings-editor\" data-settings-editor=\"true\" id=\"add-provider-editor\" role=\"region\"",
+  )
+
+  let user_editor_html =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.UsersTab)))
+    |> step(ui.Settings(ui_settings.UserAddToggled))
+    |> view_string
+  should_contain(
+    user_editor_html,
+    "aria-labelledby=\"add-user-editor-title\" class=\"settings-editor\" data-settings-editor=\"true\" id=\"add-user-editor\" role=\"region\"",
+  )
+
+  // --- F2: Account password & API key inline errors + aria-invalid ---
+  let acct_principal =
+    auth.Principal(
+      account_id: Some("acct_1"),
+      username: "alice",
+      role: auth.Member,
+      method: auth.SessionCookie("tok_1"),
+    )
+  let acct_base =
+    new_model()
+    |> fn(m) { ui.Model(..m, principal: acct_principal) }
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.AccountTab)))
+
+  // Mismatched confirm password -> inline on confirm field, no #settings-alert.
+  let pw_mismatch =
+    step(
+      acct_base,
+      ui.Settings(ui_settings.AccountPasswordSubmitted(
+        "old-secret-pw",
+        "new-secret-pw-1",
+        "new-secret-pw-2",
+      )),
+    )
+  let pw_mismatch_html = view_string(pw_mismatch)
+  should_contain(pw_mismatch_html, "id=\"account-confirm-pw-err\"")
+  should_contain(
+    pw_mismatch_html,
+    "aria-describedby=\"account-confirm-pw-err\" aria-invalid=\"true\"",
+  )
+  should_contain(pw_mismatch_html, "New passwords do not match.")
+  should_not_contain(pw_mismatch_html, "id=\"settings-alert\"")
+
+  // Wrong current password -> inline on current password field, no #settings-alert.
+  let pw_wrong =
+    step(
+      acct_base,
+      ui.Settings(
+        ui_settings.AccountPasswordChanged(Error(
+          "Current password is incorrect.",
+        )),
+      ),
+    )
+  let pw_wrong_html = view_string(pw_wrong)
+  should_contain(pw_wrong_html, "id=\"account-current-pw-err\"")
+  should_contain(
+    pw_wrong_html,
+    "aria-describedby=\"account-current-pw-err\" aria-invalid=\"true\"",
+  )
+  should_not_contain(pw_wrong_html, "id=\"settings-alert\"")
+
+  // General password error -> inline form_error inside form, no #settings-alert.
+  let pw_store_err =
+    step(
+      acct_base,
+      ui.Settings(
+        ui_settings.AccountPasswordChanged(Error("Store is unavailable.")),
+      ),
+    )
+  let pw_store_err_html = view_string(pw_store_err)
+  should_contain(
+    pw_store_err_html,
+    "class=\"settings-error\" role=\"alert\">Store is unavailable.</p>",
+  )
+  should_not_contain(pw_store_err_html, "id=\"settings-alert\"")
+
+  // API key blank name -> inline on name field, no #settings-alert.
+  let key_name_err =
+    step(
+      acct_base,
+      ui.Settings(ui_settings.AccountApiKeySubmitted("   ", "member", "")),
+    )
+  let key_name_err_html = view_string(key_name_err)
+  should_contain(key_name_err_html, "id=\"api-key-name-err\"")
+  should_contain(
+    key_name_err_html,
+    "aria-describedby=\"api-key-name-err\" aria-invalid=\"true\"",
+  )
+  should_not_contain(key_name_err_html, "id=\"settings-alert\"")
+
+  // API key disallowed role -> inline on role select, no #settings-alert.
+  let key_role_err =
+    step(
+      acct_base,
+      ui.Settings(ui_settings.AccountApiKeySubmitted("ci-bot", "admin", "")),
+    )
+  let key_role_err_html = view_string(key_role_err)
+  should_contain(key_role_err_html, "id=\"api-key-role-err\"")
+  should_contain(
+    key_role_err_html,
+    "aria-describedby=\"api-key-role-err\" aria-invalid=\"true\"",
+  )
+  should_not_contain(key_role_err_html, "id=\"settings-alert\"")
+
+  // API key invalid expiry -> inline on expiry select, no #settings-alert.
+  let key_exp_err =
+    step(
+      acct_base,
+      ui.Settings(ui_settings.AccountApiKeySubmitted(
+        "ci-bot",
+        "member",
+        "99999",
+      )),
+    )
+  let key_exp_err_html = view_string(key_exp_err)
+  should_contain(key_exp_err_html, "id=\"api-key-expiry-err\"")
+  should_contain(
+    key_exp_err_html,
+    "aria-describedby=\"api-key-expiry-err\" aria-invalid=\"true\"",
+  )
+  should_not_contain(key_exp_err_html, "id=\"settings-alert\"")
+
+  // General API key create error -> inline form_error, no #settings-alert.
+  let key_store_err =
+    step(
+      acct_base,
+      ui.Settings(
+        ui_settings.AccountApiKeyCreated(Error("Store is unavailable.")),
+      ),
+    )
+  let key_store_err_html = view_string(key_store_err)
+  should_contain(
+    key_store_err_html,
+    "class=\"settings-error\" role=\"alert\">Store is unavailable.</p>",
+  )
+  should_not_contain(key_store_err_html, "id=\"settings-alert\"")
+
+  // --- F3, F4, F5 on Users tab ---
+  let active_bob =
+    auth.Account(
+      id: "acct_bob",
+      username: "bob",
+      password_hash: "h",
+      role: auth.Member,
+      disabled_at: None,
+      created_at: 1_700_000_000,
+      updated_at: 1_700_000_000,
+    )
+  let disabled_carol =
+    auth.Account(
+      id: "acct_carol",
+      username: "carol",
+      password_hash: "h",
+      role: auth.ReadOnly,
+      disabled_at: Some(1_700_000_100),
+      created_at: 1_700_000_000,
+      updated_at: 1_700_000_100,
+    )
+  let users_base =
+    new_model()
+    |> fn(m) {
+      ui.Model(
+        ..m,
+        account_list: [active_bob, disabled_carol],
+        accounts_seen: ui_settings.Loaded,
+      )
+    }
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.UsersTab)))
+  let users_html = view_string(users_base)
+
+  // F4: entity-qualified aria-label on Disable, Enable, and Reset password.
+  should_contain(users_html, "aria-label=\"Disable user bob\"")
+  should_contain(users_html, "aria-label=\"Enable user carol\"")
+  should_contain(
+    users_html,
+    "aria-label=\"Reset password for bob\" class=\"ctl\" data-reset-pw-trigger=\"true\"",
+  )
+  should_contain(
+    users_html,
+    "aria-label=\"Reset password for carol\" class=\"ctl\" data-reset-pw-trigger=\"true\"",
+  )
+
+  // F3: inline Reset password visible <label>, inline field_error, aria-invalid,
+  // and suppressed #settings-alert.
+  let reset_invalid =
+    users_base
+    |> step(ui.Settings(ui_settings.UserResetPwToggled("acct_bob")))
+    |> step(ui.Settings(ui_settings.UserResetPwSubmitted("acct_bob", "short")))
+  let reset_invalid_html = view_string(reset_invalid)
+  should_contain(reset_invalid_html, "class=\"user-reset-pw-field\"")
+  should_contain(reset_invalid_html, "<span>New password for bob</span>")
+  should_contain(reset_invalid_html, "id=\"user-reset-pw-err-acct_bob\"")
+  should_contain(
+    reset_invalid_html,
+    "aria-describedby=\"user-reset-pw-err-acct_bob\" aria-invalid=\"true\"",
+  )
+  should_not_contain(reset_invalid_html, "id=\"settings-alert\"")
+
+  // F5: role change requires explicit confirmation; cancel reverts select gen.
+  let gen_before = users_base.settings.user_role_select_gen
+  let role_armed =
+    step(
+      users_base,
+      ui.Settings(ui_settings.UserRoleChanged("acct_bob", "admin")),
+    )
+  role_armed.settings.pending_op |> should.be_none
+  role_armed.settings.user_confirm_role
+  |> should.equal(Some(#("acct_bob", auth.Admin)))
+  let role_armed_html = view_string(role_armed)
+  should_contain(role_armed_html, "Change bob&#39;s role from member to admin?")
+  should_contain(
+    role_armed_html,
+    "aria-label=\"Confirm role change for bob to admin\"",
+  )
+  should_contain(
+    role_armed_html,
+    "aria-label=\"Keep bob&#39;s role\" data-confirm-cancel type=\"button\">Keep</button>",
+  )
+  should_contain(role_armed_html, "data-confirm-return=\"role\"")
+
+  let role_cancelled =
+    step(role_armed, ui.Settings(ui_settings.UserRoleCancelled))
+  role_cancelled.settings.user_confirm_role |> should.be_none
+  role_cancelled.settings.user_role_select_gen
+  |> should.equal(gen_before + 1)
+
+  // Switching role confirmation from one user to another bumps select gen so
+  // the first user's uncontrolled <select> snaps back to its stored role.
+  let role_switched =
+    role_armed
+    |> step(ui.Settings(ui_settings.UserRoleChanged("acct_carol", "member")))
+  role_switched.settings.user_confirm_role
+  |> should.equal(Some(#("acct_carol", auth.Member)))
+  role_switched.settings.user_role_select_gen
+  |> should.equal(gen_before + 1)
+
+  // Arming a per-user API key revoke stands down an open reset-password form
+  // so revoke failures never render as password-field errors.
+  let revoke_over_reset =
+    users_base
+    |> step(ui.Settings(ui_settings.UserResetPwToggled("acct_bob")))
+    |> step(ui.Settings(ui_settings.UserApiKeyRevokeArmed("key_1")))
+  revoke_over_reset.settings.user_reset_pw_for |> should.be_none
+
+  // F3, F5, F6 page.html() JS and CSS checks.
+  let sheet = page.html()
+  should_contain(sheet, "root.querySelector('form.user-reset-pw-form')")
+  should_contain(sheet, "rRow.querySelector('[data-reset-pw-trigger]')")
+  should_contain(sheet, "t.closest('form.user-reset-pw-form')")
+  should_contain(sheet, "box.getAttribute('data-confirm-return') === 'role'")
+  let assert Ok(#(_, mobile_block)) =
+    string.split_once(sheet, "@media (max-width: 900px) {")
+  should_contain(
+    mobile_block,
+    ".settings-page:has([data-settings-editor=\"true\"]) > .settings-nav { display: none; }",
   )
 }

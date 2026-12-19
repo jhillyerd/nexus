@@ -1116,11 +1116,16 @@ fn inline_focus_js() -> String {
   <> "    return box.querySelector('[data-confirm-cancel], button:not(.danger)');\n"
   <> "  };\n"
   <> "  var lastStrip = null;\n"
+  <> "  var lastResetForm = null;\n"
   <> "  var confirmReturnTarget = function (box) {\n"
   <> "    var saved = box.__nexusReturnFocus;\n"
   <> "    if (saved && saved.isConnected && !saved.disabled && isVisible(saved)) return saved;\n"
   <> "    var row = box.closest('.bot-row, .provider-row, .thread-row, .user-row, .api-key-row, .account-sessions-actions, .mcp-oauth-connection');\n"
   <> "    if (!row) return null;\n"
+  <> "    if (box.getAttribute('data-confirm-return') === 'role') {\n"
+  <> "      var roleSel = row.querySelector('.settings-row-actions select');\n"
+  <> "      if (roleSel && !roleSel.disabled && isVisible(roleSel)) return roleSel;\n"
+  <> "    }\n"
   <> "    // Wave 7 (F6b): the settings rows' Delete trigger carries\n"
   <> "    // danger-quiet; thread rows keep .danger. Either is a valid\n"
   <> "    // return target.\n"
@@ -1235,6 +1240,32 @@ fn inline_focus_js() -> String {
   <> "      }\n"
   <> "      lastStrip = null;\n"
   <> "    }\n"
+  <> "    var resetForm = root.querySelector('form.user-reset-pw-form');\n"
+  <> "    if (resetForm && isVisible(resetForm)) {\n"
+  <> "      if (!resetForm.__nexusOpen) {\n"
+  <> "        resetForm.__nexusOpen = true;\n"
+  <> "        var rRow = resetForm.closest('.user-row');\n"
+  <> "        var rAe = root.activeElement;\n"
+  <> "        resetForm.__nexusReturnFocus =\n"
+  <> "          (rAe && rRow && rRow.contains(rAe) && !resetForm.contains(rAe))\n"
+  <> "            ? rAe\n"
+  <> "            : (rRow && rRow.querySelector('[data-reset-pw-trigger]'));\n"
+  <> "        var rInput = resetForm.querySelector('input[type=\"password\"], input');\n"
+  <> "        if (rInput && !rInput.disabled) rInput.focus();\n"
+  <> "      }\n"
+  <> "      lastResetForm = resetForm;\n"
+  <> "    } else if (lastResetForm) {\n"
+  <> "      lastResetForm.__nexusOpen = false;\n"
+  <> "      var rRet = lastResetForm.__nexusReturnFocus;\n"
+  <> "      lastResetForm.__nexusReturnFocus = null;\n"
+  <> "      var rAe2 = root.activeElement;\n"
+  <> "      var rLost =\n"
+  <> "        !rAe2 || rAe2 === document.body || rAe2 === host || lastResetForm.contains(rAe2);\n"
+  <> "      if (rRet && rRet.isConnected && !rRet.disabled && rLost && isVisible(rRet)) {\n"
+  <> "        rRet.focus();\n"
+  <> "      }\n"
+  <> "      lastResetForm = null;\n"
+  <> "    }\n"
   <> "  };\n"
   <> "  var isTextInput = function (el) {\n"
   <> "    if (!el) return false;\n"
@@ -1248,7 +1279,7 @@ fn inline_focus_js() -> String {
   <> "    var root = host.shadowRoot;\n"
   <> "    if (!root || root.querySelector('dialog[open]')) return;\n"
   <> "    var t = (e.composedPath && e.composedPath()[0]) || root.activeElement || e.target;\n"
-  <> "    if (t && t.closest && (t.closest('.combo-wrap') || t.closest('form.inline-editor:not([hidden])'))) return;\n"
+  <> "    if (t && t.closest && (t.closest('.combo-wrap') || t.closest('form.inline-editor:not([hidden])') || t.closest('form.user-reset-pw-form'))) return;\n"
   <> "    var box = t && t.closest ? t.closest('.confirm-delete') : null;\n"
   <> "    if (!box || box.hidden || !isVisible(box)) {\n"
   <> "      if (isTextInput(t)) return;\n"
@@ -1291,13 +1322,25 @@ fn inline_focus_js() -> String {
   <> "      if (e.key !== 'Escape') return;\n"
   <> "      var t = e.target;\n"
   <> "      var form = t && t.closest ? t.closest('form.inline-editor') : null;\n"
-  <> "      if (!form || form.hidden) return;\n"
-  <> "      e.preventDefault();\n"
-  <> "      var cancel = form.querySelector('button[type=\"button\"]');\n"
-  <> "      var row = form.closest('.thread-row');\n"
-  <> "      if (cancel) cancel.click();\n"
-  <> "      var main = row && row.querySelector('.thread-main');\n"
-  <> "      if (main) main.focus();\n"
+  <> "      if (form && !form.hidden) {\n"
+  <> "        e.preventDefault();\n"
+  <> "        var cancel = form.querySelector('button[type=\"button\"]');\n"
+  <> "        var row = form.closest('.thread-row');\n"
+  <> "        if (cancel) cancel.click();\n"
+  <> "        var main = row && row.querySelector('.thread-main');\n"
+  <> "        if (main) main.focus();\n"
+  <> "        return;\n"
+  <> "      }\n"
+  <> "      var resetForm = t && t.closest ? t.closest('form.user-reset-pw-form') : null;\n"
+  <> "      if (resetForm && isVisible(resetForm)) {\n"
+  <> "        e.preventDefault();\n"
+  <> "        var rCancel = resetForm.querySelector('button[type=\"button\"]');\n"
+  <> "        var rRow = resetForm.closest('.user-row');\n"
+  <> "        var rRet = resetForm.__nexusReturnFocus\n"
+  <> "          || (rRow && rRow.querySelector('[data-reset-pw-trigger]'));\n"
+  <> "        if (rCancel && !rCancel.disabled) rCancel.click();\n"
+  <> "        if (rRet && rRet.isConnected && !rRet.disabled && isVisible(rRet)) rRet.focus();\n"
+  <> "      }\n"
   <> "    });\n"
   <> "    sync();\n"
   <> "  };\n"
@@ -1823,6 +1866,7 @@ fn shortcuts_js() -> String {
   <> "    if (e.key === 'Escape' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) {\n"
   <> "      var inlineForm = t && t.closest ? t.closest('form.inline-editor') : null;\n"
   <> "      if (inlineForm && !inlineForm.hidden) return;\n"
+  <> "      if (t && t.closest && t.closest('form.user-reset-pw-form')) return;\n"
   <> "      if (t && t.closest && t.closest('.combo-wrap')) return;\n"
   <> "      if (layout && layout.classList.contains('drawer-open')) {\n"
   <> "        e.preventDefault();\n"
@@ -2712,9 +2756,11 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 .settings-row-actions { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
 #app .settings-row-actions select { width: auto; font-size: var(--nexus-text-sm);
   padding: .22rem 1.8rem .22rem .55rem; }
-.user-reset-pw-form > div { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap;
+.user-reset-pw-form > div { display: flex; align-items: flex-end; gap: .5rem; flex-wrap: wrap;
   margin-top: .25rem; }
-#app .user-reset-pw-form input { width: auto; flex: 1 1 12rem; max-width: 18rem; }
+.user-reset-pw-field { flex: 1 1 14rem; max-width: 20rem; }
+.user-reset-pw-actions { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
+#app .user-reset-pw-form input { width: 100%; }
 #app .settings-page time.ts { display: inline; font-variant-numeric: tabular-nums; }
 #app .settings-page .badge { font-size: var(--nexus-text-label); padding: .08rem .45rem;
   border-radius: 999px; background: color-mix(in srgb, currentColor 9%, transparent);
@@ -3743,6 +3789,7 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
     border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
     background: color-mix(in srgb, currentColor 4%, transparent);
     flex-wrap: wrap; }
+  .settings-page:has([data-settings-editor=\"true\"]) > .settings-nav { display: none; }
   .settings-nav-group { display: none; }
   #app .settings-tab { flex: 1 0 auto; white-space: nowrap; justify-content: center;
     text-align: center; border-radius: 7px; }
