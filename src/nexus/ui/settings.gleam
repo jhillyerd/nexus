@@ -212,6 +212,20 @@ pub type UserAddField {
   UserAddPasswordField
 }
 
+/// Which field of the Account password change form failed validation (`F2`).
+pub type AccountPwField {
+  AccountCurrentPwField
+  AccountNewPwField
+  AccountConfirmPwField
+}
+
+/// Which field of the Account API key creation form failed validation (`F2`).
+pub type ApiKeyField {
+  ApiKeyNameField
+  ApiKeyRoleField
+  ApiKeyExpiryField
+}
+
 /// An in-flight Settings CRUD mutation (`F5`): guards against double-submits,
 /// disables active triggers with `aria-busy="true"`, and renders `"Saving…"` /
 /// `"Deleting…"` until the registry reply settles.
@@ -490,6 +504,11 @@ pub type State {
     user_confirm_disable: Option(String),
     /// Which user's two-step delete confirmation is armed.
     user_confirm_delete: Option(String),
+    /// Which user's two-step role-change confirmation is armed (`F5`).
+    user_confirm_role: Option(#(String, auth.Role)),
+    /// Key generation for Users role `<select>` elements so cancelling a role
+    /// change snaps the uncontrolled `<select>` back to the stored role (`F5`).
+    user_role_select_gen: Int,
     /// Latest Users management error (e.g. duplicate username or last-active-admin).
     user_last_error: Option(String),
     /// Which field on the open Add User form caused `user_last_error`, if any (`F5`).
@@ -501,6 +520,10 @@ pub type State {
     api_key_creating: Bool,
     /// Latest Account API key creation/revocation error.
     api_key_error: Option(String),
+    /// True when `api_key_error` belongs to `#api-key-create-form` and renders
+    /// inline (suppressing duplicate `#settings-alert`); False for revoke errors
+    /// or static-token sessions where `#settings-alert` owns the message (`F2`).
+    api_key_error_in_form: Bool,
     /// Copy-once newly minted API key `#(name, plaintext_token)` banner.
     /// Cleared on dismiss or when leaving Settings.
     api_key_minted: Option(#(String, String)),
@@ -817,6 +840,8 @@ pub type Msg {
   UserAddSubmitted(username: String, role_raw: String, password: String)
   UserCreated(username: String, result: Result(Nil, String))
   UserRoleChanged(id: String, role_raw: String)
+  UserRoleConfirmed(id: String, role: auth.Role)
+  UserRoleCancelled
   UserRoleUpdated(id: String, result: Result(Bool, String))
   UserDisableArmed(id: String)
   UserDisableCancelled
@@ -961,11 +986,14 @@ pub fn init_for(role: auth.Role) -> State {
     user_reset_pw_gen: 0,
     user_confirm_disable: None,
     user_confirm_delete: None,
+    user_confirm_role: None,
+    user_role_select_gen: 0,
     user_last_error: None,
     user_add_invalid_field: None,
     api_key_form_gen: 0,
     api_key_creating: False,
     api_key_error: None,
+    api_key_error_in_form: False,
     api_key_minted: None,
     api_key_confirm_revoke: None,
   )
@@ -1115,6 +1143,11 @@ fn stand_down_forms(state: State) -> State {
     ),
     user_confirm_disable: None,
     user_confirm_delete: None,
+    user_confirm_role: None,
+    user_role_select_gen: bump_if(
+      state.user_role_select_gen,
+      option.is_some(state.user_confirm_role),
+    ),
   )
 }
 
@@ -2591,6 +2624,7 @@ fn update_authorized(
         user_add_invalid_field: None,
         account_pw_error: None,
         api_key_error: None,
+        api_key_error_in_form: False,
       ),
       effect.none(),
       [ErrorCleared],
@@ -2685,6 +2719,7 @@ fn update_authorized(
                 pending_op_gen: next_gen,
                 account_pw_error: Some("Password change " <> reason <> "."),
                 api_key_error: None,
+                api_key_error_in_form: False,
                 status_notice: None,
               ),
               effect.none(),
@@ -2754,6 +2789,8 @@ fn update_authorized(
                 ..state,
                 pending_op: None,
                 pending_op_gen: next_gen,
+                user_confirm_role: None,
+                user_role_select_gen: state.user_role_select_gen + 1,
                 user_last_error: Some("Could not update user role: " <> reason),
                 status_notice: None,
               ),
@@ -2780,6 +2817,7 @@ fn update_authorized(
                 api_key_confirm_revoke: None,
                 account_pw_error: None,
                 api_key_error: Some("Could not revoke API key: " <> reason),
+                api_key_error_in_form: False,
                 status_notice: None,
               ),
               effect.none(),
@@ -3508,6 +3546,7 @@ fn update_authorized(
                   "Password change is unavailable for static token sessions.",
                 ),
                 api_key_error: None,
+                api_key_error_in_form: False,
               ),
               effect.none(),
               [],
@@ -3519,6 +3558,7 @@ fn update_authorized(
                     ..state,
                     account_pw_error: Some(msg),
                     api_key_error: None,
+                    api_key_error_in_form: False,
                   ),
                   effect.none(),
                   [],
@@ -3528,6 +3568,7 @@ fn update_authorized(
                     ..state,
                     account_pw_error: Some("New passwords do not match."),
                     api_key_error: None,
+                    api_key_error_in_form: False,
                   ),
                   effect.none(),
                   [],
@@ -3619,7 +3660,12 @@ fn update_authorized(
                       Nil
                     })
                   arm_pending(
-                    State(..state, account_pw_error: None, api_key_error: None),
+                    State(
+                      ..state,
+                      account_pw_error: None,
+                      api_key_error: None,
+                      api_key_error_in_form: False,
+                    ),
                     ChangingAccountPassword,
                     eff,
                   )
@@ -3648,6 +3694,7 @@ fn update_authorized(
         pending_op: None,
         account_pw_error: Some(reason),
         api_key_error: None,
+        api_key_error_in_form: False,
         status_notice: None,
       ),
       effect.none(),
@@ -3880,32 +3927,86 @@ fn update_authorized(
                   [],
                 )
                 Ok(role) -> {
-                  let eff =
-                    effect.from(fn(dispatch) {
-                      process.spawn_unlinked(fn() {
-                        let res = case
-                          rescue.rescue(fn() {
-                            store.update_account_role(
-                              id,
-                              role,
-                              timing.wall_now_s(),
-                            )
-                          })
-                        {
-                          Ok(r) -> r
-                          Error(_) -> Error("store is unavailable")
-                        }
-                        dispatch(UserRoleUpdated(id, res))
-                      })
-                      Nil
-                    })
-                  arm_pending(
-                    State(..state, user_last_error: None),
-                    UpdatingUserRole(id),
-                    eff,
+                  let switching_user = case state.user_confirm_role {
+                    Some(#(prev_id, _)) if prev_id != id -> True
+                    _ -> False
+                  }
+                  #(
+                    State(
+                      ..state,
+                      user_confirm_role: Some(#(id, role)),
+                      user_role_select_gen: bump_if(
+                        state.user_role_select_gen,
+                        switching_user,
+                      ),
+                      user_confirm_disable: None,
+                      user_confirm_delete: None,
+                      user_reset_pw_for: None,
+                      user_reset_pw_gen: bump_if(
+                        state.user_reset_pw_gen,
+                        option.is_some(state.user_reset_pw_for),
+                      ),
+                      user_last_error: None,
+                    ),
+                    effect.none(),
+                    [],
                   )
                 }
               }
+          }
+      }
+
+    UserRoleCancelled -> #(
+      State(
+        ..state,
+        user_confirm_role: None,
+        user_role_select_gen: state.user_role_select_gen + 1,
+        user_last_error: None,
+      ),
+      effect.none(),
+      [],
+    )
+
+    UserRoleConfirmed(id, role) ->
+      case option.is_some(state.pending_op) {
+        True -> #(state, effect.none(), [])
+        False ->
+          case principal.account_id == Some(id) {
+            True -> #(
+              State(
+                ..state,
+                user_confirm_role: None,
+                user_role_select_gen: bump_if(
+                  state.user_role_select_gen,
+                  option.is_some(state.user_confirm_role),
+                ),
+                user_last_error: Some("You cannot change your own role."),
+              ),
+              effect.none(),
+              [],
+            )
+            False -> {
+              let eff =
+                effect.from(fn(dispatch) {
+                  process.spawn_unlinked(fn() {
+                    let res = case
+                      rescue.rescue(fn() {
+                        store.update_account_role(id, role, timing.wall_now_s())
+                      })
+                    {
+                      Ok(r) -> r
+                      Error(_) -> Error("store is unavailable")
+                    }
+                    dispatch(UserRoleUpdated(id, res))
+                  })
+                  Nil
+                })
+              arm_pending(
+                State(..state, user_last_error: None),
+                UpdatingUserRole(id),
+                eff,
+              )
+            }
           }
       }
 
@@ -3913,6 +4014,7 @@ fn update_authorized(
       State(
         ..state,
         pending_op: None,
+        user_confirm_role: None,
         user_last_error: None,
         status_notice: Some("User role updated."),
       ),
@@ -3924,6 +4026,8 @@ fn update_authorized(
       State(
         ..state,
         pending_op: None,
+        user_confirm_role: None,
+        user_role_select_gen: state.user_role_select_gen + 1,
         user_last_error: Some("Cannot demote the last active admin account."),
         status_notice: None,
       ),
@@ -3935,6 +4039,8 @@ fn update_authorized(
       State(
         ..state,
         pending_op: None,
+        user_confirm_role: None,
+        user_role_select_gen: state.user_role_select_gen + 1,
         user_last_error: Some(reason),
         status_notice: None,
       ),
@@ -3952,6 +4058,16 @@ fn update_authorized(
             ..state,
             user_confirm_disable: Some(id),
             user_confirm_delete: None,
+            user_confirm_role: None,
+            user_role_select_gen: bump_if(
+              state.user_role_select_gen,
+              option.is_some(state.user_confirm_role),
+            ),
+            user_reset_pw_for: None,
+            user_reset_pw_gen: bump_if(
+              state.user_reset_pw_gen,
+              option.is_some(state.user_reset_pw_for),
+            ),
             user_last_error: None,
           ),
           effect.none(),
@@ -4046,6 +4162,11 @@ fn update_authorized(
           False -> Some(id)
         },
         user_reset_pw_gen: state.user_reset_pw_gen + 1,
+        user_confirm_role: None,
+        user_role_select_gen: bump_if(
+          state.user_role_select_gen,
+          option.is_some(state.user_confirm_role),
+        ),
         user_last_error: None,
       ),
       effect.none(),
@@ -4167,6 +4288,16 @@ fn update_authorized(
             ..state,
             user_confirm_delete: Some(id),
             user_confirm_disable: None,
+            user_confirm_role: None,
+            user_role_select_gen: bump_if(
+              state.user_role_select_gen,
+              option.is_some(state.user_confirm_role),
+            ),
+            user_reset_pw_for: None,
+            user_reset_pw_gen: bump_if(
+              state.user_reset_pw_gen,
+              option.is_some(state.user_reset_pw_for),
+            ),
             user_last_error: None,
           ),
           effect.none(),
@@ -4265,6 +4396,7 @@ fn update_authorized(
                 api_key_error: Some(
                   "API key creation is unavailable for static token sessions.",
                 ),
+                api_key_error_in_form: False,
               ),
               effect.none(),
               [],
@@ -4281,6 +4413,7 @@ fn update_authorized(
                     ..state,
                     account_pw_error: None,
                     api_key_error: Some(msg),
+                    api_key_error_in_form: True,
                   ),
                   effect.none(),
                   [],
@@ -4290,6 +4423,7 @@ fn update_authorized(
                     ..state,
                     account_pw_error: None,
                     api_key_error: Some(msg),
+                    api_key_error_in_form: True,
                   ),
                   effect.none(),
                   [],
@@ -4299,6 +4433,7 @@ fn update_authorized(
                     ..state,
                     account_pw_error: None,
                     api_key_error: Some(msg),
+                    api_key_error_in_form: True,
                   ),
                   effect.none(),
                   [],
@@ -4312,6 +4447,7 @@ fn update_authorized(
                         api_key_error: Some(
                           "Cannot mint a key with a higher role than your account.",
                         ),
+                        api_key_error_in_form: True,
                       ),
                       effect.none(),
                       [],
@@ -4370,6 +4506,7 @@ fn update_authorized(
                           ..state,
                           api_key_creating: True,
                           api_key_error: None,
+                          api_key_error_in_form: False,
                           api_key_minted: None,
                           status_notice: None,
                         ),
@@ -4389,6 +4526,7 @@ fn update_authorized(
         api_key_form_gen: state.api_key_form_gen + 1,
         api_key_creating: False,
         api_key_error: None,
+        api_key_error_in_form: False,
         api_key_minted: Some(#(name, plaintext)),
         status_notice: None,
       ),
@@ -4402,6 +4540,7 @@ fn update_authorized(
         api_key_creating: False,
         account_pw_error: None,
         api_key_error: Some(reason),
+        api_key_error_in_form: True,
         status_notice: None,
       ),
       effect.none(),
@@ -4423,6 +4562,7 @@ fn update_authorized(
             api_key_confirm_revoke: Some(id),
             account_pw_error: None,
             api_key_error: None,
+            api_key_error_in_form: False,
           ),
           effect.none(),
           [],
@@ -4460,7 +4600,12 @@ fn update_authorized(
               Nil
             })
           arm_pending(
-            State(..state, account_pw_error: None, api_key_error: None),
+            State(
+              ..state,
+              account_pw_error: None,
+              api_key_error: None,
+              api_key_error_in_form: False,
+            ),
             RevokingApiKey(id, AccountTab),
             eff,
           )
@@ -4476,6 +4621,7 @@ fn update_authorized(
           False -> state.api_key_confirm_revoke
         },
         api_key_error: None,
+        api_key_error_in_form: False,
         status_notice: Some("API key revoked."),
       ),
       effect.none(),
@@ -4492,6 +4638,7 @@ fn update_authorized(
         },
         account_pw_error: None,
         api_key_error: Some("API key not found."),
+        api_key_error_in_form: False,
         status_notice: None,
       ),
       effect.none(),
@@ -4508,6 +4655,7 @@ fn update_authorized(
         },
         account_pw_error: None,
         api_key_error: Some("Could not revoke API key: " <> reason),
+        api_key_error_in_form: False,
         status_notice: None,
       ),
       effect.none(),
@@ -4521,6 +4669,18 @@ fn update_authorized(
           State(
             ..state,
             api_key_confirm_revoke: Some(id),
+            user_reset_pw_for: None,
+            user_reset_pw_gen: bump_if(
+              state.user_reset_pw_gen,
+              option.is_some(state.user_reset_pw_for),
+            ),
+            user_confirm_role: None,
+            user_role_select_gen: bump_if(
+              state.user_role_select_gen,
+              option.is_some(state.user_confirm_role),
+            ),
+            user_confirm_disable: None,
+            user_confirm_delete: None,
             user_last_error: None,
           ),
           effect.none(),
@@ -4683,6 +4843,8 @@ pub fn view(
         bot_list,
         plugin_list,
         mcp_list,
+        account_list,
+        option.is_some(principal.account_id),
         shell_error,
       ),
       settings_status_banner(state),
@@ -4818,6 +4980,8 @@ fn settings_alert_banner(
   bot_list: List(Bot),
   plugin_list: List(PluginInfo),
   mcp_list: List(McpServerInfo),
+  account_list: List(auth.Account),
+  has_account: Bool,
   shell_error: Option(String),
 ) -> Element(Msg) {
   let provider_form_open =
@@ -4853,7 +5017,18 @@ fn settings_alert_banner(
         None -> False
       }
     }
-  let user_form_open = active_tab == UsersTab && state.user_add_open
+  let user_form_open =
+    active_tab == UsersTab
+    && {
+      state.user_add_open
+      || case state.user_reset_pw_for {
+        Some(id) -> list.any(account_list, fn(a) { a.id == id })
+        None -> False
+      }
+    }
+  let account_pw_inline = active_tab == AccountTab && has_account
+  let api_key_inline =
+    active_tab == AccountTab && has_account && state.api_key_error_in_form
   let inline_covered = case provider_form_open, state.last_error {
     True, Some(err) -> Some("provider operation failed: " <> err)
     _, _ ->
@@ -4868,7 +5043,15 @@ fn settings_alert_banner(
                 _, _ ->
                   case user_form_open, state.user_last_error {
                     True, Some(err) -> Some(err)
-                    _, _ -> None
+                    _, _ ->
+                      case account_pw_inline, state.account_pw_error {
+                        True, Some(err) -> Some(err)
+                        _, _ ->
+                          case api_key_inline, state.api_key_error {
+                            True, Some(err) -> Some(err)
+                            _, _ -> None
+                          }
+                      }
                   }
               }
           }
@@ -5205,6 +5388,33 @@ fn account_section(
         False -> element.none()
         True -> {
           let pw_open = option.is_some(state.account_pw_error) || pw_saving
+          let pw_field =
+            option.then(state.account_pw_error, classify_account_pw_error)
+          let current_pw_err =
+            active_field_error(
+              True,
+              state.account_pw_error,
+              pw_field,
+              AccountCurrentPwField,
+            )
+          let new_pw_err =
+            active_field_error(
+              True,
+              state.account_pw_error,
+              pw_field,
+              AccountNewPwField,
+            )
+          let confirm_pw_err =
+            active_field_error(
+              True,
+              state.account_pw_error,
+              pw_field,
+              AccountConfirmPwField,
+            )
+          let pw_general_err = case pw_field {
+            None -> state.account_pw_error
+            Some(_) -> None
+          }
           html.details(
             [
               attr.id("account-password-details"),
@@ -5235,7 +5445,12 @@ fn account_section(
                             attr.type_("password"),
                             attr.required(True),
                             attr.attribute("autocomplete", "current-password"),
+                            ..invalid_field_attrs(
+                              option.is_some(current_pw_err),
+                              "account-current-pw-err",
+                            )
                           ]),
+                          field_error("account-current-pw-err", current_pw_err),
                         ]),
                         html.label([], [
                           html.text("New password (at least 10 characters)"),
@@ -5246,7 +5461,12 @@ fn account_section(
                             attr.required(True),
                             attr.attribute("minlength", "10"),
                             attr.attribute("autocomplete", "new-password"),
+                            ..invalid_field_attrs(
+                              option.is_some(new_pw_err),
+                              "account-new-pw-err",
+                            )
                           ]),
+                          field_error("account-new-pw-err", new_pw_err),
                         ]),
                         html.label([], [
                           html.text("Confirm new password"),
@@ -5257,7 +5477,12 @@ fn account_section(
                             attr.required(True),
                             attr.attribute("minlength", "10"),
                             attr.attribute("autocomplete", "new-password"),
+                            ..invalid_field_attrs(
+                              option.is_some(confirm_pw_err),
+                              "account-confirm-pw-err",
+                            )
                           ]),
+                          field_error("account-confirm-pw-err", confirm_pw_err),
                         ]),
                         html.button(
                           [
@@ -5275,6 +5500,7 @@ fn account_section(
                         ),
                       ]),
                     ),
+                    #("form-err", form_error("", pw_general_err)),
                   ],
                 ),
               ]),
@@ -5371,6 +5597,21 @@ fn account_api_keys_box(
 ) -> Element(Msg) {
   let roles = auth.mintable_roles(principal.role)
   let now_s = timing.wall_now_s()
+  let key_form_err = case state.api_key_error_in_form {
+    True -> state.api_key_error
+    False -> None
+  }
+  let key_field = option.then(key_form_err, classify_api_key_error)
+  let key_name_err =
+    active_field_error(True, key_form_err, key_field, ApiKeyNameField)
+  let key_role_err =
+    active_field_error(True, key_form_err, key_field, ApiKeyRoleField)
+  let key_expiry_err =
+    active_field_error(True, key_form_err, key_field, ApiKeyExpiryField)
+  let key_general_err = case key_field {
+    None -> key_form_err
+    Some(_) -> None
+  }
   html.div(
     [attr.id("account-api-keys-box"), attr.class("account-api-keys-box")],
     [
@@ -5445,22 +5686,42 @@ fn account_api_keys_box(
                   attr.placeholder("e.g. ci-script"),
                   attr.required(True),
                   attr.attribute("maxlength", "64"),
+                  ..invalid_field_attrs(
+                    option.is_some(key_name_err),
+                    "api-key-name-err",
+                  )
                 ]),
+                field_error("api-key-name-err", key_name_err),
               ]),
               html.label([], [
                 html.text("Role"),
                 html.select(
-                  [attr.id("api-key-role"), attr.name("role")],
+                  [
+                    attr.id("api-key-role"),
+                    attr.name("role"),
+                    ..invalid_field_attrs(
+                      option.is_some(key_role_err),
+                      "api-key-role-err",
+                    )
+                  ],
                   list.map(roles, fn(r) {
                     let label = auth.role_to_string(r)
                     html.option([attr.value(label)], label)
                   }),
                 ),
+                field_error("api-key-role-err", key_role_err),
               ]),
               html.label([], [
                 html.text("Expiry"),
                 html.select(
-                  [attr.id("api-key-expiry"), attr.name("expiry_days")],
+                  [
+                    attr.id("api-key-expiry"),
+                    attr.name("expiry_days"),
+                    ..invalid_field_attrs(
+                      option.is_some(key_expiry_err),
+                      "api-key-expiry-err",
+                    )
+                  ],
                   [
                     html.option([attr.value("")], "Never"),
                     html.option([attr.value("30")], "30 days"),
@@ -5468,6 +5729,7 @@ fn account_api_keys_box(
                     html.option([attr.value("365")], "365 days"),
                   ],
                 ),
+                field_error("api-key-expiry-err", key_expiry_err),
               ]),
               html.button(
                 [
@@ -5485,6 +5747,7 @@ fn account_api_keys_box(
               ),
             ]),
           ),
+          #("form-err", form_error("", key_general_err)),
         ],
       ),
       case seen, own_keys {
@@ -5867,6 +6130,11 @@ fn user_row(
   let disabling = state.pending_op == Some(DisablingUser(acct.id))
   let confirming_delete = state.user_confirm_delete == Some(acct.id)
   let deleting = state.pending_op == Some(DeletingUser(acct.id))
+  let pending_role = case state.user_confirm_role {
+    Some(#(uid, role)) if uid == acct.id -> Some(role)
+    _ -> None
+  }
+  let selected_role = option.unwrap(pending_role, acct.role)
   let updating_role = state.pending_op == Some(UpdatingUserRole(acct.id))
   let resetting_pw = state.user_reset_pw_for == Some(acct.id)
   let saving_pw = state.pending_op == Some(ResettingUserPassword(acct.id))
@@ -5890,86 +6158,170 @@ fn user_row(
           False -> span_badge("", "active")
         },
       ]),
-      html.div([attr.class("settings-row-actions")], [
-        html.select(
-          list.flatten([
-            [
-              attr.aria("label", "Role for " <> acct.username),
-              attr.disabled(is_self || busy),
-              event.on_change(fn(val) { UserRoleChanged(acct.id, val) }),
-            ],
-            busy_attrs(updating_role),
-            case is_self {
-              True -> [attr.title("You cannot change your own role")]
-              False -> []
-            },
-          ]),
-          [
-            html.option(
-              [attr.value("admin"), attr.selected(acct.role == auth.Admin)],
-              "admin",
-            ),
-            html.option(
-              [attr.value("member"), attr.selected(acct.role == auth.Member)],
-              "member",
-            ),
-            html.option(
+      keyed.element("div", [attr.class("settings-row-actions")], [
+        #(
+          "role-" <> acct.id <> "-" <> int.to_string(state.user_role_select_gen),
+          html.select(
+            list.flatten([
               [
-                attr.value("readonly"),
-                attr.selected(acct.role == auth.ReadOnly),
+                attr.aria("label", "Role for " <> acct.username),
+                attr.disabled(is_self || busy),
+                event.on_change(fn(val) {
+                  case auth.role_from_string(val) == Ok(acct.role) {
+                    True -> UserRoleCancelled
+                    False -> UserRoleChanged(acct.id, val)
+                  }
+                }),
               ],
-              "readonly",
-            ),
-          ],
+              busy_attrs(updating_role),
+              case is_self {
+                True -> [attr.title("You cannot change your own role")]
+                False -> []
+              },
+            ]),
+            [
+              html.option(
+                [
+                  attr.value("admin"),
+                  attr.selected(selected_role == auth.Admin),
+                ],
+                "admin",
+              ),
+              html.option(
+                [
+                  attr.value("member"),
+                  attr.selected(selected_role == auth.Member),
+                ],
+                "member",
+              ),
+              html.option(
+                [
+                  attr.value("readonly"),
+                  attr.selected(selected_role == auth.ReadOnly),
+                ],
+                "readonly",
+              ),
+            ],
+          ),
         ),
-        html.button(
-          [
-            attr.type_("button"),
-            attr.class("ctl"),
-            attr.disabled(is_self || busy),
-            event.on_click(case is_disabled {
-              True -> UserDisableToggled(acct.id, False)
-              False -> UserDisableArmed(acct.id)
-            }),
-            ..case is_self {
-              True -> [attr.title("You cannot disable your own account")]
-              False -> []
-            }
-          ],
-          [
-            html.text(case is_disabled {
-              True -> "Enable"
-              False -> "Disable"
-            }),
-          ],
-        ),
-        html.button(
-          [
-            attr.type_("button"),
-            attr.class("ctl"),
-            attr.disabled(busy),
-            event.on_click(UserResetPwToggled(acct.id)),
-          ],
-          [html.text("Reset password")],
-        ),
-        html.button(
-          list.flatten([
+        #(
+          "disable",
+          html.button(
             [
               attr.type_("button"),
-              attr.class("ctl danger-quiet"),
-              attr.aria("label", "Delete " <> acct.username),
+              attr.class("ctl"),
+              attr.aria("label", case is_disabled {
+                True -> "Enable user " <> acct.username
+                False -> "Disable user " <> acct.username
+              }),
               attr.disabled(is_self || busy),
-              event.on_click(UserDeleteArmed(acct.id)),
+              event.on_click(case is_disabled {
+                True -> UserDisableToggled(acct.id, False)
+                False -> UserDisableArmed(acct.id)
+              }),
+              ..case is_self {
+                True -> [attr.title("You cannot disable your own account")]
+                False -> []
+              }
             ],
-            busy_attrs(deleting),
-            case is_self {
-              True -> [attr.title("You cannot delete your own account")]
-              False -> []
-            },
-          ]),
-          [html.text("Delete")],
+            [
+              html.text(case is_disabled {
+                True -> "Enable"
+                False -> "Disable"
+              }),
+            ],
+          ),
+        ),
+        #(
+          "reset-pw",
+          html.button(
+            [
+              attr.type_("button"),
+              attr.class("ctl"),
+              attr.aria("label", "Reset password for " <> acct.username),
+              attr.attribute("data-reset-pw-trigger", "true"),
+              attr.disabled(busy),
+              event.on_click(UserResetPwToggled(acct.id)),
+            ],
+            [html.text("Reset password")],
+          ),
+        ),
+        #(
+          "delete",
+          html.button(
+            list.flatten([
+              [
+                attr.type_("button"),
+                attr.class("ctl danger-quiet"),
+                attr.aria("label", "Delete " <> acct.username),
+                attr.disabled(is_self || busy),
+                event.on_click(UserDeleteArmed(acct.id)),
+              ],
+              busy_attrs(deleting),
+              case is_self {
+                True -> [attr.title("You cannot delete your own account")]
+                False -> []
+              },
+            ]),
+            [html.text("Delete")],
+          ),
         ),
       ]),
+      case is_self {
+        True -> element.none()
+        False -> {
+          let role_label = auth.role_to_string(selected_role)
+          html.div(
+            [
+              attr.class("confirm-delete"),
+              attr.data("confirm-return", "role"),
+              attr.role("status"),
+              attr.aria("live", "polite"),
+              attr.hidden(option.is_none(pending_role)),
+            ],
+            [
+              html.span([], [
+                html.text(
+                  "Change "
+                  <> acct.username
+                  <> "'s role from "
+                  <> auth.role_to_string(acct.role)
+                  <> " to "
+                  <> role_label
+                  <> "?",
+                ),
+              ]),
+              html.button(
+                [
+                  attr.type_("button"),
+                  attr.class("danger"),
+                  attr.aria(
+                    "label",
+                    "Confirm role change for "
+                      <> acct.username
+                      <> " to "
+                      <> role_label,
+                  ),
+                  attr.disabled(busy),
+                  event.on_click(UserRoleConfirmed(acct.id, selected_role)),
+                  ..busy_attrs(updating_role)
+                ],
+                [
+                  html.text(case updating_role {
+                    True -> "Updating…"
+                    False -> "Change role"
+                  }),
+                ],
+              ),
+              keep_button(
+                acct.username <> "'s role",
+                updating_role,
+                UserRoleCancelled,
+              ),
+            ],
+          )
+        }
+      },
       case is_self {
         True -> element.none()
         False ->
@@ -6048,7 +6400,9 @@ fn user_row(
       },
       case resetting_pw {
         False -> element.none()
-        True ->
+        True -> {
+          let reset_err_id = "user-reset-pw-err-" <> acct.id
+          let reset_pw_err = state.user_last_error
           keyed.element(
             "form",
             [
@@ -6063,46 +6417,59 @@ fn user_row(
                   <> "-"
                   <> int.to_string(state.user_reset_pw_gen),
                 html.div([], [
-                  html.input([
-                    attr.name("password"),
-                    attr.type_("password"),
-                    attr.aria("label", "New password for " <> acct.username),
-                    attr.placeholder("New password (at least 10 characters)"),
-                    attr.required(True),
-                    attr.attribute("minlength", "10"),
-                    attr.attribute("autocomplete", "new-password"),
+                  html.label([attr.class("user-reset-pw-field")], [
+                    html.span([], [
+                      html.text("New password for " <> acct.username),
+                    ]),
+                    html.input([
+                      attr.name("password"),
+                      attr.type_("password"),
+                      attr.aria("label", "New password for " <> acct.username),
+                      attr.placeholder("At least 10 characters"),
+                      attr.required(True),
+                      attr.attribute("minlength", "10"),
+                      attr.attribute("autocomplete", "new-password"),
+                      ..invalid_field_attrs(
+                        option.is_some(reset_pw_err),
+                        reset_err_id,
+                      )
+                    ]),
+                    field_error(reset_err_id, reset_pw_err),
                   ]),
-                  html.button(
-                    [
-                      attr.type_("submit"),
-                      attr.class("ctl"),
-                      attr.disabled(busy),
-                      ..busy_attrs(saving_pw)
-                    ],
-                    [
-                      html.text(case saving_pw {
-                        True -> "Saving…"
-                        False -> "Save password"
-                      }),
-                    ],
-                  ),
-                  html.button(
-                    [
-                      attr.type_("button"),
-                      attr.class("ctl"),
-                      attr.disabled(saving_pw),
-                      attr.aria(
-                        "label",
-                        "Cancel password reset for " <> acct.username,
-                      ),
-                      event.on_click(UserResetPwCancelled),
-                    ],
-                    [html.text("Cancel")],
-                  ),
+                  html.div([attr.class("user-reset-pw-actions")], [
+                    html.button(
+                      [
+                        attr.type_("submit"),
+                        attr.class("ctl"),
+                        attr.disabled(busy),
+                        ..busy_attrs(saving_pw)
+                      ],
+                      [
+                        html.text(case saving_pw {
+                          True -> "Saving…"
+                          False -> "Save password"
+                        }),
+                      ],
+                    ),
+                    html.button(
+                      [
+                        attr.type_("button"),
+                        attr.class("ctl"),
+                        attr.disabled(saving_pw),
+                        attr.aria(
+                          "label",
+                          "Cancel password reset for " <> acct.username,
+                        ),
+                        event.on_click(UserResetPwCancelled),
+                      ],
+                      [html.text("Cancel")],
+                    ),
+                  ]),
                 ]),
               ),
             ],
           )
+        }
       },
       case acct_keys {
         [] -> element.none()
@@ -8742,6 +9109,7 @@ fn settings_editor_shell(
       [
         attr.id(cfg.id),
         attr.class(root_class),
+        attr.role("region"),
         attr.attribute("data-settings-editor", "true"),
         attr.aria("labelledby", cfg.title_id),
       ],
@@ -8944,6 +9312,41 @@ fn classify_user_add_error(reason: String) -> Option(UserAddField) {
         False ->
           case string.contains(lower, "role") {
             True -> Some(UserAddRoleField)
+            False -> None
+          }
+      }
+  }
+}
+
+fn classify_account_pw_error(reason: String) -> Option(AccountPwField) {
+  let lower = string.lowercase(reason)
+  case string.contains(lower, "current password") {
+    True -> Some(AccountCurrentPwField)
+    False ->
+      case string.contains(lower, "do not match") {
+        True -> Some(AccountConfirmPwField)
+        False ->
+          case
+            string.contains(lower, "at least")
+            || string.contains(lower, "at most")
+          {
+            True -> Some(AccountNewPwField)
+            False -> None
+          }
+      }
+  }
+}
+
+fn classify_api_key_error(reason: String) -> Option(ApiKeyField) {
+  let lower = string.lowercase(reason)
+  case string.contains(lower, "key name") {
+    True -> Some(ApiKeyNameField)
+    False ->
+      case string.contains(lower, "role") {
+        True -> Some(ApiKeyRoleField)
+        False ->
+          case string.contains(lower, "expiry") {
+            True -> Some(ApiKeyExpiryField)
             False -> None
           }
       }
