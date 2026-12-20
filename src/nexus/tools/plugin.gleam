@@ -353,15 +353,10 @@ pub fn catalog_entries(
 ) -> Result(tools.ProviderTable, String) {
   let timeout_ms = option.unwrap(p.timeout_ms, default_timeout_ms)
   list.try_fold(defs, table, fn(table, def) {
-    use Nil <- result.try(case tool_provider.valid_name(def.name) {
+    use Nil <- result.try(case tool_provider.valid_tool_name(def.name) {
       True -> Ok(Nil)
       False ->
-        Error(invalid(
-          p.name,
-          def,
-          "tool name must match ^[a-zA-Z0-9_-]+$ with no '__' and no"
-            <> " leading or trailing '_'",
-        ))
+        Error(invalid(p.name, def, "tool name must match ^[a-zA-Z0-9_-]+$"))
     })
     use Nil <- result.try(
       case tool_provider.valid_parameters(def.parameters_json) {

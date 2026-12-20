@@ -14,9 +14,9 @@
 //// - Every byte is capped WHILE READING (`max_frame_bytes` on the
 ////   line reader) — truncation after receipt would not bound
 ////   allocation.
-//// - Tool names must pass `tool_provider.valid_name` (the server's
-////   name is the other half of the qualified wire name, so MCP tool
-////   names obey the plugin half-name rule).
+//// - Tool names must pass `tool_provider.valid_tool_name` (`^[a-zA-Z0-9_-]+$`;
+////   `__` and edge underscores are allowed because the server name half
+////   forbids them, keeping `<server>__<tool>` split-unambiguous).
 //// - Schemas are canonicalized (deterministic, whitespace-free,
 ////   sorted keys) before they can be frozen into a thread manifest —
 ////   the envelope bytes that matter are built from THIS text, so it
@@ -409,14 +409,11 @@ fn tool_def_decoder(raw: Dynamic) -> Result(ToolDef, String) {
     Ok(#(name, raw_title, annotations, description, schema)) -> {
       let top_title = decode_optional_string(raw_title)
       let ann_title = decode_annotations_title(annotations)
-      use Nil <- result.try(case tool_provider.valid_name(name) {
+      use Nil <- result.try(case tool_provider.valid_tool_name(name) {
         True -> Ok(Nil)
         False ->
           Error(
-            "tool '"
-            <> name
-            <> "' refused: name must match ^[a-zA-Z0-9_-]+$"
-            <> " with no '__' and no leading or trailing '_'",
+            "tool '" <> name <> "' refused: name must match ^[a-zA-Z0-9_-]+$",
           )
       })
       use canonical <- result.try(
