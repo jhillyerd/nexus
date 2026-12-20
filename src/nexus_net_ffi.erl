@@ -44,7 +44,9 @@ bounded_request(Method, Url, Headers, Body, MaxBytes, TimeoutMs) ->
 do_bounded_request(MethodAtom, Url, Headers, Body, MaxBytes, TimeoutMs,
                    DeadlineMs) ->
     Opts = [{async, once}, {pool, false}, {connect_timeout, TimeoutMs},
-            {send_timeout, TimeoutMs}, {recv_timeout, TimeoutMs}],
+            {send_timeout, TimeoutMs}, {recv_timeout, TimeoutMs},
+            {connect_options, [{send_timeout, TimeoutMs},
+                               {send_timeout_close, true}]}],
     case hackney:request(MethodAtom, Url, Headers, Body, Opts) of
         {ok, Ref} ->
             recv_status(Ref, Url, MaxBytes, TimeoutMs, DeadlineMs);
