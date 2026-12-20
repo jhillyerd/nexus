@@ -2,7 +2,8 @@
 %% loopback only, no external network (gleam test stays network-free).
 -module(net_test_ffi).
 
--export([start_silent_listener/1, now_ms/0, gzip/1, gzip_corrupt/0,
+-export([start_silent_listener/1, start_dribble_listener/0,
+         start_informational_listener/0, now_ms/0, gzip/1, gzip_corrupt/0,
          gzip_cut/0, incompressible/1, zlib_wrap/1, deflate_raw/1,
          ensure_listener/2]).
 
@@ -54,6 +55,72 @@ accept_loop(Listener) ->
         % The listener closes when the test node winds down; exit quietly.
         {error, closed} -> ok;
         {error, _} -> accept_loop(Listener)
+    end.
+
+%% Ephemeral-port HTTP/1.1 listener that accepts one request, sends 200 OK
+%% chunked headers, and dribbles 1-byte chunks every 200 ms forever — stays
+%% inside a 500 ms per-chunk recv_timeout so the monotonic total deadline is
+%% what terminates the fetch.
+start_dribble_listener() ->
+    case gen_tcp:listen(0, [binary, {packet, raw}, {active, false},
+                            {reuseaddr, true}, {ip, {127, 0, 0, 1}}]) of
+        {ok, Listener} ->
+            {ok, Port} = inet:port(Listener),
+            spawn(fun() ->
+                case gen_tcp:accept(Listener, 10000) of
+                    {ok, Sock} ->
+                        _ = gen_tcp:recv(Sock, 0, 2000),
+                        _ = gen_tcp:send(Sock,
+                            <<"HTTP/1.1 200 OK\r\n"
+                              "Content-Type: text/plain\r\n"
+                              "Transfer-Encoding: chunked\r\n\r\n">>),
+                        dribble_loop(Sock),
+                        gen_tcp:close(Sock);
+                    _ -> ok
+                end,
+                gen_tcp:close(Listener)
+            end),
+            {ok, Port};
+        {error, Reason} ->
+            {error, unicode:characters_to_binary(io_lib:format("~tp", [Reason]))}
+    end.
+
+dribble_loop(Sock) ->
+    case gen_tcp:send(Sock, <<"1\r\nx\r\n">>) of
+        ok ->
+            timer:sleep(200),
+            dribble_loop(Sock);
+        {error, _} ->
+            ok
+    end.
+
+%% Ephemeral-port HTTP/1.1 listener that emits a 103 Early Hints informational
+%% head before the final 200 OK response.
+start_informational_listener() ->
+    case gen_tcp:listen(0, [binary, {packet, raw}, {active, false},
+                            {reuseaddr, true}, {ip, {127, 0, 0, 1}}]) of
+        {ok, Listener} ->
+            {ok, Port} = inet:port(Listener),
+            spawn(fun() ->
+                case gen_tcp:accept(Listener, 10000) of
+                    {ok, Sock} ->
+                        _ = gen_tcp:recv(Sock, 0, 2000),
+                        _ = gen_tcp:send(Sock,
+                            <<"HTTP/1.1 103 Early Hints\r\n"
+                              "Link: </style.css>; rel=preload\r\n\r\n"
+                              "HTTP/1.1 200 OK\r\n"
+                              "Content-Type: text/plain\r\n"
+                              "Content-Length: 5\r\n\r\n"
+                              "hello">>),
+                        timer:sleep(200),
+                        gen_tcp:close(Sock);
+                    _ -> ok
+                end,
+                gen_tcp:close(Listener)
+            end),
+            {ok, Port};
+        {error, Reason} ->
+            {error, unicode:characters_to_binary(io_lib:format("~tp", [Reason]))}
     end.
 
 %% Monotonic wall measurement for the elapsed-time assertions.

@@ -517,112 +517,145 @@ fn raw_stream_loop(
   mode: StreamMode,
 ) -> LoopOutcome {
   let timeout = case mode {
-    Streaming(headers_received: False, ..) -> first_response_timeout_ms
+    Streaming(headers_received: False, feeder: feeder) -> {
+      let elapsed_ms = { timing.now_us() - feeder.acc.started_us } / 1000
+      first_response_timeout_ms - elapsed_ms
+    }
     Streaming(headers_received: True, ..) | Non200Body(..) -> idle_timeout_ms
   }
-  case process.selector_receive(selector, timeout) {
-    Error(Nil) ->
+  case timeout <= 0 {
+    True ->
       case mode {
-        Non200Body(status, body) ->
-          LoopTimedOut(Non200(status, non200_snippet(body)))
-        Streaming(headers_received: True, ..) ->
-          LoopTimedOut(Transport(
-            "idle timeout: no sse event within "
-            <> int.to_string(idle_timeout_ms)
-            <> " ms",
-          ))
         Streaming(headers_received: False, ..) ->
           LoopTimedOut(Transport(
             "first response timeout: no status/headers within "
             <> int.to_string(first_response_timeout_ms)
             <> " ms",
           ))
+        _ ->
+          LoopTimedOut(Transport(
+            "idle timeout: no sse event within "
+            <> int.to_string(idle_timeout_ms)
+            <> " ms",
+          ))
       }
-    Ok(LoopCancel) -> LoopCancelled
-    Ok(LoopHttp(hackney.Status(200))) -> {
-      let next_mode = case mode {
-        Streaming(_, feeder) ->
-          Streaming(headers_received: True, feeder: feeder)
-        Non200Body(..) -> mode
-      }
-      raw_stream_loop(
-        selector,
-        first_response_timeout_ms,
-        idle_timeout_ms,
-        on_event,
-        next_mode,
-      )
-    }
-    Ok(LoopHttp(hackney.Status(status))) ->
-      raw_stream_loop(
-        selector,
-        first_response_timeout_ms,
-        idle_timeout_ms,
-        on_event,
-        Non200Body(status: status, body: <<>>),
-      )
-    Ok(LoopHttp(hackney.Headers(_))) -> {
-      let next_mode = case mode {
-        Streaming(_, feeder) ->
-          Streaming(headers_received: True, feeder: feeder)
-        Non200Body(..) -> mode
-      }
-      raw_stream_loop(
-        selector,
-        first_response_timeout_ms,
-        idle_timeout_ms,
-        on_event,
-        next_mode,
-      )
-    }
-    Ok(LoopHttp(hackney.Binary(bits))) ->
-      case mode {
-        Streaming(_, feeder) ->
-          case feed_bytes(feeder, bits, timing.now_us(), on_event) {
-            Error(err) -> LoopTimedOut(err)
-            Ok(next_feeder) ->
-              raw_stream_loop(
-                selector,
-                first_response_timeout_ms,
-                idle_timeout_ms,
-                on_event,
-                Streaming(headers_received: True, feeder: next_feeder),
-              )
+    False ->
+      case process.selector_receive(selector, timeout) {
+        Error(Nil) ->
+          case mode {
+            Non200Body(status, body) ->
+              LoopTimedOut(Non200(status, non200_snippet(body)))
+            Streaming(headers_received: True, ..) ->
+              LoopTimedOut(Transport(
+                "idle timeout: no sse event within "
+                <> int.to_string(idle_timeout_ms)
+                <> " ms",
+              ))
+            Streaming(headers_received: False, ..) ->
+              LoopTimedOut(Transport(
+                "first response timeout: no status/headers within "
+                <> int.to_string(first_response_timeout_ms)
+                <> " ms",
+              ))
           }
-        Non200Body(status, body) -> {
-          let next_body = append_bounded_bytes(body, bits, max_error_body_bytes)
-          case bit_array.byte_size(next_body) >= max_error_body_bytes {
-            True -> LoopTimedOut(Non200(status, non200_snippet(next_body)))
-            False ->
-              raw_stream_loop(
-                selector,
-                first_response_timeout_ms,
-                idle_timeout_ms,
-                on_event,
-                Non200Body(status: status, body: next_body),
-              )
+        Ok(LoopCancel) -> LoopCancelled
+        Ok(LoopHttp(hackney.Status(200))) -> {
+          let next_mode = case mode {
+            Streaming(_, feeder) ->
+              Streaming(headers_received: True, feeder: feeder)
+            Non200Body(..) -> mode
           }
+          raw_stream_loop(
+            selector,
+            first_response_timeout_ms,
+            idle_timeout_ms,
+            on_event,
+            next_mode,
+          )
         }
-      }
-    Ok(LoopHttp(hackney.DoneStreaming)) ->
-      case mode {
-        Non200Body(status, body) ->
-          LoopTimedOut(Non200(status, non200_snippet(body)))
-        Streaming(_, feeder) ->
-          case sse.finish(feeder.sse) {
-            Error(sse.InvalidUtf8) ->
-              LoopTimedOut(Transport("stream contained non-UTF-8 bytes"))
-            Error(sse.EventTooLarge) ->
-              LoopTimedOut(Transport("sse event exceeded maximum buffer size"))
-            Ok(Nil) -> LoopEnded(feeder.acc)
+        Ok(LoopHttp(hackney.Status(status))) ->
+          raw_stream_loop(
+            selector,
+            first_response_timeout_ms,
+            idle_timeout_ms,
+            on_event,
+            Non200Body(status: status, body: <<>>),
+          )
+        Ok(LoopHttp(hackney.Headers(_))) -> {
+          let next_mode = case mode {
+            Streaming(_, feeder) ->
+              Streaming(headers_received: True, feeder: feeder)
+            Non200Body(..) -> mode
           }
+          raw_stream_loop(
+            selector,
+            first_response_timeout_ms,
+            idle_timeout_ms,
+            on_event,
+            next_mode,
+          )
+        }
+        Ok(LoopHttp(hackney.Binary(bits))) ->
+          case mode {
+            Streaming(_, feeder) ->
+              case feed_bytes(feeder, bits, timing.now_us(), on_event) {
+                Error(err) -> LoopTimedOut(err)
+                Ok(next_feeder) ->
+                  raw_stream_loop(
+                    selector,
+                    first_response_timeout_ms,
+                    idle_timeout_ms,
+                    on_event,
+                    Streaming(headers_received: True, feeder: next_feeder),
+                  )
+              }
+            Non200Body(status, body) -> {
+              let next_body =
+                append_bounded_bytes(body, bits, max_error_body_bytes)
+              case bit_array.byte_size(next_body) >= max_error_body_bytes {
+                True -> LoopTimedOut(Non200(status, non200_snippet(next_body)))
+                False ->
+                  raw_stream_loop(
+                    selector,
+                    first_response_timeout_ms,
+                    idle_timeout_ms,
+                    on_event,
+                    Non200Body(status: status, body: next_body),
+                  )
+              }
+            }
+          }
+        Ok(LoopHttp(hackney.DoneStreaming)) ->
+          case mode {
+            Non200Body(status, body) ->
+              LoopTimedOut(Non200(status, non200_snippet(body)))
+            Streaming(_, feeder) ->
+              case sse.finish(feeder.sse) {
+                Error(sse.InvalidUtf8) ->
+                  LoopTimedOut(Transport("stream contained non-UTF-8 bytes"))
+                Error(sse.EventTooLarge) ->
+                  LoopTimedOut(Transport(
+                    "sse event exceeded maximum buffer size",
+                  ))
+                Ok(Nil) -> LoopEnded(feeder.acc)
+              }
+          }
+        Ok(LoopHttp(hackney.Informational(..))) ->
+          raw_stream_loop(
+            selector,
+            first_response_timeout_ms,
+            idle_timeout_ms,
+            on_event,
+            mode,
+          )
+        Ok(LoopHttp(hackney.NotDecoded(reason))) ->
+          LoopTimedOut(Transport(
+            "upstream stream error: " <> string.inspect(reason),
+          ))
+        Ok(LoopHttp(hackney.Redirect(..)))
+        | Ok(LoopHttp(hackney.SeeOther(..))) ->
+          LoopTimedOut(Transport("unexpected redirect from stream endpoint"))
       }
-    Ok(LoopHttp(hackney.NotDecoded(reason))) ->
-      LoopTimedOut(Transport(
-        "upstream stream error: " <> string.inspect(reason),
-      ))
-    Ok(LoopHttp(hackney.Redirect(..))) | Ok(LoopHttp(hackney.SeeOther(..))) ->
-      LoopTimedOut(Transport("unexpected redirect from stream endpoint"))
   }
 }
 

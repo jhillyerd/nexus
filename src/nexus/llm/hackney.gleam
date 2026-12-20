@@ -42,13 +42,8 @@ pub type Error {
 pub type ClientRef
 
 pub type HackneyResponse {
-  /// Received when neither `WithBody` nor `Async` is used.
-  ClientRefResponse(
-    status: Int,
-    headers: List(#(String, String)),
-    client_ref: ClientRef,
-  )
-  /// Received with the `WithBody(True)` option.
+  /// Received for regular synchronous requests in hackney 4.x (body is
+  /// returned directly in the response tuple).
   BinaryResponse(status: Int, headers: List(#(String, String)), body: BitArray)
   /// Received on a HEAD request when the response succeeded.
   EmptyResponse(status: Int, headers: List(#(String, String)))
@@ -57,27 +52,16 @@ pub type HackneyResponse {
   AsyncResponse(client_ref: ClientRef)
 }
 
-pub type Options {
-  WithBody(Bool)
-}
-
 @external(erlang, "nexus_hackney_ffi", "send")
 fn send_ffi(
   method: Method,
   url: String,
   headers: List(#(String, String)),
   body: BytesTree,
-  options: List(Options),
 ) -> Result(HackneyResponse, Error)
 
 @external(erlang, "nexus_hackney_ffi", "close")
 pub fn close(ref: ClientRef) -> Nil
-
-/// Fetch the full body for a client-ref response. Errors are translated
-/// in `nexus_hackney_ffi:body/1` (mirroring `send/5`) so callers only ever
-/// see `ConnectionClosed` / `Other` constructors.
-@external(erlang, "nexus_hackney_ffi", "body")
-fn body_ffi(ref: ClientRef) -> Result(BitArray, Error)
 
 /// A decoded hackney stream message, as delivered to the process that
 /// started an async request.
@@ -87,6 +71,8 @@ pub type HackneyMessage {
   Binary(BitArray)
   Redirect(String, List(#(String, String)))
   SeeOther(String, List(#(String, String)))
+  /// 1xx informational response (e.g. 100 Continue, 103 Early Hints).
+  Informational(Int, List(#(String, String)))
   DoneStreaming
   /// The message could not be decoded; the raw term is retained.
   NotDecoded(Dynamic)
@@ -135,6 +121,12 @@ pub fn selecting_http_message(
       decode.success(SeeOther(data, headers))
     }
 
+    let informational_decoder = {
+      use code <- decode.field(1, decode.int)
+      use headers <- decode.field(3, header_list_decoder)
+      decode.success(Informational(code, headers))
+    }
+
     let discriminant_decoder = {
       use discriminant <- decode.field(0, atom.decoder())
 
@@ -143,6 +135,7 @@ pub fn selecting_http_message(
         "headers" -> headers_decoder
         "redirect" -> redirect_decoder
         "see_other" -> see_other_decoder
+        "informational" -> informational_decoder
         _ -> decode.failure(DoneStreaming, "HackneyMessage")
       }
     }
@@ -197,36 +190,26 @@ pub fn send(req: Request(String)) -> Result(Response(String), Error) {
 }
 
 fn send_bits(req: Request(BytesTree)) -> Result(Response(BitArray), Error) {
-  // Default pooling (no `Pool` option): hackney checks keep-alive sockets
-  // back into the pool once the body is read (hackney_response:
-  // end_stream_body/2), so repeated buffered sends from a long-lived
-  // process do not retain connections. A non-pooled keep-alive socket
-  // would otherwise stay open until the owning process exits.
-  let options = [WithBody(False)]
-
+  // Default pooling (no `Pool` option): hackney 4.x returns the body directly
+  // in the response tuple and auto-releases the connection to its pool.
   use response <- result.try(
     req
     |> request.to_uri
     |> uri.to_string
-    |> send_ffi(req.method, _, req.headers, req.body, options),
+    |> send_ffi(req.method, _, req.headers, req.body),
   )
 
-  let result = case response {
-    ClientRefResponse(status, headers, client_ref) ->
-      body_ffi(client_ref)
-      |> result.map(fn(body_bits) {
-        #(status, process_headers(headers), body_bits)
-      })
-    BinaryResponse(status, headers, binary) ->
-      Ok(#(status, process_headers(headers), binary))
-    EmptyResponse(status, headers) ->
-      Ok(#(status, process_headers(headers), <<>>))
+  let #(status, headers, binary) = case response {
+    BinaryResponse(status, headers, binary) -> #(
+      status,
+      process_headers(headers),
+      binary,
+    )
+    EmptyResponse(status, headers) -> #(status, process_headers(headers), <<>>)
     AsyncResponse(_client_ref) ->
       // Unreachable: `send` never passes the `Async` option.
       panic as "received async response from buffered hackney send"
   }
-
-  use #(status, headers, binary) <- result.try(result)
 
   Ok(response.Response(status, headers, binary))
 }
