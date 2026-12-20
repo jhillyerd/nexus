@@ -517,7 +517,10 @@ fn raw_stream_loop(
   mode: StreamMode,
 ) -> LoopOutcome {
   let timeout = case mode {
-    Streaming(headers_received: False, ..) -> first_response_timeout_ms
+    Streaming(headers_received: False, feeder: feeder) -> {
+      let elapsed_ms = { timing.now_us() - feeder.acc.started_us } / 1000
+      int.max(0, first_response_timeout_ms - elapsed_ms)
+    }
     Streaming(headers_received: True, ..) | Non200Body(..) -> idle_timeout_ms
   }
   case process.selector_receive(selector, timeout) {

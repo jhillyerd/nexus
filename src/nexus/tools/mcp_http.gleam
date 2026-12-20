@@ -40,6 +40,7 @@ import gleam/string
 import nexus/llm/hackney
 import nexus/support/rescue
 import nexus/support/sse
+import nexus/support/timing
 import nexus/tools/mcp
 
 /// Short budget for best-effort `DELETE` teardown on adapter stop.
@@ -1334,31 +1335,57 @@ fn receive_for_ref(
   expected_ref: hackney.ClientRef,
   timeout_ms: Int,
 ) -> StreamChunk {
-  case process.selector_receive(selector, timeout_ms) {
-    Error(Nil) ->
+  let deadline_us = timing.now_us() + timeout_ms * 1000
+  receive_for_ref_until(selector, expected_ref, timeout_ms, deadline_us)
+}
+
+fn receive_for_ref_until(
+  selector: process.Selector(#(hackney.ClientRef, hackney.HackneyMessage)),
+  expected_ref: hackney.ClientRef,
+  timeout_ms: Int,
+  deadline_us: Int,
+) -> StreamChunk {
+  let left_ms = { deadline_us - timing.now_us() } / 1000
+  case left_ms <= 0 {
+    True ->
       Failed(
         "HTTP response timed out after " <> int.to_string(timeout_ms) <> " ms",
       )
-    Ok(#(ref, msg)) if ref == expected_ref ->
-      case msg {
-        hackney.Informational(..) ->
-          receive_for_ref(selector, expected_ref, timeout_ms)
-        hackney.Status(code) -> Status(code)
-        hackney.Headers(headers) -> {
-          hackney_stream_next(expected_ref)
-          Headers(headers)
-        }
-        hackney.Binary(bits) -> {
-          hackney_stream_next(expected_ref)
-          BodyChunk(bits)
-        }
-        hackney.DoneStreaming -> Done
-        hackney.Redirect(..) | hackney.SeeOther(..) ->
-          Failed("unexpected HTTP redirect from MCP server")
-        hackney.NotDecoded(reason) ->
-          Failed("HTTP stream error: " <> string.inspect(reason))
+    False ->
+      case process.selector_receive(selector, left_ms) {
+        Error(Nil) ->
+          Failed(
+            "HTTP response timed out after "
+            <> int.to_string(timeout_ms)
+            <> " ms",
+          )
+        Ok(#(ref, msg)) if ref == expected_ref ->
+          case msg {
+            hackney.Informational(..) ->
+              receive_for_ref_until(
+                selector,
+                expected_ref,
+                timeout_ms,
+                deadline_us,
+              )
+            hackney.Status(code) -> Status(code)
+            hackney.Headers(headers) -> {
+              hackney_stream_next(expected_ref)
+              Headers(headers)
+            }
+            hackney.Binary(bits) -> {
+              hackney_stream_next(expected_ref)
+              BodyChunk(bits)
+            }
+            hackney.DoneStreaming -> Done
+            hackney.Redirect(..) | hackney.SeeOther(..) ->
+              Failed("unexpected HTTP redirect from MCP server")
+            hackney.NotDecoded(reason) ->
+              Failed("HTTP stream error: " <> string.inspect(reason))
+          }
+        Ok(_) ->
+          receive_for_ref_until(selector, expected_ref, timeout_ms, deadline_us)
       }
-    Ok(_) -> receive_for_ref(selector, expected_ref, timeout_ms)
   }
 }
 
