@@ -1,0 +1,63 @@
+# One-command deployment: nexus server + Postgres.
+#
+#   cp deploy/deploy.env.example deploy.env   # fill in both secrets
+#   docker compose --env-file deploy.env -f docker-compose.deploy.yml up -d
+#   docker compose --env-file deploy.env -f docker-compose.deploy.yml exec -T nexus /opt/nexus/bin/nexus-migrate   # first run; re-run after `--build` upgrades
+#
+# Dev is untouched: this file is separate from the dev compose file (its
+# pinned project name `nexus` and the `nexus-db` container on 127.0.0.1:5433
+# stay exactly as they are). The deploy project is named `nexus-deploy`,
+# its database container is `nexus-deploy-db` on the internal compose
+# network only (never published to the host), and its named volumes live in
+# the `nexus-deploy` project — no shared names, ports, or volumes.
+
+name: nexus-deploy
+
+services:
+  nexus-db:
+    image: postgres:17
+    container_name: nexus-deploy-db
+    environment:
+      POSTGRES_USER: nexus
+      POSTGRES_DB: nexus
+      POSTGRES_PASSWORD: ${NEXUS_PG_PASSWORD:?set NEXUS_PG_PASSWORD in deploy.env}
+    volumes:
+      - nexus-deploy-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nexus -d nexus"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+    # No `ports:` — the database is only reachable on the internal compose
+    # network, never on a host port.
+
+  nexus:
+    # Builds the packaged server via deploy/Dockerfile (nix build inside the
+    # image — see the Dockerfile comments).
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    container_name: nexus-deploy
+    depends_on:
+      nexus-db:
+        condition: service_healthy
+    environment:
+      NEXUS_PG_HOST: nexus-db
+      NEXUS_PG_PORT: "5432"
+      NEXUS_PG_DATABASE: nexus
+      NEXUS_PG_USER: nexus
+      NEXUS_PG_PASSWORD: ${NEXUS_PG_PASSWORD:?set NEXUS_PG_PASSWORD in deploy.env}
+      NEXUS_HTTP_BIND: 0.0.0.0
+      NEXUS_HTTP_PORT: "8080"
+      NEXUS_ENCRYPTION_KEY: ${NEXUS_ENCRYPTION_KEY:?set NEXUS_ENCRYPTION_KEY in deploy.env}
+      # Uncomment to pin the public origin behind a reverse proxy
+      # (also required for MCP OAuth 2.1):
+      # NEXUS_PUBLIC_URL: https://nexus.example.com
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - nexus-deploy-workspaces:/var/lib/nexus/workspaces
+
+volumes:
+  nexus-deploy-db-data:
+  nexus-deploy-workspaces:

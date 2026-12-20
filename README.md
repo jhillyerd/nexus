@@ -48,6 +48,11 @@ boots the server; pass `--reset` to wipe the dev DB volume first).
 `NEXUS_SEED_PROVIDER_BASE_URL` in `.env` (see [docs/api.md](docs/api.md));
 without it, use the three commands above instead.
 
+> Want to deploy instead of hack? `docker compose --env-file deploy.env
+> -f docker-compose.deploy.yml up -d --build` runs the server + Postgres as
+> a separate `nexus-deploy` project — see [docs/deploy.md](docs/deploy.md).
+> It never touches the dev database above.
+
 > Non-Nix Erlang note: if `crypto` fails to load `libcrypto`, export
 > `LD_LIBRARY_PATH` pointing at OpenSSL's `lib/` directory. The flake
 > devShell handles this automatically.
@@ -151,6 +156,7 @@ hardening details, or [nix/module.nix](nix/module.nix) for all module options.
 ## Documentation
 
 - [docs/configuration.md](docs/configuration.md) — full environment variable reference
+- [docs/deploy.md](docs/deploy.md) — one-command Docker Compose deployment
 - [docs/nixos.md](docs/nixos.md) — NixOS module setup, workspace toolchains, and hardening
 - [docs/api.md](docs/api.md) — HTTP/WebSocket API and `dev_seed` CLI
 - [docs/node-tui.md](docs/node-tui.md) — remote node TUI pairing and `/nodes` API
