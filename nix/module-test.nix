@@ -128,6 +128,15 @@ let
       expectedPathPrefix = "${pkgs.hello}/bin:";
       expectedToolchain = cases.bwrap.eval.service.environment.NEXUS_WORKSPACE_TOOLCHAIN;
     };
+
+    publicUrl = {
+      eval = evalNexus {
+        publicUrl = "https://nexus.example.com";
+      };
+      sandboxBinSuffix = "/bin/bwrap";
+      expected = { };
+      expectedPublicUrl = "https://nexus.example.com";
+    };
   };
 
   failures = lib.concatLists (
@@ -172,6 +181,16 @@ let
           lib.optional (got != spec.expectedToolchain)
             "${name}: NEXUS_WORKSPACE_TOOLCHAIN expected ${builtins.toJSON spec.expectedToolchain}, got ${builtins.toJSON got}"
         );
+        publicUrlFailures =
+          if spec ? expectedPublicUrl then
+            let
+              got = env.NEXUS_PUBLIC_URL or null;
+            in
+            lib.optional (got != spec.expectedPublicUrl)
+              "${name}: NEXUS_PUBLIC_URL expected ${builtins.toJSON spec.expectedPublicUrl}, got ${builtins.toJSON got}"
+          else
+            lib.optional (env ? NEXUS_PUBLIC_URL)
+              "${name}: unexpected NEXUS_PUBLIC_URL=${builtins.toJSON env.NEXUS_PUBLIC_URL}";
         serviceConfigFailures = lib.concatLists (
           lib.mapAttrsToList (
             attr: want:
@@ -183,12 +202,36 @@ let
           ) spec.expected
         );
       in
-      failedAssertions ++ sandboxBinFailures ++ pathFailures ++ toolchainFailures ++ serviceConfigFailures
+      failedAssertions
+      ++ sandboxBinFailures
+      ++ pathFailures
+      ++ toolchainFailures
+      ++ publicUrlFailures
+      ++ serviceConfigFailures
     ) cases
   );
+  invalidPublicUrls = [
+    ""
+    "nexus.example.com"
+    "ftp://nexus.example.com"
+    "https://nexus.example.com/path"
+    "https://nexus.example.com?a=1"
+    "https://nexus.example.com#frag"
+    "https://nexus.example.com extra"
+  ];
+
+  invalidPublicUrlFailures = lib.concatMap (
+    bad:
+    let
+      res = builtins.tryEval (evalNexus { publicUrl = bad; }).service.environment.NEXUS_PUBLIC_URL;
+    in
+    lib.optional res.success "publicUrl: expected invalid value ${builtins.toJSON bad} to fail evaluation"
+  ) invalidPublicUrls;
+
+  allFailures = failures ++ invalidPublicUrlFailures;
 in
-assert lib.assertMsg (failures == [ ]) (
-  "nexus-agent module hardening check failed:\n" + lib.concatStringsSep "\n" failures
+assert lib.assertMsg (allFailures == [ ]) (
+  "nexus-agent module hardening check failed:\n" + lib.concatStringsSep "\n" allFailures
 );
 pkgs.runCommand "nexus-module-hardening" { } ''
   touch "$out"
