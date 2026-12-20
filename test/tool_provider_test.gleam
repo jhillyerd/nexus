@@ -184,11 +184,11 @@ pub fn valid_name_accepts_charset_test() {
 
 pub fn valid_name_rejects_bad_and_reserved_test() {
   should.be_false(tool_provider.valid_name(""))
-  // The reserved separator is enforced on both halves …
+  // The reserved separator is enforced on the provider half …
   should.be_false(tool_provider.valid_name("a__b"))
   should.be_false(tool_provider.valid_name("__"))
-  // … and split-unambiguity forbids edge underscores: `a_`+`b` and
-  // `a`+`_b` would both qualify to `a___b`.
+  // … and split-unambiguity forbids edge underscores on providers:
+  // `a_`+`b` and `a`+`_b` would otherwise both qualify to `a___b`.
   should.be_false(tool_provider.valid_name("a_"))
   should.be_false(tool_provider.valid_name("_b"))
   should.be_false(tool_provider.valid_name("_"))
@@ -199,8 +199,55 @@ pub fn valid_name_rejects_bad_and_reserved_test() {
   should.be_false(tool_provider.valid_name("a/b"))
 }
 
-pub fn qualified_joins_with_separator_test() {
+pub fn valid_tool_name_allows_double_and_edge_underscores_test() {
+  should.be_true(tool_provider.valid_tool_name("a"))
+  should.be_true(tool_provider.valid_tool_name("A-Z_9"))
+  should.be_true(tool_provider.valid_tool_name("assist_satellite__broadcast"))
+  should.be_true(tool_provider.valid_tool_name("a__b__c"))
+  should.be_true(tool_provider.valid_tool_name("__"))
+  should.be_true(tool_provider.valid_tool_name("_b"))
+  should.be_true(tool_provider.valid_tool_name("a_"))
+  should.be_true(tool_provider.valid_tool_name("_"))
+
+  should.be_false(tool_provider.valid_tool_name(""))
+  should.be_false(tool_provider.valid_tool_name("a b"))
+  should.be_false(tool_provider.valid_tool_name("a.b"))
+  should.be_false(tool_provider.valid_tool_name("tül"))
+  should.be_false(tool_provider.valid_tool_name("a/b"))
+}
+
+pub fn qualified_and_split_round_trip_test() {
   should.equal(tool_provider.qualified("myplugin", "fetch"), "myplugin__fetch")
+  should.equal(
+    tool_provider.split(tool_provider.qualified("myplugin", "fetch")),
+    Ok(#("myplugin", "fetch")),
+  )
+  // Tool names with `__` or edge underscores round-trip unambiguously
+  // because the provider half forbids `__` and trailing `_`.
+  let ha = tool_provider.qualified("Home_Assist", "assist_satellite__broadcast")
+  should.equal(ha, "Home_Assist__assist_satellite__broadcast")
+  should.equal(
+    tool_provider.split(ha),
+    Ok(#("Home_Assist", "assist_satellite__broadcast")),
+  )
+  should.equal(
+    tool_provider.split(tool_provider.qualified("a", "_b")),
+    Ok(#("a", "_b")),
+  )
+  should.equal(
+    tool_provider.split(tool_provider.qualified("a", "b_")),
+    Ok(#("a", "b_")),
+  )
+  should.equal(
+    tool_provider.split(tool_provider.qualified("a", "_")),
+    Ok(#("a", "_")),
+  )
+  // Malformed provider or tool halves are still refused.
+  should.equal(tool_provider.split("plain"), Error(Nil))
+  should.equal(tool_provider.split("__tool"), Error(Nil))
+  should.equal(tool_provider.split("provider__"), Error(Nil))
+  should.equal(tool_provider.split("_provider__tool"), Error(Nil))
+  should.equal(tool_provider.split("provider__bad.tool"), Error(Nil))
 }
 
 pub fn valid_parameters_accepts_object_root_test() {

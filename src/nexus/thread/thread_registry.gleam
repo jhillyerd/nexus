@@ -1017,7 +1017,7 @@ fn freeze_entries(
       |> list.sort(fn(a, b) { string.compare(a.name, b.name) })
       |> list.try_map(fn(def) {
         case
-          tool_provider.valid_name(def.name)
+          tool_provider.valid_tool_name(def.name)
           && tool_provider.valid_parameters(def.parameters_json)
         {
           True ->

@@ -311,15 +311,30 @@ pub fn decode_tools_list_truncates_long_titles_test() {
   should.be_true(string.ends_with(title, "…"))
 }
 
-pub fn decode_tools_list_refuses_hostile_entries_test() {
-  // A name carrying the reserved separator.
+pub fn decode_tools_list_allows_double_and_edge_underscores_test() {
   let assert Ok(result) =
     json.parse(
-      "{\"tools\":[{\"name\":\"bad__name\",\"inputSchema\":{\"type\":\"object\"}}]}",
+      "{\"tools\":["
+        <> "{\"name\":\"assist_satellite__broadcast\",\"description\":\"Broadcast\",\"inputSchema\":{\"type\":\"object\"}},"
+        <> "{\"name\":\"_leading\",\"description\":\"Lead\",\"inputSchema\":{\"type\":\"object\"}},"
+        <> "{\"name\":\"trailing_\",\"description\":\"Trail\",\"inputSchema\":{\"type\":\"object\"}}"
+        <> "]}",
+      decode.dynamic,
+    )
+  let assert Ok(#(defs, None)) = mcp.decode_tools_list(result)
+  list.map(defs, fn(d) { d.name })
+  |> should.equal(["assist_satellite__broadcast", "_leading", "trailing_"])
+}
+
+pub fn decode_tools_list_refuses_hostile_entries_test() {
+  // A name with characters outside ^[a-zA-Z0-9_-]+$.
+  let assert Ok(result) =
+    json.parse(
+      "{\"tools\":[{\"name\":\"bad.name\",\"inputSchema\":{\"type\":\"object\"}}]}",
       decode.dynamic,
     )
   let assert Error(reason) = mcp.decode_tools_list(result)
-  should.be_true(string.contains(reason, "bad__name"))
+  should.be_true(string.contains(reason, "bad.name"))
 
   // A missing inputSchema.
   let assert Ok(result2) =
@@ -1159,8 +1174,13 @@ pub fn decode_tools_list_degrades_nul_title_without_refusing_tool_test() {
 }
 
 pub fn split_refuses_malformed_qualified_names_test() {
-  // Never produced by `qualified` — both halves must be valid names.
-  tool_provider.split("foo__bar__baz") |> should.equal(Error(Nil))
+  // Tool halves may contain `__` (e.g. Home Assistant's
+  // `assist_satellite__broadcast`); provider halves still forbid `__`
+  // and edge underscores so splitting at the first `__` is unambiguous.
+  tool_provider.split("foo__bar__baz") |> should.equal(Ok(#("foo", "bar__baz")))
+  tool_provider.split("_foo__bar") |> should.equal(Error(Nil))
+  tool_provider.split("foo__") |> should.equal(Error(Nil))
+  tool_provider.split("__bar") |> should.equal(Error(Nil))
   tool_provider.split("foo__bar.") |> should.equal(Error(Nil))
   let assert Ok(#("foo", "bar")) = tool_provider.split("foo__bar")
 }
