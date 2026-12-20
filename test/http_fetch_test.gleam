@@ -550,6 +550,12 @@ const silent_tls_port = 18_043
 @external(erlang, "net_test_ffi", "start_silent_listener")
 fn start_silent_listener(port: Int) -> Result(Nil, String)
 
+@external(erlang, "net_test_ffi", "start_dribble_listener")
+fn start_dribble_listener() -> Result(Int, String)
+
+@external(erlang, "net_test_ffi", "start_informational_listener")
+fn start_informational_listener() -> Result(Int, String)
+
 @external(erlang, "net_test_ffi", "now_ms")
 fn now_ms() -> Int
 
@@ -612,11 +618,51 @@ pub fn stalled_tls_handshake_is_deadline_bounded_test() {
       should.be_true(elapsed < 5000)
       // net.request surfaces the FFI error verbatim; the "fetch failed: "
       // prefix is added by the http_fetch tool adapter above it.
-      let assert Error("timeout") = result
+      let assert Error("connect_timeout") = result
     }
     Error(Nil) ->
       panic as "stalled-TLS fetch never returned: connect_timeout did not fire"
   }
+}
+
+/// Slow-dribbling body stays inside the per-chunk recv_timeout (500ms) while
+/// exceeding the monotonic total deadline (2*500 + 2000 = 3000ms), proving
+/// the two-way timeout split surfaces "timeout (hard deadline)".
+pub fn slow_dribble_body_hits_hard_deadline_test() {
+  let assert Ok(dribble_port) = start_dribble_listener()
+  let started = now_ms()
+  let result =
+    net.fetch(
+      "http://127.0.0.1:" <> int.to_string(dribble_port) <> "/",
+      [],
+      20_000,
+      500,
+      True,
+      0,
+    )
+  let elapsed = now_ms() - started
+  should.be_true(elapsed >= 2500)
+  should.be_true(elapsed < 8000)
+  let assert Error("timeout (hard deadline)") = result
+}
+
+/// 1xx informational heads (e.g. 103 Early Hints) before the final 200 OK
+/// are skipped cleanly and do not corrupt status/headers/body.
+pub fn informational_1xx_response_is_skipped_test() {
+  let assert Ok(info_port) = start_informational_listener()
+  let assert Ok(resp) =
+    net.fetch(
+      "http://127.0.0.1:" <> int.to_string(info_port) <> "/",
+      [],
+      20_000,
+      5000,
+      True,
+      0,
+    )
+  resp.status |> should.equal(200)
+  resp.content_type |> should.equal("text/plain")
+  resp.body |> should.equal("hello")
+  resp.truncated |> should.be_false
 }
 
 // ---------------------------------------------------------------------------

@@ -34,13 +34,16 @@ bounded_request(Method, Url, Headers, Body, MaxBytes, TimeoutMs) ->
         {ok, MethodAtom} ->
             T = max(0, TimeoutMs),
             DeadlineMs = erlang:monotonic_time(millisecond) + max(0, 2 * T + 2000),
-            do_bounded_request(MethodAtom, Url, Headers, Body, MaxBytes, T,
-                               DeadlineMs)
+            try do_bounded_request(MethodAtom, Url, Headers, Body, MaxBytes, T,
+                                   DeadlineMs)
+            catch
+                Class:Reason -> {error, format_reason({Class, Reason})}
+            end
     end.
 
 do_bounded_request(MethodAtom, Url, Headers, Body, MaxBytes, TimeoutMs,
                    DeadlineMs) ->
-    Opts = [{async, once}, {connect_timeout, TimeoutMs},
+    Opts = [{async, once}, {pool, false}, {connect_timeout, TimeoutMs},
             {recv_timeout, TimeoutMs}],
     case hackney:request(MethodAtom, Url, Headers, Body, Opts) of
         {ok, Ref} ->
@@ -82,7 +85,7 @@ recv_headers(Ref, Url, Status, MaxBytes, TimeoutMs, DeadlineMs) ->
                     recv_body(Ref, Url, Status, RespHeaders, MaxBytes,
                               TimeoutMs, DeadlineMs, <<>>, false);
                 {hackney_response, Ref, done} ->
-                    flush_hackney(Ref),
+                    abort_stream(Ref),
                     {ok, make_fetch_response(Status, [], Url, <<>>, false)};
                 {hackney_response, Ref, {error, Reason}} ->
                     abort_stream(Ref),
@@ -115,7 +118,7 @@ recv_body(Ref, Url, Status, RespHeaders, MaxBytes, TimeoutMs, DeadlineMs,
                                       TimeoutMs, DeadlineMs, Acc2, false)
                     end;
                 {hackney_response, Ref, done} ->
-                    flush_hackney(Ref),
+                    abort_stream(Ref),
                     {ok, make_fetch_response(Status, RespHeaders, Url,
                                              Acc, Dropped)};
                 {hackney_response, Ref, {error, Reason}} ->

@@ -5,10 +5,10 @@
 %% side lives in src/nexus/hackney.gleam.
 -module(nexus_hackney_ffi).
 
--export([send/5, close/1, insert_selector_handler/3]).
+-export([send/4, close/1, insert_selector_handler/3]).
 
-send(Method, Url, Headers, Body, Options) ->
-    case hackney:request(Method, Url, Headers, Body, Options) of
+send(Method, Url, Headers, Body) ->
+    case hackney:request(Method, Url, Headers, Body, []) of
         {ok, Status, ResponseHeaders, Binary} when is_binary(Binary) ->
             {ok, {binary_response, Status, ResponseHeaders, Binary}};
 

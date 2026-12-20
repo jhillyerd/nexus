@@ -58,7 +58,6 @@ fn send_ffi(
   url: String,
   headers: List(#(String, String)),
   body: BytesTree,
-  options: List(Dynamic),
 ) -> Result(HackneyResponse, Error)
 
 @external(erlang, "nexus_hackney_ffi", "close")
@@ -197,7 +196,7 @@ fn send_bits(req: Request(BytesTree)) -> Result(Response(BitArray), Error) {
     req
     |> request.to_uri
     |> uri.to_string
-    |> send_ffi(req.method, _, req.headers, req.body, []),
+    |> send_ffi(req.method, _, req.headers, req.body),
   )
 
   let #(status, headers, binary) = case response {
