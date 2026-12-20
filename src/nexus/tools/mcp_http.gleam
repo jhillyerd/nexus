@@ -1341,10 +1341,9 @@ fn receive_for_ref(
       )
     Ok(#(ref, msg)) if ref == expected_ref ->
       case msg {
-        hackney.Status(code) -> {
-          hackney_stream_next(expected_ref)
-          Status(code)
-        }
+        hackney.Informational(..) ->
+          receive_for_ref(selector, expected_ref, timeout_ms)
+        hackney.Status(code) -> Status(code)
         hackney.Headers(headers) -> {
           hackney_stream_next(expected_ref)
           Headers(headers)

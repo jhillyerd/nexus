@@ -617,6 +617,14 @@ fn raw_stream_loop(
             Ok(Nil) -> LoopEnded(feeder.acc)
           }
       }
+    Ok(LoopHttp(hackney.Informational(..))) ->
+      raw_stream_loop(
+        selector,
+        first_response_timeout_ms,
+        idle_timeout_ms,
+        on_event,
+        mode,
+      )
     Ok(LoopHttp(hackney.NotDecoded(reason))) ->
       LoopTimedOut(Transport(
         "upstream stream error: " <> string.inspect(reason),

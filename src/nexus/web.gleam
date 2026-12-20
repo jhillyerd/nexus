@@ -2309,8 +2309,12 @@ fn setup_post_response(
     False -> forbidden()
     True ->
       case store.count_accounts() {
-        Error(_) -> json_response(503, err_json("store unavailable"))
-        Ok(n) if n > 0 -> redirect_303("/login")
+        Error(_) ->
+          json_response(503, err_json("store unavailable"))
+          |> response.set_header("connection", "close")
+        Ok(n) if n > 0 ->
+          redirect_303("/login")
+          |> response.set_header("connection", "close")
         Ok(_) ->
           case parse_form_body(req) {
             Error(Nil) ->
@@ -2993,10 +2997,12 @@ fn live_turn_json(live: thread.LiveTurn) -> Json {
 
 fn unauthorized() -> Response(mist.ResponseData) {
   json_response(401, err_json("unauthorized"))
+  |> response.set_header("connection", "close")
 }
 
 fn forbidden() -> Response(mist.ResponseData) {
   json_response(403, err_json("forbidden"))
+  |> response.set_header("connection", "close")
 }
 
 fn text_decoder() -> decode.Decoder(String) {

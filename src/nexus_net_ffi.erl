@@ -17,92 +17,135 @@
 %% Method+body bounded request (Phase 5 curl upgrades,
 %% docs/plans/completed/web-fetch.md): cap/deadline posture plus the full
 %% response-header set (lowercased, duplicates joined, capped) alongside
-%% the existing derived fields. The former bounded_get/4 GET wrapper was
-%% removed when net.gleam's fetch became a GET wrapper over
-%% bounded_request/6 — it had no remaining callers.
+%% the existing derived fields.
+%%
+%% Uses pull-paced async streaming (`{async, once}` + `hackney:stream_next/1`)
+%% because hackney 4.x synchronous requests always buffer the full body in
+%% memory before returning. hackney 4.x also bounds both TCP connect and TLS
+%% handshake with `connect_timeout` (fixing the 1.25 unbounded ssl:connect/2
+%% hang that #139 worked around with a throwaway worker), and its connection
+%% process monitors our caller pid so a killed caller still closes the socket.
+%% A monotonic total deadline (`2 * TimeoutMs + 2000`) on the receive loop
+%% bounds slow-dribbling bodies across the entire hop.
 bounded_request(Method, Url, Headers, Body, MaxBytes, TimeoutMs) ->
-    %% Hard total deadline. hackney's {connect_timeout, T} bounds only the
-    %% TCP stage: hackney 1.25's hackney_ssl:connect/4 then performs the
-    %% TLS handshake with ssl:connect(Sock, Opts) — the two-argument form,
-    %% no timeout, i.e. infinity — and {recv_timeout, T} only starts after
-    %% the request has been sent. A host that completes the TCP connect
-    %% but stalls the TLS handshake therefore hangs hackney:request
-    %% forever — the bug class fixed upstream in hackney 4.0.1 (PR #781 /
-    %% GHSA-gp9c-pm5m-5cxr; nexus pins 1.x), which is when this wrapper
-    %% can go. Until then, bound it here: run the fetch in a throwaway
-    %% worker and kill it at the deadline — gen_tcp/ssl sockets die with
-    %% their owner process, so the kill also closes the connection. The
-    %% deadline bounds the WHOLE hop — connect, handshake, response head,
-    %% AND body streaming — so 2*T + slack is only the normal-path worst
-    %% case; a slow-dribbling body can also hit it and answers as a
-    %% deadline error, which is tool DATA for the model, never a turn
-    %% error. Clamped at 0 so no caller can make `after` raise badarg
-    %% with a negative value (config load rejects those loudly; this is
-    %% defense in depth at the FFI boundary).
-    Deadline = max(0, 2 * TimeoutMs + 2000),
-    Owner = self(),
-    Ref = make_ref(),
-    %% Linked to the caller so if the caller itself is killed mid-request
-    %% (e.g. plugin adapter cancel or timeout), the request worker and its
-    %% underlying gen_tcp/ssl sockets die with it instead of leaking.
-    %% All exceptions inside the worker are caught, so normal completion
-    %% never crashes the caller; on the local Deadline path we unlink before
-    %% exit(Pid, kill) so the kill signal does not bounce back to Owner.
-    Pid = spawn_link(fun() ->
-        Result = try bounded_request_inner(Method, Url, Headers, Body,
-                                           MaxBytes, TimeoutMs) of
-            Outcome -> Outcome
-        catch
-            Class:Reason -> {error, format_reason({Class, Reason})}
-        end,
-        Owner ! {Ref, Result}
-    end),
-    receive
-        {Ref, Result} -> Result
-    after Deadline ->
-        unlink(Pid),
-        exit(Pid, kill),
-        %% A result that raced the deadline is discarded — the deadline is
-        %% the answer. Drain anything already sent so the caller's mailbox
-        %% never carries stale {Ref, _} tuples.
-        flush_result(Ref),
-        {error, <<"timeout (hard deadline)">>}
-    end.
-
-flush_result(Ref) ->
-    receive
-        {Ref, _} -> flush_result(Ref)
-    after 0 -> ok
-    end.
-
-bounded_request_inner(Method, Url, Headers, Body, MaxBytes, TimeoutMs) ->
     case method_atom(Method) of
         {error, Reason} ->
             {error, Reason};
         {ok, MethodAtom} ->
-            do_bounded_request(MethodAtom, Url, Headers, Body, MaxBytes,
-                               TimeoutMs)
+            T = max(0, TimeoutMs),
+            DeadlineMs = erlang:monotonic_time(millisecond) + max(0, 2 * T + 2000),
+            do_bounded_request(MethodAtom, Url, Headers, Body, MaxBytes, T,
+                               DeadlineMs)
     end.
 
-do_bounded_request(MethodAtom, Url, Headers, Body, MaxBytes, TimeoutMs) ->
-    Opts = [{connect_timeout, TimeoutMs}, {recv_timeout, TimeoutMs}],
+do_bounded_request(MethodAtom, Url, Headers, Body, MaxBytes, TimeoutMs,
+                   DeadlineMs) ->
+    Opts = [{async, once}, {connect_timeout, TimeoutMs},
+            {recv_timeout, TimeoutMs}],
     case hackney:request(MethodAtom, Url, Headers, Body, Opts) of
-        %% Bodiless responses — HEAD requests, and 204/304 statuses — come
-        %% back WITHOUT a client ref (hackney closes the connection
-        %% itself): the body is empty by definition and nothing streams.
-        {ok, Status, RespHeaders} ->
-            {ok, make_fetch_response(Status, RespHeaders, Url, <<>>, false)};
-        {ok, Status, RespHeaders, Client} ->
-            case read_body(Client, MaxBytes, <<>>, false) of
-                {ok, RespBody, Truncated} ->
-                    {ok, make_fetch_response(Status, RespHeaders, Url,
-                                             RespBody, Truncated)};
-                {error, Reason} ->
-                    hackney:close(Client),
-                    {error, format_reason(Reason)}
-            end;
+        {ok, Ref} ->
+            recv_status(Ref, Url, MaxBytes, TimeoutMs, DeadlineMs);
         {error, Reason} ->
             {error, format_reason(Reason)}
+    end.
+
+recv_status(Ref, Url, MaxBytes, TimeoutMs, DeadlineMs) ->
+    case wait_budget(TimeoutMs, DeadlineMs) of
+        deadline ->
+            abort_stream(Ref),
+            {error, <<"timeout (hard deadline)">>};
+        {WaitMs, IsDeadline} ->
+            receive
+                {hackney_response, Ref, {informational, _S, _R, _H}} ->
+                    recv_status(Ref, Url, MaxBytes, TimeoutMs, DeadlineMs);
+                {hackney_response, Ref, {status, Status, _Reason}} ->
+                    recv_headers(Ref, Url, Status, MaxBytes, TimeoutMs,
+                                 DeadlineMs);
+                {hackney_response, Ref, {error, Reason}} ->
+                    abort_stream(Ref),
+                    {error, format_reason(Reason)}
+            after WaitMs ->
+                abort_stream(Ref),
+                timeout_error(IsDeadline)
+            end
+    end.
+
+recv_headers(Ref, Url, Status, MaxBytes, TimeoutMs, DeadlineMs) ->
+    case wait_budget(TimeoutMs, DeadlineMs) of
+        deadline ->
+            abort_stream(Ref),
+            {error, <<"timeout (hard deadline)">>};
+        {WaitMs, IsDeadline} ->
+            receive
+                {hackney_response, Ref, {headers, RespHeaders}} ->
+                    _ = hackney:stream_next(Ref),
+                    recv_body(Ref, Url, Status, RespHeaders, MaxBytes,
+                              TimeoutMs, DeadlineMs, <<>>, false);
+                {hackney_response, Ref, done} ->
+                    flush_hackney(Ref),
+                    {ok, make_fetch_response(Status, [], Url, <<>>, false)};
+                {hackney_response, Ref, {error, Reason}} ->
+                    abort_stream(Ref),
+                    {error, format_reason(Reason)}
+            after WaitMs ->
+                abort_stream(Ref),
+                timeout_error(IsDeadline)
+            end
+    end.
+
+recv_body(Ref, Url, Status, RespHeaders, MaxBytes, TimeoutMs, DeadlineMs,
+          Acc, Dropped) ->
+    case wait_budget(TimeoutMs, DeadlineMs) of
+        deadline ->
+            abort_stream(Ref),
+            {error, <<"timeout (hard deadline)">>};
+        {WaitMs, IsDeadline} ->
+            receive
+                {hackney_response, Ref, Chunk} when is_binary(Chunk) ->
+                    Remaining = MaxBytes - byte_size(Acc),
+                    {Acc2, Dropped2} = append_capped(Acc, Chunk, Remaining),
+                    case Dropped orelse Dropped2 of
+                        true ->
+                            abort_stream(Ref),
+                            {ok, make_fetch_response(Status, RespHeaders, Url,
+                                                     Acc2, true)};
+                        false ->
+                            _ = hackney:stream_next(Ref),
+                            recv_body(Ref, Url, Status, RespHeaders, MaxBytes,
+                                      TimeoutMs, DeadlineMs, Acc2, false)
+                    end;
+                {hackney_response, Ref, done} ->
+                    flush_hackney(Ref),
+                    {ok, make_fetch_response(Status, RespHeaders, Url,
+                                             Acc, Dropped)};
+                {hackney_response, Ref, {error, Reason}} ->
+                    abort_stream(Ref),
+                    {error, format_reason(Reason)}
+            after WaitMs ->
+                abort_stream(Ref),
+                timeout_error(IsDeadline)
+            end
+    end.
+
+wait_budget(TimeoutMs, DeadlineMs) ->
+    LeftMs = DeadlineMs - erlang:monotonic_time(millisecond),
+    case LeftMs =< 0 of
+        true -> deadline;
+        false when LeftMs =< TimeoutMs -> {LeftMs, true};
+        false -> {TimeoutMs, false}
+    end.
+
+timeout_error(true) -> {error, <<"timeout (hard deadline)">>};
+timeout_error(false) -> {error, <<"timeout">>}.
+
+abort_stream(Ref) ->
+    _ = (try hackney:close(Ref) catch _:_ -> ok end),
+    flush_hackney(Ref).
+
+flush_hackney(Ref) ->
+    receive
+        {hackney_response, Ref, _} -> flush_hackney(Ref)
+    after 0 -> ok
     end.
 
 make_fetch_response(Status, RespHeaders, Url, RespBody, Truncated) ->
@@ -190,25 +233,6 @@ collect_capped([{Name, Value} | Rest], Acc, Size) ->
             {lists:reverse(Acc), true};
         false ->
             collect_capped(Rest, [{Name, Value} | Acc], Size + PairSize)
-    end.
-
-read_body(Client, MaxBytes, Acc, Dropped) ->
-    Remaining = MaxBytes - byte_size(Acc),
-    case Remaining =< 0 andalso Dropped of
-        true ->
-            hackney:close(Client),
-            {ok, Acc, Dropped};
-        false ->
-            case hackney:stream_body(Client) of
-                {ok, Chunk} ->
-                    {Acc2, Dropped2} = append_capped(Acc, Chunk, Remaining),
-                    read_body(Client, MaxBytes, Acc2, Dropped orelse Dropped2);
-                done ->
-                    hackney:close(Client),
-                    {ok, Acc, Dropped};
-                {error, Reason} ->
-                    {error, format_reason(Reason)}
-            end
     end.
 
 append_capped(Acc, Chunk, Remaining) ->

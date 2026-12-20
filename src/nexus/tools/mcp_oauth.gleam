@@ -1427,9 +1427,9 @@ fn hackney_request(
   let total_timeout_ms = int.max(req.timeout_ms, 1000)
   let deadline_us = timing.now_us() + total_timeout_ms * 1000
   let reply_subject = process.new_subject()
-  // Run connect + TLS handshake + streaming in a dedicated worker so a stalled
-  // TLS handshake (hackney 1.25's ssl:connect/2 has no timeout) cannot hold
-  // the caller past `total_timeout_ms`; killing the worker closes its socket.
+  // Run connect + TLS handshake + streaming in a dedicated worker so the
+  // entire hop (including slow-dribbling bodies) stays bounded by
+  // `total_timeout_ms`; killing the worker closes its socket.
   let worker_pid =
     process.spawn_unlinked(fn() {
       let outcome =
@@ -1525,8 +1525,18 @@ fn collect_hackney_response(
         }
         Ok(#(ref, msg)) if ref == expected_ref ->
           case msg {
-            hackney.Status(code) -> {
-              hackney_stream_next(expected_ref)
+            hackney.Informational(..) ->
+              collect_hackney_response(
+                selector,
+                expected_ref,
+                total_timeout_ms,
+                deadline_us,
+                max_bytes,
+                status,
+                headers,
+                body_acc,
+              )
+            hackney.Status(code) ->
               collect_hackney_response(
                 selector,
                 expected_ref,
@@ -1537,7 +1547,6 @@ fn collect_hackney_response(
                 headers,
                 body_acc,
               )
-            }
             hackney.Headers(hdrs) -> {
               hackney_stream_next(expected_ref)
               collect_hackney_response(
