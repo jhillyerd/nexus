@@ -144,6 +144,9 @@ let
 
       NEXUS_NODE_IDLE_DAYS = toString cfg.nodeIdleDays;
     }
+    // lib.optionalAttrs (cfg.publicUrl != null) {
+      NEXUS_PUBLIC_URL = cfg.publicUrl;
+    }
     // lib.optionalAttrs (cfg.systemPrompt != null) {
       NEXUS_SYSTEM_PROMPT = cfg.systemPrompt;
     }
@@ -213,6 +216,17 @@ in
       type = lib.types.bool;
       default = false;
       description = "Whether to open `services.nexus-agent.port` in the NixOS firewall.";
+    };
+
+    publicUrl = lib.mkOption {
+      type = lib.types.nullOr (lib.types.strMatching "^https?://[^[:space:]/?#]+/?$");
+      default = null;
+      example = "https://nexus.example.com";
+      description = ''
+        Optional public origin URL (`NEXUS_PUBLIC_URL`, e.g.
+        `"https://nexus.example.com"`). Accepted by WebSocket/CSRF `Origin`
+        checks behind reverse proxies and required for MCP OAuth 2.1.
+      '';
     };
 
     logLevel = lib.mkOption {

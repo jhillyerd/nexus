@@ -174,8 +174,8 @@ A few directives are deliberately relaxed only when required:
 
 ## Optional integrations & reverse proxy
 
-Additional module options cover `mcpPackages`, `codemode`, `utility`,
-`nodeIdleDays`, `logLevel`, `systemPrompt`, `openFirewall`, and
+Additional module options cover `publicUrl`, `mcpPackages`, `codemode`,
+`utility`, `nodeIdleDays`, `logLevel`, `systemPrompt`, `openFirewall`, and
 `extraEnvironment` (see [nix/module.nix](../nix/module.nix) for all options and
 [docs/configuration.md](configuration.md) for environment variable semantics).
 Compiled-in plugins (`searxng`, `example`) and stdio MCP servers are enabled
@@ -198,11 +198,14 @@ services.nexus-agent.mcpPackages = with pkgs; [
 ```
 
 By default Nexus binds to `127.0.0.1:8080`. When placing it behind a
-reverse proxy, enable WebSocket upgrades for `/ws` (web UI) and
-`/node/ws` (remote node TUIs), and set `NEXUS_UI_TOKEN` in
-`environmentFile`:
+reverse proxy, set `publicUrl` (exports `NEXUS_PUBLIC_URL`, accepted by
+WebSocket/CSRF `Origin` checks and required for MCP OAuth 2.1), enable
+WebSocket upgrades for `/ws` (web UI) and `/node/ws` (remote node TUIs),
+and set `NEXUS_UI_TOKEN` in `environmentFile`:
 
 ```nix
+services.nexus-agent.publicUrl = "https://nexus.example.com";
+
 services.nginx = {
   enable = true;
   virtualHosts."nexus.example.com" = {
