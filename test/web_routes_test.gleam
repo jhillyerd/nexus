@@ -1033,6 +1033,45 @@ pub fn bots_crud_routes_test() {
   ))
 }
 
+/// `POST /bots/<id>/duplicate`: 201 with the clone's full row (fresh
+/// id, `"<name> copy"` name, the template fields verbatim); the clone
+/// shows in the list; an unknown id is the closed 404. The registry
+/// owns the copy — the route adds nothing but the status mapping.
+pub fn duplicate_bot_route_test() {
+  let #(_registry, port) = start_server()
+
+  let assert #(201, _created) =
+    send_authorized(req(
+      port,
+      Post,
+      "/bots",
+      "{\"name\":\"Writer\",\"description\":\"prose\",\"provider\":\"p-test\",\"model\":\"alias-a\",\"system_prompt\":\"be terse\"}",
+    ))
+
+  let assert #(201, clone) =
+    send_authorized(req(port, Post, "/bots/b1/duplicate", ""))
+  should.be_true(string.contains(clone, "\"id\":\"b2\""))
+  should.be_true(string.contains(clone, "\"name\":\"Writer copy\""))
+  should.be_true(string.contains(clone, "\"description\":\"prose\""))
+  should.be_true(string.contains(clone, "\"system_prompt\":\"be terse\""))
+
+  // Both rows list.
+  let assert #(200, list_body) = send_authorized(req(port, Get, "/bots", ""))
+  should.be_true(string.contains(list_body, "\"name\":\"Writer\""))
+  should.be_true(string.contains(list_body, "\"name\":\"Writer copy\""))
+
+  // A second clone bumps the suffix (the name's already taken).
+  let assert #(201, second) =
+    send_authorized(req(port, Post, "/bots/b1/duplicate", ""))
+  should.be_true(string.contains(second, "\"name\":\"Writer copy 2\""))
+
+  // Unknown id -> the closed 404, like every other bot route.
+  should.equal(send_authorized(req(port, Post, "/bots/b404/duplicate", "")), #(
+    404,
+    "{\"error\":\"unknown bot\"}",
+  ))
+}
+
 /// `POST /threads {"bot": id}`: the bot sources the frozen pin (and its
 /// prompt), the summary carries the provenance, and the plan's refusal
 /// paths hold — an unknown bot is a 400, a stale alias is NOT a refusal

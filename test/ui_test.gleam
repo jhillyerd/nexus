@@ -10146,6 +10146,28 @@ pub fn settings_wave2_pending_op_and_status_notices_test() {
   toggled_b.settings.pending_op |> should.be_none
   view_string(toggled_b) |> should_contain("Bot &quot;Helper&quot; updated.")
 
+  // Duplicate (nexus-twxl): one click, no confirm — the same pending +
+  // status rules, with the clone's minted name riding the notice.
+  let duplicating_b =
+    step(bots_tab, ui.Settings(ui_settings.BotDuplicateRequested("b1")))
+  duplicating_b.settings.pending_op
+  |> should.equal(Some(ui_settings.DuplicatingBot("b1")))
+  view_string(duplicating_b)
+  |> should_contain(
+    "aria-busy=\"true\" aria-label=\"Duplicate bot Helper\" class=\"ctl\" disabled",
+  )
+  view_string(duplicating_b) |> should_contain(">Duplicating…</button>")
+  let duplicated_b =
+    step(
+      duplicating_b,
+      ui.Settings(
+        ui_settings.BotDuplicated(bot_row("b2", "Helper copy", "", None)),
+      ),
+    )
+  duplicated_b.settings.pending_op |> should.be_none
+  view_string(duplicated_b)
+  |> should_contain("Bot &quot;Helper copy&quot; duplicated.")
+
   let deleting_b =
     bots_tab
     |> step(ui.Settings(ui_settings.BotDeleteRequested("b1")))
@@ -10883,6 +10905,10 @@ pub fn settings_wave4_tablist_aria_and_entity_labels_test() {
     1,
   )
   should.equal(count_occurrences(html, "aria-label=\"Edit bot Helper\""), 1)
+  should.equal(
+    count_occurrences(html, "aria-label=\"Duplicate bot Helper\""),
+    1,
+  )
   should.equal(
     count_occurrences(html, "aria-label=\"Delete bot Helper forever\""),
     1,

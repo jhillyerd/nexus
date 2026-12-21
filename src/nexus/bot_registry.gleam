@@ -160,6 +160,16 @@ pub type Msg {
   /// Hard delete. No guard: `thread.bot_id` is ON DELETE SET NULL
   /// (provenance only), so deleting a bot orphans nothing.
   Delete(id: String, reply: Subject(Result(Nil, RegistryError)))
+  /// Duplicate a bot's config into a NEW bot row: every template field
+  /// (provider, model, prompt, toolset, MCP servers, workspace policy)
+  /// copies verbatim; the clone gets a fresh minted id, an open inbound
+  /// gate (like any create), and a collision-free display name —
+  /// `"<name> copy"`, then `"<name> copy 2"`, `"<name> copy 3"`, …
+  /// against the healed table (the same case-insensitive rule as every
+  /// other name check). The copy runs through the create validation
+  /// path, so a toolset naming a since-removed tool fails loudly here,
+  /// never silently dropped.
+  Clone(id: String, reply: Subject(Result(StoredBot, RegistryError)))
   /// The pinnable tool catalog (issue #121) — the same boot-injected
   /// truth the validate seam checks against, enumerated for the bot
   /// forms' checkbox list. The closure's live per-server asks must not
@@ -392,6 +402,70 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           }
       }
 
+    Clone(id, reply) -> {
+      // Heal from the store first (the Create arm's multi-instance
+      // rule), then copy the row through the create path: minting, the
+      // duplicate-name pre-check, and the catalog/MCP validation all
+      // run exactly as they do for a hand-built create.
+      let #(rows, counter) = case state.store.list_bots() {
+        Ok(fresh) -> #(
+          list.fold(fresh, state.rows, fn(rows, row) {
+            dict.insert(rows, row.id, row)
+          }),
+          int.max(state.counter, max_bot_counter(fresh)),
+        )
+        Error(_) -> #(state.rows, state.counter)
+      }
+      case dict.get(rows, id) {
+        Error(_) -> {
+          process.send(reply, Error(Unknown))
+          actor.continue(State(..state, rows: rows))
+        }
+        Ok(source) -> {
+          let counter = counter + 1
+          // The clone's template fields ride verbatim; only the NAME
+          // is rewritten (the collision-free `"<name> copy"`), so the
+          // create path's own name validation is what surfaces a
+          // reserved/blank-name surprise — impossible here, since the
+          // source row already passed it.
+          let params =
+            bot.BotParams(
+              ..bot.params_from_row(source),
+              name: clone_name(rows, source.name),
+            )
+          case
+            create_row(
+              State(..state, rows: rows),
+              "b" <> int.to_string(counter),
+              params,
+            )
+          {
+            Error(error) -> {
+              process.send(reply, Error(error))
+              actor.continue(State(..state, rows: rows))
+            }
+            Ok(row) ->
+              case state.store.insert_bot(row) {
+                Error(error) -> {
+                  process.send(reply, Error(StoreFailed(error)))
+                  actor.continue(State(..state, rows: rows))
+                }
+                Ok(Nil) -> {
+                  process.send(reply, Ok(row))
+                  actor.continue(
+                    State(
+                      ..state,
+                      rows: dict.insert(rows, row.id, row),
+                      counter: counter,
+                    ),
+                  )
+                }
+              }
+          }
+        }
+      }
+    }
+
     Catalog(reply) -> {
       // OFF the actor loop: the closure's live per-server asks (one
       // freeze budget + slack, concurrent) must not stall unrelated
@@ -527,6 +601,40 @@ fn update_row(
   }
 }
 
+/// The clone's display name: the source name plus a collision-free
+/// `" copy"` suffix — `"copy"`, `"copy 2"`, `"copy 3"`, … — checked
+/// case-insensitively against the healed table like every other name
+/// check. A source name that is itself a clone ("Writer copy") clones
+/// to "Writer copy copy" rather than bumping the digit: simple, and
+/// the digit bump would lie about which row it was copied from.
+fn clone_name(rows: Dict(String, StoredBot), source: String) -> String {
+  let base = source <> " copy"
+  case name_taken(rows, "", base) {
+    False -> base
+    True -> clone_name_search(rows, base, 2)
+  }
+}
+
+fn clone_name_search(
+  rows: Dict(String, StoredBot),
+  base: String,
+  n: Int,
+) -> String {
+  let candidate = base <> " " <> int.to_string(n)
+  // The search is bounded so a pathological table cannot spin the
+  // actor: past the cap the candidate goes to the create path
+  // unchanged, and the store's unique index is the backstop
+  // (`DuplicateName` / `StoreFailed`, never a silent duplicate).
+  case n >= 1000 {
+    True -> candidate
+    False ->
+      case name_taken(rows, "", candidate) {
+        False -> candidate
+        True -> clone_name_search(rows, base, n + 1)
+      }
+  }
+}
+
 /// True when some OTHER loaded bot already owns `name` — compared
 /// case-insensitively (#127): delivery resolves names case-insensitively, so
 /// "alice" and "Alice" must be ONE bot, or the lookup below could not tell
@@ -627,6 +735,15 @@ pub fn delete_bot(
   id: String,
 ) -> Result(Nil, RegistryError) {
   actor.call(registry, crud_call_timeout_ms, fn(reply) { Delete(id, reply) })
+}
+
+/// Duplicate a bot's config into a new row (the registry mints the id
+/// and the collision-free `"<name> copy"` display name).
+pub fn clone_bot(
+  registry: Subject(Msg),
+  id: String,
+) -> Result(StoredBot, RegistryError) {
+  actor.call(registry, crud_call_timeout_ms, fn(reply) { Clone(id, reply) })
 }
 
 /// The pinnable tool catalog (issue #121) — the bot forms' checkbox
