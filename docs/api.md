@@ -84,13 +84,6 @@ leaves existing threads intact (`bot_id` becomes `NULL`).
   present keys replace, absent keep. Blank `name`/`provider`/`model`
   keeps the stored value; blank `description`/`system_prompt` clears it.
   An empty patch returns `400`.
-- `POST /bots/<id>/duplicate` (no body) — duplicate the bot's config into a
-  new row (`201` with the clone's shape): every template field copies
-  verbatim, the registry mints a fresh id and a collision-free display
-  name (`"<name> copy"`, then `"<name> copy 2"`, …, case-insensitively),
-  and the inbound gate starts open like any create. Unknown id → `404`;
-  a toolset naming a since-removed tool fails the create-path catalog
-  check (`400`), never a silent drop.
 - `DELETE /bots/<id>` — hard delete (`204`).
 
 ## Threads

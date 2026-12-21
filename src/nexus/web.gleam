@@ -256,10 +256,6 @@ pub fn handler_with_oauth_options(
         protected_api(cfg, store, req, NeedAdmin, fn(_) {
           create_bot_response(req, bots, providers)
         })
-      Post, ["bots", id, "duplicate"] ->
-        protected_api(cfg, store, req, NeedAdmin, fn(_) {
-          duplicate_bot_response(bots, id)
-        })
       Patch, ["bots", id] ->
         protected_api(cfg, store, req, NeedAdmin, fn(_) {
           patch_bot_response(req, bots, id, providers)
@@ -1341,20 +1337,6 @@ fn delete_bot_response(
       thread_registry.bot_deleted(registry, id)
       response.new(204) |> response.set_body(mist.Bytes(bytes_tree.new()))
     }
-    Error(error) -> bot_error_response(error)
-  }
-}
-
-/// POST /bots/<id>/duplicate: the registry owns the whole copy (fresh
-/// id, collision-free `"<name> copy"` name, the create-path validation)
-/// — the route is a thin ask, so a clone of a bot with a stale toolset
-/// fails exactly like a create would.
-fn duplicate_bot_response(
-  bots: process.Subject(bot_registry.Msg),
-  id: String,
-) -> Response(mist.ResponseData) {
-  case bot_registry.clone_bot(bots, id) {
-    Ok(created) -> json_response(201, bot_json(created))
     Error(error) -> bot_error_response(error)
   }
 }
