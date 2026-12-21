@@ -1,8 +1,5 @@
-# Build context for deploy/Dockerfile: only what `nix build` reads
-# (gleam.toml, manifest.toml, src/, priv/, sql/migrations/, test/ — the
-# package fileset references — and nix/). Everything else — build
-# artifacts, .git, e2e, docs — is excluded to keep the context small.
 *
+!deploy/
 !gleam.toml
 !manifest.toml
 !src/

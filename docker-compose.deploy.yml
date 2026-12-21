@@ -9,7 +9,10 @@
 # stay exactly as they are). The deploy project is named `nexus-deploy`,
 # its database container is `nexus-deploy-db` on the internal compose
 # network only (never published to the host), and its named volumes live in
-# the `nexus-deploy` project — no shared names, ports, or volumes.
+# the `nexus-deploy` project — no shared names or volumes.
+#
+# One shared port: the host side defaults to 8080, which the dev server
+# also uses — set NEXUS_DEPLOY_HOST_PORT in deploy.env to avoid the clash.
 
 name: nexus-deploy
 
@@ -23,11 +26,15 @@ services:
       POSTGRES_PASSWORD: ${NEXUS_PG_PASSWORD:?set NEXUS_PG_PASSWORD in deploy.env}
     volumes:
       - nexus-deploy-db-data:/var/lib/postgresql/data
+    restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U nexus -d nexus"]
       interval: 2s
       timeout: 2s
       retries: 15
+      # The first boot runs initdb; absorb that so the fast 2s cadence
+      # never fails the gate on a slow disk before the server starts.
+      start_period: 30s
     # No `ports:` — the database is only reachable on the internal compose
     # network, never on a host port.
 
@@ -38,9 +45,17 @@ services:
       context: .
       dockerfile: deploy/Dockerfile
     container_name: nexus-deploy
+    restart: unless-stopped
     depends_on:
       nexus-db:
         condition: service_healthy
+      nexus-migrate:
+        # The server refuses to boot without the schema, so migrations run
+        # BEFORE it starts — no manual `exec` step, and an upgrade
+        # (`up -d --build`) can never serve new binaries against an old
+        # schema. Idempotent: re-running on an already-current database is
+        # a fast no-op.
+        condition: service_completed_successfully
     environment:
       NEXUS_PG_HOST: nexus-db
       NEXUS_PG_PORT: "5432"
@@ -54,9 +69,30 @@ services:
       # (also required for MCP OAuth 2.1):
       # NEXUS_PUBLIC_URL: https://nexus.example.com
     ports:
-      - "127.0.0.1:8080:8080"
+      # Host side is overridable: the dev server also defaults to 8080, so
+      # set NEXUS_DEPLOY_HOST_PORT in deploy.env when both run on one machine.
+      - "127.0.0.1:${NEXUS_DEPLOY_HOST_PORT:-8080}:8080"
     volumes:
       - nexus-deploy-workspaces:/var/lib/nexus/workspaces
+
+  nexus-migrate:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    container_name: nexus-deploy-migrate
+    restart: "no"
+    depends_on:
+      nexus-db:
+        condition: service_healthy
+    environment:
+      NEXUS_PG_HOST: nexus-db
+      NEXUS_PG_PORT: "5432"
+      NEXUS_PG_DATABASE: nexus
+      NEXUS_PG_USER: nexus
+      NEXUS_PG_PASSWORD: ${NEXUS_PG_PASSWORD:?set NEXUS_PG_PASSWORD in deploy.env}
+      # The migration runner reads the packaged sql/ directory.
+      NEXUS_MIGRATIONS_DIR: /opt/nexus/share/nexus/sql/migrations
+    command: ["/opt/nexus/bin/nexus-migrate"]
 
 volumes:
   nexus-deploy-db-data:

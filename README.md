@@ -51,7 +51,8 @@ without it, use the three commands above instead.
 > Want to deploy instead of hack? `docker compose --env-file deploy.env
 > -f docker-compose.deploy.yml up -d --build` runs the server + Postgres as
 > a separate `nexus-deploy` project — see [docs/deploy.md](docs/deploy.md).
-> It never touches the dev database above.
+> It never touches the dev database above, but set `NEXUS_DEPLOY_HOST_PORT`
+> if the dev server is already on 8080.
 
 > Non-Nix Erlang note: if `crypto` fails to load `libcrypto`, export
 > `LD_LIBRARY_PATH` pointing at OpenSSL's `lib/` directory. The flake

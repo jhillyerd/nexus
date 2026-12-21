@@ -3,7 +3,6 @@
 /build
 .env
 .envrc.local
-.envrc
 # Local secrets for docker-compose.deploy.yml (copy of deploy/deploy.env.example)
 deploy.env
 .deploy.env

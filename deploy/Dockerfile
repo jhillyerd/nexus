@@ -1,4 +1,8 @@
-FROM nixos/nix:latest
+FROM nixos/nix:2.36.1
+
+# Pinned to the nix version proven to build this flake — `latest` moves
+# under you and can break evaluation on any future `up -d --build`.
+# (Flake inputs stay pinned by flake.lock.)
 
 # Enable flakes in the image's nix (experimental off by default there).
 RUN echo "experimental-features = nix-command flakes" >> /etc/nix/nix.conf

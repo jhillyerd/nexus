@@ -1,4 +1,4 @@
-# Deployment
+# Deploy docs
 
 Two ways to run nexus: the dev flow (this repo's `docker-compose.yml` +
 `bin/dev-server`, Postgres on `127.0.0.1:5433`) and this deploy flow —
@@ -12,7 +12,7 @@ named volumes. Your dev Postgres on `5433` is untouched either way.
 
 | File | Role |
 |---|---|
-| `docker-compose.deploy.yml` | The deploy stack: server + Postgres. |
+| `docker-compose.deploy.yml` | The deploy stack: server + Postgres + migrate. |
 | `deploy/Dockerfile` | Builds the packaged server image (`nix build .#nexus`). |
 | `deploy/deploy.env.example` | Secret template — copy to `deploy.env` (gitignored). |
 | `.dockerignore` | Keeps the build context to the package inputs (`src/`, `priv/`, `sql/migrations/`, `nix/`, `test/`). |
@@ -25,11 +25,9 @@ cp deploy/deploy.env.example deploy.env
 #   NEXUS_ENCRYPTION_KEY: openssl rand -base64 32
 #   NEXUS_PG_PASSWORD:    openssl rand -hex 24
 
-# 2. Build and start.
+# 2. Build and start. The one-shot migrate service runs before the
+#    server, so the schema is always current on a fresh database.
 docker compose --env-file deploy.env -f docker-compose.deploy.yml up -d --build
-
-# 3. Apply the schema (first run; re-run after every `--build` upgrade).
-docker compose --env-file deploy.env -f docker-compose.deploy.yml exec -T nexus /opt/nexus/bin/nexus-migrate
 ```
 
 Open `http://127.0.0.1:8080/` — a fresh database redirects to `/setup`
@@ -39,15 +37,18 @@ to create the initial admin account.
 
 ```sh
 docker compose --env-file deploy.env -f docker-compose.deploy.yml up -d --build
-docker compose --env-file deploy.env -f docker-compose.deploy.yml exec -T nexus /opt/nexus/bin/nexus-migrate
 ```
 
-The migration runner is idempotent: it applies pending migrations in
-ascending order inside a transaction and refuses modified ones
-(checksum-verified against `schema_migration`).
+That is all — the `nexus-migrate` service re-runs and applies any new
+migrations before the server starts. The migration runner is idempotent:
+it applies pending migrations in ascending order inside a transaction
+and refuses modified ones (checksum-verified against `schema_migration`).
 
 ## Notes
 
+- **Port clash with the dev server.** Both default to host port `8080`.
+  If `bin/dev-server` is running, set `NEXUS_DEPLOY_HOST_PORT` in
+  `deploy.env` (e.g. `8081`) so the two do not fight over the port.
 - **Database is not published.** Postgres listens only on the compose
   network; nothing binds `5433` or any other host port for it.
 - **Sandboxing.** The packaged image ships no `bwrap`/`nono`, so the
