@@ -1,0 +1,12 @@
+*
+!deploy/
+!gleam.toml
+!manifest.toml
+!src/
+!priv/
+!sql/migrations/
+!test/
+!nix/
+!flake.nix
+!flake.lock
+!.dockerignore

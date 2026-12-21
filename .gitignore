@@ -3,6 +3,9 @@
 /build
 .env
 .envrc.local
+# Local secrets for docker-compose.deploy.yml (copy of deploy/deploy.env.example)
+deploy.env
+.deploy.env
 .direnv/
 erl_crash.dump
 .pi/
