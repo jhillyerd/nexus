@@ -1261,3 +1261,155 @@ pub fn mcp_servers_create_update_normalize_and_validate_test() {
     )
   cleared.mcp_servers |> should.equal([])
 }
+
+// ---------------------------------------------------------------------------
+// Clone (nexus-twxl): duplicate a bot's config into a new row.
+// ---------------------------------------------------------------------------
+
+/// A full-featured source bot to clone: every template field set, so a
+/// dropped field on the copy path shows up as a diff.
+fn clone_source(name: String) -> bot.Bot {
+  bot.Bot(
+    id: "b1",
+    name: name,
+    description: "research prose",
+    provider_id: store_mock.fixture_provider_id,
+    model: "alias-9",
+    system_prompt: Some("be terse"),
+    tools: Some(["http_fetch", "web_fetch"]),
+    mcp_servers: ["github"],
+    allow_inbound: False,
+    context_window: Some(8192),
+    workspace_mode: bot.WorkspaceBot,
+    workspace_net: bot.NetProxy,
+    workspace_domains: ["example.com"],
+    created_at: 1_700_000_000,
+    updated_at: 1_700_000_001,
+  )
+}
+
+/// Seed a source row straight into the store, then start the registry
+/// over it (the boot-load path).
+fn start_registry_with_source(
+  source: bot.Bot,
+) -> process.Subject(bot_registry.Msg) {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  store_mock.ensure_fixture_provider(seam)
+  let assert Ok(Nil) = seam.insert_bot(source)
+  start_registry(seam)
+}
+
+/// The copy is field-for-field over the whole template, and the
+/// registry-owned halves are fresh: new id, open inbound gate (like any
+/// create), and the `"<name> copy"` display name.
+pub fn clone_copies_every_template_field_test() {
+  let registry = start_registry_with_source(clone_source("Writer"))
+  let assert Ok(clone) = bot_registry.clone_bot(registry, "b1")
+
+  should.equal(clone.id, "b2")
+  should.equal(clone.name, "Writer copy")
+  should.equal(clone.description, "research prose")
+  should.equal(clone.provider_id, store_mock.fixture_provider_id)
+  should.equal(clone.model, "alias-9")
+  should.equal(clone.system_prompt, Some("be terse"))
+  should.equal(clone.tools, Some(["http_fetch", "web_fetch"]))
+  should.equal(clone.mcp_servers, ["github"])
+  should.equal(clone.context_window, Some(8192))
+  should.equal(clone.workspace_mode, bot.WorkspaceBot)
+  should.equal(clone.workspace_net, bot.NetProxy)
+  should.equal(clone.workspace_domains, ["example.com"])
+  // The gate is the registry's, not the source's: a clone starts open
+  // exactly like a hand-built create (to_row's rule).
+  should.equal(clone.allow_inbound, True)
+
+  // Both rows exist; the source is untouched.
+  let assert Ok(all) = bot_registry.list_bots(registry)
+  should.equal(
+    all |> list.map(fn(b) { b.id }) |> list.sort(by: string.compare),
+    ["b1", "b2"],
+  )
+  let assert Ok(source) = bot_registry.get_bot(registry, "b1")
+  should.equal(source.allow_inbound, False)
+  should.equal(source.name, "Writer")
+}
+
+/// The name mints past the source AND past an existing "copy": the
+/// case-insensitive uniqueness rule is what the suffix search walks, so
+/// "Writer copy" already taken lands on "Writer copy 2".
+pub fn clone_name_mints_past_existing_copies_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  store_mock.ensure_fixture_provider(seam)
+  let assert Ok(Nil) = seam.insert_bot(clone_source("Writer"))
+  let assert Ok(Nil) =
+    seam.insert_bot(
+      bot.Bot(..clone_source("Writer"), id: "b2", name: "Writer copy"),
+    )
+  let registry = start_registry(seam)
+
+  let assert Ok(clone) = bot_registry.clone_bot(registry, "b1")
+  should.equal(clone.name, "Writer copy 2")
+  should.equal(clone.id, "b3")
+
+  // A third clone bumps again.
+  let assert Ok(another) = bot_registry.clone_bot(registry, "b1")
+  should.equal(another.name, "Writer copy 3")
+}
+
+/// The uniqueness check is case-insensitive like every other name path:
+/// a "writer COPY" row already owned blocks the plain "Writer copy".
+pub fn clone_name_check_is_case_insensitive_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  store_mock.ensure_fixture_provider(seam)
+  let assert Ok(Nil) = seam.insert_bot(clone_source("Writer"))
+  let assert Ok(Nil) =
+    seam.insert_bot(
+      bot.Bot(..clone_source("Writer"), id: "b2", name: "writer COPY"),
+    )
+  let registry = start_registry(seam)
+
+  let assert Ok(clone) = bot_registry.clone_bot(registry, "b1")
+  should.equal(clone.name, "Writer copy 2")
+}
+
+/// Unknown id answers the closed `Unknown` (404 upstream), like
+/// Get/Update/Delete.
+pub fn clone_unknown_bot_is_unknown_test() {
+  let registry = start_registry_with_source(clone_source("Writer"))
+  bot_registry.clone_bot(registry, "b404")
+  |> should.equal(Error(bot_registry.Unknown))
+}
+
+/// A clone of a bot whose toolset names a tool the catalog seam rejects
+/// fails LOUDLY through the create-path validation — the copy is a
+/// template, not a bypass of the frozen-toolset rule.
+pub fn clone_refuses_a_stale_toolset_loudly_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  store_mock.ensure_fixture_provider(seam)
+  let assert Ok(Nil) =
+    seam.insert_bot(
+      bot.Bot(
+        ..clone_source("Writer"),
+        tools: Some(["http_fetch", "gone_tool"]),
+      ),
+    )
+  let registry =
+    start_registry_with_validator(seam, fn(names) {
+      case list.any(names, fn(n) { n == "gone_tool" }) {
+        True -> Error("unknown tool name: gone_tool")
+        False -> Ok(names)
+      }
+    })
+
+  bot_registry.clone_bot(registry, "b1")
+  |> should.equal(
+    Error(bot_registry.InvalidTools("unknown tool name: gone_tool")),
+  )
+
+  // Nothing half-created behind the refusal.
+  let assert Ok(all) = bot_registry.list_bots(registry)
+  should.equal(all |> list.map(fn(b) { b.id }), ["b1"])
+}

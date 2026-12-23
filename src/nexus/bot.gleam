@@ -411,6 +411,29 @@ pub fn to_row(
   )
 }
 
+/// Rebuild create-time params from a stored row — the clone path's
+/// copy (see `bot_registry.Clone`). Every template field rides; the
+/// row's identity (id, stamps) and the inbound gate are the
+/// registry's to mint, exactly like a fresh create, and `to_row`
+/// re-normalizes what it returns. A clone of a bot whose toolset
+/// names a since-removed tool therefore still fails the create-time
+/// catalog check loudly — the copy is a template, not a bypass.
+pub fn params_from_row(row: Bot) -> BotParams {
+  BotParams(
+    name: row.name,
+    description: row.description,
+    provider_id: row.provider_id,
+    model: row.model,
+    system_prompt: row.system_prompt,
+    tools: row.tools,
+    mcp_servers: row.mcp_servers,
+    context_window: row.context_window,
+    workspace_mode: row.workspace_mode,
+    workspace_net: row.workspace_net,
+    workspace_domains: row.workspace_domains,
+  )
+}
+
 /// Merge a PATCH onto a row: absent fields keep the stored value, a
 /// present `description`/`system_prompt` replaces (blank clears — see
 /// `BotUpdate`'s two field classes), and `updated_at` moves to `now`.

@@ -237,6 +237,7 @@ pub type PendingOp {
   AddingBot
   EditingBot(id: String)
   TogglingBotInbound(id: String)
+  DuplicatingBot(id: String)
   DeletingBot(id: String)
   ConfiguringPlugin(name: String)
   TogglingPlugin(name: String)
@@ -700,12 +701,19 @@ pub type Msg {
   /// The row's inbound gate toggled (bots plan P3a): `allow` is the NEW
   /// value. A one-field PATCH — nothing else on the row moves.
   BotInboundToggled(id: String, allow: Bool)
+  /// Duplicate this bot's config into a new row (the registry mints
+  /// the `"<name> copy"` name; no dialog — one click, like the inbound
+  /// toggle).
+  BotDuplicateRequested(id: String)
   BotDeleteRequested(id: String)
   BotDeleteCancelled
   BotDeleteConfirmed(id: String, name: String)
   // ---- Bot registry replies ----
   /// A bot was created (the parent reloads the bot list).
   BotCreated(bot: Bot)
+  /// A bot was DUPLICATED (the clone row rides for the status notice;
+  /// the parent reloads the list like any create).
+  BotDuplicated(bot: Bot)
   /// An inline bot edit landed for `id` (closes `bot_edit` only if it
   /// still targets `id`, and asks the parent to reload the list).
   BotEdited(id: String, name: String)
@@ -1204,6 +1212,7 @@ fn stale_reply_signals(reply: Msg) -> List(Signal) {
   case reply {
     Created(_) | ProviderEdited(_, _) | Mutated(_) -> [ProvidersChanged]
     BotCreated(_) | BotEdited(_, _) | BotMutated(_) -> [BotsChanged]
+    BotDuplicated(_) -> [BotsChanged]
     BotDeletedOk(id, _) -> [BotsChanged, BotRemoved(id)]
     PluginConfigured(_, Ok(_)) | PluginToggled(_, _, Ok(_)) -> [PluginsChanged]
     McpAdded(Ok(_))
@@ -2219,6 +2228,18 @@ fn update_authorized(
           )
       }
 
+    // One click, no dialog (the delete confirm's shape would buy
+    // nothing — a duplicate is additive and reversible by deleting).
+    // Deliberately does NOT stand open editors down: the clone is a
+    // NEW row, and the list reload rides the reply, so an unrelated
+    // open editor survives exactly like it does under `BotMutated`.
+    BotDuplicateRequested(id) ->
+      case state.pending_op {
+        Some(_) -> #(state, effect.none(), [])
+        None ->
+          arm_pending(state, DuplicatingBot(id), duplicate_bot_effect(bots, id))
+      }
+
     BotDeleteRequested(id) ->
       case state.pending_op {
         Some(_) -> #(state, effect.none(), [])
@@ -2317,6 +2338,21 @@ fn update_authorized(
         [BotsChanged],
       )
     }
+
+    BotDuplicated(created) -> #(
+      // The clone landed: like a create, the parent reloads the list;
+      // the notice names the NEW row so the operator sees which name
+      // the registry minted.
+      State(
+        ..state,
+        pending_op: None,
+        status_notice: Some(named_notice("Bot", created.name, "duplicated")),
+        bot_last_error: None,
+        bot_invalid_field: None,
+      ),
+      effect.none(),
+      [BotsChanged],
+    )
 
     BotMutated(name) -> #(
       // A row-level bot mutation (e.g. inbound toggle) landed: leave any
@@ -2662,6 +2698,7 @@ fn update_authorized(
             AddingBot
             | EditingBot(_)
             | TogglingBotInbound(_)
+            | DuplicatingBot(_)
             | DeletingBot(_) -> #(
               State(
                 ..state,
@@ -6850,6 +6887,25 @@ fn bot_row(
         BotEditToggled(id, b.provider_id, b.model, b.tools, b.mcp_servers),
         [],
       ),
+      // Duplicate (nexus-twxl): one click copies the whole config into
+      // a new row named "<name> copy" — the only busy state is this
+      // very op targeting this row.
+      {
+        let duplicating = state.pending_op == Some(DuplicatingBot(id))
+        let busy = option.is_some(state.pending_op)
+        settings_control(
+          case duplicating {
+            True -> "Duplicating…"
+            False -> "Duplicate"
+          },
+          "Duplicate this bot into a new bot with the same settings",
+          "Duplicate bot " <> b.name,
+          busy,
+          duplicating,
+          BotDuplicateRequested(id),
+          [],
+        )
+      },
       settings_danger_control(
         "Delete",
         "Delete this bot forever",
@@ -6987,6 +7043,7 @@ fn pending_targets_bot(pending: Option(PendingOp), id: String) -> Bool {
   case pending {
     Some(EditingBot(pending_id))
     | Some(TogglingBotInbound(pending_id))
+    | Some(DuplicatingBot(pending_id))
     | Some(DeletingBot(pending_id)) -> pending_id == id
     _ -> False
   }
@@ -10876,6 +10933,24 @@ fn delete_bot_effect(
       // The id rides the reply: the parent scrubs the thread registry's
       // provenance mirror for exactly this bot (BotRemoved).
       Ok(Ok(_)) -> dispatch(BotDeletedOk(id, name))
+      Ok(Error(error)) ->
+        dispatch(BotMutateFailed(bot_registry.describe(error), None))
+      Error(_) ->
+        dispatch(BotMutateFailed("request failed — please retry", None))
+    }
+  })
+}
+
+/// Duplicate one bot's config (the registry mints the id and the
+/// `"<name> copy"` name); the clone row rides the success reply for
+/// the status notice.
+fn duplicate_bot_effect(
+  bots: Subject(bot_registry.Msg),
+  id: String,
+) -> Effect(Msg) {
+  effect.from(fn(dispatch) {
+    case rescue.rescue(fn() { bot_registry.clone_bot(bots, id) }) {
+      Ok(Ok(created)) -> dispatch(BotDuplicated(created))
       Ok(Error(error)) ->
         dispatch(BotMutateFailed(bot_registry.describe(error), None))
       Error(_) ->
