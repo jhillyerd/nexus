@@ -7,7 +7,7 @@ created_at: 2026-12-21T20:48:21Z
 updated_at: 2026-12-21T21:40:00Z
 ---
 
-Add a registry-side Clone ask, a POST /bots/<id>/duplicate route, and a Duplicate button on each bot row in Settings, so an existing bot config can be copied without retyping it.
+Add a registry-side Clone ask and a Duplicate button on each bot row in Settings, so an existing bot config can be copied without retyping it.
 
 ## Summary of Changes
 
@@ -20,8 +20,6 @@ Add a registry-side Clone ask, a POST /bots/<id>/duplicate route, and a Duplicat
   search; the unique index is the backstop), and runs everything
   through the create validation path — a stale toolset fails loudly,
   the inbound gate starts open like any create.
-- `web.gleam`: `POST /bots/<id>/duplicate` (admin, no body) → 201 with
-  the clone's row; unknown id → 404 via the closed error vocabulary.
 - `ui/settings.gleam`: "Duplicate" button on each bot row (between
   Edit and Delete, `settings_control` chrome — Pico-first, no new
   CSS), `BotDuplicateRequested` / `BotDuplicated` msgs,
@@ -30,7 +28,8 @@ Add a registry-side Clone ask, a POST /bots/<id>/duplicate route, and a Duplicat
   `BotsChanged` on success (also in `stale_reply_signals`).
 - Tests: 5 registry clone tests (field-for-field copy, name minting
   past existing copies, case-insensitivity, unknown → Unknown, stale
-  toolset → InvalidTools), `duplicate_bot_route_test` for the HTTP
-  route, and ui_test pins (button aria-label count, busy render,
-  pending-op lifecycle, duplicated notice).
-- `docs/api.md`: the new route documented beside the other bot routes.
+  toolset → InvalidTools) and ui_test pins (button aria-label count,
+  busy render, pending-op lifecycle, duplicated notice).
+- Note: the `POST /bots/<id>/duplicate` HTTP route, `duplicate_bot_route_test`,
+  and `docs/api.md` entry originally added with this feature were removed in
+  `nexus-2e3y` because the Settings UI duplicates via the direct registry ask.
