@@ -409,9 +409,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
       // run exactly as they do for a hand-built create.
       let #(rows, counter) = case state.store.list_bots() {
         Ok(fresh) -> #(
-          list.fold(fresh, state.rows, fn(rows, row) {
-            dict.insert(rows, row.id, row)
-          }),
+          rows_by_id(fresh),
           int.max(state.counter, max_bot_counter(fresh)),
         )
         Error(_) -> #(state.rows, state.counter)
@@ -419,10 +417,10 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
       case dict.get(rows, id) {
         Error(_) -> {
           process.send(reply, Error(Unknown))
-          actor.continue(State(..state, rows: rows))
+          actor.continue(State(..state, rows: rows, counter: counter))
         }
         Ok(source) -> {
-          let counter = counter + 1
+          let next_counter = counter + 1
           // The clone's template fields ride verbatim; only the NAME
           // is rewritten (the collision-free `"<name> copy"`), so the
           // create path's own name validation is what surfaces a
@@ -436,19 +434,19 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           case
             create_row(
               State(..state, rows: rows),
-              "b" <> int.to_string(counter),
+              "b" <> int.to_string(next_counter),
               params,
             )
           {
             Error(error) -> {
               process.send(reply, Error(error))
-              actor.continue(State(..state, rows: rows))
+              actor.continue(State(..state, rows: rows, counter: counter))
             }
             Ok(row) ->
               case state.store.insert_bot(row) {
                 Error(error) -> {
                   process.send(reply, Error(StoreFailed(error)))
-                  actor.continue(State(..state, rows: rows))
+                  actor.continue(State(..state, rows: rows, counter: counter))
                 }
                 Ok(Nil) -> {
                   process.send(reply, Ok(row))
@@ -456,7 +454,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
                     State(
                       ..state,
                       rows: dict.insert(rows, row.id, row),
-                      counter: counter,
+                      counter: next_counter,
                     ),
                   )
                 }
