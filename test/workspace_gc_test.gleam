@@ -13,6 +13,7 @@ import gleeunit/should
 import nexus/bot
 import nexus/config
 import nexus/llm/openai
+import nexus/project
 import nexus/store
 import nexus/store/persist
 import nexus/support/log
@@ -237,6 +238,7 @@ pub fn boot_sweep_recovers_interrupted_tombstones_and_pruned_workspaces_test() {
       rel_path: "threads/s-crashed",
       thread_id: None,
       bot_id: None,
+      project_slug: None,
       created_at: 1_700_000_000,
       last_used_at: None,
       deleted_at: Some(1_700_000_100),
@@ -265,6 +267,7 @@ pub fn boot_sweep_recovers_interrupted_tombstones_and_pruned_workspaces_test() {
       rel_path: "../escape",
       thread_id: None,
       bot_id: None,
+      project_slug: None,
       created_at: 1_700_000_000,
       last_used_at: None,
       deleted_at: Some(1_700_000_200),
@@ -455,4 +458,92 @@ pub fn await_workers_exit_waits_for_exiting_and_times_out_on_live_worker_test() 
   let stuck = process.spawn_unlinked(fn() { process.sleep(5000) })
   workspace_gc.await_workers_exit([stuck], 40) |> should.be_false
   process.kill(stuck)
+}
+
+pub fn workspace_kind_round_trips_project_variant_test() {
+  store.workspace_kind_to_string(store.ThreadWorkspace)
+  |> should.equal("thread")
+  store.workspace_kind_to_string(store.BotWorkspace) |> should.equal("bot")
+  store.workspace_kind_to_string(store.ProjectWorkspace)
+  |> should.equal("project")
+  store.workspace_kind_to_string(store.TmpWorkspace) |> should.equal("tmp")
+
+  store.workspace_kind_from_string("thread")
+  |> should.equal(Ok(store.ThreadWorkspace))
+  store.workspace_kind_from_string("bot")
+  |> should.equal(Ok(store.BotWorkspace))
+  store.workspace_kind_from_string("project")
+  |> should.equal(Ok(store.ProjectWorkspace))
+  store.workspace_kind_from_string("tmp")
+  |> should.equal(Ok(store.TmpWorkspace))
+  store.workspace_kind_from_string("unknown") |> should.equal(Error(Nil))
+}
+
+pub fn project_workspace_ref_tombstone_and_gc_lifecycle_test() {
+  let root = fresh_root("projws")
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  let now = 1_700_000_000
+
+  let assert Ok(True) =
+    seam.insert_project(project.Project(
+      slug: "alpha",
+      name: "Alpha",
+      brief: "",
+      archived_at: None,
+      created_at: now,
+      updated_at: now,
+    ))
+
+  // Idempotent ensure_project_workspace returns the single live row.
+  let assert Ok(ref1) =
+    seam.ensure_project_workspace("alpha", root, "projects/alpha", now)
+  should.equal(ref1.id, "ws-project-alpha")
+  should.equal(ref1.root, root)
+  should.equal(ref1.rel_path, "projects/alpha")
+
+  let assert Ok(ref2) =
+    seam.ensure_project_workspace(
+      "alpha",
+      "/other/root",
+      "projects/alpha",
+      now + 10,
+    )
+  should.equal(ref2, ref1)
+
+  // Duplicate live ProjectWorkspace for the same slug is refused.
+  seam.insert_workspace(store.StoredWorkspace(
+    id: "ws-project-alpha-dup",
+    kind: store.ProjectWorkspace,
+    root: root,
+    rel_path: "projects/alpha-dup",
+    thread_id: None,
+    bot_id: None,
+    project_slug: Some("alpha"),
+    created_at: now,
+    last_used_at: None,
+    deleted_at: None,
+  ))
+  |> should.be_error
+
+  // Create files on disk under projects/alpha, then soft-delete the project.
+  let proj_dir = root <> "/projects/alpha"
+  let assert Ok(Nil) = simplifile.create_directory_all(proj_dir)
+  let assert Ok(Nil) = simplifile.write(proj_dir <> "/notes.md", "shared")
+
+  let assert Ok(Some(deleted)) = seam.delete_project("alpha", now + 20)
+  should.equal(list.map(deleted.tombstoned_workspaces, fn(w) { w.id }), [
+    "ws-project-alpha",
+  ])
+
+  // Tombstone stays listed until guarded disk GC removes the dir and row.
+  let assert Ok(pending) = seam.list_deleted_workspaces()
+  should.equal(list.map(pending, fn(w) { w.id }), ["ws-project-alpha"])
+
+  should.equal(workspace_gc.cleanup(seam, deleted.tombstoned_workspaces), 1)
+  simplifile.is_directory(proj_dir) |> should.equal(Ok(False))
+  should.equal(store_mock.workspaces(mock), [])
+
+  let _ = simplifile.delete(root)
+  Nil
 }

@@ -36,6 +36,7 @@ import nexus/auth
 import nexus/bot
 import nexus/config.{type Config}
 import nexus/node
+import nexus/project
 import nexus/store
 import nexus/store/sql
 import nexus/support/log
@@ -118,6 +119,37 @@ pub type Msg {
     rel_path: String,
     created_at: Int,
     reply: Subject(Result(store.BotWorkspaceRef, String)),
+  )
+  EnsureProjectWorkspace(
+    project_slug: String,
+    root: String,
+    rel_path: String,
+    created_at: Int,
+    reply: Subject(Result(store.ProjectWorkspaceRef, String)),
+  )
+  // ---- project rows (docs/plans/projects.md, Phase 1) ----
+  ListProjects(reply: Subject(Result(List(store.StoredProject), String)))
+  GetProject(
+    slug: String,
+    reply: Subject(Result(option.Option(store.StoredProject), String)),
+  )
+  InsertProject(
+    project: store.StoredProject,
+    reply: Subject(Result(Bool, String)),
+  )
+  UpdateProject(
+    slug: String,
+    name: String,
+    brief: String,
+    updated_at: Int,
+    reply: Subject(Result(Bool, String)),
+  )
+  ArchiveProject(slug: String, now: Int, reply: Subject(Result(Bool, String)))
+  UnarchiveProject(slug: String, now: Int, reply: Subject(Result(Bool, String)))
+  DeleteProject(
+    slug: String,
+    now: Int,
+    reply: Subject(Result(option.Option(store.DeletedProject), String)),
   )
   // ---- provider rows (docs/plans/multi-provider.md §5.3) ----
   ListProviders(reply: Subject(Result(List(store.StoredProvider), String)))
@@ -459,6 +491,44 @@ pub fn seam(store_actor: Subject(Msg)) -> store.Store {
     ensure_bot_workspace: fn(bot_id, root, rel_path, created_at) {
       actor.call(store_actor, call_timeout_ms, fn(reply) {
         EnsureBotWorkspace(bot_id, root, rel_path, created_at, reply)
+      })
+    },
+    ensure_project_workspace: fn(project_slug, root, rel_path, created_at) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        EnsureProjectWorkspace(project_slug, root, rel_path, created_at, reply)
+      })
+    },
+    list_projects: fn() {
+      actor.call(store_actor, call_timeout_ms, ListProjects)
+    },
+    get_project: fn(slug) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        GetProject(slug, reply)
+      })
+    },
+    insert_project: fn(row) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        InsertProject(row, reply)
+      })
+    },
+    update_project: fn(slug, name, brief, updated_at) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        UpdateProject(slug, name, brief, updated_at, reply)
+      })
+    },
+    archive_project: fn(slug, now) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        ArchiveProject(slug, now, reply)
+      })
+    },
+    unarchive_project: fn(slug, now) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        UnarchiveProject(slug, now, reply)
+      })
+    },
+    delete_project: fn(slug, now) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        DeleteProject(slug, now, reply)
       })
     },
     list_providers: fn() {
@@ -2160,6 +2230,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           workspace.rel_path,
           option.unwrap(workspace.thread_id, ""),
           option.unwrap(workspace.bot_id, ""),
+          option.unwrap(workspace.project_slug, ""),
           int.to_float(workspace.created_at),
           option.unwrap(workspace.last_used_at, 0),
           option.unwrap(workspace.deleted_at, 0),
@@ -2202,6 +2273,183 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           }
       }
       process.send(reply, result)
+      actor.continue(state)
+    }
+
+    EnsureProjectWorkspace(project_slug, root, rel_path, created_at, reply) -> {
+      // Same two-statement READ COMMITTED pattern as EnsureBotWorkspace:
+      // unscoped ON CONFLICT DO NOTHING then fresh re-select of the live row.
+      let ws_id = "ws-project-" <> project_slug
+      let result = case
+        sql.insert_project_workspace(
+          state.db,
+          ws_id,
+          root,
+          rel_path,
+          project_slug,
+          int.to_float(created_at),
+        )
+      {
+        Error(error) -> Error(query_error(error))
+        Ok(_) ->
+          case sql.get_project_workspace(state.db, project_slug) {
+            Error(error) -> Error(query_error(error))
+            Ok(pog.Returned(_, [row, ..])) ->
+              Ok(store.ProjectWorkspaceRef(
+                id: row.id,
+                root: row.root,
+                rel_path: row.rel_path,
+              ))
+            Ok(pog.Returned(_, [])) ->
+              Error(
+                "project workspace missing after insert for " <> project_slug,
+              )
+          }
+      }
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    ListProjects(reply) -> {
+      let result =
+        sql.list_projects(state.db)
+        |> result.map(fn(returned) {
+          list.map(returned.rows, fn(row) {
+            project.Project(
+              slug: row.slug,
+              name: row.name,
+              brief: row.brief,
+              archived_at: case row.archived_s {
+                0 -> None
+                ts -> Some(ts)
+              },
+              created_at: row.created_s,
+              updated_at: row.updated_s,
+            )
+          })
+        })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    GetProject(slug, reply) -> {
+      let result =
+        sql.get_project(state.db, slug)
+        |> result.map(fn(returned) {
+          case returned.rows {
+            [row, ..] ->
+              Some(project.Project(
+                slug: row.slug,
+                name: row.name,
+                brief: row.brief,
+                archived_at: case row.archived_s {
+                  0 -> None
+                  ts -> Some(ts)
+                },
+                created_at: row.created_s,
+                updated_at: row.updated_s,
+              ))
+            [] -> None
+          }
+        })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    InsertProject(row, reply) -> {
+      let result =
+        sql.insert_project(
+          state.db,
+          row.slug,
+          row.name,
+          row.brief,
+          int.to_float(row.created_at),
+          int.to_float(row.updated_at),
+        )
+        |> result.map(fn(returned) { returned.rows != [] })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    UpdateProject(slug, name, brief, updated_at, reply) -> {
+      let result =
+        sql.update_project(
+          state.db,
+          slug,
+          name,
+          brief,
+          int.to_float(updated_at),
+        )
+        |> result.map(fn(returned) { returned.rows != [] })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    ArchiveProject(slug, now, reply) -> {
+      let result =
+        sql.archive_project(state.db, slug, int.to_float(now))
+        |> result.map(fn(returned) { returned.rows != [] })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    UnarchiveProject(slug, now, reply) -> {
+      let result =
+        sql.unarchive_project(state.db, slug, int.to_float(now))
+        |> result.map(fn(returned) { returned.rows != [] })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    DeleteProject(slug, now, reply) -> {
+      let outcome =
+        pog.transaction(state.db, fn(tx) {
+          use deleted_rows <- result.try(
+            sql.delete_project(tx, slug, int.to_float(now))
+            |> result.map_error(query_error),
+          )
+          case deleted_rows.rows {
+            [] -> Ok(None)
+            [_, ..] -> {
+              use thread_rows <- result.try(
+                sql.archive_project_threads(tx, slug)
+                |> result.map_error(query_error),
+              )
+              use ws_rows <- result.try(
+                sql.tombstone_project_workspace(tx, slug)
+                |> result.map_error(query_error),
+              )
+              let archived_thread_ids =
+                thread_rows.rows
+                |> list.map(fn(r) { r.id })
+                |> list.sort(string.compare)
+              let tombstoned_workspaces =
+                ws_rows.rows
+                |> list.map(fn(r) {
+                  store.TombstonedWorkspace(
+                    id: r.id,
+                    root: r.root,
+                    rel_path: r.rel_path,
+                  )
+                })
+                |> list.sort(fn(a, b) { string.compare(a.id, b.id) })
+              Ok(
+                Some(store.DeletedProject(
+                  archived_thread_ids: archived_thread_ids,
+                  tombstoned_workspaces: tombstoned_workspaces,
+                )),
+              )
+            }
+          }
+        })
+        |> result.map_error(transaction_error)
+      process.send(reply, outcome)
       actor.continue(state)
     }
   }

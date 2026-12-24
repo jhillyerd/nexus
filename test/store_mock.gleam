@@ -18,6 +18,7 @@ import gleam/string
 import nexus/auth
 import nexus/bot
 import nexus/node
+import nexus/project
 import nexus/store.{
   type Store, type StoredBot, type StoredProvider, type StoredSummary,
 }
@@ -145,6 +146,36 @@ pub type MockMsg {
     rel_path: String,
     created_at: Int,
     reply: Subject(Result(store.BotWorkspaceRef, String)),
+  )
+  EnsureProjectWorkspace(
+    project_slug: String,
+    root: String,
+    rel_path: String,
+    created_at: Int,
+    reply: Subject(Result(store.ProjectWorkspaceRef, String)),
+  )
+  ListProjects(reply: Subject(Result(List(store.StoredProject), String)))
+  GetProject(
+    slug: String,
+    reply: Subject(Result(option.Option(store.StoredProject), String)),
+  )
+  InsertProject(
+    project: store.StoredProject,
+    reply: Subject(Result(Bool, String)),
+  )
+  UpdateProject(
+    slug: String,
+    name: String,
+    brief: String,
+    updated_at: Int,
+    reply: Subject(Result(Bool, String)),
+  )
+  ArchiveProject(slug: String, now: Int, reply: Subject(Result(Bool, String)))
+  UnarchiveProject(slug: String, now: Int, reply: Subject(Result(Bool, String)))
+  DeleteProject(
+    slug: String,
+    now: Int,
+    reply: Subject(Result(option.Option(store.DeletedProject), String)),
   )
   // ---- provider rows (docs/plans/multi-provider.md §5.3) ----
   ListProviders(reply: Subject(Result(List(StoredProvider), String)))
@@ -346,6 +377,8 @@ type State {
     threads: Dict(String, Stored),
     providers: Dict(String, store.StoredProvider),
     bots: Dict(String, StoredBot),
+    projects: Dict(String, store.StoredProject),
+    deleted_project_slugs: List(String),
     nodes: Dict(String, store.StoredNode),
     grants: Dict(String, store.StoredGrant),
     workspaces: Dict(String, store.StoredWorkspace),
@@ -447,6 +480,8 @@ pub fn start() -> Subject(MockMsg) {
           threads: dict.new(),
           providers: dict.new(),
           bots: dict.new(),
+          projects: dict.new(),
+          deleted_project_slugs: [],
           nodes: dict.new(),
           grants: dict.new(),
           workspaces: dict.new(),
@@ -517,6 +552,28 @@ pub fn seam(mock: Subject(MockMsg)) -> Store {
       call(mock, 5000, fn(r) {
         EnsureBotWorkspace(bot_id, root, rel_path, created_at, r)
       })
+    },
+    ensure_project_workspace: fn(project_slug, root, rel_path, created_at) {
+      call(mock, 5000, fn(r) {
+        EnsureProjectWorkspace(project_slug, root, rel_path, created_at, r)
+      })
+    },
+    list_projects: fn() { call(mock, 5000, ListProjects) },
+    get_project: fn(slug) { call(mock, 5000, fn(r) { GetProject(slug, r) }) },
+    insert_project: fn(row) {
+      call(mock, 5000, fn(r) { InsertProject(row, r) })
+    },
+    update_project: fn(slug, name, brief, updated_at) {
+      call(mock, 5000, fn(r) { UpdateProject(slug, name, brief, updated_at, r) })
+    },
+    archive_project: fn(slug, now) {
+      call(mock, 5000, fn(r) { ArchiveProject(slug, now, r) })
+    },
+    unarchive_project: fn(slug, now) {
+      call(mock, 5000, fn(r) { UnarchiveProject(slug, now, r) })
+    },
+    delete_project: fn(slug, now) {
+      call(mock, 5000, fn(r) { DeleteProject(slug, now, r) })
     },
     list_providers: fn() { call(mock, 5000, ListProviders) },
     get_provider: fn(id) { call(mock, 5000, fn(r) { GetProvider(id, r) }) },
@@ -921,7 +978,10 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
                         dict.get(state.workspaces, ws.workspace_id)
                       {
                         Ok(existing)
-                          if existing.kind == store.BotWorkspace
+                          if {
+                            existing.kind == store.BotWorkspace
+                            || existing.kind == store.ProjectWorkspace
+                          }
                           && existing.deleted_at == None
                         -> Ok(state.workspaces)
                         _ ->
@@ -934,6 +994,7 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
                               rel_path: ws.rel_path,
                               thread_id: Some(summary.id),
                               bot_id: None,
+                              project_slug: None,
                               created_at: summary.meta.created_at,
                               last_used_at: None,
                               deleted_at: None,
@@ -954,6 +1015,7 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
                                   rel_path: trel,
                                   thread_id: Some(summary.id),
                                   bot_id: None,
+                                  project_slug: None,
                                   created_at: summary.meta.created_at,
                                   last_used_at: None,
                                   deleted_at: None,
@@ -1597,6 +1659,7 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
               rel_path: rel_path,
               thread_id: None,
               bot_id: Some(bot_id),
+              project_slug: None,
               created_at: created_at,
               last_used_at: None,
               deleted_at: None,
@@ -1633,6 +1696,228 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
               actor.continue(State(..state, workspaces: workspaces))
             }
           }
+        }
+      }
+    }
+
+    EnsureProjectWorkspace(project_slug, root, rel_path, created_at, reply) -> {
+      case dict.has_key(state.projects, project_slug) {
+        False -> {
+          process.send(reply, Error("unknown project " <> project_slug))
+          actor.continue(state)
+        }
+        True -> {
+          let id = "ws-project-" <> project_slug
+          let ws =
+            store.StoredWorkspace(
+              id: id,
+              kind: store.ProjectWorkspace,
+              root: root,
+              rel_path: rel_path,
+              thread_id: None,
+              bot_id: None,
+              project_slug: Some(project_slug),
+              created_at: created_at,
+              last_used_at: None,
+              deleted_at: None,
+            )
+          let workspaces = case insert_workspace_checked(state.workspaces, ws) {
+            Ok(updated) -> updated
+            Error(_) -> state.workspaces
+          }
+          let live =
+            workspaces
+            |> dict.values
+            |> list.find(fn(row) {
+              row.kind == store.ProjectWorkspace
+              && row.project_slug == Some(project_slug)
+              && row.deleted_at == None
+            })
+          case live {
+            Ok(row) -> {
+              process.send(
+                reply,
+                Ok(store.ProjectWorkspaceRef(
+                  id: row.id,
+                  root: row.root,
+                  rel_path: row.rel_path,
+                )),
+              )
+              actor.continue(State(..state, workspaces: workspaces))
+            }
+            Error(_) -> {
+              process.send(
+                reply,
+                Error(
+                  "project workspace missing after insert for " <> project_slug,
+                ),
+              )
+              actor.continue(State(..state, workspaces: workspaces))
+            }
+          }
+        }
+      }
+    }
+
+    ListProjects(reply) -> {
+      let rows =
+        state.projects
+        |> dict.values
+        |> list.sort(fn(a, b) {
+          case
+            string.compare(string.lowercase(a.name), string.lowercase(b.name))
+          {
+            order.Eq -> string.compare(a.slug, b.slug)
+            other -> other
+          }
+        })
+      process.send(reply, Ok(rows))
+      actor.continue(state)
+    }
+
+    GetProject(slug, reply) -> {
+      process.send(
+        reply,
+        Ok(option.from_result(dict.get(state.projects, slug))),
+      )
+      actor.continue(state)
+    }
+
+    InsertProject(row, reply) -> {
+      let taken =
+        dict.has_key(state.projects, row.slug)
+        || list.contains(state.deleted_project_slugs, row.slug)
+      case taken {
+        True -> {
+          process.send(reply, Ok(False))
+          actor.continue(state)
+        }
+        False -> {
+          process.send(reply, Ok(True))
+          actor.continue(
+            State(..state, projects: dict.insert(state.projects, row.slug, row)),
+          )
+        }
+      }
+    }
+
+    UpdateProject(slug, name, brief, updated_at, reply) -> {
+      case dict.get(state.projects, slug) {
+        Error(_) -> {
+          process.send(reply, Ok(False))
+          actor.continue(state)
+        }
+        Ok(row) -> {
+          let updated =
+            project.Project(
+              ..row,
+              name: name,
+              brief: brief,
+              updated_at: updated_at,
+            )
+          process.send(reply, Ok(True))
+          actor.continue(
+            State(..state, projects: dict.insert(state.projects, slug, updated)),
+          )
+        }
+      }
+    }
+
+    ArchiveProject(slug, now, reply) -> {
+      case dict.get(state.projects, slug) {
+        Error(_) -> {
+          process.send(reply, Ok(False))
+          actor.continue(state)
+        }
+        Ok(row) -> {
+          let updated =
+            project.Project(
+              ..row,
+              archived_at: case row.archived_at {
+                Some(ts) -> Some(ts)
+                None -> Some(now)
+              },
+              updated_at: now,
+            )
+          process.send(reply, Ok(True))
+          actor.continue(
+            State(..state, projects: dict.insert(state.projects, slug, updated)),
+          )
+        }
+      }
+    }
+
+    UnarchiveProject(slug, now, reply) -> {
+      case dict.get(state.projects, slug) {
+        Error(_) -> {
+          process.send(reply, Ok(False))
+          actor.continue(state)
+        }
+        Ok(row) -> {
+          let updated =
+            project.Project(..row, archived_at: None, updated_at: now)
+          process.send(reply, Ok(True))
+          actor.continue(
+            State(..state, projects: dict.insert(state.projects, slug, updated)),
+          )
+        }
+      }
+    }
+
+    DeleteProject(slug, now, reply) -> {
+      case dict.get(state.projects, slug) {
+        Error(_) -> {
+          process.send(reply, Ok(None))
+          actor.continue(state)
+        }
+        Ok(_) -> {
+          // Tombstone any live project workspace row for this slug.
+          let #(next_workspaces, tombstoned) =
+            dict.fold(state.workspaces, #(dict.new(), []), fn(acc, wid, ws) {
+              let #(map, list_acc) = acc
+              case
+                ws.kind == store.ProjectWorkspace
+                && ws.project_slug == Some(slug)
+                && ws.deleted_at == None
+              {
+                True -> {
+                  let marked =
+                    store.StoredWorkspace(
+                      ..ws,
+                      deleted_at: Some(now),
+                      project_slug: None,
+                    )
+                  #(dict.insert(map, wid, marked), [
+                    store.TombstonedWorkspace(
+                      id: ws.id,
+                      root: ws.root,
+                      rel_path: ws.rel_path,
+                    ),
+                    ..list_acc
+                  ])
+                }
+                False -> #(dict.insert(map, wid, ws), list_acc)
+              }
+            })
+          let sorted_tomb =
+            list.sort(tombstoned, fn(a, b) { string.compare(a.id, b.id) })
+          process.send(
+            reply,
+            Ok(
+              Some(store.DeletedProject(
+                archived_thread_ids: [],
+                tombstoned_workspaces: sorted_tomb,
+              )),
+            ),
+          )
+          actor.continue(
+            State(
+              ..state,
+              projects: dict.delete(state.projects, slug),
+              deleted_project_slugs: [slug, ..state.deleted_project_slugs],
+              workspaces: next_workspaces,
+            ),
+          )
         }
       }
     }
@@ -3151,11 +3436,23 @@ fn insert_workspace_checked(
           })
         _, _, _ -> False
       }
-      case path_taken, bot_live_taken {
-        True, _ ->
+      let project_live_taken = case ws.kind, ws.deleted_at, ws.project_slug {
+        store.ProjectWorkspace, None, Some(slug) ->
+          workspaces
+          |> dict.values
+          |> list.any(fn(existing) {
+            existing.kind == store.ProjectWorkspace
+            && existing.deleted_at == None
+            && existing.project_slug == Some(slug)
+          })
+        _, _, _ -> False
+      }
+      case path_taken, bot_live_taken, project_live_taken {
+        True, _, _ ->
           Error("duplicate workspace_path " <> ws.root <> "/" <> ws.rel_path)
-        False, True -> Error("duplicate workspace_bot_live")
-        False, False -> Ok(dict.insert(workspaces, ws.id, ws))
+        False, True, _ -> Error("duplicate workspace_bot_live")
+        False, False, True -> Error("duplicate workspace_project_live")
+        False, False, False -> Ok(dict.insert(workspaces, ws.id, ws))
       }
     }
   }
@@ -3222,13 +3519,14 @@ fn tombstone_for_threads(
             }
           })
         }
+        None, store.ProjectWorkspace -> False
       }
       case should_tombstone {
         False -> #(dict.insert(map, wid, ws), list_acc)
         True -> {
           let next_thread_id = case ws.kind {
             store.ThreadWorkspace | store.TmpWorkspace -> None
-            store.BotWorkspace -> ws.thread_id
+            store.BotWorkspace | store.ProjectWorkspace -> ws.thread_id
           }
           let marked =
             store.StoredWorkspace(
