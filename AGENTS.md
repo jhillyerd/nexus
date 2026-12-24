@@ -702,8 +702,13 @@ gate: warm/cold TTFT median ratio ≤ 0.3.
 
 The JSON routes are the scripting/e2e API (full list in `docs/api.md`;
 the browser UI uses none of them — it talks to the server component
-over `/ws`). One standing rule when touching them:
+over `/ws`). Two standing rules when touching them:
 
+- **Do not default to adding HTTP API endpoints for new features.** The
+  UI runs as Lustre server components talking directly to in-process
+  registries over `/ws`, so new features do not need REST/JSON routes
+  unless explicitly requested for scripting, external clients, or e2e
+  hooks.
 - **`GET /threads/<id>/state` is a read-only debug side channel — never
   a UI data source.** It answers "what does the server believe this
   thread looks like right now?" in one consistent ask
