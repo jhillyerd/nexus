@@ -41,12 +41,14 @@ CREATE TABLE project (
   name        text NOT NULL,                  -- mutable human display name
   brief       text NOT NULL DEFAULT '',       -- optional project context frozen into new threads
   archived_at timestamptz,                    -- NULL = active; reversible soft-hide from pickers
+  deleted_at  timestamptz,                    -- NULL = live; non-NULL = permanently deleted (reserves slug)
   created_at  timestamptz NOT NULL DEFAULT now(),
   updated_at  timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE INDEX project_active
-  ON project (archived_at, lower(name));
+  ON project (archived_at, lower(name))
+  WHERE deleted_at IS NULL;
 
 ALTER TABLE workspace
   ADD COLUMN project_slug text REFERENCES project(slug) ON DELETE SET NULL;
@@ -75,6 +77,12 @@ CREATE INDEX thread_project
 - **`project.archived_at`** is the reversible soft-hide: archived projects drop
   out of the compose-new picker while keeping their workspace and existing
   threads intact and usable.
+- **`project.deleted_at`** is the permanent soft-delete tombstone: deleted
+  projects are excluded from all active/archived listings and pickers, while
+  keeping the `slug` permanently reserved so recreating a deleted slug can
+  neither collide with a pending `projects/<slug>` workspace tombstone nor
+  silently inherit old plugin data partitioned under that slug. It also
+  preserves `thread.project_slug` as display provenance on read-only threads.
 - **`thread.project_slug`** is nullable (one-off threads without a project stay
   frictionless) and **frozen at creation** (like `bot_id`, `workspace_root`,
   `workspace_net`).
@@ -94,6 +102,8 @@ CREATE INDEX thread_project
   - `thread.workspace_id` binds to the project's shared workspace row
     (`kind = 'project'`, `rel_path = 'projects/' <> slug`), overriding the
     creating bot's `workspace_mode` (`thread` or `bot`).
+  - `store.WorkspaceKind` gains a `ProjectWorkspace` variant (encoding/decoding
+    `'project'`), with unit and GC tests covering its ref/tombstone lifecycle.
   - Provisioned lazily and idempotently via `store.ensure_project_workspace`
     (the exact two-statement READ COMMITTED pattern used by
     `store.ensure_bot_workspace`: `insert_project_workspace` ON CONFLICT DO
@@ -126,22 +136,27 @@ persistence-first transaction:
 2. **Tombstone project workspace:** Updates the project's live `workspace` row
    (`kind = 'project'`, `project_slug = $1`, `deleted_at IS NULL`) to
    `deleted_at = now()`, `project_slug = null`, returning `(id, root, rel_path)`
-   for guarded disk GC (`gc.cleanup_async`).
-3. **Delete the `project` row** (`DELETE FROM project WHERE slug = $1`), which
-   clears `thread.project_slug` via `ON DELETE SET NULL`.
-4. **Sync in-memory state:** `project_registry` notifies `thread_registry` with
-   the affected thread IDs; `thread_registry` updates live + dormant
-   `ThreadMeta` (`archived = True`, `pinned = False`, `read_only = True`,
-   `project_slug = None`) and notifies live actors via the existing bounded
-   `try_send` `SetArchived(True)` path.
+   for guarded disk GC.
+3. **Soft-delete the `project` row** (`UPDATE project SET deleted_at = now(),
+   updated_at = now() WHERE slug = $1 AND deleted_at IS NULL`), permanently
+   reserving the slug so it cannot be recreated while a workspace tombstone or
+   partitioned plugin data exists, while keeping `thread.project_slug` intact
+   as display provenance on the archived read-only threads.
+4. **Sync in-memory state & cancel in-flight workers:** `project_registry`
+   notifies `thread_registry` with the affected thread IDs; `thread_registry`
+   updates live + dormant `ThreadMeta` (`archived = True`, `pinned = False`,
+   `read_only = True`), notifies live actors via the existing bounded
+   `try_send` `SetArchived(True)` path, and cancels/collects any in-flight turn
+   worker PIDs on those threads.
 5. **Enforce read-only on Restore:** Both `thread_registry.restore` (pre-check
    returning `RestoreReadOnly`) and `unarchive.sql` (`AND NOT read_only`)
    refuse to unarchive any `read_only` thread. Because archived threads already
    refuse human Sends, `bot_message` deliveries, and manual compaction, these
    threads remain permanently readable history.
-6. **Disk GC:** `gc.cleanup_async` removes `projects/<slug>` using the existing
-   `safe_target_path` + tombstone cleanup pipeline (with boot sweep retry if an
-   in-flight turn briefly held files open).
+6. **Disk GC:** Pass the collected worker PIDs into the existing
+   `gc.cleanup_async_after(..., worker_pids)` path so `projects/<slug>` is
+   removed only after in-flight workers exit (with boot sweep retry on crash or
+   transient filesystem errors).
 
 ### 4. Plugin `CallContext` (Compiled-In Plugins)
 
@@ -165,11 +180,15 @@ pub type CallContext {
 - `tools.ToolCtx` gains `call_context: tool_provider.CallContext`, injected by
   `thread_registry`'s per-thread runner wrapper (alongside `delivery` and
   `environment`).
-- `tool_provider.Msg.Call` carries `ctx: CallContext`.
+- `tool_provider.Msg.Call` carries `ctx: CallContext`; `tool_provider.run` and
+  `tool_provider.run_remote` pass it through.
+- `src/nexus/tools/plugin.gleam` threads `ctx` through both its `ToolSpec`
+  adapter and its tier-1 SDK worker dispatch.
 - Tier-1 `Plugin.call` changes from `fn(String, String) -> Result(String, String)`
   to `fn(CallContext, String, String) -> Result(String, String)`.
 - Existing compiled-in plugins (`plugin_example`, `plugin_searxng`,
-  `plugin_exa`) accept and ignore `_ctx`; `mcp_adapter` ignores `ctx` in v1.
+  `plugin_exa`), `mcp_adapter`, and `src/nexus/node/adapter.gleam` accept and
+  ignore `_ctx` in v1.
 - Plugins that partition data key off `ctx.project` → `slug` (`None` = global /
   unassigned thread).
 
@@ -209,8 +228,9 @@ pub type CallContext {
   `unarchive.sql` (`and not read_only`), and regenerate `sql.gleam` via
   `gleam run -m squirrel`.
 - Add `src/nexus/project.gleam` (types + slug/name/brief validation).
-- Extend `src/nexus/store.gleam`, `src/nexus/store/persist.gleam`, and
-  `test/store_mock.gleam`.
+- Add `ProjectWorkspace` to `store.WorkspaceKind` (encoder/decoder + ref/GC
+  tests) and extend `src/nexus/store.gleam`, `src/nexus/store/persist.gleam`,
+  and `test/store_mock.gleam`.
 - Add `src/nexus/project_registry.gleam` and wire into `src/nexus/boot.gleam`.
 - Offline tests: `test/project_test.gleam`, `test/project_registry_test.gleam`,
   migration tests in `test/migrate_test.gleam`.
@@ -228,18 +248,23 @@ pub type CallContext {
   target `"workspace"` and ephemeral `tmp/<thread_id>`).
 - Propagate `project_slug`, project workspace, and frozen project brief in
   `create_dm`.
-- Wire `project_registry` delete → `thread_registry.notify_project_deleted` +
-  `gc.cleanup_async`; refuse `Restore` on `read_only` threads.
+- Wire `project_registry` soft-delete → `thread_registry.notify_project_deleted`
+  (archiving threads, setting `read_only`, cancelling/collecting in-flight
+  worker PIDs) → `gc.cleanup_async_after(..., worker_pids)`; refuse `Restore`
+  on `read_only` threads.
 - Offline tests in `test/thread_test.gleam` and
   `test/thread_registry_test.gleam`.
 
 ### Phase 3 — Plugin `CallContext` Seam
 - Add `ProjectContext` and `CallContext` to `src/nexus/tools/tool_provider.gleam`
-  and thread through `Msg.Call`, `run`, `Plugin.call`, and `tools.ToolCtx`.
+  and thread through `Msg.Call`, `run`, `run_remote`, `Plugin.call`,
+  `src/nexus/tools/plugin.gleam`'s `ToolSpec` adapter + SDK worker, and
+  `tools.ToolCtx`.
 - Inject `CallContext` in `thread_registry`'s per-thread runner wrapper
   (resolving project display name from `project_registry` or carrying
   `(slug, name)` on the thread actor).
-- Update `plugin_example`, `plugin_searxng`, `plugin_exa`, and `mcp_adapter`.
+- Update `plugin_example`, `plugin_searxng`, `plugin_exa`, `mcp_adapter`, and
+  `src/nexus/node/adapter.gleam` (ignoring `_ctx` in v1).
 - Offline tests in `test/tool_provider_test.gleam` / `test/plugin_test.gleam`
   verifying project context delivery on root threads, inherited DM channels,
   and `None` on unassigned threads.
