@@ -178,6 +178,38 @@ pub fn delete_project_reserves_slug_notifies_callback_and_gcs_workspace_test() {
   Nil
 }
 
+pub fn delete_project_forwards_archived_thread_ids_to_hook_test() {
+  let mock = store_mock.start()
+  let base = store_mock.seam(mock)
+  let seam =
+    store.Store(..base, delete_project: fn(slug, now) {
+      case base.delete_project(slug, now) {
+        Ok(Some(deleted)) ->
+          Ok(Some(
+            store.DeletedProject(..deleted, archived_thread_ids: ["s1", "s2"]),
+          ))
+        other -> other
+      }
+    })
+  let notified = process.new_subject()
+  let reg =
+    start_registry(seam, fn(slug, thread_ids) {
+      process.send(notified, #(slug, thread_ids))
+      []
+    })
+
+  let assert Ok(_) =
+    project_registry.create_project(
+      reg,
+      ProjectParams(slug: "hydra", name: "Hydra", brief: ""),
+    )
+
+  let assert Ok(deleted) = project_registry.delete_project(reg, "hydra")
+  should.equal(deleted.archived_thread_ids, ["s1", "s2"])
+  process.receive(notified, 1000)
+  |> should.equal(Ok(#("hydra", ["s1", "s2"])))
+}
+
 pub fn store_failure_on_delete_preserves_in_memory_project_test() {
   let mock = store_mock.start()
   let base = store_mock.seam(mock)

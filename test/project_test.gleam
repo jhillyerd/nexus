@@ -43,6 +43,11 @@ pub fn suggest_slug_derives_safe_slugs_from_names_test() {
   project.suggest_slug("Q4 Launch Plan!") |> should.equal("q4-launch-plan")
   project.suggest_slug("  --Foo___Bar--  ") |> should.equal("foo_bar")
   project.suggest_slug("!!!") |> should.equal("")
+  // Reserved words get a valid non-reserved suffix so suggestions pass validate_slug.
+  project.suggest_slug("New") |> should.equal("new-project")
+  project.validate_slug(project.suggest_slug("New"))
+  |> should.equal(Ok("new-project"))
+  project.suggest_slug("System") |> should.equal("system-project")
   project.suggest_slug(string.repeat("ab ", 40))
   |> string.length
   |> fn(n) { n <= project.max_slug_length }

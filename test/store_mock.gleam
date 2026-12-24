@@ -1606,7 +1606,7 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
     }
 
     InsertWorkspace(ws, reply) -> {
-      // Mirror workspace.thread_id and workspace.bot_id FKs.
+      // Mirror workspace.thread_id, workspace.bot_id, and workspace.project_slug FKs.
       let thread_ok = case ws.thread_id {
         None -> True
         Some(tid) -> dict.has_key(state.threads, tid)
@@ -1615,18 +1615,29 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
         None -> True
         Some(bid) -> dict.has_key(state.bots, bid)
       }
-      case thread_ok, bot_ok {
-        False, _ -> {
+      let project_ok = case ws.project_slug {
+        None -> True
+        Some(slug) ->
+          dict.has_key(state.projects, slug)
+          || list.contains(state.deleted_project_slugs, slug)
+      }
+      case thread_ok, bot_ok, project_ok {
+        False, _, _ -> {
           let assert Some(tid) = ws.thread_id
           process.send(reply, Error("unknown thread " <> tid))
           actor.continue(state)
         }
-        _, False -> {
+        _, False, _ -> {
           let assert Some(bid) = ws.bot_id
           process.send(reply, Error("unknown bot " <> bid))
           actor.continue(state)
         }
-        True, True ->
+        _, _, False -> {
+          let assert Some(slug) = ws.project_slug
+          process.send(reply, Error("unknown project " <> slug))
+          actor.continue(state)
+        }
+        True, True, True ->
           case insert_workspace_checked(state.workspaces, ws) {
             Error(err) -> {
               process.send(reply, Error(err))

@@ -131,14 +131,19 @@ pub fn suggest_slug(name: String) -> String {
           }
       }
     })
-  raw.0
-  |> list.drop_while(fn(ch) { ch == "-" || ch == "_" })
-  |> list.reverse
-  |> list.take(max_slug_length)
-  |> list.reverse
-  |> list.drop_while(fn(ch) { ch == "-" || ch == "_" })
-  |> list.reverse
-  |> string.concat
+  let slug =
+    raw.0
+    |> list.drop_while(fn(ch) { ch == "-" || ch == "_" })
+    |> list.reverse
+    |> list.take(max_slug_length)
+    |> list.reverse
+    |> list.drop_while(fn(ch) { ch == "-" || ch == "_" })
+    |> list.reverse
+    |> string.concat
+  case list.contains(reserved_slugs, slug) {
+    True -> slug <> "-project"
+    False -> slug
+  }
 }
 
 /// Validate a human display name: trimmed and non-empty.
