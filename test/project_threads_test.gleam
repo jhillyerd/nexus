@@ -1082,4 +1082,26 @@ pub fn plugin_call_context_delivered_for_project_dm_unassigned_and_hydration_tes
       bot_id: Some(sender_bot.id),
     )),
   )
+
+  // 6. Deleting the thread's bot scrubs `CallContext.bot_id` to `None` on
+  //    subsequent turns of the live actor while keeping project context intact.
+  thread_registry.bot_deleted(registry2, sender_bot.id)
+  wait_until(50, fn() {
+    case thread.send_message(hydrated_root, "after bot delete") {
+      thread.Sent -> True
+      _ -> False
+    }
+  })
+  |> should.be_true
+  should.equal(
+    process.receive(seen_ctx, 5000),
+    Ok(tool_provider.CallContext(
+      project: Some(tool_provider.ProjectContext(
+        slug: "acme",
+        name: "Acme Labs",
+      )),
+      thread_id: Some(root_summary.id),
+      bot_id: None,
+    )),
+  )
 }

@@ -2388,7 +2388,32 @@ fn handle_rest(state: State, msg: Msg) -> actor.Next(State, Msg) {
         }
       }
       let scrub_record = fn(record: Record) {
-        Record(..record, meta: scrub(record.meta))
+        case record.meta.bot_id {
+          Some(bot_id) if bot_id == id -> {
+            let wrapped =
+              call_context_toolset(
+                state.projects_name,
+                record.spec.toolset,
+                record.id,
+                None,
+                record.meta.project_slug,
+              )
+            case record.start_error {
+              None -> {
+                let _ =
+                  try_send_named(record.name, thread.UpdateToolset(wrapped))
+                Nil
+              }
+              Some(_) -> Nil
+            }
+            Record(
+              ..record,
+              meta: thread.ThreadMeta(..record.meta, bot_id: None),
+              spec: thread.ThreadSpec(..record.spec, toolset: wrapped),
+            )
+          }
+          _ -> record
+        }
       }
       let threads =
         state.threads
@@ -4563,15 +4588,20 @@ fn call_context_toolset(
       cancel,
       delivery,
       environment,
-      _call_context,
+      incoming: tool_provider.CallContext,
       on_event,
     ) {
-      let ctx =
-        tool_provider.CallContext(
-          project: project_context_ask(projects_name, project_slug),
-          thread_id: Some(thread_id),
-          bot_id: bot_id,
-        )
+      let ctx = case incoming.thread_id {
+        // Already populated by an outer `call_context_toolset` re-wrap (e.g.
+        // `BotDeleted` scrubbing `bot_id` on a live actor): preserve it.
+        Some(_) -> incoming
+        None ->
+          tool_provider.CallContext(
+            project: project_context_ask(projects_name, project_slug),
+            thread_id: Some(thread_id),
+            bot_id: bot_id,
+          )
+      }
       base(endpoint, tr, cancel, delivery, environment, ctx, on_event)
     },
   )
