@@ -2770,9 +2770,9 @@ fn case_projects_and_workspaces(s: Store) -> Result(Nil, String) {
     )
   let proj_dm =
     store.StoredSummary(
-      ..make_summary("t-proj-dm", "p1", Some("b1"), Some("t-proj"), now),
+      ..make_summary("t-proj-dm", "p1", Some("b2"), Some("t-proj"), now),
       meta: thread.ThreadMeta(
-        ..make_meta(Some("b1"), Some("t-proj"), now),
+        ..make_meta(Some("b2"), Some("t-proj"), now),
         project_slug: Some("alpha"),
       ),
       workspace_root: Some(root),
@@ -2892,6 +2892,20 @@ fn case_projects_and_workspaces(s: Store) -> Result(Nil, String) {
     s.insert_project(alpha),
   ))
   use _ <- result.try(expect_eq("deleted slug stays reserved", recreate, False))
+
+  // Inserting a thread into a soft-deleted project must be refused atomically.
+  let post_delete_thread =
+    store.StoredSummary(
+      ..make_summary("t-proj-after-del", "p1", Some("b1"), None, now + 75),
+      meta: thread.ThreadMeta(
+        ..make_meta(Some("b1"), None, now + 75),
+        project_slug: Some("alpha"),
+      ),
+    )
+  use _ <- result.try(expect_err(
+    "insert_thread into deleted project refused",
+    s.insert_thread(post_delete_thread, "sys"),
+  ))
 
   // Stray ensure_project_workspace on a deleted project fails closed even after
   // boot GC has hard-deleted its workspace tombstone.

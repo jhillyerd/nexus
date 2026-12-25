@@ -933,11 +933,11 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
                 None -> True
                 Some(n) -> n >= 0
               }
+              // Mirrors `insert_thread.sql`'s `live_project` CTE: only live
+              // (non-deleted) projects may accept new threads.
               let project_ok = case summary.meta.project_slug {
                 None -> True
-                Some(slug) ->
-                  dict.has_key(state.projects, slug)
-                  || list.contains(state.deleted_project_slugs, slug)
+                Some(slug) -> dict.has_key(state.projects, slug)
               }
               case
                 bot_ok,
@@ -996,11 +996,19 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
                         dict.get(state.workspaces, ws.workspace_id)
                       {
                         Ok(existing)
-                          if {
-                            existing.kind == store.BotWorkspace
-                            || existing.kind == store.ProjectWorkspace
+                          if existing.deleted_at == None
+                          && {
+                            {
+                              existing.kind == store.BotWorkspace
+                              && summary.meta.project_slug == None
+                            }
+                            || {
+                              existing.kind == store.ProjectWorkspace
+                              && existing.project_slug
+                              == summary.meta.project_slug
+                              && summary.meta.project_slug != None
+                            }
                           }
-                          && existing.deleted_at == None
                         -> Ok(state.workspaces)
                         _ ->
                           insert_workspace_checked(

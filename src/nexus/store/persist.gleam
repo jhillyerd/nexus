@@ -1025,8 +1025,13 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           // '' sentinel inserts NULL.
           option.unwrap(summary.meta.project_slug, ""),
         )
-        |> result.map(fn(_) { Nil })
         |> result.map_error(query_error)
+        |> result.try(fn(returned) {
+          case returned.rows {
+            [_, ..] -> Ok(Nil)
+            [] -> Error("project is deleted or unknown")
+          }
+        })
       let state = case result {
         Ok(_) ->
           State(

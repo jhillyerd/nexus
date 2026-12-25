@@ -1574,7 +1574,13 @@ fn finish_start_new_thread(
   // dead one.
   let meta = case persisted {
     True -> meta
-    False -> thread.ThreadMeta(..meta, bot_id: None, parent_thread_id: None)
+    False ->
+      thread.ThreadMeta(
+        ..meta,
+        bot_id: None,
+        parent_thread_id: None,
+        project_slug: None,
+      )
   }
   // The delivery wrapper (bots P3c, #97): identity is per-THREAD,
   // never per-toolset — bundles are cached by name tuple and
@@ -1667,17 +1673,20 @@ fn finish_start_new_thread(
     False -> spec
   }
   // The channel-persistence refusal (bot-channels plan, #123;
-  // CodeRabbit PR review on #137): a channel create whose insert
-  // failed never starts — without the parent row it is
-  // unreachable by re-derivation and would be restarted as an
-  // ordinary unpersisted thread, swallowing the exchange behind
-  // a Delivered lie. Ordinary creates keep the Phase 1
-  // unpersisted fallback (the scrub above already presents them
-  // ordinary). No actor starts, no dm entry is mapped, and the
-  // delivery answers an honest refusal.
-  let starting = case requested.parent_thread_id, persisted {
-    Some(_), False -> ChannelRefused
-    _, _ ->
+  // CodeRabbit PR review on #137) + project-persistence refusal (projects plan,
+  // Phase 2): a channel or project thread whose insert failed (e.g. concurrent
+  // project soft-delete) never starts — without the persisted row it cannot be
+  // archived by a delete cascade or re-derived cleanly. Ordinary non-project
+  // creates keep the Phase 1 unpersisted fallback.
+  let starting = case
+    requested.parent_thread_id,
+    requested.project_slug,
+    persisted
+  {
+    Some(_), _, False -> ChannelRefused
+    None, Some(_), False ->
+      ChannelStartRefused("project thread could not be persisted")
+    _, _, _ ->
       case
         factory_supervisor.start_child(
           state.factory,

@@ -589,10 +589,15 @@ pub fn project_delete_archives_locks_subtree_and_refuses_restore_test() {
 
   // Workspace disk GC removes `projects/sunset` and drops the tombstone row.
   wait_until(50, fn() {
-    case simplifile.is_directory(ws_dir) {
+    let dir_gone = case simplifile.is_directory(ws_dir) {
       Ok(False) -> True
       _ -> False
     }
+    let tombstone_gone =
+      !list.any(store_mock.workspaces(rig.mock), fn(w) {
+        w.id == "ws-project-sunset"
+      })
+    dir_gone && tombstone_gone
   })
   |> should.be_true
 
