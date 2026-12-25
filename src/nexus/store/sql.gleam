@@ -235,6 +235,96 @@ where id in (select id from tree)
   |> pog.execute(db)
 }
 
+/// A row you get from running the `archive_project` query
+/// defined in `./src/nexus/store/sql/archive_project.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type ArchiveProjectRow {
+  ArchiveProjectRow(slug: String)
+}
+
+/// Soft-hide a non-deleted project from compose-new pickers (idempotent).
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn archive_project(
+  db: pog.Connection,
+  slug: String,
+  arg_2: Float,
+) -> Result(pog.Returned(ArchiveProjectRow), pog.QueryError) {
+  let decoder = {
+    use slug <- decode.field(0, decode.string)
+    decode.success(ArchiveProjectRow(slug:))
+  }
+
+  "-- Soft-hide a non-deleted project from compose-new pickers (idempotent).
+update project
+set
+  archived_at = coalesce(archived_at, to_timestamp($2)),
+  updated_at = to_timestamp($2)
+where slug = $1
+  and deleted_at is null
+returning slug
+"
+  |> pog.query
+  |> pog.parameter(pog.text(slug))
+  |> pog.parameter(pog.float(arg_2))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `archive_project_threads` query
+/// defined in `./src/nexus/store/sql/archive_project_threads.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type ArchiveProjectThreadsRow {
+  ArchiveProjectThreadsRow(id: String)
+}
+
+/// Archive and permanently lock every thread belonging to a deleted project
+/// (and any channel subtree beneath them), detaching their shared project
+/// workspace reference.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn archive_project_threads(
+  db: pog.Connection,
+  project_slug: String,
+) -> Result(pog.Returned(ArchiveProjectThreadsRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    decode.success(ArchiveProjectThreadsRow(id:))
+  }
+
+  "-- Archive and permanently lock every thread belonging to a deleted project
+-- (and any channel subtree beneath them), detaching their shared project
+-- workspace reference.
+with recursive tree as (
+  select id from thread where project_slug = $1
+  union
+  select t.id from thread t join tree on t.parent_thread_id = tree.id
+)
+update thread
+set
+  archived_at = coalesce(archived_at, now()),
+  pinned = false,
+  read_only = true,
+  workspace_id = null
+where id in (select id from tree)
+returning id
+"
+  |> pog.query
+  |> pog.parameter(pog.text(project_slug))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// Model metadata upgrade (utility-tags plan §3.6): ONE update guarded
 /// by BOTH provenance columns — it lands only while title_source AND
 /// tags_source are 'auto' together. The refusal is whole-update, not
@@ -859,6 +949,49 @@ where account_id = $1 and id <> $2
   |> pog.query
   |> pog.parameter(pog.text(account_id))
   |> pog.parameter(pog.text(arg_2))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `delete_project` query
+/// defined in `./src/nexus/store/sql/delete_project.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type DeleteProjectRow {
+  DeleteProjectRow(slug: String)
+}
+
+/// Permanently soft-delete a project, reserving its slug so it can neither
+/// collide with a pending workspace tombstone nor inherit old plugin data.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn delete_project(
+  db: pog.Connection,
+  slug: String,
+  arg_2: Float,
+) -> Result(pog.Returned(DeleteProjectRow), pog.QueryError) {
+  let decoder = {
+    use slug <- decode.field(0, decode.string)
+    decode.success(DeleteProjectRow(slug:))
+  }
+
+  "-- Permanently soft-delete a project, reserving its slug so it can neither
+-- collide with a pending workspace tombstone nor inherit old plugin data.
+update project
+set
+  deleted_at = to_timestamp($2),
+  updated_at = to_timestamp($2)
+where slug = $1
+  and deleted_at is null
+returning slug
+"
+  |> pog.query
+  |> pog.parameter(pog.text(slug))
+  |> pog.parameter(pog.float(arg_2))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -1631,6 +1764,110 @@ where mcp_server_name = $1
   |> pog.execute(db)
 }
 
+/// A row you get from running the `get_project` query
+/// defined in `./src/nexus/store/sql/get_project.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type GetProjectRow {
+  GetProjectRow(
+    slug: String,
+    name: String,
+    brief: String,
+    archived_s: Int,
+    created_s: Int,
+    updated_s: Int,
+  )
+}
+
+/// Fetch one non-deleted project by immutable slug.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn get_project(
+  db: pog.Connection,
+  slug: String,
+) -> Result(pog.Returned(GetProjectRow), pog.QueryError) {
+  let decoder = {
+    use slug <- decode.field(0, decode.string)
+    use name <- decode.field(1, decode.string)
+    use brief <- decode.field(2, decode.string)
+    use archived_s <- decode.field(3, decode.int)
+    use created_s <- decode.field(4, decode.int)
+    use updated_s <- decode.field(5, decode.int)
+    decode.success(GetProjectRow(
+      slug:,
+      name:,
+      brief:,
+      archived_s:,
+      created_s:,
+      updated_s:,
+    ))
+  }
+
+  "-- Fetch one non-deleted project by immutable slug.
+select
+  slug,
+  name,
+  brief,
+  coalesce(extract(epoch from archived_at)::int8, 0) as archived_s,
+  extract(epoch from created_at)::int8 as created_s,
+  extract(epoch from updated_at)::int8 as updated_s
+from project
+where slug = $1
+  and deleted_at is null
+"
+  |> pog.query
+  |> pog.parameter(pog.text(slug))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `get_project_workspace` query
+/// defined in `./src/nexus/store/sql/get_project_workspace.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type GetProjectWorkspaceRow {
+  GetProjectWorkspaceRow(id: String, root: String, rel_path: String)
+}
+
+/// Fetch the single live shared workspace row for a non-deleted project.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn get_project_workspace(
+  db: pog.Connection,
+  w_project_slug: String,
+) -> Result(pog.Returned(GetProjectWorkspaceRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    use root <- decode.field(1, decode.string)
+    use rel_path <- decode.field(2, decode.string)
+    decode.success(GetProjectWorkspaceRow(id:, root:, rel_path:))
+  }
+
+  "-- Fetch the single live shared workspace row for a non-deleted project.
+select
+  w.id,
+  w.root,
+  w.rel_path
+from workspace w
+join project p on p.slug = w.project_slug and p.deleted_at is null
+where w.kind = 'project'
+  and w.project_slug = $1
+  and w.deleted_at is null
+"
+  |> pog.query
+  |> pog.parameter(pog.text(w_project_slug))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `get_provider` query
 /// defined in `./src/nexus/store/sql/get_provider.sql`.
 ///
@@ -2373,6 +2610,104 @@ values ($1, $2, nullif($3, ''), to_timestamp($4), to_timestamp($5), $6, to_times
   |> pog.execute(db)
 }
 
+/// A row you get from running the `insert_project` query
+/// defined in `./src/nexus/store/sql/insert_project.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type InsertProjectRow {
+  InsertProjectRow(slug: String)
+}
+
+/// Insert a new project row. `on conflict (slug) do nothing returning slug`
+/// detects both live and soft-deleted (tombstoned) slug collisions atomically
+/// across instances.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn insert_project(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: String,
+  arg_3: String,
+  arg_4: Float,
+  arg_5: Float,
+) -> Result(pog.Returned(InsertProjectRow), pog.QueryError) {
+  let decoder = {
+    use slug <- decode.field(0, decode.string)
+    decode.success(InsertProjectRow(slug:))
+  }
+
+  "-- Insert a new project row. `on conflict (slug) do nothing returning slug`
+-- detects both live and soft-deleted (tombstoned) slug collisions atomically
+-- across instances.
+insert into project (slug, name, brief, created_at, updated_at)
+values ($1, $2, $3, to_timestamp($4), to_timestamp($5))
+on conflict (slug) do nothing
+returning slug
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.text(arg_3))
+  |> pog.parameter(pog.float(arg_4))
+  |> pog.parameter(pog.float(arg_5))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Idempotently insert the single live shared workspace row for a non-deleted
+/// project. `for share` locks the live project row so a concurrent
+/// `delete_project` update serializes with provisioning and cannot leave a live
+/// workspace orphaned on a deleted project. Unscoped `on conflict do nothing`
+/// suppresses conflicts across `workspace_pkey`, `workspace_path`, and
+/// `workspace_project_live`; the caller immediately re-selects the live row
+/// via `get_project_workspace.sql` in a fresh READ COMMITTED statement.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn insert_project_workspace(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: String,
+  arg_3: String,
+  slug: String,
+  arg_5: Float,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Idempotently insert the single live shared workspace row for a non-deleted
+-- project. `for share` locks the live project row so a concurrent
+-- `delete_project` update serializes with provisioning and cannot leave a live
+-- workspace orphaned on a deleted project. Unscoped `on conflict do nothing`
+-- suppresses conflicts across `workspace_pkey`, `workspace_path`, and
+-- `workspace_project_live`; the caller immediately re-selects the live row
+-- via `get_project_workspace.sql` in a fresh READ COMMITTED statement.
+with live_project as materialized (
+  select slug
+  from project
+  where slug = $4
+    and deleted_at is null
+  for share
+)
+insert into workspace (id, kind, root, rel_path, thread_id, bot_id, project_slug, created_at)
+select $1, 'project', $2, $3, null, null, $4, to_timestamp($5)
+from live_project
+on conflict do nothing
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.text(arg_3))
+  |> pog.parameter(pog.text(slug))
+  |> pog.parameter(pog.float(arg_5))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A new provider row. `api_key_encrypted` is the nexus/crypto envelope;
 /// the '' sentinel inserts NULL (a keyless provider) — Postgres exposes
 /// no parameter nullability, so squirrel parameters cannot be nullable
@@ -2590,8 +2925,8 @@ on conflict (thread_id, seq) do nothing
 
 /// Insert a managed workspace row directly (used for standalone/shared
 /// workspaces and crash-recovery fixtures). Empty-string sentinels for
-/// thread_id / bot_id insert NULL; 0 sentinels for last_used_at / deleted_at
-/// insert NULL.
+/// thread_id / bot_id / project_slug insert NULL; 0 sentinels for
+/// last_used_at / deleted_at insert NULL.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -2604,17 +2939,18 @@ pub fn insert_workspace(
   arg_4: String,
   arg_5: String,
   arg_6: String,
-  arg_7: Float,
-  arg_8: Int,
+  arg_7: String,
+  arg_8: Float,
   arg_9: Int,
+  arg_10: Int,
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
   "-- Insert a managed workspace row directly (used for standalone/shared
 -- workspaces and crash-recovery fixtures). Empty-string sentinels for
--- thread_id / bot_id insert NULL; 0 sentinels for last_used_at / deleted_at
--- insert NULL.
-insert into workspace (id, kind, root, rel_path, thread_id, bot_id, created_at, last_used_at, deleted_at)
+-- thread_id / bot_id / project_slug insert NULL; 0 sentinels for
+-- last_used_at / deleted_at insert NULL.
+insert into workspace (id, kind, root, rel_path, thread_id, bot_id, project_slug, created_at, last_used_at, deleted_at)
 values (
   $1,
   $2,
@@ -2622,9 +2958,10 @@ values (
   $4,
   nullif($5, ''),
   nullif($6, ''),
-  to_timestamp($7),
-  to_timestamp(nullif($8, 0::bigint)),
-  to_timestamp(nullif($9, 0::bigint))
+  nullif($7, ''),
+  to_timestamp($8),
+  to_timestamp(nullif($9, 0::bigint)),
+  to_timestamp(nullif($10, 0::bigint))
 )
 "
   |> pog.query
@@ -2634,9 +2971,10 @@ values (
   |> pog.parameter(pog.text(arg_4))
   |> pog.parameter(pog.text(arg_5))
   |> pog.parameter(pog.text(arg_6))
-  |> pog.parameter(pog.float(arg_7))
-  |> pog.parameter(pog.int(arg_8))
+  |> pog.parameter(pog.text(arg_7))
+  |> pog.parameter(pog.float(arg_8))
   |> pog.parameter(pog.int(arg_9))
+  |> pog.parameter(pog.int(arg_10))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -3269,6 +3607,65 @@ select
   extract(epoch from updated_at)::int8 as updated_s
 from plugin
 order by name
+"
+  |> pog.query
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `list_projects` query
+/// defined in `./src/nexus/store/sql/list_projects.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type ListProjectsRow {
+  ListProjectsRow(
+    slug: String,
+    name: String,
+    brief: String,
+    archived_s: Int,
+    created_s: Int,
+    updated_s: Int,
+  )
+}
+
+/// Every non-deleted project, ordered by case-insensitive display name then slug.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn list_projects(
+  db: pog.Connection,
+) -> Result(pog.Returned(ListProjectsRow), pog.QueryError) {
+  let decoder = {
+    use slug <- decode.field(0, decode.string)
+    use name <- decode.field(1, decode.string)
+    use brief <- decode.field(2, decode.string)
+    use archived_s <- decode.field(3, decode.int)
+    use created_s <- decode.field(4, decode.int)
+    use updated_s <- decode.field(5, decode.int)
+    decode.success(ListProjectsRow(
+      slug:,
+      name:,
+      brief:,
+      archived_s:,
+      created_s:,
+      updated_s:,
+    ))
+  }
+
+  "-- Every non-deleted project, ordered by case-insensitive display name then slug.
+select
+  slug,
+  name,
+  brief,
+  coalesce(extract(epoch from archived_at)::int8, 0) as archived_s,
+  extract(epoch from created_at)::int8 as created_s,
+  extract(epoch from updated_at)::int8 as updated_s
+from project
+where deleted_at is null
+order by lower(name) asc, slug asc
 "
   |> pog.query
   |> pog.returning(decoder)
@@ -3966,6 +4363,50 @@ returning w.id, w.root, w.rel_path
   |> pog.execute(db)
 }
 
+/// A row you get from running the `tombstone_project_workspace` query
+/// defined in `./src/nexus/store/sql/tombstone_project_workspace.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type TombstoneProjectWorkspaceRow {
+  TombstoneProjectWorkspaceRow(id: String, root: String, rel_path: String)
+}
+
+/// Tombstone the live shared workspace row for a deleted project, clearing
+/// project_slug = NULL and returning its path metadata for guarded disk GC.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn tombstone_project_workspace(
+  db: pog.Connection,
+  project_slug: String,
+) -> Result(pog.Returned(TombstoneProjectWorkspaceRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    use root <- decode.field(1, decode.string)
+    use rel_path <- decode.field(2, decode.string)
+    decode.success(TombstoneProjectWorkspaceRow(id:, root:, rel_path:))
+  }
+
+  "-- Tombstone the live shared workspace row for a deleted project, clearing
+-- project_slug = NULL and returning its path metadata for guarded disk GC.
+update workspace
+set
+  deleted_at = now(),
+  project_slug = null
+where kind = 'project'
+  and project_slug = $1
+  and deleted_at is null
+returning id, root, rel_path
+"
+  |> pog.query
+  |> pog.parameter(pog.text(project_slug))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `tombstone_workspaces_for_threads` query
 /// defined in `./src/nexus/store/sql/tombstone_workspaces_for_threads.sql`.
 ///
@@ -4164,9 +4605,51 @@ with recursive tree as (
 )
 update thread set archived_at = null
 where id in (select id from tree)
+  and not read_only
 "
   |> pog.query
   |> pog.parameter(pog.text(id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `unarchive_project` query
+/// defined in `./src/nexus/store/sql/unarchive_project.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type UnarchiveProjectRow {
+  UnarchiveProjectRow(slug: String)
+}
+
+/// Restore an archived non-deleted project back to active status.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn unarchive_project(
+  db: pog.Connection,
+  slug: String,
+  arg_2: Float,
+) -> Result(pog.Returned(UnarchiveProjectRow), pog.QueryError) {
+  let decoder = {
+    use slug <- decode.field(0, decode.string)
+    decode.success(UnarchiveProjectRow(slug:))
+  }
+
+  "-- Restore an archived non-deleted project back to active status.
+update project
+set
+  archived_at = null,
+  updated_at = to_timestamp($2)
+where slug = $1
+  and deleted_at is null
+returning slug
+"
+  |> pog.query
+  |> pog.parameter(pog.text(slug))
+  |> pog.parameter(pog.float(arg_2))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -4346,6 +4829,52 @@ where id = $1
   |> pog.parameter(pog.text(arg_12))
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_13))
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_14))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `update_project` query
+/// defined in `./src/nexus/store/sql/update_project.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type UpdateProjectRow {
+  UpdateProjectRow(slug: String)
+}
+
+/// Update a non-deleted project's mutable display name and brief.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn update_project(
+  db: pog.Connection,
+  slug: String,
+  arg_2: String,
+  arg_3: String,
+  arg_4: Float,
+) -> Result(pog.Returned(UpdateProjectRow), pog.QueryError) {
+  let decoder = {
+    use slug <- decode.field(0, decode.string)
+    decode.success(UpdateProjectRow(slug:))
+  }
+
+  "-- Update a non-deleted project's mutable display name and brief.
+update project
+set
+  name = $2,
+  brief = $3,
+  updated_at = to_timestamp($4)
+where slug = $1
+  and deleted_at is null
+returning slug
+"
+  |> pog.query
+  |> pog.parameter(pog.text(slug))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.text(arg_3))
+  |> pog.parameter(pog.float(arg_4))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }

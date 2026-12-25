@@ -10,3 +10,4 @@ with recursive tree as (
 )
 update thread set archived_at = null
 where id in (select id from tree)
+  and not read_only

@@ -47,14 +47,17 @@ import glopenai/chat.{type ChatMessage}
 import nexus/auth
 import nexus/bot
 import nexus/node
+import nexus/project
 import nexus/thread
 import nexus/thread/transcript.{type Transcript}
 import nexus/tools.{type ToolsetEntry, ToolsetEntry}
 
-/// Managed workspace kind (`workspace.kind`, workspace-sandbox plan Phase 1).
+/// Managed workspace kind (`workspace.kind`, workspace-sandbox plan Phase 1;
+/// extended with `ProjectWorkspace` in `docs/plans/projects.md`, Phase 1).
 pub type WorkspaceKind {
   ThreadWorkspace
   BotWorkspace
+  ProjectWorkspace
   TmpWorkspace
 }
 
@@ -63,7 +66,19 @@ pub fn workspace_kind_to_string(kind: WorkspaceKind) -> String {
   case kind {
     ThreadWorkspace -> "thread"
     BotWorkspace -> "bot"
+    ProjectWorkspace -> "project"
     TmpWorkspace -> "tmp"
+  }
+}
+
+/// Decode a SQL `workspace.kind` value into a `WorkspaceKind`.
+pub fn workspace_kind_from_string(raw: String) -> Result(WorkspaceKind, Nil) {
+  case raw {
+    "thread" -> Ok(ThreadWorkspace)
+    "bot" -> Ok(BotWorkspace)
+    "project" -> Ok(ProjectWorkspace)
+    "tmp" -> Ok(TmpWorkspace)
+    _ -> Error(Nil)
   }
 }
 
@@ -78,6 +93,7 @@ pub type StoredWorkspace {
     rel_path: String,
     thread_id: Option(String),
     bot_id: Option(String),
+    project_slug: Option(String),
     created_at: Int,
     last_used_at: Option(Int),
     deleted_at: Option(Int),
@@ -93,6 +109,23 @@ pub type TombstonedWorkspace {
 /// (workspace-sandbox plan Phase 3, Option B).
 pub type BotWorkspaceRef {
   BotWorkspaceRef(id: String, root: String, rel_path: String)
+}
+
+/// Resolved live workspace row returned by `ensure_project_workspace`
+/// (`docs/plans/projects.md`, Phase 1).
+pub type ProjectWorkspaceRef {
+  ProjectWorkspaceRef(id: String, root: String, rel_path: String)
+}
+
+/// Outcome of a persistence-first project soft-delete transaction
+/// (`docs/plans/projects.md`, Phase 1): the affected thread IDs (archived and
+/// marked `read_only = true`) and any tombstoned `projects/<slug>` workspace
+/// rows awaiting guarded disk GC.
+pub type DeletedProject {
+  DeletedProject(
+    archived_thread_ids: List(String),
+    tombstoned_workspaces: List(TombstonedWorkspace),
+  )
 }
 
 /// Managed workspace links attached to a stored thread (workspace-sandbox
@@ -262,6 +295,11 @@ pub type MessageRow {
 /// global default, resolved at thread CREATION, never at request time.
 pub type StoredBot =
   bot.Bot
+
+/// A stored project row — the whole project entity, secret-free by nature
+/// (`docs/plans/projects.md`, Phase 1).
+pub type StoredProject =
+  project.Project
 
 /// A stored node row — the whole node entity plus its token HASH (no
 /// plaintext secret at rest; plaintext never reaches the store). Shared
@@ -488,6 +526,34 @@ pub type Store {
     /// created_at)`. Idempotent under concurrent thread creates.
     ensure_bot_workspace: fn(String, String, String, Int) ->
       Result(BotWorkspaceRef, StoreError),
+    /// Find or create the single live shared workspace row for a project
+    /// (`docs/plans/projects.md`, Phase 1): `(project_slug, root, rel_path,
+    /// created_at)`. Idempotent under concurrent thread creates.
+    ensure_project_workspace: fn(String, String, String, Int) ->
+      Result(ProjectWorkspaceRef, StoreError),
+    // ---- project rows (docs/plans/projects.md, Phase 1) ----
+    /// Every non-deleted project, ordered by `lower(name), slug`.
+    list_projects: fn() -> Result(List(StoredProject), StoreError),
+    /// One non-deleted project by slug (`Ok(None)` if unknown or deleted).
+    get_project: fn(String) -> Result(Option(StoredProject), StoreError),
+    /// Persist a new project row. Returns `Ok(True)` if inserted, `Ok(False)`
+    /// on slug collision (live or previously soft-deleted).
+    insert_project: fn(StoredProject) -> Result(Bool, StoreError),
+    /// Update a non-deleted project's mutable `name` and `brief` at
+    /// `updated_at`. Returns `Ok(False)` if missing or deleted.
+    update_project: fn(String, String, String, Int) -> Result(Bool, StoreError),
+    /// Soft-hide a non-deleted project at `now`. Returns `Ok(False)` if
+    /// missing or deleted.
+    archive_project: fn(String, Int) -> Result(Bool, StoreError),
+    /// Restore an archived non-deleted project at `now`. Returns `Ok(False)`
+    /// if missing or deleted.
+    unarchive_project: fn(String, Int) -> Result(Bool, StoreError),
+    /// Permanently soft-delete a project at `now` inside one transaction:
+    /// archives + locks its threads (`read_only = true`, `workspace_id = null`)
+    /// and tombstones its live project workspace. Returns `Ok(None)` if
+    /// missing or already deleted.
+    delete_project: fn(String, Int) ->
+      Result(Option(DeletedProject), StoreError),
     // ---- provider rows (docs/plans/multi-provider.md §5.3) ----
     /// Every stored provider, ordered by id (registry boot load). The
     /// ciphertext rides along: decryption lives in the registry.

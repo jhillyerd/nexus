@@ -18,6 +18,7 @@ import gleam/string
 import nexus/auth
 import nexus/bot
 import nexus/node
+import nexus/project
 import nexus/store.{type Store}
 import nexus/support/crypto
 import nexus/support/timing
@@ -53,6 +54,7 @@ pub fn cases() -> List(Case) {
     Case("accounts_and_sessions", case_accounts_and_sessions),
     Case("api_keys", case_api_keys),
     Case("mcp_servers_and_oauth", case_mcp_servers_and_oauth),
+    Case("projects_and_workspaces", case_projects_and_workspaces),
   ]
 }
 
@@ -993,6 +995,7 @@ fn case_workspace_lifecycle_and_gc(s: Store) -> Result(Nil, String) {
       rel_path: "bots/b1",
       thread_id: None,
       bot_id: Some("b1"),
+      project_slug: None,
       created_at: now,
       last_used_at: None,
       deleted_at: None,
@@ -1046,6 +1049,7 @@ fn case_workspace_lifecycle_and_gc(s: Store) -> Result(Nil, String) {
       rel_path: "bots/b2",
       thread_id: None,
       bot_id: Some("b2"),
+      project_slug: None,
       created_at: now,
       last_used_at: None,
       deleted_at: None,
@@ -2598,4 +2602,190 @@ fn case_mcp_servers_and_oauth(s: Store) -> Result(Nil, String) {
     s.get_mcp_server_oauth("ha"),
   ))
   expect_eq("oauth cascaded on parent delete", after_cascade, None)
+}
+
+// ---------------------------------------------------------------------------
+// Case 12: Projects CRUD, soft-delete slug reservation, & shared workspaces
+// ---------------------------------------------------------------------------
+
+fn case_projects_and_workspaces(s: Store) -> Result(Nil, String) {
+  let now = test_epoch
+  let root = "/srv/ws"
+
+  // Empty at start.
+  use initial <- result.try(expect_ok("list_projects empty", s.list_projects()))
+  use _ <- result.try(expect_eq("initial projects empty", initial, []))
+  use missing <- result.try(expect_ok(
+    "get_project missing",
+    s.get_project("alpha"),
+  ))
+  use _ <- result.try(expect_eq("missing project is None", missing, None))
+
+  // Insert two projects and verify ordering (lower(name), slug).
+  let zeta =
+    project.Project(
+      slug: "zeta",
+      name: "Zeta",
+      brief: "Zeta brief",
+      archived_at: None,
+      created_at: now,
+      updated_at: now,
+    )
+  let alpha =
+    project.Project(
+      slug: "alpha",
+      name: "alpha",
+      brief: "",
+      archived_at: None,
+      created_at: now,
+      updated_at: now,
+    )
+  use ins1 <- result.try(expect_ok(
+    "insert_project zeta",
+    s.insert_project(zeta),
+  ))
+  use _ <- result.try(expect_true("zeta inserted", ins1))
+  use ins2 <- result.try(expect_ok(
+    "insert_project alpha",
+    s.insert_project(alpha),
+  ))
+  use _ <- result.try(expect_true("alpha inserted", ins2))
+
+  // Duplicate live slug returns Ok(False).
+  use dup <- result.try(expect_ok(
+    "duplicate slug insert",
+    s.insert_project(alpha),
+  ))
+  use _ <- result.try(expect_eq("duplicate slug refused", dup, False))
+
+  use listed <- result.try(expect_ok("list_projects", s.list_projects()))
+  use _ <- result.try(
+    expect_eq(
+      "projects ordered by lower(name), slug",
+      list.map(listed, fn(p) { p.slug }),
+      ["alpha", "zeta"],
+    ),
+  )
+
+  // Update mutable name & brief.
+  use upd <- result.try(expect_ok(
+    "update_project alpha",
+    s.update_project("alpha", "Alpha Prime", "Updated brief", now + 10),
+  ))
+  use _ <- result.try(expect_true("update_project applied", upd))
+  use got_alpha <- result.try(expect_ok(
+    "get_project alpha",
+    s.get_project("alpha"),
+  ))
+  use _ <- result.try(expect_eq(
+    "updated alpha round-trips",
+    got_alpha,
+    Some(
+      project.Project(
+        ..alpha,
+        name: "Alpha Prime",
+        brief: "Updated brief",
+        updated_at: now + 10,
+      ),
+    ),
+  ))
+
+  // Archive (idempotent timestamp) and restore.
+  use arch1 <- result.try(expect_ok(
+    "archive_project alpha",
+    s.archive_project("alpha", now + 20),
+  ))
+  use _ <- result.try(expect_true("archive_project applied", arch1))
+  use arch2 <- result.try(expect_ok(
+    "archive_project alpha idempotent",
+    s.archive_project("alpha", now + 30),
+  ))
+  use _ <- result.try(expect_true("archive_project idempotent ok", arch2))
+  use got_archived <- result.try(expect_ok(
+    "get archived alpha",
+    s.get_project("alpha"),
+  ))
+  use _ <- result.try(expect_eq(
+    "archived_at preserved on second archive",
+    option.map(got_archived, fn(p) { p.archived_at }),
+    Some(Some(now + 20)),
+  ))
+
+  use unarch <- result.try(expect_ok(
+    "unarchive_project alpha",
+    s.unarchive_project("alpha", now + 40),
+  ))
+  use _ <- result.try(expect_true("unarchive_project applied", unarch))
+  use got_restored <- result.try(expect_ok(
+    "get restored alpha",
+    s.get_project("alpha"),
+  ))
+  use _ <- result.try(expect_eq(
+    "archived_at cleared on restore",
+    option.map(got_restored, fn(p) { p.archived_at }),
+    Some(None),
+  ))
+
+  // ensure_project_workspace: refuses unknown slug, idempotent for live slug.
+  use _ <- result.try(expect_err(
+    "ensure_project_workspace unknown slug refused",
+    s.ensure_project_workspace("missing", root, "projects/missing", now),
+  ))
+  use ws1 <- result.try(expect_ok(
+    "ensure_project_workspace alpha 1",
+    s.ensure_project_workspace("alpha", root, "projects/alpha", now),
+  ))
+  use ws2 <- result.try(expect_ok(
+    "ensure_project_workspace alpha 2",
+    s.ensure_project_workspace(
+      "alpha",
+      "/other/root",
+      "projects/alpha",
+      now + 50,
+    ),
+  ))
+  use _ <- result.try(expect_eq("ensure_project_workspace idempotent", ws2, ws1))
+
+  // Soft-delete alpha: tombstones workspace, hides from get/list, reserves slug.
+  use del <- result.try(expect_ok(
+    "delete_project alpha",
+    s.delete_project("alpha", now + 60),
+  ))
+  use _ <- result.try(expect_eq(
+    "delete_project tombstones workspace",
+    option.map(del, fn(d) { list.map(d.tombstoned_workspaces, fn(w) { w.id }) }),
+    Some(["ws-project-alpha"]),
+  ))
+  use del_again <- result.try(expect_ok(
+    "delete_project alpha second time",
+    s.delete_project("alpha", now + 70),
+  ))
+  use _ <- result.try(expect_eq(
+    "second delete_project returns None",
+    del_again,
+    None,
+  ))
+  use after_del <- result.try(expect_ok(
+    "get_project deleted alpha",
+    s.get_project("alpha"),
+  ))
+  use _ <- result.try(expect_eq("deleted project hidden", after_del, None))
+
+  // Slug remains permanently reserved even after hard-deleting its workspace tombstone.
+  use _ <- result.try(expect_ok(
+    "hard-delete tombstoned project workspace",
+    s.delete_workspace("ws-project-alpha"),
+  ))
+  use recreate <- result.try(expect_ok(
+    "recreate deleted slug",
+    s.insert_project(alpha),
+  ))
+  use _ <- result.try(expect_eq("deleted slug stays reserved", recreate, False))
+
+  // Stray ensure_project_workspace on a deleted project fails closed even after
+  // boot GC has hard-deleted its workspace tombstone.
+  expect_err(
+    "ensure_project_workspace deleted slug refused",
+    s.ensure_project_workspace("alpha", root, "projects/alpha", now + 80),
+  )
 }

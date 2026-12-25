@@ -32,6 +32,7 @@ import mist
 import nexus/bot_registry
 import nexus/config
 import nexus/llm/provider_registry
+import nexus/project_registry
 import nexus/store/persist
 import nexus/support/log
 import nexus/support/rescue
@@ -119,6 +120,7 @@ pub fn main() -> Nil {
       let mcp_oauth_state_name = process.new_name("nexus_mcp_oauth_state")
       let provider_registry_name = process.new_name("nexus_provider_registry")
       let bot_registry_name = process.new_name("nexus_bot_registry")
+      let project_registry_name = process.new_name("nexus_project_registry")
       let factory_name = process.new_name("nexus_factory")
       let registry_name = process.new_name("nexus_registry")
       // The provider seam handed to the thread registry: every thread
@@ -288,6 +290,19 @@ pub fn main() -> Nil {
                   }),
                 )
               },
+            )
+          }),
+        )
+        |> supervisor.add(
+          // Project registry (`docs/plans/projects.md`, Phase 1): right
+          // alongside bot_registry (after store, before thread_registry).
+          // Phase 2 wires `thread_registry.notify_project_deleted` into the
+          // post-delete callback.
+          supervision.supervisor(fn() {
+            project_registry.start(
+              persist.seam(process.named_subject(store_name)),
+              project_registry_name,
+              fn(_slug, _thread_ids) { [] },
             )
           }),
         )
