@@ -114,7 +114,12 @@ fn instant_plugin(
   name: String,
   call: fn(String, String) -> Result(String, String),
 ) -> Plugin {
-  Plugin(name: name, tools: [def("go")], call: call, timeout_ms: None)
+  Plugin(
+    name: name,
+    tools: [def("go")],
+    call: fn(_ctx, tool, args) { call(tool, args) },
+    timeout_ms: None,
+  )
 }
 
 fn run_go(
@@ -122,7 +127,15 @@ fn run_go(
   timeout_ms: Int,
 ) -> Result(String, String) {
   let cancel = process.new_subject()
-  tool_provider.run(name, "go", timeout_ms, 1000, cancel, "{}")
+  tool_provider.run(
+    name,
+    "go",
+    timeout_ms,
+    1000,
+    cancel,
+    tool_provider.empty_call_context(),
+    "{}",
+  )
 }
 
 pub fn sdk_call_ok_and_err_test() {
@@ -174,7 +187,7 @@ pub fn sdk_list_tools_test() {
       Plugin(
         name: "sdkask",
         tools: [def("a"), def("b")],
-        call: fn(_, _) { Ok("") },
+        call: fn(_, _, _) { Ok("") },
         timeout_ms: None,
       ),
       name,
@@ -207,7 +220,7 @@ pub fn sdk_refuses_timeout_override_below_floor_test() {
     tool_provider.Plugin(
       name: "hasty",
       tools: [def("go")],
-      call: fn(_tool, _args) { Ok("never reached") },
+      call: fn(_ctx, _tool, _args) { Ok("never reached") },
       timeout_ms: Some(-1),
     )
   let assert Error(actor.InitFailed(reason)) =
@@ -243,7 +256,10 @@ pub fn sdk_cancelled_kills_worker_and_stays_live_test() {
   let subject = process.named_subject(name)
   let ref = reference.new()
   let reply = process.new_subject()
-  process.send(subject, Call(ref, "go", "{}", reply))
+  process.send(
+    subject,
+    Call(ref, "go", "{}", tool_provider.empty_call_context(), reply),
+  )
   let assert Ok(worker) = process.receive(woke, 2000)
   let mon = process.monitor(worker)
   let selector =
@@ -290,7 +306,12 @@ pub fn boot_example_plugin_full_stack_test() {
   let cancel = process.new_subject()
   should.equal(
     spec.run(
-      tools.ToolCtx(cancel:, delivery: None, environment: None),
+      tools.ToolCtx(
+        cancel:,
+        delivery: None,
+        environment: None,
+        call_context: tool_provider.empty_call_context(),
+      ),
       "{\"text\":\"round trip\"}",
     ),
     Ok("round trip"),
@@ -298,7 +319,12 @@ pub fn boot_example_plugin_full_stack_test() {
   // Hostile-ish content passes through as plain truncated text.
   should.equal(
     spec.run(
-      tools.ToolCtx(cancel:, delivery: None, environment: None),
+      tools.ToolCtx(
+        cancel:,
+        delivery: None,
+        environment: None,
+        call_context: tool_provider.empty_call_context(),
+      ),
       "{\"text\":\"<script>alert(1)</script>\"}",
     ),
     Ok("<script>alert(1)</script>"),
@@ -362,7 +388,94 @@ pub fn sdk_unknown_tool_reply_is_error_test() {
     )
   let cancel = process.new_subject()
   should.equal(
-    tool_provider.run(name, "not-a-tool", 2000, 1000, cancel, "{}"),
+    tool_provider.run(
+      name,
+      "not-a-tool",
+      2000,
+      1000,
+      cancel,
+      tool_provider.empty_call_context(),
+      "{}",
+    ),
     Error("unknown plugin tool: not-a-tool"),
   )
+}
+
+/// Tier-1 `Plugin.call` receives the trusted `CallContext` through both
+/// `tool_provider.run` and the `plugin.catalog_entries` `ToolSpec` adapter.
+pub fn sdk_and_catalog_forward_call_context_test() {
+  let seen = process.new_subject()
+  let p =
+    Plugin(
+      name: "ctxplug",
+      tools: [def("inspect")],
+      call: fn(ctx, tool, _args) {
+        process.send(seen, ctx)
+        let project_label = case ctx.project {
+          Some(tool_provider.ProjectContext(slug:, name:)) ->
+            slug <> ":" <> name
+          None -> "none"
+        }
+        Ok(tool <> "=" <> project_label)
+      },
+      timeout_ms: None,
+    )
+  let name = process.new_name("nexus_plugin_sdk_ctx")
+  let assert Ok(_) = plugin.start_named(p, name)
+  let assert Ok(table) =
+    plugin.catalog_entries(
+      default_timeout_ms: 2000,
+      max_output_chars: 1000,
+      p: p,
+      name: name,
+      table: dict.new(),
+      defs: p.tools,
+    )
+  let assert Ok(tools.ProviderTool(spec:, ..)) =
+    dict.get(table, "ctxplug__inspect")
+
+  let project_ctx =
+    tool_provider.CallContext(
+      project: Some(tool_provider.ProjectContext(
+        slug: "alpha",
+        name: "Alpha Project",
+      )),
+      thread_id: Some("s10"),
+      bot_id: Some("b2"),
+    )
+  let cancel = process.new_subject()
+  should.equal(
+    spec.run(
+      tools.ToolCtx(
+        cancel:,
+        delivery: None,
+        environment: None,
+        call_context: project_ctx,
+      ),
+      "{}",
+    ),
+    Ok("inspect=alpha:Alpha Project"),
+  )
+  should.equal(process.receive(seen, 2000), Ok(project_ctx))
+
+  // Unassigned context delivers `project: None`.
+  let unassigned_ctx =
+    tool_provider.CallContext(
+      project: None,
+      thread_id: Some("s11"),
+      bot_id: Some("b2"),
+    )
+  should.equal(
+    spec.run(
+      tools.ToolCtx(
+        cancel:,
+        delivery: None,
+        environment: None,
+        call_context: unassigned_ctx,
+      ),
+      "{}",
+    ),
+    Ok("inspect=none"),
+  )
+  should.equal(process.receive(seen, 2000), Ok(unassigned_ctx))
 }

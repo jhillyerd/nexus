@@ -110,6 +110,7 @@ fn happy_runner(
   _cancel,
   _delivery,
   _environment,
+  _call_context,
   on_event: fn(loop.LoopEvent) -> Nil,
 ) -> thread.TurnOutcome {
   on_event(loop.StreamEvent(openai.TokenDelta("hi")))
@@ -665,6 +666,7 @@ fn blocking_runner(
   cancel,
   _delivery,
   _environment,
+  _call_context,
   _on_event,
 ) -> thread.TurnOutcome {
   let selector =
@@ -1339,7 +1341,15 @@ pub fn create_rejects_disabled_provider_test() {
 /// "a thread streams via its frozen endpoint").
 pub fn created_thread_runner_gets_resolved_endpoint_test() {
   let seen = process.new_subject()
-  let capturing = fn(endpoint, tr, _cancel, _delivery, _environment, _on_event) {
+  let capturing = fn(
+    endpoint,
+    tr,
+    _cancel,
+    _delivery,
+    _environment,
+    _call_context,
+    _on_event,
+  ) {
     process.send(seen, endpoint)
     thread.StreamDone(stats(), transcript.append_assistant(tr, "ok"))
   }
@@ -2632,7 +2642,15 @@ pub fn env_toolset_runner_receives_environment_handle_test() {
       // observing the wrapper's injection (specs are unused by it).
       names: ["bash"],
       specs: tools.default(test_config()),
-      runner: fn(_endpoint, tr, _cancel, _delivery, environment, _on_event) {
+      runner: fn(
+        _endpoint,
+        tr,
+        _cancel,
+        _delivery,
+        environment,
+        _call_context,
+        _on_event,
+      ) {
         process.send(seen, environment)
         thread.StreamDone(stats(), transcript.append_assistant(tr, "ok"))
       },
@@ -2690,7 +2708,15 @@ pub fn env_roster_row_persists_with_first_commit_test() {
     thread.Toolset(
       names: ["bash"],
       specs: tools.default(test_config()),
-      runner: fn(_endpoint, tr, _cancel, _delivery, _environment, _on_event) {
+      runner: fn(
+        _endpoint,
+        tr,
+        _cancel,
+        _delivery,
+        _environment,
+        _call_context,
+        _on_event,
+      ) {
         thread.StreamDone(stats(), transcript.append_assistant(tr, "ok"))
       },
       utility_runner: fn(_endpoint, _tr, _cancel, _allow_pass) {
@@ -2836,7 +2862,15 @@ pub fn env_toolset_hydrate_injects_workspace_and_tmp_rel_paths_test() {
     thread.Toolset(
       names: ["bash"],
       specs: tools.default(test_config()),
-      runner: fn(_endpoint, tr, _cancel, _delivery, environment, _on_event) {
+      runner: fn(
+        _endpoint,
+        tr,
+        _cancel,
+        _delivery,
+        environment,
+        _call_context,
+        _on_event,
+      ) {
         process.send(seen, environment)
         thread.StreamDone(stats(), transcript.append_assistant(tr, "ok"))
       },
@@ -3204,9 +3238,10 @@ pub fn codemode_survives_many_prior_threads_without_heap_blowup_test() {
     cancel,
     delivery,
     environment,
+    call_context,
     _on_event,
   ) {
-    let ctx = tools.ToolCtx(cancel:, delivery:, environment:)
+    let ctx = tools.ToolCtx(cancel:, delivery:, environment:, call_context:)
     let res =
       tools.execute(
         specs,
@@ -3265,6 +3300,7 @@ pub fn shared_bot_workspace_and_frozen_net_policy_across_hydration_test() {
     _cancel,
     _delivery,
     environment,
+    _call_context,
     _on_event,
   ) {
     process.send(seen, environment)
@@ -3352,7 +3388,15 @@ pub fn shared_bot_workspace_and_frozen_net_policy_across_hydration_test() {
   let rehydrated_bundle =
     thread.Toolset(
       ..env_bundle,
-      runner: fn(_endpoint, tr, _cancel, _delivery, environment, _on_event) {
+      runner: fn(
+        _endpoint,
+        tr,
+        _cancel,
+        _delivery,
+        environment,
+        _call_context,
+        _on_event,
+      ) {
         process.send(seen_rehydrated, environment)
         thread.StreamDone(stats(), transcript.append_assistant(tr, "ok"))
       },
@@ -3634,7 +3678,15 @@ pub fn env_workspace_net_follows_live_bot_updates_test() {
     thread.Toolset(
       names: ["bash"],
       specs: tools.default(cfg),
-      runner: fn(_endpoint, tr, _cancel, _delivery, environment, _on_event) {
+      runner: fn(
+        _endpoint,
+        tr,
+        _cancel,
+        _delivery,
+        environment,
+        _call_context,
+        _on_event,
+      ) {
         process.send(seen, environment)
         thread.StreamDone(stats(), transcript.append_assistant(tr, "ok"))
       },
@@ -3836,7 +3888,15 @@ pub fn env_hydrated_thread_follows_live_bot_network_policy_test() {
     thread.Toolset(
       names: ["bash"],
       specs: tools.default(cfg),
-      runner: fn(_endpoint, tr, _cancel, _delivery, environment, _on_event) {
+      runner: fn(
+        _endpoint,
+        tr,
+        _cancel,
+        _delivery,
+        environment,
+        _call_context,
+        _on_event,
+      ) {
         process.send(seen, environment)
         thread.StreamDone(stats(), transcript.append_assistant(tr, "ok"))
       },

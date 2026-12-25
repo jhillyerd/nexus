@@ -246,6 +246,7 @@ fn run_toolset_codemode(
       cancel: process.new_subject(),
       delivery: option.None,
       environment: option.None,
+      call_context: tool_provider.empty_call_context(),
     ),
     arguments,
   )
@@ -290,6 +291,7 @@ pub fn bot_message_without_delivery_ctx_errors_test() {
         cancel: process.new_subject(),
         delivery: option.None,
         environment: option.None,
+        call_context: tool_provider.empty_call_context(),
       ),
       "{\"to\":\"x\",\"text\":\"y\"}",
     )
@@ -392,6 +394,7 @@ pub fn list_bots_without_delivery_ctx_errors_test() {
         cancel: process.new_subject(),
         delivery: option.None,
         environment: option.None,
+        call_context: tool_provider.empty_call_context(),
       ),
       "{}",
     )
@@ -486,6 +489,7 @@ fn with_fake_delivery_list_bots(
     tools.ToolCtx(
       cancel: process.new_subject(),
       environment: option.None,
+      call_context: tool_provider.empty_call_context(),
       delivery: option.Some(delivery.Delivery(
         thread_id: "s9",
         bot_id: "b1",
@@ -537,6 +541,7 @@ pub fn env_tool_without_handle_errors_test() {
         cancel: process.new_subject(),
         delivery: option.None,
         environment: option.None,
+        call_context: tool_provider.empty_call_context(),
       ),
       "{\"target\":\"workspace\",\"command\":\"echo hi\"}",
     )

@@ -54,7 +54,11 @@ pub fn plugin() -> tool_provider.Plugin {
   )
 }
 
-fn run(tool: String, arguments: String) -> Result(String, String) {
+fn run(
+  _ctx: tool_provider.CallContext,
+  tool: String,
+  arguments: String,
+) -> Result(String, String) {
   case tool {
     "echo" -> {
       let decoder = {

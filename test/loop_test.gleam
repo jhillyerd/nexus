@@ -13,6 +13,7 @@ import nexus/llm/openai
 import nexus/thread/loop
 import nexus/thread/transcript.{type Transcript}
 import nexus/tools.{type ToolSpec}
+import nexus/tools/tool_provider
 
 fn stats() -> openai.StreamStats {
   openai.StreamStats(
@@ -96,6 +97,7 @@ fn run_recording(
       process.new_subject(),
       None,
       None,
+      tool_provider.empty_call_context(),
       fn(event) { process.send(events, event) },
     )
   let received = drain(events, [])
@@ -470,6 +472,7 @@ pub fn stop_mid_round_skips_remaining_calls_test() {
       cancel,
       None,
       None,
+      tool_provider.empty_call_context(),
       fn(event) { process.send(events, event) },
     )
   let received = drain(events, [])

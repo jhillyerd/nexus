@@ -119,7 +119,8 @@ pub fn plugin_example_definition_test() {
   let assert Ok(built) = def.build(ctx, cfg)
   built.name |> should.equal("example")
   built.tools |> should.equal(def.tools)
-  built.call("echo", "{\"text\":\"hi\"}") |> should.equal(Ok("hi"))
+  built.call(tool_provider.empty_call_context(), "echo", "{\"text\":\"hi\"}")
+  |> should.equal(Ok("hi"))
 }
 
 pub fn plugin_searxng_definition_test() {

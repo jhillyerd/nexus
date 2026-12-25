@@ -18,6 +18,7 @@ import nexus/thread/loop
 import nexus/thread/transcript
 import nexus/tools
 import nexus/tools/codemode
+import nexus/tools/tool_provider
 
 const default_timeout_ms = 5000
 
@@ -529,6 +530,7 @@ fn run_registered(
       cancel: process.new_subject(),
       delivery: None,
       environment: None,
+      call_context: tool_provider.empty_call_context(),
     ),
     code_argument(code),
   )
@@ -602,7 +604,17 @@ pub fn stop_during_script_stops_the_turn_test() {
   }
   let _ = reset_index()
   let outcome =
-    loop.run([spec], 8, stream, tr, cancel, None, None, fn(_) { Nil })
+    loop.run(
+      [spec],
+      8,
+      stream,
+      tr,
+      cancel,
+      None,
+      None,
+      tool_provider.empty_call_context(),
+      fn(_) { Nil },
+    )
   case outcome {
     loop.LoopStopped(_, _) -> Nil
     loop.LoopFailed(reason) ->

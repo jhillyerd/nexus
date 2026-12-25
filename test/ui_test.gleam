@@ -3646,6 +3646,7 @@ fn unused_turn_runner(
   _cancel,
   _delivery,
   _environment,
+  _call_context,
   _on_event,
 ) -> thread.TurnOutcome {
   thread.StreamErrored("no turn expected in this test")
@@ -3661,6 +3662,7 @@ fn parked_runner(
   cancel,
   _delivery,
   _environment,
+  _call_context,
   _on_event,
 ) -> thread.TurnOutcome {
   let selector =
@@ -3679,6 +3681,7 @@ fn leak_runner(
   _cancel,
   _delivery,
   _environment,
+  _call_context,
   on_event: fn(loop.LoopEvent) -> Nil,
 ) -> thread.TurnOutcome {
   on_event(loop.StreamEvent(openai.TokenDelta("LEAK-TOKEN")))

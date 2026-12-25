@@ -456,6 +456,7 @@ pub fn call_maps_result_to_reply_test() {
       ref: make_ref(),
       tool: "t1",
       arguments: "{\"k\":\"v\"}",
+      ctx: tool_provider.empty_call_context(),
       reply: reply,
     ),
   )
@@ -482,6 +483,7 @@ pub fn call_is_error_maps_to_tool_err_test() {
       ref: make_ref(),
       tool: "t1",
       arguments: "{}",
+      ctx: tool_provider.empty_call_context(),
       reply: reply,
     ),
   )
@@ -505,6 +507,7 @@ pub fn call_jsonrpc_error_maps_to_tool_err_test() {
       ref: make_ref(),
       tool: "nope",
       arguments: "{}",
+      ctx: tool_provider.empty_call_context(),
       reply: reply,
     ),
   )
@@ -530,6 +533,7 @@ pub fn call_refuses_non_object_arguments_test() {
       ref: make_ref(),
       tool: "t1",
       arguments: "[1,2]",
+      ctx: tool_provider.empty_call_context(),
       reply: reply,
     ),
   )
@@ -557,6 +561,7 @@ pub fn call_timeout_notifies_cancelled_test() {
       ref: make_ref(),
       tool: "slow",
       arguments: "{}",
+      ctx: tool_provider.empty_call_context(),
       reply: reply,
     ),
   )
@@ -577,7 +582,13 @@ pub fn cancelled_notice_tells_server_and_stays_silent_test() {
   let ref = make_ref()
   process.send(
     process.named_subject(fake.name),
-    tool_provider.Call(ref: ref, tool: "t1", arguments: "{}", reply: reply),
+    tool_provider.Call(
+      ref: ref,
+      tool: "t1",
+      arguments: "{}",
+      ctx: tool_provider.empty_call_context(),
+      reply: reply,
+    ),
   )
   let assert Ok(_frame) = process.receive(fake.to_server, 5000)
   // The executor gave up on its own deadline (the transcript already
@@ -599,6 +610,7 @@ pub fn server_exit_fails_everything_honestly_test() {
       ref: make_ref(),
       tool: "t1",
       arguments: "{}",
+      ctx: tool_provider.empty_call_context(),
       reply: reply,
     ),
   )
@@ -616,6 +628,7 @@ pub fn server_exit_fails_everything_honestly_test() {
       ref: make_ref(),
       tool: "t1",
       arguments: "{}",
+      ctx: tool_provider.empty_call_context(),
       reply: reply2,
     ),
   )
@@ -1082,6 +1095,7 @@ pub fn down_server_call_is_honest_tool_error_test() {
       timeout_ms: 2000,
       max_output_chars: 1000,
       cancel: process.new_subject(),
+      ctx: tool_provider.empty_call_context(),
       arguments: "{}",
     )
   should.be_true(string.contains(outcome, "unavailable"))
@@ -1413,6 +1427,7 @@ pub fn busy_stdin_is_not_diagnosed_as_dead_test() {
       ref: make_ref(),
       tool: "t",
       arguments: "{}",
+      ctx: tool_provider.empty_call_context(),
       reply: reply,
     ),
   )
@@ -1492,6 +1507,7 @@ fn call_when_ready(
       ref: make_ref(),
       tool: tool,
       arguments: arguments,
+      ctx: tool_provider.empty_call_context(),
       reply: reply,
     ),
   )
@@ -1719,6 +1735,7 @@ pub fn http_json_lifecycle_session_id_and_delete_test() {
       ref: make_ref(),
       tool: "echo",
       arguments: "{\"text\":\"hi\"}",
+      ctx: tool_provider.empty_call_context(),
       reply: reply,
     ),
   )

@@ -149,7 +149,7 @@ fn handle(state: SdkState, msg: SdkMsg) -> actor.Next(SdkState, SdkMsg) {
       actor.continue(state)
     }
 
-    Provider(tool_provider.Call(ref, tool, arguments, reply)) ->
+    Provider(tool_provider.Call(ref, tool, arguments, ctx, reply)) ->
       case list.find(state.plugin.tools, fn(def) { def.name == tool }) {
         // Unreachable through the catalog (executors are bound to a
         // validated ToolDef); honest refusal if a caller bypasses it.
@@ -170,7 +170,7 @@ fn handle(state: SdkState, msg: SdkMsg) -> actor.Next(SdkState, SdkMsg) {
           let internal = state.internal
           let worker =
             process.spawn_unlinked(fn() {
-              let outcome = call(tool, arguments)
+              let outcome = call(ctx, tool, arguments)
               process.send(internal, WorkerDone(ref, outcome))
             })
           let monitor = process.monitor(worker)
@@ -412,6 +412,7 @@ pub fn catalog_entries(
             timeout_ms: timeout_ms,
             max_output_chars: max_output_chars,
             cancel: ctx.cancel,
+            ctx: ctx.call_context,
             arguments: arguments,
           )
         },

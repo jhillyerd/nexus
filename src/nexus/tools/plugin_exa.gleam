@@ -126,7 +126,7 @@ pub fn plugin(
   tool_provider.Plugin(
     name: "exa",
     tools: tool_defs(),
-    call: fn(tool, arguments) {
+    call: fn(_ctx, tool, arguments) {
       case tool {
         "search" -> execute(arguments)
         // Unreachable through the catalog (the spec executor is bound to a

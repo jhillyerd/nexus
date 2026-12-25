@@ -18,6 +18,7 @@ import nexus/config.{type Config}
 import nexus/tools
 import nexus/tools/plugin_exa
 import nexus/tools/plugin_registry
+import nexus/tools/tool_provider
 import store_mock
 
 const port = 18_061
@@ -178,6 +179,7 @@ pub fn boot_mounts_exa_search_and_executes_test() {
       cancel: process.new_subject(),
       delivery: None,
       environment: None,
+      call_context: tool_provider.empty_call_context(),
     )
   let assert Ok(content) = spec.run(ctx, "{\"query\":\"gleam\"}")
   should.be_true(string.contains(content, "\"title\":\"Gleam\""))

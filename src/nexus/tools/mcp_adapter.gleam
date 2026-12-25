@@ -361,7 +361,7 @@ fn step(state: State, msg: Msg) -> State {
         Ready -> start_list(state, [reply])
       }
 
-    Provider(tool_provider.Call(ref, tool, arguments, reply)) ->
+    Provider(tool_provider.Call(ref, tool, arguments, _ctx, reply)) ->
       dispatch_call(state, ref, tool, arguments, reply)
 
     Provider(tool_provider.Cancelled(ref)) ->
