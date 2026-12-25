@@ -39,6 +39,8 @@ fn seed_thread(seam: store.Store, id: String) -> Nil {
           archived: False,
           bot_id: None,
           parent_thread_id: None,
+          project_slug: None,
+          read_only: False,
           created_at: 1_700_000_000,
         ),
         last_active_at: 1_700_000_000,

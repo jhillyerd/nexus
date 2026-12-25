@@ -104,3 +104,39 @@ pub fn validate_name_and_apply_update_semantics_test() {
   project.empty_update(ProjectUpdate(name: Some("x"), brief: None))
   |> should.be_false
 }
+
+pub fn format_and_append_brief_semantics_test() {
+  let empty_brief =
+    Project(
+      slug: "alpha",
+      name: "Alpha",
+      brief: "   ",
+      archived_at: None,
+      created_at: 1,
+      updated_at: 1,
+    )
+  project.format_brief(empty_brief) |> should.equal(None)
+  project.append_brief("Base system prompt.", None)
+  |> should.equal("Base system prompt.")
+
+  let with_brief =
+    Project(
+      slug: "alpha",
+      name: "Alpha Team",
+      brief: "  Coordinate Q4 launch.  ",
+      archived_at: None,
+      created_at: 1,
+      updated_at: 1,
+    )
+  let section = project.format_brief(with_brief)
+  should.equal(
+    section,
+    Some("## Project: Alpha Team (alpha)\n\nCoordinate Q4 launch."),
+  )
+  project.append_brief("Base prompt.", section)
+  |> should.equal(
+    "Base prompt.\n\n## Project: Alpha Team (alpha)\n\nCoordinate Q4 launch.",
+  )
+  project.append_brief("   ", section)
+  |> should.equal("## Project: Alpha Team (alpha)\n\nCoordinate Q4 launch.")
+}

@@ -1973,6 +1973,8 @@ pub type GetThreadRow {
     workspace_net: String,
     workspace_domains: List(String),
     parent_thread_id: Option(String),
+    project_slug: Option(String),
+    read_only: Bool,
     context_window: Option(Int),
     last_context_tokens: Option(Int),
     created_s: Int,
@@ -2020,11 +2022,13 @@ pub fn get_thread(
     use workspace_net <- decode.field(18, decode.string)
     use workspace_domains <- decode.field(19, decode.list(decode.string))
     use parent_thread_id <- decode.field(20, decode.optional(decode.string))
-    use context_window <- decode.field(21, decode.optional(decode.int))
-    use last_context_tokens <- decode.field(22, decode.optional(decode.int))
-    use created_s <- decode.field(23, decode.int)
-    use last_active_s <- decode.field(24, decode.int)
-    use message_count <- decode.field(25, decode.int)
+    use project_slug <- decode.field(21, decode.optional(decode.string))
+    use read_only <- decode.field(22, decode.bool)
+    use context_window <- decode.field(23, decode.optional(decode.int))
+    use last_context_tokens <- decode.field(24, decode.optional(decode.int))
+    use created_s <- decode.field(25, decode.int)
+    use last_active_s <- decode.field(26, decode.int)
+    use message_count <- decode.field(27, decode.int)
     decode.success(GetThreadRow(
       id:,
       provider_id:,
@@ -2047,6 +2051,8 @@ pub fn get_thread(
       workspace_net:,
       workspace_domains:,
       parent_thread_id:,
+      project_slug:,
+      read_only:,
       context_window:,
       last_context_tokens:,
       created_s:,
@@ -2088,6 +2094,8 @@ select
   thread.workspace_net,
   thread.workspace_domains,
   thread.parent_thread_id,
+  thread.project_slug,
+  thread.read_only,
   thread.context_window,
   thread.last_context_tokens,
   extract(epoch from thread.created_at)::int8 as created_s,
@@ -2779,6 +2787,8 @@ values ($1, $2, $3, nullif($4, ''::bytea), $5, $6, $7, to_timestamp($8), to_time
 /// count (>= 0; -1 sentinel inserts NULL).
 /// workspace_net ($23) and workspace_domains ($24) freeze the bot's workspace
 /// egress policy onto the thread at creation.
+/// project_slug ($25) freezes optional project membership onto the thread at
+/// creation ('' sentinel inserts NULL); read_only defaults to false.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -2809,6 +2819,7 @@ pub fn insert_thread(
   arg_22: Int,
   arg_23: String,
   arg_24: List(String),
+  arg_25: String,
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
@@ -2842,9 +2853,11 @@ pub fn insert_thread(
 -- count (>= 0; -1 sentinel inserts NULL).
 -- workspace_net ($23) and workspace_domains ($24) freeze the bot's workspace
 -- egress policy onto the thread at creation.
+-- project_slug ($25) freezes optional project membership onto the thread at
+-- creation ('' sentinel inserts NULL); read_only defaults to false.
 with new_thread as (
-  insert into thread (id, provider_id, title, title_source, model, system_prompt, pinned, tags, tags_manual, created_at, last_active_at, message_count, bot_id, workspace_root, parent_thread_id, workspace_id, tmp_workspace_id, context_window, last_context_tokens, workspace_net, workspace_domains)
-  values ($1, $2, $3, $4, $5, $6, $7, $8, '{}', to_timestamp($9), to_timestamp($9), $10, nullif($11, ''), nullif($13, ''), nullif($16, ''), nullif($17, ''), nullif($18, ''), nullif($21::int, 0), nullif($22::int, -1), $23, $24::text[])
+  insert into thread (id, provider_id, title, title_source, model, system_prompt, pinned, tags, tags_manual, created_at, last_active_at, message_count, bot_id, workspace_root, parent_thread_id, workspace_id, tmp_workspace_id, context_window, last_context_tokens, workspace_net, workspace_domains, project_slug)
+  values ($1, $2, $3, $4, $5, $6, $7, $8, '{}', to_timestamp($9), to_timestamp($9), $10, nullif($11, ''), nullif($13, ''), nullif($16, ''), nullif($17, ''), nullif($18, ''), nullif($21::int, 0), nullif($22::int, -1), $23, $24::text[], nullif($25, ''))
   returning id
 ),
 ws_main as (
@@ -2854,13 +2867,13 @@ ws_main as (
   where $17 <> ''
     and $13 <> ''
     and $19 <> ''
-    -- Linking to an existing live bot workspace skips inserting a new
-    -- 'thread' row while keeping workspace_pkey strict for duplicate
+    -- Linking to an existing live bot or project workspace skips inserting a
+    -- new 'thread' row while keeping workspace_pkey strict for duplicate
     -- thread workspaces or tombstoned rows.
     and not exists (
       select 1 from workspace w
       where w.id = $17
-        and w.kind = 'bot'
+        and w.kind in ('bot', 'project')
         and w.deleted_at is null
     )
 ),
@@ -2919,6 +2932,7 @@ on conflict (thread_id, seq) do nothing
   |> pog.parameter(pog.int(arg_22))
   |> pog.parameter(pog.text(arg_23))
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_24))
+  |> pog.parameter(pog.text(arg_25))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -3774,6 +3788,8 @@ pub type ListSummariesRow {
     workspace_net: String,
     workspace_domains: List(String),
     parent_thread_id: Option(String),
+    project_slug: Option(String),
+    read_only: Bool,
     context_window: Option(Int),
     last_context_tokens: Option(Int),
     created_s: Int,
@@ -3817,11 +3833,13 @@ pub fn list_summaries(
     use workspace_net <- decode.field(17, decode.string)
     use workspace_domains <- decode.field(18, decode.list(decode.string))
     use parent_thread_id <- decode.field(19, decode.optional(decode.string))
-    use context_window <- decode.field(20, decode.optional(decode.int))
-    use last_context_tokens <- decode.field(21, decode.optional(decode.int))
-    use created_s <- decode.field(22, decode.int)
-    use last_active_s <- decode.field(23, decode.int)
-    use message_count <- decode.field(24, decode.int)
+    use project_slug <- decode.field(20, decode.optional(decode.string))
+    use read_only <- decode.field(21, decode.bool)
+    use context_window <- decode.field(22, decode.optional(decode.int))
+    use last_context_tokens <- decode.field(23, decode.optional(decode.int))
+    use created_s <- decode.field(24, decode.int)
+    use last_active_s <- decode.field(25, decode.int)
+    use message_count <- decode.field(26, decode.int)
     decode.success(ListSummariesRow(
       id:,
       provider_id:,
@@ -3843,6 +3861,8 @@ pub fn list_summaries(
       workspace_net:,
       workspace_domains:,
       parent_thread_id:,
+      project_slug:,
+      read_only:,
       context_window:,
       last_context_tokens:,
       created_s:,
@@ -3881,6 +3901,8 @@ select
   thread.workspace_net,
   thread.workspace_domains,
   thread.parent_thread_id,
+  thread.project_slug,
+  thread.read_only,
   thread.context_window,
   thread.last_context_tokens,
   extract(epoch from thread.created_at)::int8 as created_s,

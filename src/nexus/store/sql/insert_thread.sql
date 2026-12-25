@@ -28,9 +28,11 @@
 -- count (>= 0; -1 sentinel inserts NULL).
 -- workspace_net ($23) and workspace_domains ($24) freeze the bot's workspace
 -- egress policy onto the thread at creation.
+-- project_slug ($25) freezes optional project membership onto the thread at
+-- creation ('' sentinel inserts NULL); read_only defaults to false.
 with new_thread as (
-  insert into thread (id, provider_id, title, title_source, model, system_prompt, pinned, tags, tags_manual, created_at, last_active_at, message_count, bot_id, workspace_root, parent_thread_id, workspace_id, tmp_workspace_id, context_window, last_context_tokens, workspace_net, workspace_domains)
-  values ($1, $2, $3, $4, $5, $6, $7, $8, '{}', to_timestamp($9), to_timestamp($9), $10, nullif($11, ''), nullif($13, ''), nullif($16, ''), nullif($17, ''), nullif($18, ''), nullif($21::int, 0), nullif($22::int, -1), $23, $24::text[])
+  insert into thread (id, provider_id, title, title_source, model, system_prompt, pinned, tags, tags_manual, created_at, last_active_at, message_count, bot_id, workspace_root, parent_thread_id, workspace_id, tmp_workspace_id, context_window, last_context_tokens, workspace_net, workspace_domains, project_slug)
+  values ($1, $2, $3, $4, $5, $6, $7, $8, '{}', to_timestamp($9), to_timestamp($9), $10, nullif($11, ''), nullif($13, ''), nullif($16, ''), nullif($17, ''), nullif($18, ''), nullif($21::int, 0), nullif($22::int, -1), $23, $24::text[], nullif($25, ''))
   returning id
 ),
 ws_main as (
@@ -40,13 +42,13 @@ ws_main as (
   where $17 <> ''
     and $13 <> ''
     and $19 <> ''
-    -- Linking to an existing live bot workspace skips inserting a new
-    -- 'thread' row while keeping workspace_pkey strict for duplicate
+    -- Linking to an existing live bot or project workspace skips inserting a
+    -- new 'thread' row while keeping workspace_pkey strict for duplicate
     -- thread workspaces or tombstoned rows.
     and not exists (
       select 1 from workspace w
       where w.id = $17
-        and w.kind = 'bot'
+        and w.kind in ('bot', 'project')
         and w.deleted_at is null
     )
 ),

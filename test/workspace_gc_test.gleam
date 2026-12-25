@@ -97,6 +97,8 @@ fn fresh_meta(
     archived: False,
     bot_id: Some(store_mock.fixture_bot_id),
     parent_thread_id: parent,
+    project_slug: None,
+    read_only: False,
     created_at: created_at,
   )
 }
@@ -325,6 +327,7 @@ pub fn registry_create_tracks_workspaces_lazily_and_delete_cleans_disk_test() {
       seam,
       resolver,
       process.new_name("ws_gc_bots_" <> int.to_string(timing.now_us())),
+      None,
       dict.new(),
       dict.new(),
       None,
@@ -342,6 +345,8 @@ pub fn registry_create_tracks_workspaces_lazily_and_delete_cleans_disk_test() {
         toolset: Some(["bash"]),
         mcp_servers: [],
         parent_thread_id: None,
+        project_slug: None,
+        project_brief: None,
         title: "",
         context_window: None,
         workspace_mode: bot.WorkspaceThread,

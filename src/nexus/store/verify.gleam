@@ -338,6 +338,8 @@ fn check_non_utc_timezone_invariance(s: store.Store) -> Result(Nil, String) {
         archived: False,
         bot_id: Some("b-tz"),
         parent_thread_id: None,
+        project_slug: None,
+        read_only: False,
         created_at: fixed_epoch,
       ),
       toolset: [
@@ -517,6 +519,8 @@ fn check_persist_restart_multi_call(
             archived: False,
             bot_id: None,
             parent_thread_id: None,
+            project_slug: None,
+            read_only: False,
             created_at: 1_700_000_000,
           ),
           toolset: [

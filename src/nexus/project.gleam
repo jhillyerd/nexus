@@ -159,6 +159,41 @@ pub fn normalize_brief(raw: String) -> String {
   string.trim(raw)
 }
 
+/// Format the project brief section appended to a new thread's frozen system
+/// prompt (`docs/plans/projects.md` §2). Returns `None` when `project.brief`
+/// is blank after trimming.
+pub fn format_brief(project: Project) -> Option(String) {
+  case string.trim(project.brief) {
+    "" -> None
+    brief ->
+      Some(
+        "## Project: "
+        <> project.name
+        <> " ("
+        <> project.slug
+        <> ")\n\n"
+        <> brief,
+      )
+  }
+}
+
+/// Append an optional formatted project brief section to a resolved system
+/// prompt. When `brief_section` is `None`, returns `base_prompt` verbatim
+/// (preserving KV-cache byte-stability for non-project or brief-less threads).
+pub fn append_brief(
+  base_prompt: String,
+  brief_section: Option(String),
+) -> String {
+  case brief_section {
+    None -> base_prompt
+    Some(section) ->
+      case string.trim(base_prompt) {
+        "" -> section
+        _ -> base_prompt <> "\n\n" <> section
+      }
+  }
+}
+
 /// Build a fresh `Project` row from validated `slug` and `name`.
 pub fn to_row(
   params: ProjectParams,

@@ -27,7 +27,7 @@ fn start_registry(
 pub fn crud_archive_restore_and_ordering_test() {
   let mock = store_mock.start()
   let seam = store_mock.seam(mock)
-  let reg = start_registry(seam, fn(_, _) { [] })
+  let reg = start_registry(seam, fn(_, _) { Ok([]) })
 
   // Empty at start.
   project_registry.list_projects(reg) |> should.equal(Ok([]))
@@ -78,7 +78,7 @@ pub fn crud_archive_restore_and_ordering_test() {
 pub fn validation_and_duplicate_slug_errors_test() {
   let mock = store_mock.start()
   let seam = store_mock.seam(mock)
-  let reg = start_registry(seam, fn(_, _) { [] })
+  let reg = start_registry(seam, fn(_, _) { Ok([]) })
 
   project_registry.create_project(
     reg,
@@ -133,7 +133,7 @@ pub fn delete_project_reserves_slug_notifies_callback_and_gcs_workspace_test() {
   let reg =
     start_registry(seam, fn(slug, thread_ids) {
       process.send(notified, #(slug, thread_ids))
-      []
+      Ok([])
     })
 
   let assert Ok(_) =
@@ -195,7 +195,7 @@ pub fn delete_project_forwards_archived_thread_ids_to_hook_test() {
   let reg =
     start_registry(seam, fn(slug, thread_ids) {
       process.send(notified, #(slug, thread_ids))
-      []
+      Ok([])
     })
 
   let assert Ok(_) =
@@ -215,7 +215,7 @@ pub fn store_failure_on_delete_preserves_in_memory_project_test() {
   let base = store_mock.seam(mock)
   let failing =
     store.Store(..base, delete_project: fn(_, _) { Error("db down") })
-  let reg = start_registry(failing, fn(_, _) { [] })
+  let reg = start_registry(failing, fn(_, _) { Ok([]) })
 
   let assert Ok(_) =
     project_registry.create_project(
@@ -272,6 +272,43 @@ pub fn crashed_delete_hook_defers_workspace_cleanup_to_boot_sweep_test() {
   Nil
 }
 
+pub fn unconfirmed_delete_hook_defers_workspace_cleanup_to_boot_sweep_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  let root = "/tmp/nexus-projreg-unconfirmed-" <> int.to_string(timing.now_us())
+  let reg = start_registry(seam, fn(_slug, _thread_ids) { Error(Nil) })
+
+  let assert Ok(_) =
+    project_registry.create_project(
+      reg,
+      ProjectParams(slug: "defer-gc", name: "Defer GC", brief: ""),
+    )
+  let assert Ok(_) =
+    seam.ensure_project_workspace(
+      "defer-gc",
+      root,
+      "projects/defer-gc",
+      timing.wall_now_s(),
+    )
+  let dir = root <> "/projects/defer-gc"
+  let assert Ok(Nil) = simplifile.create_directory_all(dir)
+  let assert Ok(Nil) = simplifile.write(dir <> "/keep.txt", "alive")
+
+  // Hook returned Error(Nil) (CancelTurn unconfirmed): delete still succeeds,
+  // and workspace tombstone + directory stay intact for the boot sweep.
+  let assert Ok(deleted) = project_registry.delete_project(reg, "defer-gc")
+  should.equal(list.map(deleted.tombstoned_workspaces, fn(w) { w.id }), [
+    "ws-project-defer-gc",
+  ])
+  process.sleep(50)
+  simplifile.is_directory(dir) |> should.equal(Ok(True))
+  let assert Ok(pending) = seam.list_deleted_workspaces()
+  should.equal(list.map(pending, fn(w) { w.id }), ["ws-project-defer-gc"])
+
+  let _ = simplifile.delete(root)
+  Nil
+}
+
 pub fn boot_fails_when_project_store_is_unreachable_test() {
   let mock = store_mock.start()
   let broken =
@@ -280,7 +317,7 @@ pub fn boot_fails_when_project_store_is_unreachable_test() {
     })
   let name =
     process.new_name("project_registry_fail_" <> int.to_string(timing.now_us()))
-  project_registry.start(broken, name, fn(_, _) { [] })
+  project_registry.start(broken, name, fn(_, _) { Ok([]) })
   |> should.be_error
 }
 

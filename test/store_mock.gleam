@@ -933,39 +933,57 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
                 None -> True
                 Some(n) -> n >= 0
               }
-              case bot_ok, parent_ok, channel_free, context_ok, tokens_ok {
-                False, _, _, _, _ -> {
+              let project_ok = case summary.meta.project_slug {
+                None -> True
+                Some(slug) ->
+                  dict.has_key(state.projects, slug)
+                  || list.contains(state.deleted_project_slugs, slug)
+              }
+              case
+                bot_ok,
+                parent_ok,
+                channel_free,
+                context_ok,
+                tokens_ok,
+                project_ok
+              {
+                False, _, _, _, _, _ -> {
                   let assert Some(bot_id) = summary.meta.bot_id
                   process.send(reply, Error("unknown bot " <> bot_id))
                   actor.continue(state)
                 }
-                _, False, _, _, _ -> {
+                _, False, _, _, _, _ -> {
                   let assert Some(parent) = summary.meta.parent_thread_id
                   process.send(reply, Error("unknown parent thread " <> parent))
                   actor.continue(state)
                 }
-                _, _, False, _, _ -> {
+                _, _, False, _, _, _ -> {
                   process.send(
                     reply,
                     Error("duplicate channel for parent/bot (thread_channel)"),
                   )
                   actor.continue(state)
                 }
-                _, _, _, False, _ -> {
+                _, _, _, False, _, _ -> {
                   process.send(
                     reply,
                     Error("thread.context_window check violation"),
                   )
                   actor.continue(state)
                 }
-                _, _, _, _, False -> {
+                _, _, _, _, False, _ -> {
                   process.send(
                     reply,
                     Error("thread.last_context_tokens check violation"),
                   )
                   actor.continue(state)
                 }
-                True, True, True, True, True -> {
+                _, _, _, _, _, False -> {
+                  let assert Some(slug) = summary.meta.project_slug
+                  process.send(reply, Error("unknown project " <> slug))
+                  actor.continue(state)
+                }
+                True, True, True, True, True, True -> {
                   // Workspace-sandbox plan Phase 1: insert_thread creates the
                   // thread's managed `thread` and `tmp` workspace rows in the
                   // same atomic statement when summary.workspaces is Some.
@@ -1071,6 +1089,7 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
                                 meta: thread.ThreadMeta(
                                   ..summary.meta,
                                   archived: False,
+                                  read_only: False,
                                   tags_manual: [],
                                   tags_source: thread.AutoTags,
                                 ),
@@ -1424,26 +1443,32 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
 
     Unarchive(id, reply) -> {
       // The symmetric twin (bot-channels plan, #123): restoring a
-      // parent restores its channel subtree.
+      // parent restores its channel subtree. Mirrors `unarchive.sql`
+      // (`and not read_only`): read-only threads from deleted projects
+      // stay permanently archived.
       let subtree = channel_subtree(state.threads, id)
       let threads =
         list.fold(subtree, state.threads, fn(threads, sid) {
           case dict.get(threads, sid) {
             Ok(stored) ->
-              dict.insert(
-                threads,
-                sid,
-                Stored(
-                  ..stored,
-                  summary: store.StoredSummary(
-                    ..stored.summary,
-                    meta: thread.ThreadMeta(
-                      ..stored.summary.meta,
-                      archived: False,
+              case stored.summary.meta.read_only {
+                True -> threads
+                False ->
+                  dict.insert(
+                    threads,
+                    sid,
+                    Stored(
+                      ..stored,
+                      summary: store.StoredSummary(
+                        ..stored.summary,
+                        meta: thread.ThreadMeta(
+                          ..stored.summary.meta,
+                          archived: False,
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-              )
+                  )
+              }
             Error(_) -> threads
           }
         })
@@ -1882,6 +1907,47 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
           actor.continue(state)
         }
         Ok(_) -> {
+          // Archive + lock every thread belonging to this project (and any
+          // channel subtree beneath them), detaching their workspace_id
+          // (mirrors `archive_project_threads.sql`).
+          let root_ids =
+            state.threads
+            |> dict.values
+            |> list.filter_map(fn(stored) {
+              case stored.summary.meta.project_slug == Some(slug) {
+                True -> Ok(stored.summary.id)
+                False -> Error(Nil)
+              }
+            })
+          let affected_ids =
+            root_ids
+            |> list.flat_map(fn(tid) { channel_subtree(state.threads, tid) })
+            |> list.unique
+            |> list.sort(string.compare)
+          let next_threads =
+            list.fold(affected_ids, state.threads, fn(threads, sid) {
+              case dict.get(threads, sid) {
+                Ok(stored) ->
+                  dict.insert(
+                    threads,
+                    sid,
+                    Stored(
+                      ..stored,
+                      summary: store.StoredSummary(
+                        ..stored.summary,
+                        meta: thread.ThreadMeta(
+                          ..stored.summary.meta,
+                          archived: True,
+                          pinned: False,
+                          read_only: True,
+                        ),
+                        workspaces: None,
+                      ),
+                    ),
+                  )
+                Error(_) -> threads
+              }
+            })
           // Tombstone any live project workspace row for this slug.
           let #(next_workspaces, tombstoned) =
             dict.fold(state.workspaces, #(dict.new(), []), fn(acc, wid, ws) {
@@ -1916,7 +1982,7 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
             reply,
             Ok(
               Some(store.DeletedProject(
-                archived_thread_ids: [],
+                archived_thread_ids: affected_ids,
                 tombstoned_workspaces: sorted_tomb,
               )),
             ),
@@ -1924,6 +1990,7 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
           actor.continue(
             State(
               ..state,
+              threads: next_threads,
               projects: dict.delete(state.projects, slug),
               deleted_project_slugs: [slug, ..state.deleted_project_slugs],
               workspaces: next_workspaces,

@@ -856,6 +856,8 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
                         tags_source: tags_source(row.tags_source),
                         bot_id: row.bot_id,
                         parent_thread_id: row.parent_thread_id,
+                        project_slug: row.project_slug,
+                        read_only: row.read_only,
                         created_at: row.created_s,
                       ),
                       toolset: entries,
@@ -1019,6 +1021,9 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           // Workspace egress policy (workspace-sandbox plan Phase 3, $23..$24).
           bot.workspace_net_to_string(summary.workspace_net),
           summary.workspace_domains,
+          // Project membership (docs/plans/projects.md, Phase 2, $25):
+          // '' sentinel inserts NULL.
+          option.unwrap(summary.meta.project_slug, ""),
         )
         |> result.map(fn(_) { Nil })
         |> result.map_error(query_error)
@@ -2768,6 +2773,8 @@ fn stored_summary_from_row(
           // The parent link (bot-channels plan, #123): NULL = an ordinary
           // thread; Some = a bot channel hanging off its parent.
           parent_thread_id: row.parent_thread_id,
+          project_slug: row.project_slug,
+          read_only: row.read_only,
           created_at: row.created_s,
         ),
         // The frozen toolset manifest (plugin-api plan Phase 2): a

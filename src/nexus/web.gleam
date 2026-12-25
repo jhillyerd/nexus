@@ -499,6 +499,9 @@ fn create_problem_status(problem: thread_create.CreateProblem) -> Int {
     thread_create.ProviderDisabled(_) -> 400
     thread_create.BotsUnavailable -> 502
     thread_create.BotUnknown(_) -> 400
+    thread_create.ProjectsUnavailable -> 502
+    thread_create.ProjectUnknown(_) -> 400
+    thread_create.ProjectArchived(_) -> 400
     // Blank bot id and empty model are client data, not races.
     thread_create.CreateFailed(thread_registry.BotRequired) -> 400
     thread_create.CreateFailed(thread_registry.EmptyModel) -> 400

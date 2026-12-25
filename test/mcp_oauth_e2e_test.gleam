@@ -726,6 +726,7 @@ fn start_nexus_e2e_rig(
         |> result.replace_error(thread_registry.ProviderUnknown)
       },
       bots_name,
+      None,
       dict.new(),
       dict.new(),
       None,

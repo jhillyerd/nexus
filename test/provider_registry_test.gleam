@@ -160,6 +160,8 @@ fn fresh_meta() -> thread.ThreadMeta {
     archived: False,
     bot_id: None,
     parent_thread_id: None,
+    project_slug: None,
+    read_only: False,
     created_at: 1_700_000_000,
   )
 }
