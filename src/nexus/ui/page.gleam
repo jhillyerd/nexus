@@ -40,7 +40,7 @@ pub fn pico_href() -> String {
 pub fn html() -> String {
   string.concat([
     "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
-      <> "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+      <> "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\n"
       <> "<title>nexus</title>\n"
       <> "<link rel=\"stylesheet\" href=\""
       <> pico_href(),
@@ -2406,6 +2406,11 @@ fn css() -> String {
   }
 }
 :root[data-theme=dark], :host([data-theme=dark]) {
+  --pico-font-size: 15px;
+  --pico-line-height: 1.45;
+  --pico-border-radius: 8px;
+  --pico-form-element-spacing-vertical: .3rem;
+  --pico-form-element-spacing-horizontal: .6rem;
   --pico-primary: #60a5fa;
   --pico-primary-background: #2563eb;
   --pico-primary-border: #60a5fa;
@@ -2417,6 +2422,11 @@ fn css() -> String {
   --nexus-status-ok: #4cc37b;
   --nexus-status-warn: #e0a82e;
   --nexus-status-err: #f06a5e;
+  --nexus-text-title: 1.15rem;
+  --nexus-text-brand: 1.05rem;
+  --nexus-text-sm: .8rem;
+  --nexus-text-meta: .72rem;
+  --nexus-text-label: .7rem;
 }
 ::selection { background: color-mix(in srgb, var(--pico-primary) 24%, transparent); }
 * { box-sizing: border-box; }
@@ -2632,6 +2642,8 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
    When no bots exist, it renders an inline Open Settings button instead
    of a fake <select> option (Wave 4 F27). */
 #composer-bot { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; padding: .55rem .75rem; }
+#app #composer-bot { border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  background: color-mix(in srgb, currentColor 3%, transparent); }
 #composer-bot label { font-size: var(--nexus-text-sm); color: var(--pico-muted-color); margin: 0; }
 #composer-bot select { max-width: 18rem; margin: 0; height: auto; padding: .3rem .6rem; }
 #app .open-settings-btn { font-size: var(--nexus-text-sm); padding: .28rem .7rem;
@@ -3209,7 +3221,7 @@ details.turn.bot .bot-body { padding: .3rem 0 .1rem; }
 #app .turn.md table, #app .turn.bot .md table { margin: .4rem 0; font-size: .9em;
   font-variant-numeric: tabular-nums; }
 #app .turn.md blockquote, #app .turn.bot .md blockquote { margin: .4rem 0; }
-details.turn.reasoning { align-self: flex-start; max-width: 46rem; padding: .35rem .7rem; border-radius: 10px;
+details.turn.reasoning { align-self: flex-start; max-width: min(46rem, 100%); padding: .35rem .7rem; border-radius: 10px;
   font-size: var(--nexus-text-sm); color: var(--pico-muted-color);
   border: 1px dashed color-mix(in srgb, currentColor 22%, transparent);
   background: color-mix(in srgb, currentColor 4%, transparent); }
@@ -3330,7 +3342,7 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
 /* Channels rows: full-width buttons reading as one list (the mock's
    `.ch`): dot, `↳ name`, archive badge, age, chevron. */
 #app .ch-list { display: flex; flex-direction: column; gap: .15rem; }
-#app .ch { display: flex; align-items: baseline; gap: .5rem; width: 100%;
+#app .ch { display: flex; align-items: center; gap: .5rem; width: 100%;
   padding: .3rem .45rem; border: none; border-radius: 7px; background: none;
   color: inherit; font-size: var(--nexus-text-sm); text-align: left; cursor: pointer; }
 #app .ch:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
@@ -3421,6 +3433,10 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
    archived thread or channel. */
 #archived-bar { display: flex; align-items: center; justify-content: space-between;
   gap: .75rem; padding: .5rem .85rem; font-size: var(--nexus-text-sm);
+  border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  background: color-mix(in srgb, currentColor 4%, transparent); }
+#readonly-role-bar { padding: .5rem .85rem; font-size: var(--nexus-text-sm);
+  color: var(--pico-muted-color);
   border-top: 1px solid color-mix(in srgb, currentColor 15%, transparent);
   background: color-mix(in srgb, currentColor 4%, transparent); }
 #archived-bar span { color: var(--pico-muted-color); }
@@ -3716,7 +3732,31 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
   #app details.turn.bot > summary,
   #app details.turn.compaction > summary {
     min-height: max(44px, 2.75rem);
-    padding-block: .45rem;
+    padding-block: 0;
+    display: flex;
+    align-items: center;
+    gap: .4rem;
+  }
+  #app details.turn.reasoning > summary::after,
+  #app details.turn.bot > summary::after,
+  #app details.turn.compaction > summary::after {
+    margin-left: auto;
+    float: none;
+  }
+  #app .chip-row > details.turn.reasoning,
+  #app details.turn.bot { padding-block: 0; }
+  #app .chip-row > details.turn.reasoning[open],
+  #app details.turn.bot[open] { padding: .35rem .7rem; }
+  #app .turn.md .code-head, #app .turn.bot .md .code-head {
+    padding: .1rem .35rem .1rem .55rem;
+  }
+  #app .tool-pop > header, #app .info-pop > header { padding-right: 3.25rem; }
+  #app .tool-pop .close, #app .info-pop .close {
+    top: 50%; right: .35rem; transform: translateY(-50%);
+  }
+  #app #context-usage.usage-pill {
+    border-radius: var(--pico-border-radius);
+    padding: .2rem .45rem;
   }
   #app .settings-page summary {
     min-height: max(44px, 2.75rem);
@@ -3760,13 +3800,19 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
   }
 }
 @media (max-width: 900px) {
-  header { flex-wrap: wrap; gap: .35rem .5rem; padding: .45rem .65rem; }
+  header { flex-wrap: wrap; gap: .35rem .4rem;
+    padding: max(.45rem, env(safe-area-inset-top)) max(.75rem, env(safe-area-inset-right)) .45rem max(.75rem, env(safe-area-inset-left)); }
   #app #drawer-toggle { display: inline-flex; align-items: center; order: 1; }
+  #app header button { padding: .25rem .55rem; }
   header h1 { order: 1; }
   header .conn { order: 1; margin-left: auto; }
   #app #settings { order: 1; }
-  .header-context { order: 2; flex: 1 0 100%; min-width: 0; gap: .4rem; }
-  #app .crumb { max-width: 45%; }
+  .header-context { order: 2; flex: 1 0 100%; min-width: 0;
+    flex-wrap: wrap; row-gap: .3rem; column-gap: .4rem;
+    padding-top: .35rem; min-height: 1.75rem;
+    border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
+  #model { flex: 1 1 6rem; color: var(--pico-color); font-weight: 500; }
+  #app .crumb { max-width: 55%; }
   #app #info-btn { margin-left: auto; }
   #layout { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr); }
   /* Wave 2 (F7): hide the sidebar behind a slide-over drawer below 900px
@@ -3802,10 +3848,57 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
      in the Settings view it carries only the redundant Settings label
      (info/usage/crumb render nothing there), so the row stands down. */
   #app header.settings-mode .header-context { display: none; }
+  /* Mobile thread view consistency: unify horizontal rail (.75rem + landscape
+     safe-area insets) across transcript, status bars, composer, and drawer;
+     differentiate mobile bubbles; compact the composer with auto-sizing
+     height and horizontal actions; and prevent iOS Safari focus zoom (16px). */
+  aside {
+    padding: .75rem;
+    padding-left: max(.75rem, env(safe-area-inset-left));
+    padding-bottom: max(.8rem, env(safe-area-inset-bottom));
+  }
+  #log { padding: .75rem max(.75rem, env(safe-area-inset-right)) .75rem max(.75rem, env(safe-area-inset-left)); }
+  .conversation { gap: .65rem; }
+  .turn { padding: .5rem .75rem; }
+  .turn.user { max-width: min(46rem, 88%); }
+  .turn.assistant { max-width: 100%; }
+  #app #jump-latest { right: max(.75rem, env(safe-area-inset-right)); bottom: .65rem; }
+  #loop-status { padding: .3rem .75rem; }
+  #read-only-bar, #archived-bar, #archive-undo, #readonly-role-bar, .offline-banner {
+    padding: .5rem .75rem;
+  }
+  #composer-bot { padding: .5rem .75rem; }
+  #composer-bot select { flex: 1 1 10rem; max-width: none; font-size: 16px; }
+  #composer { padding: .55rem .75rem; gap: .45rem; }
+  #app #composer textarea, #app .filter-box input { font-size: 16px; }
+  #composer textarea {
+    field-sizing: content;
+    min-height: max(44px, 2.75rem);
+    max-height: 7.5rem;
+    padding: .5rem .65rem;
+    line-height: 1.35;
+  }
+  #composer .buttons { flex-direction: row; align-items: center; gap: .35rem; }
+  #app #composer .buttons button { width: auto; padding: .42rem .75rem; }
+  #composer-hints { padding: .25rem .75rem .5rem; }
+  #loop-status, #read-only-bar, #archived-bar, #archive-undo, #readonly-role-bar,
+  .offline-banner, #composer-bot, #composer, #composer-hints {
+    padding-left: max(.75rem, env(safe-area-inset-left));
+    padding-right: max(.75rem, env(safe-area-inset-right));
+  }
+  #chat > :last-child { padding-bottom: max(.55rem, env(safe-area-inset-bottom)); }
+}
+@media (hover: none) and (pointer: coarse) {
+  #app .shortcuts-legend { display: none; }
 }
 @media (max-width: 560px) {
   #app .settings-editor-summary { display: none; }
   #app .settings-editor-summary-compact { display: inline; }
+  #app .info-pop, #app .tool-pop { width: min(30rem, 94vw); max-width: 94vw; }
+  #app .info-pop .sec { padding: .55rem .85rem .6rem; }
+  #app .info-pop .kv-list { gap: .55rem; }
+  #app .info-pop .kv { flex-direction: column; align-items: stretch; gap: .12rem; }
+  #app .info-pop .kv .k { min-width: 0; padding-top: 0; }
 }
 "
 }

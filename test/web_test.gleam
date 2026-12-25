@@ -1031,7 +1031,8 @@ pub fn m3_layout_column_and_mobile_cap_css_test() {
   should.be_true(string.contains(
     css,
     "@media (max-width: 900px) {\n"
-      <> "  header { flex-wrap: wrap; gap: .35rem .5rem; padding: .45rem .65rem; }\n"
+      <> "  header { flex-wrap: wrap; gap: .35rem .4rem;\n"
+      <> "    padding: max(.45rem, env(safe-area-inset-top)) max(.75rem, env(safe-area-inset-right)) .45rem max(.75rem, env(safe-area-inset-left)); }\n"
       <> "  #app #drawer-toggle { display: inline-flex; align-items: center; order: 1; }",
   ))
   let assert Ok(#(desktop, mobile)) =
@@ -2003,4 +2004,77 @@ pub fn settings_phase2_fullscreen_editor_css_and_js_test() {
   should.be_true(string.contains(html, "!e.repeat"))
   should.be_true(string.contains(html, "resolveReturnFocus"))
   should.be_true(string.contains(html, "if (det && !det.open) det.open = true;"))
+}
+
+/// Mobile thread view consistency contract:
+/// - `viewport-fit=cover` + safe-area insets on header, drawer, and bottom bar;
+/// - Unified `.75rem` mobile horizontal rail across header, `#log`, status
+///   bars, `#composer-bot`, `#composer`, and `#composer-hints`;
+/// - Scoped mobile header context divider, readable `#model` min-basis,
+///   matched `#context-usage` radius on coarse pointers, and centered
+///   reasoning/bot summary chips matching tool chip height;
+/// - Auto-sizing 16px mobile composer textarea with horizontal button row
+///   and stacked Thread Info `.kv` rows below 560px.
+pub fn mobile_thread_view_consistency_css_test() {
+  let html = nexus_page.html()
+  should.be_true(string.contains(
+    html,
+    "content=\"width=device-width, initial-scale=1, viewport-fit=cover\"",
+  ))
+  should.be_true(string.contains(
+    html,
+    "details.turn.reasoning { align-self: flex-start; max-width: min(46rem, 100%);",
+  ))
+  should.be_true(string.contains(
+    html,
+    "#app .ch { display: flex; align-items: center; gap: .5rem; width: 100%;",
+  ))
+  should.be_true(string.contains(html, "#readonly-role-bar {"))
+
+  let assert Ok(#(_, coarse_rest)) =
+    string.split_once(html, "@media (pointer: coarse) {")
+  let assert Ok(#(coarse, _)) = string.split_once(coarse_rest, "@media")
+  should.be_true(string.contains(
+    coarse,
+    "#app #context-usage.usage-pill {\n    border-radius: var(--pico-border-radius);",
+  ))
+  should.be_true(string.contains(
+    coarse,
+    "#app .tool-pop > header, #app .info-pop > header { padding-right: 3.25rem; }",
+  ))
+
+  let assert Ok(#(desktop, mobile_rest)) =
+    string.split_once(html, "@media (max-width: 900px) {")
+  should.be_false(string.contains(desktop, "field-sizing: content;"))
+  should.be_true(string.contains(mobile_rest, "field-sizing: content;"))
+  should.be_true(string.contains(mobile_rest, "env(safe-area-inset-top)"))
+  should.be_true(string.contains(mobile_rest, "env(safe-area-inset-bottom)"))
+  should.be_true(string.contains(
+    mobile_rest,
+    "#log { padding: .75rem max(.75rem, env(safe-area-inset-right)) .75rem max(.75rem, env(safe-area-inset-left)); }",
+  ))
+  should.be_true(string.contains(
+    mobile_rest,
+    "#app #jump-latest { right: max(.75rem, env(safe-area-inset-right)); bottom: .65rem; }",
+  ))
+  should.be_true(string.contains(
+    mobile_rest,
+    ".turn.user { max-width: min(46rem, 88%); }",
+  ))
+  should.be_true(string.contains(
+    mobile_rest,
+    "#composer .buttons { flex-direction: row; align-items: center; gap: .35rem; }",
+  ))
+  should.be_true(string.contains(
+    mobile_rest,
+    "#app #composer textarea, #app .filter-box input { font-size: 16px; }",
+  ))
+  should.be_true(string.contains(
+    mobile_rest,
+    "@media (hover: none) and (pointer: coarse) {\n  #app .shortcuts-legend { display: none; }\n}",
+  ))
+  should.be_true(string.contains(
+    mobile_rest,
+    "#app .info-pop .kv { flex-direction: column; align-items: stretch; gap: .12rem; }",
+  ))
 }
