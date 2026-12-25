@@ -28,6 +28,8 @@ select
   thread.workspace_net,
   thread.workspace_domains,
   thread.parent_thread_id,
+  thread.project_slug,
+  thread.read_only,
   thread.context_window,
   thread.last_context_tokens,
   extract(epoch from thread.created_at)::int8 as created_s,

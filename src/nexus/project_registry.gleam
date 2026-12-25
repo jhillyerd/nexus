@@ -33,11 +33,14 @@ import nexus/support/timing
 import nexus/workspace/gc as workspace_gc
 
 /// Post-delete notification hook called after the persistence-first soft-delete
-/// transaction commits: receives `(slug, archived_thread_ids)` and returns the
-/// PIDs of any cancelled in-flight turn workers so workspace disk GC waits for
-/// them to exit before removing `projects/<slug>`.
+/// transaction commits: receives `(slug, archived_thread_ids)` and returns
+/// `Ok(worker_pids)` of any cancelled in-flight turn workers so workspace disk
+/// GC waits for them to exit before removing `projects/<slug>`. Returns
+/// `Error(Nil)` if any live affected actor could not be contacted / timed out
+/// on `CancelTurn`, deferring disk GC to the boot sweep instead of racing an
+/// unknown worker.
 pub type OnProjectDeleted =
-  fn(String, List(String)) -> List(Pid)
+  fn(String, List(String)) -> Result(List(Pid), Nil)
 
 /// Closed error vocabulary for callers.
 pub type RegistryError {
@@ -346,11 +349,17 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
                   )
                 })
               {
-                Ok(worker_pids) ->
+                Ok(Ok(worker_pids)) ->
                   workspace_gc.cleanup_async_after(
                     state.store,
                     deleted.tombstoned_workspaces,
                     worker_pids,
+                  )
+                Ok(Error(Nil)) ->
+                  log.warn(
+                    "project_registry",
+                    "thread_registry could not confirm CancelTurn for all affected threads; deferring workspace cleanup to boot sweep",
+                    [log.str("slug", row.slug)],
                   )
                 Error(_) ->
                   // Unknown worker state: keep tombstones for the boot sweep

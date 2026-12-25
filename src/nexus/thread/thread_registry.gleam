@@ -55,6 +55,8 @@ import nexus/bot
 import nexus/bot_registry
 import nexus/config.{type Config}
 import nexus/llm/openai
+import nexus/project
+import nexus/project_registry
 import nexus/store.{type Store, type StoredSummary}
 import nexus/support/log
 import nexus/support/rescue
@@ -117,6 +119,15 @@ pub type NewThread {
     /// originating thread. `None` ("" never appears here) on every
     /// ordinary create.
     parent_thread_id: Option(String),
+    /// Optional project membership frozen at creation (`docs/plans/projects.md`,
+    /// Phase 2): binds the thread's local `"workspace"` to `projects/<slug>`
+    /// (overriding `workspace_mode`) and propagates to spawned DM channels.
+    project_slug: Option(String),
+    /// Optional pre-formatted project brief section (`project.format_brief`)
+    /// appended to the resolved system prompt at creation. Frozen onto the
+    /// thread's `system_prompt` column; editing the project brief later never
+    /// mutates existing threads (KV-cache contract).
+    project_brief: Option(String),
     /// The starting title: "" opens the auto path (a plain thread's
     /// first message titles it); a channel is named DIRECTLY — the
     /// target bot's name, set at insert (bot-channels plan: a channel's
@@ -301,6 +312,17 @@ pub type Msg {
   /// never call each other. No store write (the FK's SET NULL already
   /// fixed every row inside the delete itself).
   BotDeleted(id: String, reply: Subject(Nil))
+  /// A project was soft-deleted (`docs/plans/projects.md`, Phase 2):
+  /// sync live + dormant `ThreadMeta` (`archived = True`, `pinned = False`,
+  /// `read_only = True`), detach `workspaces`, notify live actors with
+  /// `SetArchived(True)`, and cancel/collect any in-flight turn worker PIDs
+  /// so `project_registry` can await their exit before removing
+  /// `projects/<slug>` from disk.
+  ProjectDeleted(
+    slug: String,
+    archived_thread_ids: List(String),
+    reply: Subject(Result(List(Pid), Nil)),
+  )
   /// Bot-to-bot delivery (bots P3c, #97): route + guard + send one
   /// message from a bot's turn into another thread as a user turn.
   /// Asked ONLY from the unlinked turn worker (the `bot_message` tool's
@@ -495,6 +517,10 @@ type State {
     /// ASK TIME inside the unlinked turn worker (the `tag_corpus_for`
     /// pattern). The registry itself never calls it.
     bots_name: process.Name(bot_registry.Msg),
+    /// Optional project registry NAME (`docs/plans/projects.md`, Phase 2):
+    /// resolved via `try_send_named` when `create_dm` inherits a parent
+    /// thread's project brief (and in Phase 3 for plugin `CallContext`).
+    projects_name: Option(process.Name(project_registry.Msg)),
     /// The in-memory per (SENDER THREAD, target bot) channel map (bots
     /// P3c, re-keyed by the bot-channels plan #123): bot-name-addressed
     /// deliveries find-or-create their DM channel through it — one
@@ -579,6 +605,7 @@ pub fn start(
   persistence: Store,
   resolve_provider: ResolveProvider,
   bots_name: process.Name(bot_registry.Msg),
+  projects_name: Option(process.Name(project_registry.Msg)),
   providers: tools.ProviderTable,
   foreign: Dict(String, tools.ForeignServer),
   web_fetch_cache: Option(web_fetch_cache.Seam),
@@ -617,6 +644,7 @@ pub fn start(
     corpus,
     resolve_provider,
     bots_name,
+    projects_name,
     providers,
     foreign,
     web_fetch_cache,
@@ -653,6 +681,38 @@ pub fn start_with_toolset(
     corpus,
     resolve_provider,
     bots_name,
+    None,
+    providers,
+    foreign,
+    None,
+  )
+}
+
+/// Test seam: `start_with_toolset` plus a named `project_registry` for tests
+/// exercising project brief inheritance in `create_dm`.
+pub fn start_with_toolset_and_projects(
+  cfg: Config,
+  factory: Factory,
+  name: process.Name(Msg),
+  persistence: Store,
+  default_toolset: thread.Toolset,
+  corpus: fn() -> List(String),
+  resolve_provider: ResolveProvider,
+  bots_name: process.Name(bot_registry.Msg),
+  projects_name: process.Name(project_registry.Msg),
+  providers: tools.ProviderTable,
+  foreign: Dict(String, tools.ForeignServer),
+) -> actor.StartResult(Subject(Msg)) {
+  do_start(
+    cfg,
+    factory,
+    name,
+    persistence,
+    default_toolset,
+    corpus,
+    resolve_provider,
+    bots_name,
+    Some(projects_name),
     providers,
     foreign,
     None,
@@ -668,6 +728,7 @@ fn do_start(
   _corpus: fn() -> List(String),
   resolve_provider: ResolveProvider,
   bots_name: process.Name(bot_registry.Msg),
+  projects_name: Option(process.Name(project_registry.Msg)),
   providers: tools.ProviderTable,
   foreign: Dict(String, tools.ForeignServer),
   web_fetch_cache: Option(web_fetch_cache.Seam),
@@ -720,6 +781,7 @@ fn do_start(
             ),
             store: persistence,
             bots_name: bots_name,
+            projects_name: projects_name,
             dm: dict.new(),
           ))
           |> actor.returning(self)
@@ -762,6 +824,8 @@ fn stored_summary_with_id(id: String) -> StoredSummary {
       archived: False,
       bot_id: None,
       parent_thread_id: None,
+      project_slug: None,
+      read_only: False,
       created_at: 0,
     ),
     toolset: [],
@@ -1234,8 +1298,10 @@ fn start_new_thread_bot(
           // It is frozen into the transcript here — the ONE construction
           // path — and the same prompt is persisted by insert_thread
           // below, so create and hydration always agree byte-identically.
-          let prompt =
+          let base_prompt =
             option.unwrap(requested.system_prompt, state.cfg.system_prompt)
+          let prompt =
+            project.append_brief(base_prompt, requested.project_brief)
           // Freeze the thread's context-window budget at creation: the bot's
           // explicit budget wins, falling back to NEXUS_DEFAULT_CONTEXT_WINDOW.
           let context_window =
@@ -1256,16 +1322,51 @@ fn start_new_thread_bot(
             True -> state.cfg.workspace_root
             False -> None
           }
-          // Workspace-sandbox plan Phase 1 + Phase 3 (Option B):
+          // Workspace-sandbox plan Phase 1 + Phase 3 (Option B) + Projects
+          // plan Phase 2:
+          // - `project_slug = Some(slug)`: overrides bot `workspace_mode` and
+          //   idempotently binds to the project's shared `projects/<slug>`
+          //   workspace while keeping per-thread ephemeral `tmp/<id>`.
           // - `WorkspaceThread`: fresh `threads/<id>` + `tmp/<id>` persisted
           //   atomically with the thread row.
           // - `WorkspaceBot`: idempotently find-or-create the bot's single
           //   live `bots/<bot_id>` workspace row (preserving its existing root
           //   if `NEXUS_WORKSPACE_ROOT` moved) while still giving every thread
           //   its own ephemeral `tmp/<id>`.
-          let workspace_setup = case configured_root, requested.workspace_mode {
-            None, _ -> Ok(#(None, None))
-            Some(cfg_root), bot.WorkspaceThread ->
+          let workspace_setup = case
+            configured_root,
+            requested.project_slug,
+            requested.workspace_mode
+          {
+            None, _, _ -> Ok(#(None, None))
+            Some(cfg_root), Some(slug), _ ->
+              case
+                state.store.ensure_project_workspace(
+                  slug,
+                  cfg_root,
+                  "projects/" <> slug,
+                  created_at,
+                )
+              {
+                Ok(ws) ->
+                  Ok(#(
+                    Some(ws.root),
+                    Some(store.ThreadWorkspaces(
+                      workspace_id: ws.id,
+                      rel_path: ws.rel_path,
+                      tmp_id: Some("ws-tmp-" <> id),
+                      tmp_rel_path: Some("tmp/" <> id),
+                    )),
+                  ))
+                Error(error) -> {
+                  log_store_error("ensure_project_workspace " <> slug, error)
+                  Error(case requested.parent_thread_id {
+                    Some(_) -> ChannelPersistFailed
+                    None -> StartFailed("project workspace unavailable")
+                  })
+                }
+              }
+            Some(cfg_root), None, bot.WorkspaceThread ->
               Ok(#(
                 Some(cfg_root),
                 Some(store.ThreadWorkspaces(
@@ -1275,7 +1376,7 @@ fn start_new_thread_bot(
                   tmp_rel_path: Some("tmp/" <> id),
                 )),
               ))
-            Some(cfg_root), bot.WorkspaceBot ->
+            Some(cfg_root), None, bot.WorkspaceBot ->
               case
                 state.store.ensure_bot_workspace(
                   requested.bot_id,
@@ -1389,6 +1490,10 @@ fn finish_start_new_thread(
       // The parent link (bot-channels plan, #123): routing/
       // display only — never a request byte.
       parent_thread_id: requested.parent_thread_id,
+      // Optional project membership frozen at creation (projects plan):
+      // display/routing metadata only — never a request byte.
+      project_slug: requested.project_slug,
+      read_only: False,
       created_at: created_at,
     )
   // Write-through BEFORE the child starts: the thread row lands
@@ -1469,7 +1574,13 @@ fn finish_start_new_thread(
   // dead one.
   let meta = case persisted {
     True -> meta
-    False -> thread.ThreadMeta(..meta, bot_id: None, parent_thread_id: None)
+    False ->
+      thread.ThreadMeta(
+        ..meta,
+        bot_id: None,
+        parent_thread_id: None,
+        project_slug: None,
+      )
   }
   // The delivery wrapper (bots P3c, #97): identity is per-THREAD,
   // never per-toolset — bundles are cached by name tuple and
@@ -1562,17 +1673,20 @@ fn finish_start_new_thread(
     False -> spec
   }
   // The channel-persistence refusal (bot-channels plan, #123;
-  // CodeRabbit PR review on #137): a channel create whose insert
-  // failed never starts — without the parent row it is
-  // unreachable by re-derivation and would be restarted as an
-  // ordinary unpersisted thread, swallowing the exchange behind
-  // a Delivered lie. Ordinary creates keep the Phase 1
-  // unpersisted fallback (the scrub above already presents them
-  // ordinary). No actor starts, no dm entry is mapped, and the
-  // delivery answers an honest refusal.
-  let starting = case requested.parent_thread_id, persisted {
-    Some(_), False -> ChannelRefused
-    _, _ ->
+  // CodeRabbit PR review on #137) + project-persistence refusal (projects plan,
+  // Phase 2): a channel or project thread whose insert failed (e.g. concurrent
+  // project soft-delete) never starts — without the persisted row it cannot be
+  // archived by a delete cascade or re-derived cleanly. Ordinary non-project
+  // creates keep the Phase 1 unpersisted fallback.
+  let starting = case
+    requested.parent_thread_id,
+    requested.project_slug,
+    persisted
+  {
+    Some(_), _, False -> ChannelRefused
+    None, Some(_), False ->
+      ChannelStartRefused("project thread could not be persisted")
+    _, _, _ ->
       case
         factory_supervisor.start_child(
           state.factory,
@@ -1661,6 +1775,8 @@ fn record_summary(record: Record) -> thread.ThreadSummary {
     tags: record.meta.tags,
     archived: record.meta.archived,
     bot_id: record.meta.bot_id,
+    project_slug: record.meta.project_slug,
+    read_only: record.meta.read_only,
     toolset: record.spec.toolset.names,
     message_count: transcript.length(record.spec.transcript),
     streaming: False,
@@ -2020,10 +2136,14 @@ fn handle_rest(state: State, msg: Msg) -> actor.Next(State, Msg) {
           actor.continue(state)
         }
         True ->
-          case !archived && has_archived_ancestor(state, id) {
-            // Invariant: an active channel must never sit under an archived
-            // parent. Refuse unarchiving any descendant whose ancestor is
-            // still archived — store and memory stay untouched.
+          case
+            !archived
+            && { is_read_only(state, id) || has_archived_ancestor(state, id) }
+          {
+            // Invariants:
+            // - A read_only thread (owning project was deleted) is permanently
+            //   archived and cannot be restored (also enforced by unarchive.sql).
+            // - An active channel must never sit under an archived parent.
             True -> {
               process.send(reply, False)
               actor.continue(state)
@@ -2056,7 +2176,11 @@ fn handle_rest(state: State, msg: Msg) -> actor.Next(State, Msg) {
                     case archived {
                       True ->
                         thread.ThreadMeta(..meta, archived: True, pinned: False)
-                      False -> thread.ThreadMeta(..meta, archived: False)
+                      False ->
+                        case meta.read_only {
+                          True -> meta
+                          False -> thread.ThreadMeta(..meta, archived: False)
+                        }
                     }
                   }
                   let state =
@@ -2273,6 +2397,119 @@ fn handle_rest(state: State, msg: Msg) -> actor.Next(State, Msg) {
         |> dict.from_list
       process.send(reply, Nil)
       actor.continue(State(..state, threads: threads, dormant: dormant))
+    }
+
+    ProjectDeleted(slug, archived_thread_ids, reply) -> {
+      // Persistence-first soft-delete already committed in Postgres (and
+      // archived/locked every thread in the project + its channel subtrees,
+      // clearing `workspace_id`). Sync in-memory live + dormant metadata,
+      // notify live actors with `SetArchived(True)`, and cancel + collect
+      // any in-flight turn worker PIDs so `project_registry` can wait for
+      // them to exit before removing `projects/<slug>` from disk.
+      let memory_matches =
+        list.append(
+          state.threads
+            |> dict.values
+            |> list.filter_map(fn(record) {
+              case record.meta.project_slug == Some(slug) {
+                True -> Ok(record.id)
+                False -> Error(Nil)
+              }
+            }),
+          state.dormant
+            |> dict.values
+            |> list.filter_map(fn(summary) {
+              case summary.meta.project_slug == Some(slug) {
+                True -> Ok(summary.id)
+                False -> Error(Nil)
+              }
+            }),
+        )
+      let affected =
+        list.append(archived_thread_ids, memory_matches)
+        |> list.flat_map(fn(tid) { channel_subtree(state, tid) })
+        |> list.unique
+      let lock_meta = fn(meta: thread.ThreadMeta) -> thread.ThreadMeta {
+        thread.ThreadMeta(
+          ..meta,
+          archived: True,
+          pinned: False,
+          read_only: True,
+        )
+      }
+      let state =
+        list.fold(affected, state, fn(acc, sid) {
+          case dict.get(acc.threads, sid) {
+            Ok(record) ->
+              State(
+                ..acc,
+                threads: dict.insert(
+                  acc.threads,
+                  sid,
+                  Record(
+                    ..record,
+                    meta: lock_meta(record.meta),
+                    workspaces: None,
+                  ),
+                ),
+              )
+            Error(_) ->
+              case dict.get(acc.dormant, sid) {
+                Ok(summary) ->
+                  State(
+                    ..acc,
+                    dormant: dict.insert(
+                      acc.dormant,
+                      sid,
+                      store.StoredSummary(
+                        ..summary,
+                        meta: lock_meta(summary.meta),
+                        workspaces: None,
+                      ),
+                    ),
+                  )
+                Error(_) -> acc
+              }
+          }
+        })
+      let #(worker_pids, uncertain_workers) =
+        list.fold(affected, #([], False), fn(acc, sid) {
+          let #(pids, uncertain) = acc
+          case dict.get(state.threads, sid) {
+            Ok(record) -> {
+              let notify_reply = process.new_subject()
+              case
+                try_send_named(
+                  record.name,
+                  thread.SetArchived(True, notify_reply),
+                )
+              {
+                True ->
+                  case process.receive(notify_reply, 5000) {
+                    Ok(_) -> Nil
+                    Error(_) ->
+                      log.warn(
+                        "registry",
+                        "project delete archive notify unreachable",
+                        [log.str("thread_id", sid), log.str("slug", slug)],
+                      )
+                  }
+                False -> Nil
+              }
+              case try_ask_cancel_turn(record.name) {
+                Ok(Some(worker)) -> #([worker, ..pids], uncertain)
+                Ok(None) -> #(pids, uncertain)
+                Error(Nil) -> #(pids, True)
+              }
+            }
+            Error(_) -> acc
+          }
+        })
+      case uncertain_workers {
+        True -> process.send(reply, Error(Nil))
+        False -> process.send(reply, Ok(worker_pids))
+      }
+      actor.continue(state)
     }
 
     Channels(parent_id, reply) -> {
@@ -3277,6 +3514,8 @@ fn summarise(
     tags: record.meta.tags,
     archived: record.meta.archived,
     bot_id: record.meta.bot_id,
+    project_slug: record.meta.project_slug,
+    read_only: record.meta.read_only,
     toolset: record.spec.toolset.names,
     message_count: status.message_count,
     streaming: status.streaming,
@@ -3306,6 +3545,8 @@ fn meta_summary(record: Record) -> thread.ThreadSummary {
     tags: record.meta.tags,
     archived: record.meta.archived,
     bot_id: record.meta.bot_id,
+    project_slug: record.meta.project_slug,
+    read_only: record.meta.read_only,
     toolset: record.spec.toolset.names,
     message_count: transcript.messages(record.spec.transcript) |> list.length,
     streaming: False,
@@ -3328,6 +3569,8 @@ fn stored_summary_as(summary: StoredSummary) -> thread.ThreadSummary {
     tags: summary.meta.tags,
     archived: summary.meta.archived,
     bot_id: summary.meta.bot_id,
+    project_slug: summary.meta.project_slug,
+    read_only: summary.meta.read_only,
     toolset: list.map(summary.toolset, fn(entry) { entry.name }),
     message_count: summary.message_count,
     streaming: False,
@@ -3845,6 +4088,28 @@ fn has_archived_ancestor_loop(
   }
 }
 
+fn is_read_only(state: State, id: String) -> Bool {
+  case dict.get(state.threads, id) {
+    Ok(record) -> record.meta.read_only
+    Error(_) ->
+      case dict.get(state.dormant, id) {
+        Ok(summary) -> summary.meta.read_only
+        Error(_) -> False
+      }
+  }
+}
+
+fn thread_project_slug(state: State, id: String) -> Option(String) {
+  case dict.get(state.threads, id) {
+    Ok(record) -> record.meta.project_slug
+    Error(_) ->
+      case dict.get(state.dormant, id) {
+        Ok(summary) -> summary.meta.project_slug
+        Error(_) -> None
+      }
+  }
+}
+
 fn drop_ids(
   dict_in: dict.Dict(String, v),
   ids: List(String),
@@ -3857,6 +4122,15 @@ fn create_dm(
   request: delivery.Request,
   bot: store.StoredBot,
 ) -> #(State, Result(Record, String)) {
+  // Projects plan §2: a DM channel spawned from a project thread inherits
+  // the parent's `project_slug`, shared `projects/<slug>` workspace, and
+  // frozen project brief so collaborating bots share files and context.
+  let inherited_project_slug =
+    thread_project_slug(state, request.from_thread_id)
+  let inherited_project_brief = case inherited_project_slug {
+    None -> None
+    Some(slug) -> project_brief_ask(state.projects_name, slug)
+  }
   let requested =
     NewThread(
       provider_id: bot.provider_id,
@@ -3873,6 +4147,8 @@ fn create_dm(
       // — under the target bot's creation-time template, exactly as P3c
       // built them.
       parent_thread_id: Some(request.from_thread_id),
+      project_slug: inherited_project_slug,
+      project_brief: inherited_project_brief,
       // The deterministic channel title (bot-channels plan): the target
       // bot's name, set at insert — a channel's purpose is known at
       // creation, so no title economy (heuristic or model) ever runs on
@@ -4370,6 +4646,63 @@ fn try_send_named(to: process.Name(msg), msg: msg) -> Bool {
       rescue.rescue(fn() { process.send(process.named_subject(to), msg) })
       |> result.is_ok
   }
+}
+
+/// Best-effort bounded ask to `project_registry` for a project's formatted
+/// brief section (`docs/plans/projects.md` §2). Used by `create_dm` so a
+/// spawned DM channel freezes the same project brief as its parent thread.
+fn project_brief_ask(
+  projects_name: Option(process.Name(project_registry.Msg)),
+  slug: String,
+) -> Option(String) {
+  case projects_name {
+    None -> None
+    Some(name) -> {
+      let reply = process.new_subject()
+      case try_send_named(name, project_registry.Get(slug, reply)) {
+        False -> None
+        True ->
+          case process.receive(reply, delivery_ask_timeout_ms) {
+            Ok(Ok(proj)) -> project.format_brief(proj)
+            _ -> None
+          }
+      }
+    }
+  }
+}
+
+/// Bounded notification from `project_registry` after a persistence-first
+/// project soft-delete commits (`docs/plans/projects.md`, Phase 2).
+/// Syncs live + dormant thread metadata, notifies live actors with
+/// `SetArchived(True)`, and cancels/collects in-flight turn worker PIDs.
+/// Returns `Error(Nil)` if `thread_registry` is unavailable or any live
+/// affected actor timed out on `CancelTurn` (deferring workspace disk GC
+/// to the boot sweep).
+pub fn notify_project_deleted(
+  name: process.Name(Msg),
+  slug: String,
+  archived_thread_ids: List(String),
+) -> Result(List(Pid), Nil) {
+  let reply = process.new_subject()
+  case try_send_named(name, ProjectDeleted(slug, archived_thread_ids, reply)) {
+    False -> Error(Nil)
+    True ->
+      case process.receive(reply, 10_000) {
+        Ok(result) -> result
+        Error(_) -> Error(Nil)
+      }
+  }
+}
+
+/// Direct subject variant of `notify_project_deleted` (for offline tests).
+pub fn project_deleted(
+  registry: Subject(Msg),
+  slug: String,
+  archived_thread_ids: List(String),
+) -> Result(List(Pid), Nil) {
+  actor.call(registry, 10_000, fn(reply) {
+    ProjectDeleted(slug, archived_thread_ids, reply)
+  })
 }
 
 /// Fire-and-forget notification from `plugin_registry` when the enabled

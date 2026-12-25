@@ -245,6 +245,7 @@ fn start_server_rig(
       // The SAME name this harness started the bot registry under: the
       // delivery wrapper's sender-name ask resolves it at ask time.
       bots_name,
+      None,
       dict.new(),
       dict.new(),
       None,
@@ -367,6 +368,8 @@ fn create(
         mcp_servers: [],
         bot_id: "b-fixture",
         parent_thread_id: None,
+        project_slug: None,
+        project_brief: None,
         title: "",
         context_window: None,
         workspace_mode: bot.WorkspaceThread,
@@ -2510,6 +2513,7 @@ fn start_oauth_server_rig(
         |> result.replace_error(thread_registry.ProviderUnknown)
       },
       bots_name,
+      None,
       dict.new(),
       dict.new(),
       None,

@@ -294,15 +294,22 @@ pub fn main() -> Nil {
           }),
         )
         |> supervisor.add(
-          // Project registry (`docs/plans/projects.md`, Phase 1): right
+          // Project registry (`docs/plans/projects.md`, Phase 1+2): right
           // alongside bot_registry (after store, before thread_registry).
-          // Phase 2 wires `thread_registry.notify_project_deleted` into the
-          // post-delete callback.
+          // Post-delete hook notifies `thread_registry` to archive/lock
+          // affected threads and cancel/collect in-flight turn workers for
+          // guarded workspace disk GC.
           supervision.supervisor(fn() {
             project_registry.start(
               persist.seam(process.named_subject(store_name)),
               project_registry_name,
-              fn(_slug, _thread_ids) { [] },
+              fn(slug, thread_ids) {
+                thread_registry.notify_project_deleted(
+                  registry_name,
+                  slug,
+                  thread_ids,
+                )
+              },
             )
           }),
         )
@@ -328,6 +335,7 @@ pub fn main() -> Nil {
               // tool's sender-name closure, which resolves it at ask time
               // inside the unlinked turn worker (the TagCorpus pattern).
               bot_registry_name,
+              Some(project_registry_name),
               plugin_registry.provider_table(process.named_subject(
                 plugin_registry_name,
               )),

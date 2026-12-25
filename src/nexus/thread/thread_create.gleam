@@ -24,12 +24,14 @@
 
 import gleam/erlang/process.{type Subject}
 import gleam/list
-import gleam/option
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import nexus/bot_registry
 import nexus/config.{type Config}
 import nexus/llm/provider.{type Provider}
 import nexus/llm/provider_registry
+import nexus/project
+import nexus/project_registry
 import nexus/thread
 import nexus/thread/thread_registry
 
@@ -69,6 +71,12 @@ pub type CreateProblem {
   BotsUnavailable
   /// No bot with that id (the only create shape: `POST {"bot": id}`).
   BotUnknown(id: String)
+  /// The project registry itself could not be asked — server-side.
+  ProjectsUnavailable
+  /// No live (non-deleted) project with that slug.
+  ProjectUnknown(slug: String)
+  /// The project exists but is archived (soft-hidden from new-thread pickers).
+  ProjectArchived(name: String)
   /// The registry refused. A blank bot id or unknown toolset is client
   /// data (400); provider and start failures after resolution are
   /// races — the provider passed the resolve, then could not stream
@@ -96,6 +104,55 @@ pub fn create_thread_from_bot(
   providers: Subject(provider_registry.Msg),
   registry: Subject(thread_registry.Msg),
   bot_id: String,
+) -> Result(thread.ThreadSummary, CreateProblem) {
+  do_create_thread_from_bot(bots, providers, registry, bot_id, None, None)
+}
+
+/// Create a thread FROM a bot, optionally bound to an active project
+/// (`docs/plans/projects.md`, Phase 2). When `project_slug` is `Some(slug)`,
+/// resolves the project through `projects`, refuses unknown or archived
+/// projects, freezes any non-empty `project.brief` into the thread's system
+/// prompt, and binds the thread's `project_slug` (which overrides the bot's
+/// `workspace_mode` with the shared `projects/<slug>` workspace).
+pub fn create_thread_from_bot_in_project(
+  bots: Subject(bot_registry.Msg),
+  providers: Subject(provider_registry.Msg),
+  projects: Subject(project_registry.Msg),
+  registry: Subject(thread_registry.Msg),
+  bot_id: String,
+  project_slug: Option(String),
+) -> Result(thread.ThreadSummary, CreateProblem) {
+  case project_slug {
+    None ->
+      do_create_thread_from_bot(bots, providers, registry, bot_id, None, None)
+    Some(slug) ->
+      case project_registry.get_project(projects, slug) {
+        Error(project_registry.Unknown) -> Error(ProjectUnknown(slug))
+        Error(_) -> Error(ProjectsUnavailable)
+        Ok(proj) ->
+          case project.is_archived(proj) {
+            True -> Error(ProjectArchived(proj.name))
+            False ->
+              do_create_thread_from_bot(
+                bots,
+                providers,
+                registry,
+                bot_id,
+                Some(proj.slug),
+                project.format_brief(proj),
+              )
+          }
+      }
+  }
+}
+
+fn do_create_thread_from_bot(
+  bots: Subject(bot_registry.Msg),
+  providers: Subject(provider_registry.Msg),
+  registry: Subject(thread_registry.Msg),
+  bot_id: String,
+  project_slug: Option(String),
+  project_brief: Option(String),
 ) -> Result(thread.ThreadSummary, CreateProblem) {
   case bot_registry.get_bot(bots, bot_id) {
     Error(bot_registry.Unknown) -> Error(BotUnknown(bot_id))
@@ -134,6 +191,8 @@ pub fn create_thread_from_bot(
               // (bot-channels plan, #123 — channels are born only from
               // `bot_message` delivery).
               parent_thread_id: option.None,
+              project_slug: project_slug,
+              project_brief: project_brief,
               title: "",
               context_window: bot.context_window,
               workspace_mode: bot.workspace_mode,
@@ -184,6 +243,9 @@ pub fn describe(problem: CreateProblem) -> String {
     ProviderDisabled(name) -> "provider is disabled: " <> name
     BotsUnavailable -> "bot registry unavailable"
     BotUnknown(id) -> "unknown bot: " <> id
+    ProjectsUnavailable -> "project registry unavailable"
+    ProjectUnknown(slug) -> "unknown project: " <> slug
+    ProjectArchived(name) -> "project is archived: " <> name
     CreateFailed(thread_registry.BotRequired) -> "a thread requires a bot"
     CreateFailed(thread_registry.EmptyModel) -> "empty model"
     CreateFailed(thread_registry.ProviderFailed(_)) ->

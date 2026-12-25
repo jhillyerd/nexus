@@ -374,6 +374,8 @@ fn new_thread(provider_id: String, model: String) -> thread_registry.NewThread {
     mcp_servers: [],
     bot_id: "b-fixture",
     parent_thread_id: None,
+    project_slug: None,
+    project_brief: None,
     title: "",
     context_window: None,
     workspace_mode: bot.WorkspaceThread,
@@ -419,6 +421,7 @@ fn start_registry() -> process.Subject(thread_registry.Msg) {
       // name at ask time; no bot registry actor needs to exist for tests
       // that never deliver.
       process.new_name("nexus_bot_registry"),
+      None,
       dict.new(),
       dict.new(),
       None,

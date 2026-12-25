@@ -28,9 +28,25 @@
 -- count (>= 0; -1 sentinel inserts NULL).
 -- workspace_net ($23) and workspace_domains ($24) freeze the bot's workspace
 -- egress policy onto the thread at creation.
-with new_thread as (
-  insert into thread (id, provider_id, title, title_source, model, system_prompt, pinned, tags, tags_manual, created_at, last_active_at, message_count, bot_id, workspace_root, parent_thread_id, workspace_id, tmp_workspace_id, context_window, last_context_tokens, workspace_net, workspace_domains)
-  values ($1, $2, $3, $4, $5, $6, $7, $8, '{}', to_timestamp($9), to_timestamp($9), $10, nullif($11, ''), nullif($13, ''), nullif($16, ''), nullif($17, ''), nullif($18, ''), nullif($21::int, 0), nullif($22::int, -1), $23, $24::text[])
+-- project_slug ($25) freezes optional project membership onto the thread at
+-- creation ('' sentinel inserts NULL); read_only defaults to false.
+-- When $25 is non-empty, `live_project` takes a `FOR SHARE` row lock on the
+-- non-deleted project row to serialize with `delete_project` (`FOR NO KEY
+-- UPDATE`), preventing a racing insert from landing an unarchived writable
+-- thread after soft-deletion. Returning `new_thread.id` lets `persist.gleam`
+-- surface a 0-row result as an explicit error.
+with live_project as (
+  select slug
+  from project
+  where slug = nullif($25, '')
+    and deleted_at is null
+  for share
+),
+new_thread as (
+  insert into thread (id, provider_id, title, title_source, model, system_prompt, pinned, tags, tags_manual, created_at, last_active_at, message_count, bot_id, workspace_root, parent_thread_id, workspace_id, tmp_workspace_id, context_window, last_context_tokens, workspace_net, workspace_domains, project_slug)
+  select $1, $2, $3, $4, $5, $6, $7, $8, '{}', to_timestamp($9), to_timestamp($9), $10, nullif($11, ''), nullif($13, ''), nullif($16, ''), nullif($17, ''), nullif($18, ''), nullif($21::int, 0), nullif($22::int, -1), $23, $24::text[], nullif($25, '')
+  where $25 = ''
+     or exists (select 1 from live_project)
   returning id
 ),
 ws_main as (
@@ -40,14 +56,18 @@ ws_main as (
   where $17 <> ''
     and $13 <> ''
     and $19 <> ''
-    -- Linking to an existing live bot workspace skips inserting a new
-    -- 'thread' row while keeping workspace_pkey strict for duplicate
-    -- thread workspaces or tombstoned rows.
+    -- Linking to an existing live bot workspace (unscoped threads) or matching
+    -- live project workspace (project threads) skips inserting a new 'thread'
+    -- row while keeping workspace_pkey strict for duplicate thread workspaces,
+    -- cross-project mismatches, or tombstoned rows.
     and not exists (
       select 1 from workspace w
       where w.id = $17
-        and w.kind = 'bot'
         and w.deleted_at is null
+        and (
+          (w.kind = 'bot' and nullif($25, '') is null)
+          or (w.kind = 'project' and w.project_slug = nullif($25, ''))
+        )
     )
 ),
 ws_tmp as (
@@ -67,15 +87,18 @@ manifest as (
   from new_thread,
        json_to_recordset($12::json)
          as e(seq int, name text, description text, schema_json text)
-)
+),
 -- Environments plan Phase 1: the creation-time roster row, persisted
 -- in the SAME statement so the write-behind watermark (seeded from
 -- message_count, which counts it) matches the stored rows from the
 -- first insert — the row is seq 0 under the watermark's
 -- transcript-index-to-seq mapping (system prompt rides the column,
 -- never a row). ''-sentinel content = no roster row.
-insert into thread_message (thread_id, seq, role, content, reasoning, created_at, author, hop_depth)
-select new_thread.id, 0, 'user', $14, NULL, to_timestamp(nullif($15, 0::bigint)), 'system', 0
-from new_thread
-where $14 <> ''
-on conflict (thread_id, seq) do nothing
+roster as (
+  insert into thread_message (thread_id, seq, role, content, reasoning, created_at, author, hop_depth)
+  select new_thread.id, 0, 'user', $14, NULL, to_timestamp(nullif($15, 0::bigint)), 'system', 0
+  from new_thread
+  where $14 <> ''
+  on conflict (thread_id, seq) do nothing
+)
+select id from new_thread

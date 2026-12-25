@@ -159,6 +159,8 @@ fn make_meta(
     archived: False,
     bot_id: bot_id,
     parent_thread_id: parent_thread_id,
+    project_slug: None,
+    read_only: False,
     created_at: created_at,
   )
 }
@@ -2746,15 +2748,124 @@ fn case_projects_and_workspaces(s: Store) -> Result(Nil, String) {
   ))
   use _ <- result.try(expect_eq("ensure_project_workspace idempotent", ws2, ws1))
 
-  // Soft-delete alpha: tombstones workspace, hides from get/list, reserves slug.
+  // Insert a project thread + DM child sharing the live project workspace
+  // (verifies `ws_main` skips inserting a duplicate 'thread' row for kind='project'
+  // and that `project_slug` + `read_only` round-trip through get_thread/list_summaries).
+  use _ <- result.try(seed_base(s))
+  let proj_parent =
+    store.StoredSummary(
+      ..make_summary("t-proj", "p1", Some("b1"), None, now),
+      meta: thread.ThreadMeta(
+        ..make_meta(Some("b1"), None, now),
+        pinned: True,
+        project_slug: Some("alpha"),
+      ),
+      workspace_root: Some(root),
+      workspaces: Some(store.ThreadWorkspaces(
+        workspace_id: ws1.id,
+        rel_path: ws1.rel_path,
+        tmp_id: Some("ws-tmp-t-proj"),
+        tmp_rel_path: Some("tmp/t-proj"),
+      )),
+    )
+  let proj_dm =
+    store.StoredSummary(
+      ..make_summary("t-proj-dm", "p1", Some("b2"), Some("t-proj"), now),
+      meta: thread.ThreadMeta(
+        ..make_meta(Some("b2"), Some("t-proj"), now),
+        project_slug: Some("alpha"),
+      ),
+      workspace_root: Some(root),
+      workspaces: Some(store.ThreadWorkspaces(
+        workspace_id: ws1.id,
+        rel_path: ws1.rel_path,
+        tmp_id: Some("ws-tmp-t-proj-dm"),
+        tmp_rel_path: Some("tmp/t-proj-dm"),
+      )),
+    )
+  use _ <- result.try(expect_ok(
+    "insert project parent thread",
+    s.insert_thread(proj_parent, "sys"),
+  ))
+  use _ <- result.try(expect_ok(
+    "insert project DM child thread",
+    s.insert_thread(proj_dm, "sys"),
+  ))
+  use got_parent <- result.try(expect_ok(
+    "get_thread t-proj",
+    s.get_thread("t-proj"),
+  ))
+  use _ <- result.try(
+    expect_eq(
+      "t-proj project_slug & read_only",
+      #(got_parent.summary.meta.project_slug, got_parent.summary.meta.read_only),
+      #(Some("alpha"), False),
+    ),
+  )
+  use _ <- result.try(expect_eq(
+    "t-proj bound to shared project workspace",
+    option.map(got_parent.summary.workspaces, fn(w) { w.workspace_id }),
+    Some(ws1.id),
+  ))
+  use #(listed_summaries, _skipped) <- result.try(expect_ok(
+    "list_summaries project round-trip",
+    s.list_summaries(),
+  ))
+  use _ <- result.try(expect_true(
+    "t-proj listed with project_slug & not read_only",
+    list.any(listed_summaries, fn(summary) {
+      summary.id == "t-proj"
+      && summary.meta.project_slug == Some("alpha")
+      && summary.meta.read_only == False
+    }),
+  ))
+
+  // Soft-delete alpha: archives + locks threads & DM subtree as read_only,
+  // detaches workspace_id, tombstones workspace, hides from get/list, reserves slug.
   use del <- result.try(expect_ok(
     "delete_project alpha",
     s.delete_project("alpha", now + 60),
   ))
   use _ <- result.try(expect_eq(
+    "delete_project archives project threads + DM subtree",
+    option.map(del, fn(d) { d.archived_thread_ids }),
+    Some(["t-proj", "t-proj-dm"]),
+  ))
+  use _ <- result.try(expect_eq(
     "delete_project tombstones workspace",
     option.map(del, fn(d) { list.map(d.tombstoned_workspaces, fn(w) { w.id }) }),
     Some(["ws-project-alpha"]),
+  ))
+  use locked_parent <- result.try(expect_ok(
+    "get_thread t-proj after project delete",
+    s.get_thread("t-proj"),
+  ))
+  use _ <- result.try(
+    expect_eq(
+      "t-proj archived, unpinned, read_only, provenance preserved, workspace detached",
+      #(
+        locked_parent.summary.meta.archived,
+        locked_parent.summary.meta.pinned,
+        locked_parent.summary.meta.read_only,
+        locked_parent.summary.meta.project_slug,
+        locked_parent.summary.workspaces,
+      ),
+      #(True, False, True, Some("alpha"), None),
+    ),
+  )
+  // unarchive must refuse to restore read_only threads (SQL `and not read_only`).
+  use _ <- result.try(expect_ok(
+    "unarchive read_only t-proj",
+    s.unarchive("t-proj"),
+  ))
+  use still_locked <- result.try(expect_ok(
+    "get_thread t-proj after unarchive",
+    s.get_thread("t-proj"),
+  ))
+  use _ <- result.try(expect_eq(
+    "read_only thread stays archived after unarchive",
+    still_locked.summary.meta.archived,
+    True,
   ))
   use del_again <- result.try(expect_ok(
     "delete_project alpha second time",
@@ -2781,6 +2892,20 @@ fn case_projects_and_workspaces(s: Store) -> Result(Nil, String) {
     s.insert_project(alpha),
   ))
   use _ <- result.try(expect_eq("deleted slug stays reserved", recreate, False))
+
+  // Inserting a thread into a soft-deleted project must be refused atomically.
+  let post_delete_thread =
+    store.StoredSummary(
+      ..make_summary("t-proj-after-del", "p1", Some("b1"), None, now + 75),
+      meta: thread.ThreadMeta(
+        ..make_meta(Some("b1"), None, now + 75),
+        project_slug: Some("alpha"),
+      ),
+    )
+  use _ <- result.try(expect_err(
+    "insert_thread into deleted project refused",
+    s.insert_thread(post_delete_thread, "sys"),
+  ))
 
   // Stray ensure_project_workspace on a deleted project fails closed even after
   // boot GC has hard-deleted its workspace tombstone.

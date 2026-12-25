@@ -1973,6 +1973,8 @@ pub type GetThreadRow {
     workspace_net: String,
     workspace_domains: List(String),
     parent_thread_id: Option(String),
+    project_slug: Option(String),
+    read_only: Bool,
     context_window: Option(Int),
     last_context_tokens: Option(Int),
     created_s: Int,
@@ -2020,11 +2022,13 @@ pub fn get_thread(
     use workspace_net <- decode.field(18, decode.string)
     use workspace_domains <- decode.field(19, decode.list(decode.string))
     use parent_thread_id <- decode.field(20, decode.optional(decode.string))
-    use context_window <- decode.field(21, decode.optional(decode.int))
-    use last_context_tokens <- decode.field(22, decode.optional(decode.int))
-    use created_s <- decode.field(23, decode.int)
-    use last_active_s <- decode.field(24, decode.int)
-    use message_count <- decode.field(25, decode.int)
+    use project_slug <- decode.field(21, decode.optional(decode.string))
+    use read_only <- decode.field(22, decode.bool)
+    use context_window <- decode.field(23, decode.optional(decode.int))
+    use last_context_tokens <- decode.field(24, decode.optional(decode.int))
+    use created_s <- decode.field(25, decode.int)
+    use last_active_s <- decode.field(26, decode.int)
+    use message_count <- decode.field(27, decode.int)
     decode.success(GetThreadRow(
       id:,
       provider_id:,
@@ -2047,6 +2051,8 @@ pub fn get_thread(
       workspace_net:,
       workspace_domains:,
       parent_thread_id:,
+      project_slug:,
+      read_only:,
       context_window:,
       last_context_tokens:,
       created_s:,
@@ -2088,6 +2094,8 @@ select
   thread.workspace_net,
   thread.workspace_domains,
   thread.parent_thread_id,
+  thread.project_slug,
+  thread.read_only,
   thread.context_window,
   thread.last_context_tokens,
   extract(epoch from thread.created_at)::int8 as created_s,
@@ -2749,6 +2757,16 @@ values ($1, $2, $3, nullif($4, ''::bytea), $5, $6, $7, to_timestamp($8), to_time
   |> pog.execute(db)
 }
 
+/// A row you get from running the `insert_thread` query
+/// defined in `./src/nexus/store/sql/insert_thread.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type InsertThreadRow {
+  InsertThreadRow(id: String)
+}
+
 /// A new thread row + its frozen toolset manifest in ONE statement
 /// (plugin-api plan Phase 2): the manifest rows ride a CTE off the
 /// inserted thread's id, so a half-thread (row without manifest) can
@@ -2779,6 +2797,13 @@ values ($1, $2, $3, nullif($4, ''::bytea), $5, $6, $7, to_timestamp($8), to_time
 /// count (>= 0; -1 sentinel inserts NULL).
 /// workspace_net ($23) and workspace_domains ($24) freeze the bot's workspace
 /// egress policy onto the thread at creation.
+/// project_slug ($25) freezes optional project membership onto the thread at
+/// creation ('' sentinel inserts NULL); read_only defaults to false.
+/// When $25 is non-empty, `live_project` takes a `FOR SHARE` row lock on the
+/// non-deleted project row to serialize with `delete_project` (`FOR NO KEY
+/// UPDATE`), preventing a racing insert from landing an unarchived writable
+/// thread after soft-deletion. Returning `new_thread.id` lets `persist.gleam`
+/// surface a 0-row result as an explicit error.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -2809,8 +2834,12 @@ pub fn insert_thread(
   arg_22: Int,
   arg_23: String,
   arg_24: List(String),
-) -> Result(pog.Returned(Nil), pog.QueryError) {
-  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+  arg_25: String,
+) -> Result(pog.Returned(InsertThreadRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    decode.success(InsertThreadRow(id:))
+  }
 
   "-- A new thread row + its frozen toolset manifest in ONE statement
 -- (plugin-api plan Phase 2): the manifest rows ride a CTE off the
@@ -2842,9 +2871,25 @@ pub fn insert_thread(
 -- count (>= 0; -1 sentinel inserts NULL).
 -- workspace_net ($23) and workspace_domains ($24) freeze the bot's workspace
 -- egress policy onto the thread at creation.
-with new_thread as (
-  insert into thread (id, provider_id, title, title_source, model, system_prompt, pinned, tags, tags_manual, created_at, last_active_at, message_count, bot_id, workspace_root, parent_thread_id, workspace_id, tmp_workspace_id, context_window, last_context_tokens, workspace_net, workspace_domains)
-  values ($1, $2, $3, $4, $5, $6, $7, $8, '{}', to_timestamp($9), to_timestamp($9), $10, nullif($11, ''), nullif($13, ''), nullif($16, ''), nullif($17, ''), nullif($18, ''), nullif($21::int, 0), nullif($22::int, -1), $23, $24::text[])
+-- project_slug ($25) freezes optional project membership onto the thread at
+-- creation ('' sentinel inserts NULL); read_only defaults to false.
+-- When $25 is non-empty, `live_project` takes a `FOR SHARE` row lock on the
+-- non-deleted project row to serialize with `delete_project` (`FOR NO KEY
+-- UPDATE`), preventing a racing insert from landing an unarchived writable
+-- thread after soft-deletion. Returning `new_thread.id` lets `persist.gleam`
+-- surface a 0-row result as an explicit error.
+with live_project as (
+  select slug
+  from project
+  where slug = nullif($25, '')
+    and deleted_at is null
+  for share
+),
+new_thread as (
+  insert into thread (id, provider_id, title, title_source, model, system_prompt, pinned, tags, tags_manual, created_at, last_active_at, message_count, bot_id, workspace_root, parent_thread_id, workspace_id, tmp_workspace_id, context_window, last_context_tokens, workspace_net, workspace_domains, project_slug)
+  select $1, $2, $3, $4, $5, $6, $7, $8, '{}', to_timestamp($9), to_timestamp($9), $10, nullif($11, ''), nullif($13, ''), nullif($16, ''), nullif($17, ''), nullif($18, ''), nullif($21::int, 0), nullif($22::int, -1), $23, $24::text[], nullif($25, '')
+  where $25 = ''
+     or exists (select 1 from live_project)
   returning id
 ),
 ws_main as (
@@ -2854,14 +2899,18 @@ ws_main as (
   where $17 <> ''
     and $13 <> ''
     and $19 <> ''
-    -- Linking to an existing live bot workspace skips inserting a new
-    -- 'thread' row while keeping workspace_pkey strict for duplicate
-    -- thread workspaces or tombstoned rows.
+    -- Linking to an existing live bot workspace (unscoped threads) or matching
+    -- live project workspace (project threads) skips inserting a new 'thread'
+    -- row while keeping workspace_pkey strict for duplicate thread workspaces,
+    -- cross-project mismatches, or tombstoned rows.
     and not exists (
       select 1 from workspace w
       where w.id = $17
-        and w.kind = 'bot'
         and w.deleted_at is null
+        and (
+          (w.kind = 'bot' and nullif($25, '') is null)
+          or (w.kind = 'project' and w.project_slug = nullif($25, ''))
+        )
     )
 ),
 ws_tmp as (
@@ -2881,18 +2930,21 @@ manifest as (
   from new_thread,
        json_to_recordset($12::json)
          as e(seq int, name text, description text, schema_json text)
-)
+),
 -- Environments plan Phase 1: the creation-time roster row, persisted
 -- in the SAME statement so the write-behind watermark (seeded from
 -- message_count, which counts it) matches the stored rows from the
 -- first insert — the row is seq 0 under the watermark's
 -- transcript-index-to-seq mapping (system prompt rides the column,
 -- never a row). ''-sentinel content = no roster row.
-insert into thread_message (thread_id, seq, role, content, reasoning, created_at, author, hop_depth)
-select new_thread.id, 0, 'user', $14, NULL, to_timestamp(nullif($15, 0::bigint)), 'system', 0
-from new_thread
-where $14 <> ''
-on conflict (thread_id, seq) do nothing
+roster as (
+  insert into thread_message (thread_id, seq, role, content, reasoning, created_at, author, hop_depth)
+  select new_thread.id, 0, 'user', $14, NULL, to_timestamp(nullif($15, 0::bigint)), 'system', 0
+  from new_thread
+  where $14 <> ''
+  on conflict (thread_id, seq) do nothing
+)
+select id from new_thread
 "
   |> pog.query
   |> pog.parameter(pog.text(arg_1))
@@ -2919,6 +2971,7 @@ on conflict (thread_id, seq) do nothing
   |> pog.parameter(pog.int(arg_22))
   |> pog.parameter(pog.text(arg_23))
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_24))
+  |> pog.parameter(pog.text(arg_25))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -3774,6 +3827,8 @@ pub type ListSummariesRow {
     workspace_net: String,
     workspace_domains: List(String),
     parent_thread_id: Option(String),
+    project_slug: Option(String),
+    read_only: Bool,
     context_window: Option(Int),
     last_context_tokens: Option(Int),
     created_s: Int,
@@ -3817,11 +3872,13 @@ pub fn list_summaries(
     use workspace_net <- decode.field(17, decode.string)
     use workspace_domains <- decode.field(18, decode.list(decode.string))
     use parent_thread_id <- decode.field(19, decode.optional(decode.string))
-    use context_window <- decode.field(20, decode.optional(decode.int))
-    use last_context_tokens <- decode.field(21, decode.optional(decode.int))
-    use created_s <- decode.field(22, decode.int)
-    use last_active_s <- decode.field(23, decode.int)
-    use message_count <- decode.field(24, decode.int)
+    use project_slug <- decode.field(20, decode.optional(decode.string))
+    use read_only <- decode.field(21, decode.bool)
+    use context_window <- decode.field(22, decode.optional(decode.int))
+    use last_context_tokens <- decode.field(23, decode.optional(decode.int))
+    use created_s <- decode.field(24, decode.int)
+    use last_active_s <- decode.field(25, decode.int)
+    use message_count <- decode.field(26, decode.int)
     decode.success(ListSummariesRow(
       id:,
       provider_id:,
@@ -3843,6 +3900,8 @@ pub fn list_summaries(
       workspace_net:,
       workspace_domains:,
       parent_thread_id:,
+      project_slug:,
+      read_only:,
       context_window:,
       last_context_tokens:,
       created_s:,
@@ -3881,6 +3940,8 @@ select
   thread.workspace_net,
   thread.workspace_domains,
   thread.parent_thread_id,
+  thread.project_slug,
+  thread.read_only,
   thread.context_window,
   thread.last_context_tokens,
   extract(epoch from thread.created_at)::int8 as created_s,

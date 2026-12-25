@@ -702,6 +702,7 @@ pub fn thread_hydration_filters_disabled_mcp_server_test() {
         }
       },
       process.new_name("mcp_hydr_bots"),
+      None,
       dict.new(),
       foreign,
       None,
@@ -719,6 +720,8 @@ pub fn thread_hydration_filters_disabled_mcp_server_test() {
         mcp_servers: ["gh"],
         bot_id: "b-fixture",
         parent_thread_id: None,
+        project_slug: None,
+        project_brief: None,
         title: "",
         context_window: None,
         workspace_mode: bot.WorkspaceThread,
@@ -755,6 +758,7 @@ pub fn thread_hydration_filters_disabled_mcp_server_test() {
         }
       },
       process.new_name("mcp_hydr_bots2"),
+      None,
       dict.new(),
       dict.new(),
       None,

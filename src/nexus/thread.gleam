@@ -742,6 +742,13 @@ pub type ThreadMeta {
     /// `thread.parent_thread_id` (FK CASCADE: a channel is meaningless
     /// outside its parent's context).
     parent_thread_id: Option(String),
+    /// Optional project membership frozen at creation (`docs/plans/projects.md`):
+    /// display/routing metadata — never a request byte. Retained even after
+    /// project soft-delete as provenance on the archived read-only threads.
+    project_slug: Option(String),
+    /// True once the owning project has been deleted: the thread stays
+    /// permanently archived and cannot be restored.
+    read_only: Bool,
     /// Wall-clock epoch seconds at creation (display ordering only).
     created_at: Int,
   )
@@ -804,6 +811,10 @@ pub type ThreadSummary {
     /// bot-name subtitle). The name resolves against the caller's bot
     /// list; a bot deleted since creation leaves nothing to resolve.
     bot_id: Option(String),
+    /// Optional project membership frozen at creation (`docs/plans/projects.md`).
+    project_slug: Option(String),
+    /// True when the owning project was deleted (permanently archived, no Restore).
+    read_only: Bool,
     /// The frozen toolset names resolved for this thread at creation
     /// (display-only projection of `ThreadSpec.toolset.names` / stored
     /// `thread_toolset` manifest). Empty list means chat-only (no tools).
