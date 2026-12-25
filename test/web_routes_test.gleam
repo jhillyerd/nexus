@@ -112,6 +112,7 @@ fn happy_runner(
   _cancel,
   _delivery,
   _environment,
+  _call_context,
   on_event: fn(loop.LoopEvent) -> Nil,
 ) -> thread.TurnOutcome {
   on_event(loop.StreamEvent(openai.TokenDelta("hi")))

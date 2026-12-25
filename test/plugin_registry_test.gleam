@@ -160,7 +160,7 @@ fn custom_definition() -> tool_provider.PluginDefinition {
       Ok(tool_provider.Plugin(
         name: "custom",
         tools: [tool_def],
-        call: fn(_tool, _args) {
+        call: fn(_ctx, _tool, _args) {
           Ok(
             prefix
             <> ":"
@@ -247,6 +247,7 @@ pub fn secret_encryption_keep_clear_and_reconfigure_test() {
       cancel: process.new_subject(),
       delivery: None,
       environment: None,
+      call_context: tool_provider.empty_call_context(),
     )
   spec1.run(ctx, "{}") |> should.equal(Ok("v1:secret=s3cr3t-v1"))
 
@@ -640,7 +641,7 @@ pub fn cross_plugin_duplicate_qualified_tool_refuses_test() {
         Ok(tool_provider.Plugin(
           name: "same",
           tools: [shared_tool],
-          call: fn(_, _) { Ok("ok") },
+          call: fn(_, _, _) { Ok("ok") },
           timeout_ms: None,
         ))
       },

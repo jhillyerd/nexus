@@ -300,6 +300,7 @@ pub fn adapter_call_round_trip_test() {
       reference.new(),
       "bash",
       "{\"target\":\"node-a\",\"command\":\"echo hi\"}",
+      tool_provider.empty_call_context(),
       reply,
     ),
   )
@@ -320,6 +321,7 @@ pub fn adapter_call_round_trip_test() {
       reference.new(),
       "bash",
       "{\"target\":\"node-a\",\"command\":\"echo again\"}",
+      tool_provider.empty_call_context(),
       reply2,
     ),
   )
@@ -342,6 +344,7 @@ pub fn adapter_call_error_result_test() {
       reference.new(),
       "bash",
       "{\"target\":\"node-a\",\"command\":\"false\"}",
+      tool_provider.empty_call_context(),
       reply,
     ),
   )
@@ -372,6 +375,7 @@ pub fn adapter_cancel_then_late_response_test() {
       ref,
       "bash",
       "{\"target\":\"node-a\",\"command\":\"sleep 99\"}",
+      tool_provider.empty_call_context(),
       reply,
     ),
   )
@@ -402,7 +406,13 @@ pub fn adapter_refuses_non_object_arguments_test() {
   let reply = process.new_subject()
   process.send(
     exec.sub,
-    tool_provider.Call(reference.new(), "bash", "[1,2,3]", reply),
+    tool_provider.Call(
+      reference.new(),
+      "bash",
+      "[1,2,3]",
+      tool_provider.empty_call_context(),
+      reply,
+    ),
   )
   let assert Ok(tool_provider.ToolErr(message)) = process.receive(reply, 2000)
   should.be_true(string.contains(message, "not a JSON object"))
@@ -427,6 +437,7 @@ pub fn adapter_caps_node_result_test() {
       reference.new(),
       "read_file",
       "{\"target\":\"node-a\",\"path\":\"huge.txt\"}",
+      tool_provider.empty_call_context(),
       reply,
     ),
   )

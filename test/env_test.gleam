@@ -18,6 +18,7 @@ import gleeunit/should
 import nexus/config
 import nexus/support/timing
 import nexus/tools
+import nexus/tools/tool_provider
 import nexus/workspace
 import simplifile
 
@@ -2430,6 +2431,7 @@ pub fn sandbox_tools_wiring_passes_config_test() {
       cancel: process.new_subject(),
       delivery: None,
       environment: env_for(root),
+      call_context: tool_provider.empty_call_context(),
     )
   let res = spec.run(ctx, "{\"target\":\"workspace\",\"command\":\"echo hi\"}")
   let _ = simplifile.delete(root)

@@ -821,6 +821,7 @@ fn call_mcp_tool(
       ref: reference.new(),
       tool: tool_name,
       arguments: arguments,
+      ctx: tool_provider.empty_call_context(),
       reply: reply,
     ),
   )

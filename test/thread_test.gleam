@@ -113,6 +113,7 @@ fn happy_runner(
   _cancel,
   _delivery,
   _environment,
+  _call_context,
   on_event: fn(loop.LoopEvent) -> Nil,
 ) -> thread.TurnOutcome {
   on_event(loop.StreamEvent(openai.TokenDelta("Hello")))
@@ -133,6 +134,7 @@ fn blocking_runner(
   cancel: process.Subject(Nil),
   _delivery,
   _environment,
+  _call_context,
   on_event: fn(loop.LoopEvent) -> Nil,
 ) -> thread.TurnOutcome {
   on_event(loop.StreamEvent(openai.TokenDelta("partial")))
@@ -155,6 +157,7 @@ fn delayed_runner(
   _cancel,
   _delivery,
   _environment,
+  _call_context,
   on_event: fn(loop.LoopEvent) -> Nil,
 ) -> thread.TurnOutcome {
   on_event(loop.StreamEvent(openai.TokenDelta("first")))
@@ -174,6 +177,7 @@ fn failing_runner(
   _cancel,
   _delivery,
   _environment,
+  _call_context,
   on_event: fn(loop.LoopEvent) -> Nil,
 ) -> thread.TurnOutcome {
   on_event(loop.StreamEvent(openai.TokenDelta("never committed")))
@@ -188,6 +192,7 @@ fn crashing_runner(
   _cancel,
   _delivery,
   _environment,
+  _call_context,
   _on_event,
 ) -> thread.TurnOutcome {
   process.kill(process.self())
@@ -201,7 +206,7 @@ fn crashing_runner(
 fn crash_after_gate_runner(
   gate_request: process.Subject(process.Subject(Nil)),
 ) -> thread.TurnRunner {
-  fn(_endpoint, _tr, _cancel, _delivery, _environment, on_event) {
+  fn(_endpoint, _tr, _cancel, _delivery, _environment, _call_context, on_event) {
     on_event(loop.StreamEvent(openai.TokenDelta("partial")))
     let gate = process.new_subject()
     process.send(gate_request, gate)
@@ -248,6 +253,7 @@ fn flaky_runner(counter: process.Subject(CounterMsg)) -> thread.TurnRunner {
     _cancel,
     _delivery,
     _environment,
+    _call_context,
     on_event: fn(loop.LoopEvent) -> Nil,
   ) {
     let turn = process.call(counter, 1000, fn(reply) { Ping(reply) })
@@ -729,7 +735,15 @@ pub fn selected_alias_is_frozen_test() {
 /// existing thread's runner.
 pub fn runner_receives_frozen_endpoint_test() {
   let seen = process.new_subject()
-  let capturing = fn(endpoint, tr, _cancel, _delivery, _environment, _on_event) {
+  let capturing = fn(
+    endpoint,
+    tr,
+    _cancel,
+    _delivery,
+    _environment,
+    _call_context,
+    _on_event,
+  ) {
     process.send(seen, endpoint)
     thread.StreamDone(
       stats(),
@@ -928,6 +942,7 @@ fn tool_round_runner(
   _cancel,
   _delivery,
   _environment,
+  _call_context,
   on_event: fn(loop.LoopEvent) -> Nil,
 ) -> thread.TurnOutcome {
   on_event(loop.LoopStatus(1, 8, "request"))
@@ -1020,32 +1035,42 @@ pub fn failed_tool_result_replays_as_failed_test() {
   // rides the transcript's display-only sidecar, so the replayed
   // ToolResult carries the same ok the live event did.
   let sess =
-    start_with(fn(_endpoint, tr, _cancel, _delivery, _environment, on_event) {
-      on_event(loop.LoopStatus(1, 8, "tools"))
-      on_event(loop.ToolCallAssembled("call_9", "http_fetch", "{}", None))
-      on_event(loop.ToolResultEvent(
-        "call_9",
-        "http_fetch",
-        False,
-        "{\"error\":\"ssrf guard\"}",
-      ))
-      thread.StreamDone(
-        stats(),
-        tr
-          |> transcript.append_assistant_tool_calls(
-            text: None,
-            calls: [#("call_9", "http_fetch", "{}")],
-            reasoning: None,
-          )
-          |> transcript.append_tool_result(
-            tool_call_id: "call_9",
-            content: "{\"error\":\"ssrf guard\"}",
-            ok: False,
-          )
-          |> transcript.append_assistant("the fetch failed")
-          |> transcript.stamp(timing.wall_now_s()),
-      )
-    })
+    start_with(
+      fn(
+        _endpoint,
+        tr,
+        _cancel,
+        _delivery,
+        _environment,
+        _call_context,
+        on_event,
+      ) {
+        on_event(loop.LoopStatus(1, 8, "tools"))
+        on_event(loop.ToolCallAssembled("call_9", "http_fetch", "{}", None))
+        on_event(loop.ToolResultEvent(
+          "call_9",
+          "http_fetch",
+          False,
+          "{\"error\":\"ssrf guard\"}",
+        ))
+        thread.StreamDone(
+          stats(),
+          tr
+            |> transcript.append_assistant_tool_calls(
+              text: None,
+              calls: [#("call_9", "http_fetch", "{}")],
+              reasoning: None,
+            )
+            |> transcript.append_tool_result(
+              tool_call_id: "call_9",
+              content: "{\"error\":\"ssrf guard\"}",
+              ok: False,
+            )
+            |> transcript.append_assistant("the fetch failed")
+            |> transcript.stamp(timing.wall_now_s()),
+        )
+      },
+    )
   let sub = join(sess)
   let _ = expect_event(sub)
   should.equal(thread.send_message(sess, "fetch it"), thread.Sent)
@@ -1128,6 +1153,7 @@ fn guard_runner(
   _cancel,
   _delivery,
   _environment,
+  _call_context,
   on_event: fn(loop.LoopEvent) -> Nil,
 ) -> thread.TurnOutcome {
   on_event(loop.LoopStatus(4, 4, "guard"))
@@ -1143,7 +1169,7 @@ fn guard_runner(
 fn gated_runner(
   gate_request: process.Subject(process.Subject(Nil)),
 ) -> thread.TurnRunner {
-  fn(_endpoint, tr, _cancel, _delivery, _environment, on_event) {
+  fn(_endpoint, tr, _cancel, _delivery, _environment, _call_context, on_event) {
     // A fixed flush stamp: the loop stamps the round at append time and
     // broadcasts the same value on every assembled event — the tests pin
     // it end to end (live echo, mirror replay, restamp).
@@ -1330,6 +1356,7 @@ fn reasoning_runner(
   _cancel,
   _delivery,
   _environment,
+  _call_context,
   on_event: fn(loop.LoopEvent) -> Nil,
 ) -> thread.TurnOutcome {
   on_event(loop.StreamEvent(openai.ReasoningDelta("pondering ")))
@@ -2801,7 +2828,15 @@ pub fn thread_actor_tracks_measured_usage_stop_guard_and_usage_hook_test() {
       )),
       completion_tokens_details: None,
     )
-  let runner = fn(_endpoint, tr, _cancel, _delivery, _environment, on_event) {
+  let runner = fn(
+    _endpoint,
+    tr,
+    _cancel,
+    _delivery,
+    _environment,
+    _call_context,
+    on_event,
+  ) {
     on_event(loop.StreamEvent(openai.TokenDelta("answer")))
     thread.StreamDone(
       openai.StreamStats(..stats(), usage: Some(measured_usage)),
@@ -2864,6 +2899,7 @@ pub fn thread_actor_tracks_measured_usage_stop_guard_and_usage_hook_test() {
     _cancel,
     _delivery,
     _environment,
+    _call_context,
     on_event,
   ) {
     on_event(loop.LoopStatus(4, 4, "guard"))
@@ -2962,7 +2998,7 @@ pub fn manual_compact_lifecycle_busy_refusal_and_replay_test() {
   let gate_req = process.new_subject()
   let hooked = process.new_subject()
   let seen_turn_tr = process.new_subject()
-  let turn_runner = fn(_ep, tr, _cancel, _del, _env, _on_ev) {
+  let turn_runner = fn(_ep, tr, _cancel, _del, _env, _call_context, _on_ev) {
     process.send(seen_turn_tr, tr)
     thread.StreamDone(
       stats(),
@@ -3400,7 +3436,7 @@ fn measured_usage(prompt: Int) -> shared.CompletionUsage {
 /// A turn runner that reports the given server usage on every turn (the
 /// auto-compaction trigger's input signal).
 fn usage_runner(usage: shared.CompletionUsage) -> thread.TurnRunner {
-  fn(_ep, tr, _cancel, _del, _env, _on_ev) {
+  fn(_ep, tr, _cancel, _del, _env, _call_context, _on_ev) {
     thread.StreamDone(
       openai.StreamStats(..stats(), usage: Some(usage)),
       transcript.append_assistant(tr, "reply")
@@ -3664,7 +3700,7 @@ pub fn overflow_recovery_compacts_and_retries_test() {
   // each worker sends its transcript snapshot + a fresh gate back, and the
   // test answers 1 (success), 2 (overflow), or 3 (retry success) — so the
   // worker never receives on a subject owned by the test.
-  let turn_runner = fn(_ep, tr, _cancel, _del, _env, _on_ev) {
+  let turn_runner = fn(_ep, tr, _cancel, _del, _env, _call_context, _on_ev) {
     let gate = process.new_subject()
     process.send(seen_tr, #(tr, gate))
     let assert Ok(n) = process.receive(gate, 5000)
@@ -3759,7 +3795,7 @@ pub fn overflow_recovery_retries_only_once_test() {
   // send AND its post-compaction retry) overflows — the retry must surface
   // the error, never loop.
   let seen = process.new_subject()
-  let turn_runner = fn(_ep, tr, _cancel, _del, _env, _on_ev) {
+  let turn_runner = fn(_ep, tr, _cancel, _del, _env, _call_context, _on_ev) {
     let gate = process.new_subject()
     process.send(seen, gate)
     let assert Ok(n) = process.receive(gate, 5000)
@@ -3837,7 +3873,7 @@ pub fn overflow_recovery_failing_compaction_surfaces_error_test() {
   // Turn 1 commits the compactable prefix; turn 2 overflows and the
   // emergency compaction itself fails.
   let seen = process.new_subject()
-  let turn_runner = fn(_ep, tr, _cancel, _del, _env, _on_ev) {
+  let turn_runner = fn(_ep, tr, _cancel, _del, _env, _call_context, _on_ev) {
     let gate = process.new_subject()
     process.send(seen, gate)
     let assert Ok(n) = process.receive(gate, 5000)
@@ -3903,7 +3939,7 @@ pub fn overflow_error_matching_is_strict_test() {
   let compact_runner = fn(_ep, _tr, _cutoff, _focus, _ctx, _bpt, _cancel) {
     Error("must not run")
   }
-  let turn_runner = fn(_ep, _tr, _cancel, _del, _env, _on_ev) {
+  let turn_runner = fn(_ep, _tr, _cancel, _del, _env, _call_context, _on_ev) {
     thread.StreamErrored("non-200 response: 400: invalid request body")
   }
   let sess =
@@ -3945,7 +3981,7 @@ pub fn send_racing_overflow_recovery_surfaces_suppressed_error_test() {
     Ok("## Goal & Constraints\nRecovery summary.")
   }
   let seen = process.new_subject()
-  let turn_runner = fn(_ep, tr, _cancel, _del, _env, _on_ev) {
+  let turn_runner = fn(_ep, tr, _cancel, _del, _env, _call_context, _on_ev) {
     let gate = process.new_subject()
     process.send(seen, gate)
     let assert Ok(n) = process.receive(gate, 5000)
@@ -4037,7 +4073,7 @@ pub fn overflow_recovery_never_double_spawns_over_cancelled_worker_test() {
     Ok("## Goal & Constraints\nRecovery summary.")
   }
   let seen = process.new_subject()
-  let turn_runner = fn(_ep, tr, _cancel, _del, _env, _on_ev) {
+  let turn_runner = fn(_ep, tr, _cancel, _del, _env, _call_context, _on_ev) {
     let gate = process.new_subject()
     process.send(seen, gate)
     let assert Ok(n) = process.receive(gate, 5000)
@@ -4128,7 +4164,7 @@ pub fn overflow_recovery_refused_after_tool_activity_test() {
     Ok("## Goal & Constraints\nRecovery summary.")
   }
   let seen = process.new_subject()
-  let turn_runner = fn(_ep, tr, _cancel, _del, _env, on_ev) {
+  let turn_runner = fn(_ep, tr, _cancel, _del, _env, _call_context, on_ev) {
     let gate = process.new_subject()
     process.send(seen, gate)
     let assert Ok(n) = process.receive(gate, 5000)
@@ -4200,6 +4236,7 @@ pub fn update_toolset_defers_until_turn_completes_test() {
     _cancel,
     _del,
     _env,
+    _call_context,
     emit: fn(loop.LoopEvent) -> Nil,
   ) {
     let release = process.new_subject()
@@ -4219,6 +4256,7 @@ pub fn update_toolset_defers_until_turn_completes_test() {
     _cancel,
     _del,
     _env,
+    _call_context,
     emit: fn(loop.LoopEvent) -> Nil,
   ) {
     process.send(used, "v2")

@@ -1599,6 +1599,7 @@ fn call_tool_sync(
       ref: reference.new(),
       tool: tool,
       arguments: arguments,
+      ctx: tool_provider.empty_call_context(),
       reply: reply,
     ),
   )

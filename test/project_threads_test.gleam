@@ -31,7 +31,10 @@ import nexus/thread
 import nexus/thread/delivery
 import nexus/thread/thread_create
 import nexus/thread/thread_registry
+import nexus/thread/transcript
 import nexus/tools
+import nexus/tools/plugin
+import nexus/tools/tool_provider
 import simplifile
 import store_mock
 
@@ -616,7 +619,15 @@ pub fn project_delete_waits_for_inflight_worker_before_disk_gc_test() {
   let started_sig = process.new_subject()
   let cancelled_sig = process.new_subject()
 
-  let blocking_runner = fn(_endpoint, tr, cancel, _delivery, _env, _emit) {
+  let blocking_runner = fn(
+    _endpoint,
+    tr,
+    cancel,
+    _delivery,
+    _env,
+    _call_context,
+    _emit,
+  ) {
     let release_sig = process.new_subject()
     process.send(started_sig, release_sig)
     // Wait for cancel from `CancelTurn`.
@@ -732,4 +743,365 @@ pub fn project_delete_waits_for_inflight_worker_before_disk_gc_test() {
   |> should.be_true
 
   let _ = simplifile.delete(root)
+}
+
+/// Phase 3: compiled-in plugins receive the active project's `CallContext`
+/// on root project threads (including updated display names after rename),
+/// on inherited bot DM channels, after hydration, and `project: None` on
+/// unassigned threads.
+pub fn plugin_call_context_delivered_for_project_dm_unassigned_and_hydration_test() {
+  let suffix = int.to_string(timing.now_us())
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  store_mock.ensure_fixture_provider(seam)
+
+  let seen_ctx = process.new_subject()
+  let inspect_def =
+    tool_provider.ToolDef(
+      name: "inspect",
+      title: None,
+      description: "Inspect CallContext",
+      parameters_json: "{\"type\":\"object\",\"properties\":{}}",
+    )
+  let test_plugin =
+    tool_provider.Plugin(
+      name: "ctxprobe",
+      tools: [inspect_def],
+      call: fn(ctx, _tool, _args) {
+        process.send(seen_ctx, ctx)
+        Ok("ok")
+      },
+      timeout_ms: None,
+    )
+  let plugin_name = process.new_name("nexus_plugin_ctxprobe_" <> suffix)
+  let assert Ok(_) = plugin.start_named(test_plugin, plugin_name)
+  let assert Ok(provider_table) =
+    plugin.catalog_entries(
+      default_timeout_ms: 2000,
+      max_output_chars: 1000,
+      p: test_plugin,
+      name: plugin_name,
+      table: dict.new(),
+      defs: [inspect_def],
+    )
+
+  let cfg = test_config(None)
+  let assert Ok(plugin_specs) =
+    tools.by_names_with(cfg, provider_table, ["ctxprobe__inspect"])
+
+  let run_plugin_tool = fn(
+    _endpoint,
+    tr,
+    cancel,
+    delivery_ctx,
+    environment,
+    call_context,
+    _emit,
+  ) {
+    let ctx =
+      tools.ToolCtx(
+        cancel: cancel,
+        delivery: delivery_ctx,
+        environment: environment,
+        call_context: call_context,
+      )
+    let assert Ok("ok") =
+      tools.execute(plugin_specs, ctx, "ctxprobe__inspect", "{}")
+    thread.StreamDone(
+      openai.StreamStats(
+        ttft_ms: Some(1),
+        duration_ms: 1,
+        token_deltas: 1,
+        reasoning_deltas: 0,
+        tool_call_deltas: 0,
+        events_parsed: 1,
+        decode_errors: 0,
+        saw_done: True,
+        usage: None,
+      ),
+      transcript.append_assistant(tr, "checked"),
+    )
+  }
+
+  let plugin_bundle =
+    thread.Toolset(
+      names: ["ctxprobe__inspect"],
+      specs: plugin_specs,
+      runner: run_plugin_tool,
+      utility_runner: fn(_, _, _, _) { Error("unused") },
+      compaction_runner: fn(_, _, _, _, _, _, _) { Error("unused") },
+    )
+
+  let bots_name = process.new_name("proj_ctx_bots_" <> suffix)
+  let registry_name = process.new_name("proj_ctx_reg_" <> suffix)
+  let factory_name = process.new_name("proj_ctx_fac_" <> suffix)
+  let projects_name = process.new_name("proj_ctx_proj_" <> suffix)
+
+  let assert Ok(started_bots) =
+    bot_registry.start(
+      seam,
+      bots_name,
+      fn(names) { Ok(names) },
+      fn(servers) { Ok(servers) },
+      fn() { bot_registry.ToolCatalog([]) },
+    )
+  let assert Ok(started_projects) =
+    project_registry.start(seam, projects_name, fn(slug, thread_ids) {
+      thread_registry.notify_project_deleted(registry_name, slug, thread_ids)
+    })
+  let assert Ok(_) =
+    factory_supervisor.start(thread_registry.factory_builder(factory_name))
+  let assert Ok(started_registry) =
+    thread_registry.start_with_toolset_and_projects(
+      cfg,
+      factory_supervisor.get_by_name(factory_name),
+      registry_name,
+      seam,
+      plugin_bundle,
+      fn() { [] },
+      fixture_resolver(),
+      bots_name,
+      projects_name,
+      provider_table,
+      dict.new(),
+    )
+  let bots = started_bots.data
+  let projects = started_projects.data
+  let registry = started_registry.data
+
+  let assert Ok(sender_bot) =
+    bot_registry.create_bot(
+      bots,
+      bot.BotParams(
+        name: "AlphaBot",
+        provider_id: store_mock.fixture_provider_id,
+        model: "alpha",
+        system_prompt: Some("Alpha"),
+        tools: Some(["ctxprobe__inspect"]),
+        mcp_servers: [],
+        description: "",
+        context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
+      ),
+    )
+  let assert Ok(target_bot) =
+    bot_registry.create_bot(
+      bots,
+      bot.BotParams(
+        name: "BetaBot",
+        provider_id: store_mock.fixture_provider_id,
+        model: "alpha",
+        system_prompt: Some("Beta"),
+        tools: Some(["ctxprobe__inspect"]),
+        mcp_servers: [],
+        description: "",
+        context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
+      ),
+    )
+
+  let assert Ok(_) =
+    project_registry.create_project(
+      projects,
+      ProjectParams(slug: "acme", name: "Acme Corp", brief: "Shared work"),
+    )
+
+  // 1. Root project thread delivers ProjectContext(slug: "acme", name: "Acme Corp").
+  let assert Ok(root_summary) =
+    thread_registry.create_with_toolset(
+      registry,
+      thread_registry.NewThread(
+        provider_id: store_mock.fixture_provider_id,
+        model: "alpha",
+        system_prompt: None,
+        bot_id: sender_bot.id,
+        toolset: Some(["ctxprobe__inspect"]),
+        mcp_servers: [],
+        parent_thread_id: None,
+        project_slug: Some("acme"),
+        project_brief: None,
+        title: "",
+        context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
+      ),
+      plugin_bundle,
+    )
+  let assert Ok(root_actor) = thread_registry.get(registry, root_summary.id)
+  should.equal(thread.send_message(root_actor, "ping"), thread.Sent)
+  should.equal(
+    process.receive(seen_ctx, 5000),
+    Ok(tool_provider.CallContext(
+      project: Some(tool_provider.ProjectContext(
+        slug: "acme",
+        name: "Acme Corp",
+      )),
+      thread_id: Some(root_summary.id),
+      bot_id: Some(sender_bot.id),
+    )),
+  )
+
+  // 2. Renaming the project updates `ProjectContext.name` on the next turn
+  //    while keeping `slug` immutable.
+  let assert Ok(_) =
+    project_registry.update_project(
+      projects,
+      "acme",
+      ProjectUpdate(name: Some("Acme Labs"), brief: Some("Shared work")),
+    )
+  // Wait for turn 1 to settle before sending turn 2.
+  wait_until(50, fn() {
+    case thread.send_message(root_actor, "ping 2") {
+      thread.Sent -> True
+      _ -> False
+    }
+  })
+  |> should.be_true
+  should.equal(
+    process.receive(seen_ctx, 5000),
+    Ok(tool_provider.CallContext(
+      project: Some(tool_provider.ProjectContext(
+        slug: "acme",
+        name: "Acme Labs",
+      )),
+      thread_id: Some(root_summary.id),
+      bot_id: Some(sender_bot.id),
+    )),
+  )
+
+  // 3. Unassigned thread delivers `project: None`.
+  let assert Ok(plain_summary) =
+    thread_registry.create_with_toolset(
+      registry,
+      thread_registry.NewThread(
+        provider_id: store_mock.fixture_provider_id,
+        model: "alpha",
+        system_prompt: None,
+        bot_id: sender_bot.id,
+        toolset: Some(["ctxprobe__inspect"]),
+        mcp_servers: [],
+        parent_thread_id: None,
+        project_slug: None,
+        project_brief: None,
+        title: "",
+        context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
+      ),
+      plugin_bundle,
+    )
+  let assert Ok(plain_actor) = thread_registry.get(registry, plain_summary.id)
+  should.equal(thread.send_message(plain_actor, "ping plain"), thread.Sent)
+  should.equal(
+    process.receive(seen_ctx, 5000),
+    Ok(tool_provider.CallContext(
+      project: None,
+      thread_id: Some(plain_summary.id),
+      bot_id: Some(sender_bot.id),
+    )),
+  )
+
+  // 4. Inherited DM channel receives the parent's project context + its own
+  //    thread_id and target bot_id immediately on delivery.
+  let assert delivery.Delivered(dm_id) =
+    thread_registry.deliver(
+      registry,
+      delivery.Request(
+        from_thread_id: root_summary.id,
+        from_bot_id: sender_bot.id,
+        from_bot_name: sender_bot.name,
+        to: target_bot.name,
+        text: "hello dm",
+        depth: 1,
+      ),
+    )
+  should.equal(
+    process.receive(seen_ctx, 5000),
+    Ok(tool_provider.CallContext(
+      project: Some(tool_provider.ProjectContext(
+        slug: "acme",
+        name: "Acme Labs",
+      )),
+      thread_id: Some(dm_id),
+      bot_id: Some(target_bot.id),
+    )),
+  )
+
+  // 5. Restart a fresh registry over the same store and verify hydration
+  //    preserves `CallContext` on both the DM channel and root project thread.
+  let registry_name2 = process.new_name("proj_ctx_reg2_" <> suffix)
+  let factory_name2 = process.new_name("proj_ctx_fac2_" <> suffix)
+  let assert Ok(_) =
+    factory_supervisor.start(thread_registry.factory_builder(factory_name2))
+  let assert Ok(started_registry2) =
+    thread_registry.start_with_toolset_and_projects(
+      cfg,
+      factory_supervisor.get_by_name(factory_name2),
+      registry_name2,
+      seam,
+      plugin_bundle,
+      fn() { [] },
+      fixture_resolver(),
+      bots_name,
+      projects_name,
+      provider_table,
+      dict.new(),
+    )
+  let registry2 = started_registry2.data
+
+  let assert Ok(dm_actor) = thread_registry.get(registry2, dm_id)
+  should.equal(thread.send_message(dm_actor, "dm turn"), thread.Sent)
+  should.equal(
+    process.receive(seen_ctx, 5000),
+    Ok(tool_provider.CallContext(
+      project: Some(tool_provider.ProjectContext(
+        slug: "acme",
+        name: "Acme Labs",
+      )),
+      thread_id: Some(dm_id),
+      bot_id: Some(target_bot.id),
+    )),
+  )
+
+  let assert Ok(hydrated_root) = thread_registry.get(registry2, root_summary.id)
+  should.equal(thread.send_message(hydrated_root, "hydrated turn"), thread.Sent)
+  should.equal(
+    process.receive(seen_ctx, 5000),
+    Ok(tool_provider.CallContext(
+      project: Some(tool_provider.ProjectContext(
+        slug: "acme",
+        name: "Acme Labs",
+      )),
+      thread_id: Some(root_summary.id),
+      bot_id: Some(sender_bot.id),
+    )),
+  )
+
+  // 6. Deleting the thread's bot scrubs `CallContext.bot_id` to `None` on
+  //    subsequent turns of the live actor while keeping project context intact.
+  thread_registry.bot_deleted(registry2, sender_bot.id)
+  wait_until(50, fn() {
+    case thread.send_message(hydrated_root, "after bot delete") {
+      thread.Sent -> True
+      _ -> False
+    }
+  })
+  |> should.be_true
+  should.equal(
+    process.receive(seen_ctx, 5000),
+    Ok(tool_provider.CallContext(
+      project: Some(tool_provider.ProjectContext(
+        slug: "acme",
+        name: "Acme Labs",
+      )),
+      thread_id: Some(root_summary.id),
+      bot_id: None,
+    )),
+  )
 }

@@ -298,7 +298,7 @@ fn bot_message_runner(
 ) -> thread.TurnRunner {
   let stream = bot_message_stream(to, text)
   let assert Ok(specs) = tools.by_names(test_config(), ["bot_message"])
-  fn(_endpoint, tr, cancel, delivery, _environment, on_event) {
+  fn(_endpoint, tr, cancel, delivery, _environment, call_context, on_event) {
     // The registry's per-thread wrapper must have built the context —
     // a bot thread's runner never runs without one.
     let assert Some(_) = delivery
@@ -310,7 +310,19 @@ fn bot_message_runner(
       }
       on_event(event)
     }
-    case loop.run(specs, 8, stream, tr, cancel, delivery, None, recording) {
+    case
+      loop.run(
+        specs,
+        8,
+        stream,
+        tr,
+        cancel,
+        delivery,
+        None,
+        call_context,
+        recording,
+      )
+    {
       loop.LoopDone(stats, tr) -> thread.StreamDone(stats, tr)
       loop.LoopStopped(tr, usage) -> thread.StreamStopped(tr, usage)
       loop.LoopGuardHit(max, tr, usage) -> thread.StreamGuard(max, tr, usage)
@@ -322,7 +334,7 @@ fn bot_message_runner(
 /// A blocking runner: holds the turn open until cancelled — the busy-target
 /// rig and the mid-turn delivery rig.
 fn blocking_runner() -> thread.TurnRunner {
-  fn(_endpoint, tr, cancel, _delivery, _environment, _on_event) {
+  fn(_endpoint, tr, cancel, _delivery, _environment, _call_context, _on_event) {
     let selector =
       process.new_selector()
       |> process.select_map(cancel, fn(_) { Nil })
@@ -364,7 +376,15 @@ fn create_parent_thread(
       thread.Toolset(
         names: [],
         specs: specs,
-        runner: fn(_endpoint, tr, _cancel, _delivery, _environment, _on_event) {
+        runner: fn(
+          _endpoint,
+          tr,
+          _cancel,
+          _delivery,
+          _environment,
+          _call_context,
+          _on_event,
+        ) {
           thread.StreamDone(completed_stats(), tr)
         },
         utility_runner: fn(_endpoint, _tr, _cancel, _allow_pass) {

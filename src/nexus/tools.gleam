@@ -55,11 +55,16 @@ import nexus/workspace.{type Environment}
 /// SAME registry wrapper — every env tool's only source of routing
 /// (workspace root + thread id); `None` renders an honest tool error,
 /// never a crash (a hand-built test toolset may name env tools).
+/// `call_context` is the trusted-side per-call context (projects plan §4:
+/// active project slug/name, thread id, bot id), injected by the registry's
+/// per-thread runner wrapper and forwarded to tool providers / compiled-in
+/// plugins without ever entering LLM request bytes.
 pub type ToolCtx {
   ToolCtx(
     cancel: Subject(Nil),
     delivery: Option(Delivery),
     environment: Option(Environment),
+    call_context: tool_provider.CallContext,
   )
 }
 
@@ -611,6 +616,7 @@ pub fn foreign_spec(
         timeout_ms: timeout_ms,
         max_output_chars: max_output_chars,
         cancel: ctx.cancel,
+        ctx: ctx.call_context,
         arguments: arguments,
       )
     },

@@ -29,10 +29,16 @@ import nexus/tools/tool_provider.{
 // ---------------------------------------------------------------------------
 
 /// Everything the fake does with a Call. Receives the call's parts
-/// (ref, tool, arguments, reply) INSIDE the actor: reply at once, park
+/// (ref, tool, arguments, ctx, reply) INSIDE the actor: reply at once, park
 /// (do nothing), or hand the parts to the test through a gate.
 pub type OnCall =
-  fn(reference.Reference, String, String, Subject(ToolReply)) -> Nil
+  fn(
+    reference.Reference,
+    String,
+    String,
+    tool_provider.CallContext,
+    Subject(ToolReply),
+  ) -> Nil
 
 type FakeCfg {
   FakeCfg(
@@ -42,27 +48,32 @@ type FakeCfg {
   )
 }
 
+fn handle_fake_msg(
+  cfg: FakeCfg,
+  msg: tool_provider.Msg,
+) -> actor.Next(FakeCfg, tool_provider.Msg) {
+  case msg {
+    ListTools(reply) -> {
+      process.send(reply, Ok(cfg.tools))
+      actor.continue(cfg)
+    }
+    Call(ref, tool, arguments, ctx, reply) -> {
+      cfg.on_call(ref, tool, arguments, ctx, reply)
+      actor.continue(cfg)
+    }
+    Cancelled(ref) -> {
+      cfg.on_cancel(ref)
+      actor.continue(cfg)
+    }
+  }
+}
+
 fn start_fake(
   cfg: FakeCfg,
   name: process.Name(tool_provider.Msg),
 ) -> actor.StartResult(Subject(tool_provider.Msg)) {
   actor.new(cfg)
-  |> actor.on_message(fn(cfg: FakeCfg, msg) {
-    case msg {
-      ListTools(reply) -> {
-        process.send(reply, Ok(cfg.tools))
-        actor.continue(cfg)
-      }
-      Call(ref, tool, arguments, reply) -> {
-        cfg.on_call(ref, tool, arguments, reply)
-        actor.continue(cfg)
-      }
-      Cancelled(ref) -> {
-        cfg.on_cancel(ref)
-        actor.continue(cfg)
-      }
-    }
-  })
+  |> actor.on_message(handle_fake_msg)
   |> actor.named(name)
   |> actor.start
 }
@@ -100,6 +111,7 @@ fn run_in_runner(
       timeout_ms: timeout_ms,
       max_output_chars: 1000,
       cancel: cancel,
+      ctx: tool_provider.empty_call_context(),
       arguments: "{}",
     )
   // The runner owns the subject, so this receive is legal. On the
@@ -289,7 +301,7 @@ pub fn list_tools_round_trip_test() {
     start_fake(
       FakeCfg(
         tools: [def("a"), def("b")],
-        on_call: fn(_, _, _, _) { Nil },
+        on_call: fn(_, _, _, _, _) { Nil },
         on_cancel: noop,
       ),
       name,
@@ -313,7 +325,15 @@ pub fn run_unavailable_without_registration_test() {
   let name = process.new_name("nexus_plugin_ghost")
   let cancel = process.new_subject()
   should.equal(
-    tool_provider.run(name, "fetch", 1000, 100, cancel, "{}"),
+    tool_provider.run(
+      name,
+      "fetch",
+      1000,
+      100,
+      cancel,
+      tool_provider.empty_call_context(),
+      "{}",
+    ),
     Error("tool provider is unavailable"),
   )
 }
@@ -324,7 +344,7 @@ pub fn run_ok_and_err_round_trip_test() {
     start_fake(
       FakeCfg(
         tools: [def("fetch")],
-        on_call: fn(_ref, tool, _args, reply) {
+        on_call: fn(_ref, tool, _args, _ctx, reply) {
           case tool {
             "fetch" -> process.send(reply, tool_provider.ToolOk("did fetch"))
             other ->
@@ -337,12 +357,28 @@ pub fn run_ok_and_err_round_trip_test() {
     )
   let cancel = process.new_subject()
   should.equal(
-    tool_provider.run(name, "fetch", 2000, 100, cancel, "{}"),
+    tool_provider.run(
+      name,
+      "fetch",
+      2000,
+      100,
+      cancel,
+      tool_provider.empty_call_context(),
+      "{}",
+    ),
     Ok("did fetch"),
   )
   // A ToolErr is a failed tool result, not a loop error.
   should.equal(
-    tool_provider.run(name, "bad", 2000, 100, cancel, "{}"),
+    tool_provider.run(
+      name,
+      "bad",
+      2000,
+      100,
+      cancel,
+      tool_provider.empty_call_context(),
+      "{}",
+    ),
     Error("no tool bad"),
   )
 }
@@ -356,14 +392,22 @@ pub fn run_times_out_when_provider_parks_test() {
     start_fake(
       FakeCfg(
         tools: [def("fetch")],
-        on_call: fn(_, _, _, _) { Nil },
+        on_call: fn(_, _, _, _, _) { Nil },
         on_cancel: fn(ref) { process.send(cancels, ref) },
       ),
       name,
     )
   let cancel = process.new_subject()
   should.equal(
-    tool_provider.run(name, "fetch", 150, 1000, cancel, "{}"),
+    tool_provider.run(
+      name,
+      "fetch",
+      150,
+      1000,
+      cancel,
+      tool_provider.empty_call_context(),
+      "{}",
+    ),
     Error("timed out after 150 ms"),
   )
   // The protocol's documented deadline behavior: the provider gets a
@@ -378,7 +422,7 @@ pub fn run_truncates_ok_and_err_test() {
     start_fake(
       FakeCfg(
         tools: [def("fetch")],
-        on_call: fn(_ref, tool, _args, reply) {
+        on_call: fn(_ref, tool, _args, _ctx, reply) {
           case tool {
             "fetch" ->
               process.send(reply, tool_provider.ToolOk(string.repeat("y", 50)))
@@ -393,10 +437,26 @@ pub fn run_truncates_ok_and_err_test() {
     )
   let cancel = process.new_subject()
   let assert Ok(content) =
-    tool_provider.run(name, "fetch", 2000, 10, cancel, "{}")
+    tool_provider.run(
+      name,
+      "fetch",
+      2000,
+      10,
+      cancel,
+      tool_provider.empty_call_context(),
+      "{}",
+    )
   should.be_true(string.contains(content, "truncated at 10 chars"))
   let assert Error(message) =
-    tool_provider.run(name, "bad", 2000, 10, cancel, "{}")
+    tool_provider.run(
+      name,
+      "bad",
+      2000,
+      10,
+      cancel,
+      tool_provider.empty_call_context(),
+      "{}",
+    )
   should.be_true(string.contains(message, "truncated at 10 chars"))
 }
 
@@ -410,7 +470,7 @@ pub fn run_cancel_re_signals_and_notifies_provider_test() {
         tools: [def("fetch")],
         // Hand the call parts to the test and park: the adapter's
         // cancel path must fire while the call is in flight.
-        on_call: fn(ref, _tool, _args, reply) {
+        on_call: fn(ref, _tool, _args, _ctx, reply) {
           process.send(calls, CallParts(ref, reply))
         },
         on_cancel: fn(ref) { process.send(cancels, ref) },
@@ -443,7 +503,7 @@ pub fn run_answers_when_provider_dies_mid_call_test() {
     start_fake(
       FakeCfg(
         tools: [def("fetch")],
-        on_call: fn(ref, _tool, _args, _reply) {
+        on_call: fn(ref, _tool, _args, _ctx, _reply) {
           process.send(calls, CallParts(ref, process.new_subject()))
         },
         on_cancel: noop,
@@ -472,7 +532,7 @@ pub fn run_late_reply_is_inert_test() {
     start_fake(
       FakeCfg(
         tools: [def("fetch")],
-        on_call: fn(ref, _tool, _args, reply) {
+        on_call: fn(ref, _tool, _args, _ctx, reply) {
           process.send(calls, CallParts(ref, reply))
         },
         on_cancel: noop,
@@ -495,7 +555,15 @@ pub fn run_late_reply_is_inert_test() {
   process.send(reply_subject, tool_provider.ToolOk("too late"))
   let cancel2 = process.new_subject()
   should.equal(
-    tool_provider.run(name, "fetch", 150, 100, cancel2, "{}"),
+    tool_provider.run(
+      name,
+      "fetch",
+      150,
+      100,
+      cancel2,
+      tool_provider.empty_call_context(),
+      "{}",
+    ),
     Error("timed out after 150 ms"),
   )
   let assert Ok(CallParts(_, _)) = process.receive(calls, 2000)
@@ -514,22 +582,7 @@ fn start_fake_unnamed(
 ) -> #(Subject(tool_provider.Msg), process.Pid) {
   let assert Ok(started) =
     actor.new(cfg)
-    |> actor.on_message(fn(cfg: FakeCfg, msg: tool_provider.Msg) {
-      case msg {
-        ListTools(reply) -> {
-          process.send(reply, Ok(cfg.tools))
-          actor.continue(cfg)
-        }
-        Call(ref, tool, arguments, reply) -> {
-          cfg.on_call(ref, tool, arguments, reply)
-          actor.continue(cfg)
-        }
-        Cancelled(ref) -> {
-          cfg.on_cancel(ref)
-          actor.continue(cfg)
-        }
-      }
-    })
+    |> actor.on_message(handle_fake_msg)
     |> actor.start
   #(started.data, started.pid)
 }
@@ -553,6 +606,7 @@ fn run_remote_in_runner(
       timeout_ms: timeout_ms,
       max_output_chars: 1000,
       cancel: cancel,
+      ctx: tool_provider.empty_call_context(),
       arguments: "{}",
     )
   let resignalled = case process.receive(cancel, 0) {
@@ -566,7 +620,7 @@ pub fn run_remote_round_trip_test() {
   let plane =
     start_fake_unnamed(FakeCfg(
       tools: [def("fetch")],
-      on_call: fn(_ref, tool, _args, reply) {
+      on_call: fn(_ref, tool, _args, _ctx, reply) {
         case tool {
           "fetch" -> process.send(reply, tool_provider.ToolOk("from the node"))
           other ->
@@ -584,6 +638,7 @@ pub fn run_remote_round_trip_test() {
       timeout_ms: 2000,
       max_output_chars: 100,
       cancel: cancel,
+      ctx: tool_provider.empty_call_context(),
       arguments: "{}",
     ),
     Ok("from the node"),
@@ -596,6 +651,7 @@ pub fn run_remote_round_trip_test() {
       timeout_ms: 2000,
       max_output_chars: 100,
       cancel: cancel,
+      ctx: tool_provider.empty_call_context(),
       arguments: "{}",
     ),
     Error("no tool bad"),
@@ -640,6 +696,7 @@ pub fn run_remote_unavailable_when_owner_is_dead_test() {
       timeout_ms: 2000,
       max_output_chars: 100,
       cancel: cancel,
+      ctx: tool_provider.empty_call_context(),
       arguments: "{}",
     ),
     Error("tool provider is unavailable"),
@@ -653,7 +710,7 @@ pub fn run_remote_cancel_re_signals_and_notifies_provider_test() {
     start_fake_unnamed(
       FakeCfg(
         tools: [def("fetch")],
-        on_call: fn(ref, _tool, _args, reply) {
+        on_call: fn(ref, _tool, _args, _ctx, reply) {
           process.send(calls, CallParts(ref, reply))
         },
         on_cancel: fn(ref) { process.send(cancels, ref) },
@@ -679,7 +736,7 @@ pub fn run_remote_answers_when_owner_dies_mid_call_test() {
   let plane =
     start_fake_unnamed(FakeCfg(
       tools: [def("fetch")],
-      on_call: fn(ref, _tool, _args, _reply) {
+      on_call: fn(ref, _tool, _args, _ctx, _reply) {
         process.send(calls, CallParts(ref, process.new_subject()))
       },
       on_cancel: noop,
@@ -694,4 +751,62 @@ pub fn run_remote_answers_when_owner_dies_mid_call_test() {
   let assert Ok(RunReport(Error("tool provider is unavailable"), False)) =
     process.receive(report, 2000)
   process.trap_exits(False)
+}
+
+pub fn run_and_run_remote_forward_call_context_test() {
+  let seen = process.new_subject()
+  let expected =
+    tool_provider.CallContext(
+      project: Some(tool_provider.ProjectContext(slug: "acme", name: "Acme")),
+      thread_id: Some("s42"),
+      bot_id: Some("b7"),
+    )
+
+  // Named provider via `run`.
+  let name = process.new_name("nexus_plugin_ctx_named")
+  let assert Ok(_) =
+    start_fake(
+      FakeCfg(
+        tools: [def("fetch")],
+        on_call: fn(_ref, _tool, _args, ctx, reply) {
+          process.send(seen, ctx)
+          process.send(reply, tool_provider.ToolOk("ok"))
+        },
+        on_cancel: noop,
+      ),
+      name,
+    )
+
+  let cancel = process.new_subject()
+  should.equal(
+    tool_provider.run(name, "fetch", 2000, 100, cancel, expected, "{}"),
+    Ok("ok"),
+  )
+  should.equal(process.receive(seen, 2000), Ok(expected))
+
+  // Unnamed provider via `run_remote`.
+  let plane =
+    start_fake_unnamed(FakeCfg(
+      tools: [def("fetch")],
+      on_call: fn(_ref, _tool, _args, ctx, reply) {
+        process.send(seen, ctx)
+        process.send(reply, tool_provider.ToolOk("remote ok"))
+      },
+      on_cancel: noop,
+    ))
+
+  should.equal(
+    tool_provider.run_remote(
+      provider: plane.0,
+      owner: plane.1,
+      tool: "fetch",
+      timeout_ms: 2000,
+      max_output_chars: 100,
+      cancel: cancel,
+      ctx: expected,
+      arguments: "{}",
+    ),
+    Ok("remote ok"),
+  )
+  should.equal(process.receive(seen, 2000), Ok(expected))
 }

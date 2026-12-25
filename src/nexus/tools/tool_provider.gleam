@@ -84,6 +84,30 @@ pub type ToolReply {
   ToolErr(message: String)
 }
 
+/// Project provenance for a tool call (`docs/plans/projects.md` §4):
+/// `slug` is the immutable partition key; `name` is the display name
+/// resolved at turn time (falling back to `slug` when the project
+/// cannot be resolved, e.g. deleted or registry unavailable).
+pub type ProjectContext {
+  ProjectContext(slug: String, name: String)
+}
+
+/// Trusted-side per-call context delivered to compiled-in plugins and
+/// tool providers (`docs/plans/projects.md` §4). Never supplied by the
+/// LLM and never encoded into LLM request bytes.
+pub type CallContext {
+  CallContext(
+    project: Option(ProjectContext),
+    thread_id: Option(String),
+    bot_id: Option(String),
+  )
+}
+
+/// Empty call context (unassigned thread, no thread/bot metadata).
+pub fn empty_call_context() -> CallContext {
+  CallContext(project: None, thread_id: None, bot_id: None)
+}
+
 /// A tier-1 plugin DECLARATION (the vocabulary; the actor that runs it
 /// lives in `nexus/tools/plugin`). One synchronous `call` fn serves every
 /// tool — dispatch by `tool` name is the plugin's business — and the
@@ -97,7 +121,7 @@ pub type Plugin {
   Plugin(
     name: String,
     tools: List(ToolDef),
-    call: fn(String, String) -> Result(String, String),
+    call: fn(CallContext, String, String) -> Result(String, String),
     timeout_ms: Option(Int),
   )
 }
@@ -168,6 +192,7 @@ pub type Msg {
     ref: Reference,
     tool: String,
     arguments: String,
+    ctx: CallContext,
     reply: Subject(ToolReply),
   )
   Cancelled(ref: Reference)
@@ -438,6 +463,7 @@ pub fn run(
   timeout_ms timeout_ms: Int,
   max_output_chars max_output_chars: Int,
   cancel cancel: Subject(Nil),
+  ctx ctx: CallContext,
   arguments arguments: String,
 ) -> Result(String, String) {
   case process.named(provider) {
@@ -447,7 +473,7 @@ pub fn run(
       let ref = reference.new()
       let mon = process.monitor(pid)
       let subject = process.named_subject(provider)
-      case try_send(subject, Call(ref, tool, arguments, reply)) {
+      case try_send(subject, Call(ref, tool, arguments, ctx, reply)) {
         // The provider died between the liveness check and the
         // dispatch (name unregistered): same honest answer as the
         // entry check, and the monitor is demonitored first so a
@@ -490,6 +516,7 @@ pub fn run_remote(
   timeout_ms timeout_ms: Int,
   max_output_chars max_output_chars: Int,
   cancel cancel: Subject(Nil),
+  ctx ctx: CallContext,
   arguments arguments: String,
 ) -> Result(String, String) {
   case process.is_alive(owner) {
@@ -498,7 +525,7 @@ pub fn run_remote(
       let reply = process.new_subject()
       let ref = reference.new()
       let mon = process.monitor(owner)
-      process.send(provider, Call(ref, tool, arguments, reply))
+      process.send(provider, Call(ref, tool, arguments, ctx, reply))
       select(provider, ref, mon, reply, cancel, timeout_ms, max_output_chars)
     }
   }

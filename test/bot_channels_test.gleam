@@ -229,7 +229,15 @@ fn create_parent_thread(booted: Booted, bot_id: String) -> String {
       thread.Toolset(
         names: [],
         specs: specs,
-        runner: fn(_endpoint, tr, _cancel, _delivery, _environment, _on_event) {
+        runner: fn(
+          _endpoint,
+          tr,
+          _cancel,
+          _delivery,
+          _environment,
+          _call_context,
+          _on_event,
+        ) {
           thread.StreamDone(
             openai.StreamStats(
               ttft_ms: Some(10),
@@ -270,7 +278,7 @@ fn create_parent_thread(booted: Booted, bot_id: String) -> String {
 /// gated_runner pattern in thread_test.gleam — a spawned worker cannot
 /// receive on a subject owned by the calling process).
 fn gated_runner(gate_request: Subject(Subject(Nil))) -> thread.TurnRunner {
-  fn(_endpoint, tr, _cancel, _delivery, _environment, _on_event) {
+  fn(_endpoint, tr, _cancel, _delivery, _environment, _call_context, _on_event) {
     let gate = process.new_subject()
     process.send(gate_request, gate)
     let _ = process.receive(gate, 30_000)

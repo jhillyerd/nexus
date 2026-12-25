@@ -385,6 +385,7 @@ pub type TurnRunner =
     Subject(Nil),
     Option(delivery.Delivery),
     Option(Environment),
+    tool_provider.CallContext,
     fn(loop.LoopEvent) -> Nil,
   ) -> TurnOutcome
 
@@ -1198,7 +1199,7 @@ pub fn agent_runner(
   max_iterations: Int,
   specs: List(tools.ToolSpec),
 ) -> TurnRunner {
-  fn(endpoint, tr, cancel, delivery, environment, on_event) {
+  fn(endpoint, tr, cancel, delivery, environment, call_context, on_event) {
     case
       loop.run(
         specs,
@@ -1211,6 +1212,7 @@ pub fn agent_runner(
         cancel,
         delivery,
         environment,
+        call_context,
         on_event,
       )
     {
@@ -2450,7 +2452,16 @@ fn start_send_turn(
               // env-carrying threads (environments Phase 1), both of
               // which ignore these arguments and build their own
               // contexts from the thread's frozen values.
-              let outcome = runner(endpoint, tr, cancel, None, None, on_event)
+              let outcome =
+                runner(
+                  endpoint,
+                  tr,
+                  cancel,
+                  None,
+                  None,
+                  tool_provider.empty_call_context(),
+                  on_event,
+                )
               process.send(self, WorkerDone(pid, outcome))
             })
           let monitor = process.monitor(worker)
@@ -3439,7 +3450,16 @@ fn retry_overflow_turn(state: State) -> actor.Next(State, Msg) {
           let on_event = fn(event) {
             process.send(self, WorkerEvent(pid, event))
           }
-          let outcome = runner(endpoint, tr, cancel, None, None, on_event)
+          let outcome =
+            runner(
+              endpoint,
+              tr,
+              cancel,
+              None,
+              None,
+              tool_provider.empty_call_context(),
+              on_event,
+            )
           process.send(self, WorkerDone(pid, outcome))
         })
       let monitor = process.monitor(worker)

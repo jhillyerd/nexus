@@ -721,7 +721,7 @@ fn handle_provider(
   msg: tool_provider.Msg,
 ) -> actor.Next(State, Msg) {
   case msg {
-    tool_provider.Call(ref, tool, arguments, reply) ->
+    tool_provider.Call(ref, tool, arguments, _ctx, reply) ->
       case node_protocol.valid_arguments(arguments) {
         False -> {
           process.send(

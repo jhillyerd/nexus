@@ -8,7 +8,7 @@
 //// One deliberately boring tool (`echo`) so the reference shows the
 //// whole shape without burying it in behaviour: a `plugin.Plugin` is
 //// just a name, ToolDefs (unqualified names + raw schema text), and a
-//// call fn from (tool, arguments) to plain-text result. The SDK builds
+//// call fn from (call_context, tool, arguments) to plain-text result. The SDK builds
 //// the actor; nothing here touches processes or the catalog.
 
 import gleam/dynamic/decode
@@ -54,7 +54,11 @@ pub fn plugin() -> tool_provider.Plugin {
   )
 }
 
-fn run(tool: String, arguments: String) -> Result(String, String) {
+fn run(
+  _ctx: tool_provider.CallContext,
+  tool: String,
+  arguments: String,
+) -> Result(String, String) {
   case tool {
     "echo" -> {
       let decoder = {

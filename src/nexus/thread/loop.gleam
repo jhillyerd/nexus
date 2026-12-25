@@ -39,6 +39,7 @@ import nexus/thread/delivery
 import nexus/thread/tool_calls.{type Accumulator}
 import nexus/thread/transcript.{type Options, type Transcript}
 import nexus/tools.{type ToolSpec}
+import nexus/tools/tool_provider.{type CallContext}
 import nexus/workspace.{type Environment}
 
 @external(erlang, "nexus_loop_ffi", "cell_init")
@@ -160,6 +161,7 @@ pub fn run(
   cancel: Subject(Nil),
   delivery: Option(delivery.Delivery),
   environment: Option(Environment),
+  call_context: CallContext,
   on_event: fn(LoopEvent) -> Nil,
 ) -> LoopOutcome {
   cell_init()
@@ -171,6 +173,7 @@ pub fn run(
     cancel,
     delivery,
     environment,
+    call_context,
     on_event,
     1,
     StatsAcc(None, 0, 0, 0, 0, 0, 0, False, None),
@@ -199,6 +202,7 @@ fn iterate(
   cancel,
   delivery,
   environment,
+  call_context,
   on_event,
   iteration,
   stats: StatsAcc,
@@ -247,6 +251,7 @@ fn iterate(
                   cancel,
                   delivery,
                   environment,
+                  call_context,
                   assembled,
                   flushed_at,
                   on_event,
@@ -267,6 +272,7 @@ fn iterate(
                     cancel,
                     delivery,
                     environment,
+                    call_context,
                     on_event,
                     iteration + 1,
                     stats,
@@ -399,6 +405,7 @@ fn execute_all(
   cancel: Subject(Nil),
   delivery: Option(delivery.Delivery),
   environment: Option(workspace.Environment),
+  call_context: CallContext,
   assembled: List(tool_calls.ToolCall),
   flushed_at: Int,
   on_event: fn(LoopEvent) -> Nil,
@@ -412,7 +419,9 @@ fn execute_all(
   // per-thread identity, built by the registry's runner wrapper.
   // `environment` rides beside it too (environments plan Phase 1):
   // every env tool executor's routing, built by the same wrapper.
-  let ctx = tools.ToolCtx(cancel:, delivery:, environment:)
+  // `call_context` rides beside them (projects plan §4): trusted-side
+  // project/thread/bot provenance for compiled-in plugins.
+  let ctx = tools.ToolCtx(cancel:, delivery:, environment:, call_context:)
   let stamped = Some(flushed_at)
   let state =
     list.fold(assembled, ExecRunning(tr), fn(state, call: tool_calls.ToolCall) {

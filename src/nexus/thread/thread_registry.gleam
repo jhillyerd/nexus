@@ -1672,6 +1672,17 @@ fn finish_start_new_thread(
       )
     False -> spec
   }
+  let spec =
+    thread.ThreadSpec(
+      ..spec,
+      toolset: call_context_toolset(
+        state.projects_name,
+        spec.toolset,
+        id,
+        meta.bot_id,
+        meta.project_slug,
+      ),
+    )
   // The channel-persistence refusal (bot-channels plan, #123;
   // CodeRabbit PR review on #137) + project-persistence refusal (projects plan,
   // Phase 2): a channel or project thread whose insert failed (e.g. concurrent
@@ -2377,7 +2388,32 @@ fn handle_rest(state: State, msg: Msg) -> actor.Next(State, Msg) {
         }
       }
       let scrub_record = fn(record: Record) {
-        Record(..record, meta: scrub(record.meta))
+        case record.meta.bot_id {
+          Some(bot_id) if bot_id == id -> {
+            let wrapped =
+              call_context_toolset(
+                state.projects_name,
+                record.spec.toolset,
+                record.id,
+                None,
+                record.meta.project_slug,
+              )
+            case record.start_error {
+              None -> {
+                let _ =
+                  try_send_named(record.name, thread.UpdateToolset(wrapped))
+                Nil
+              }
+              Some(_) -> Nil
+            }
+            Record(
+              ..record,
+              meta: thread.ThreadMeta(..record.meta, bot_id: None),
+              spec: thread.ThreadSpec(..record.spec, toolset: wrapped),
+            )
+          }
+          _ -> record
+        }
       }
       let threads =
         state.threads
@@ -3117,6 +3153,14 @@ fn lazy_start(state: State, summary: StoredSummary) -> Resolved {
               )
             None -> resolved
           }
+          let toolset =
+            call_context_toolset(
+              state.projects_name,
+              toolset,
+              summary.id,
+              summary.meta.bot_id,
+              summary.meta.project_slug,
+            )
           case rebuild_transcript(state, summary.id) {
             Error(error) -> {
               log_store_error("lazy_start " <> summary.id, error)
@@ -4357,6 +4401,7 @@ fn env_toolset(
           timeout_ms: timeout_ms,
           max_output_chars: max_output_bytes,
           cancel: cancel,
+          ctx: tool_provider.empty_call_context(),
           arguments: arguments,
         )
       Error(reason) -> Error(reason)
@@ -4364,7 +4409,15 @@ fn env_toolset(
   }
   thread.Toolset(
     ..toolset,
-    runner: fn(endpoint, tr, cancel, delivery, _environment, on_event) {
+    runner: fn(
+      endpoint,
+      tr,
+      cancel,
+      delivery,
+      _environment,
+      call_context,
+      on_event,
+    ) {
       let #(live_net, live_domains) =
         workspace_net_ask(bots_name, bot_id, fallback_net, fallback_domains)
       let env_net = case live_net {
@@ -4387,6 +4440,7 @@ fn env_toolset(
           roster: workspace.attached_targets(),
           remote: Some(router),
         )),
+        call_context,
         on_event,
       )
     },
@@ -4489,7 +4543,15 @@ fn delivery_toolset(
   let list_bots = fn() { list_bots_ask(bots_name) }
   thread.Toolset(
     ..toolset,
-    runner: fn(endpoint, tr, cancel, _delivery, environment, on_event) {
+    runner: fn(
+      endpoint,
+      tr,
+      cancel,
+      _delivery,
+      environment,
+      call_context,
+      on_event,
+    ) {
       let ctx =
         delivery.Delivery(
           thread_id: thread_id,
@@ -4499,9 +4561,76 @@ fn delivery_toolset(
           sender_name: sender_name,
           list_bots: list_bots,
         )
-      base(endpoint, tr, cancel, Some(ctx), environment, on_event)
+      base(endpoint, tr, cancel, Some(ctx), environment, call_context, on_event)
     },
   )
+}
+
+/// Wrap a toolset bundle's turn fn with THIS thread's trusted-side
+/// `CallContext` (`docs/plans/projects.md` §4). Resolves the project's
+/// current display `name` from `project_registry` at turn start (falling
+/// back to `slug` if the project registry is absent or unreachable so the
+/// immutable partition key is never lost). Take `projects_name` directly —
+/// NEVER `state: State` (same closure-DAG rule as `delivery_toolset`).
+fn call_context_toolset(
+  projects_name: Option(process.Name(project_registry.Msg)),
+  toolset: thread.Toolset,
+  thread_id: String,
+  bot_id: Option(String),
+  project_slug: Option(String),
+) -> thread.Toolset {
+  let base = toolset.runner
+  thread.Toolset(
+    ..toolset,
+    runner: fn(
+      endpoint,
+      tr,
+      cancel,
+      delivery,
+      environment,
+      incoming: tool_provider.CallContext,
+      on_event,
+    ) {
+      let ctx = case incoming.thread_id {
+        // Already populated by an outer `call_context_toolset` re-wrap (e.g.
+        // `BotDeleted` scrubbing `bot_id` on a live actor): preserve it.
+        Some(_) -> incoming
+        None ->
+          tool_provider.CallContext(
+            project: project_context_ask(projects_name, project_slug),
+            thread_id: Some(thread_id),
+            bot_id: bot_id,
+          )
+      }
+      base(endpoint, tr, cancel, delivery, environment, ctx, on_event)
+    },
+  )
+}
+
+fn project_context_ask(
+  projects_name: Option(process.Name(project_registry.Msg)),
+  project_slug: Option(String),
+) -> Option(tool_provider.ProjectContext) {
+  case project_slug {
+    None -> None
+    Some(slug) -> {
+      let name = case projects_name {
+        None -> slug
+        Some(reg_name) -> {
+          let reply = process.new_subject()
+          case try_send_named(reg_name, project_registry.Get(slug, reply)) {
+            False -> slug
+            True ->
+              case process.receive(reply, delivery_ask_timeout_ms) {
+                Ok(Ok(proj)) -> proj.name
+                _ -> slug
+              }
+          }
+        }
+      }
+      Some(tool_provider.ProjectContext(slug: slug, name: name))
+    }
+  }
 }
 
 /// The initiating user message's sidecar depth: the LAST user message's
@@ -4845,6 +4974,14 @@ fn refresh_live_threads(
                 )
               _, _ -> wrapped
             }
+            let wrapped =
+              call_context_toolset(
+                acc.projects_name,
+                wrapped,
+                record.id,
+                record.meta.bot_id,
+                record.meta.project_slug,
+              )
             let updated_spec =
               thread.ThreadSpec(..record.spec, toolset: wrapped)
             let updated_record = Record(..record, spec: updated_spec)
