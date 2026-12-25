@@ -2043,38 +2043,52 @@ pub fn mobile_thread_view_consistency_css_test() {
     "#app .tool-pop > header, #app .info-pop > header { padding-right: 3.25rem; }",
   ))
 
-  let assert Ok(#(desktop, mobile_rest)) =
+  let assert Ok(#(desktop, after_900)) =
     string.split_once(html, "@media (max-width: 900px) {")
+  let assert Ok(#(mobile_900, after_touch)) =
+    string.split_once(after_900, "@media (hover: none) and (pointer: coarse) {")
+  let assert Ok(#(touch_only, after_560)) =
+    string.split_once(after_touch, "@media (max-width: 560px) {")
+  let assert Ok(#(narrow_560, _)) = string.split_once(after_560, "</style>")
+
   should.be_false(string.contains(desktop, "field-sizing: content;"))
-  should.be_true(string.contains(mobile_rest, "field-sizing: content;"))
-  should.be_true(string.contains(mobile_rest, "env(safe-area-inset-top)"))
-  should.be_true(string.contains(mobile_rest, "env(safe-area-inset-bottom)"))
+  should.be_true(string.contains(mobile_900, "field-sizing: content;"))
+  should.be_true(string.contains(mobile_900, "env(safe-area-inset-top)"))
+  should.be_true(string.contains(mobile_900, "env(safe-area-inset-bottom)"))
   should.be_true(string.contains(
-    mobile_rest,
+    mobile_900,
     "#log { padding: .75rem max(.75rem, env(safe-area-inset-right)) .75rem max(.75rem, env(safe-area-inset-left)); }",
   ))
   should.be_true(string.contains(
-    mobile_rest,
+    mobile_900,
+    "#loop-status, #read-only-bar, #archived-bar, #archive-undo, #readonly-role-bar,\n  .offline-banner, #composer-bot, #composer, #composer-hints {\n    padding-left: max(.75rem, env(safe-area-inset-left));\n    padding-right: max(.75rem, env(safe-area-inset-right));\n  }",
+  ))
+  should.be_true(string.contains(
+    mobile_900,
     "#app #jump-latest { right: max(.75rem, env(safe-area-inset-right)); bottom: .65rem; }",
   ))
   should.be_true(string.contains(
-    mobile_rest,
+    mobile_900,
+    "padding-left: max(.75rem, env(safe-area-inset-left));",
+  ))
+  should.be_true(string.contains(
+    mobile_900,
     ".turn.user { max-width: min(46rem, 88%); }",
   ))
   should.be_true(string.contains(
-    mobile_rest,
+    mobile_900,
     "#composer .buttons { flex-direction: row; align-items: center; gap: .35rem; }",
   ))
   should.be_true(string.contains(
-    mobile_rest,
+    mobile_900,
     "#app #composer textarea, #app .filter-box input { font-size: 16px; }",
   ))
   should.be_true(string.contains(
-    mobile_rest,
-    "@media (hover: none) and (pointer: coarse) {\n  #app .shortcuts-legend { display: none; }\n}",
+    touch_only,
+    "#app .shortcuts-legend { display: none; }",
   ))
   should.be_true(string.contains(
-    mobile_rest,
+    narrow_560,
     "#app .info-pop .kv { flex-direction: column; align-items: stretch; gap: .12rem; }",
   ))
 }
