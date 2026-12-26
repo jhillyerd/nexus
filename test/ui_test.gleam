@@ -25,6 +25,8 @@ import nexus/llm/openai
 import nexus/llm/provider
 import nexus/llm/provider_registry
 import nexus/node
+import nexus/project
+import nexus/project_registry
 import nexus/store
 import nexus/support/log
 import nexus/support/timing
@@ -73,6 +75,22 @@ fn stub_mcp() -> process.Subject(mcp_registry.Msg) {
   started.data
 }
 
+fn stub_projects() -> process.Subject(project_registry.Msg) {
+  let assert Ok(started) =
+    actor.new(Nil)
+    |> actor.on_message(fn(state, msg) {
+      case msg {
+        project_registry.List(reply) -> process.send(reply, Ok([]))
+        project_registry.Get(_, reply) ->
+          process.send(reply, Error(project_registry.Unknown))
+        _ -> Nil
+      }
+      actor.continue(state)
+    })
+    |> actor.start
+  started.data
+}
+
 fn test_admin_principal() -> auth.Principal {
   auth.Principal(
     account_id: Some("acct_test_admin"),
@@ -91,6 +109,7 @@ fn new_model() -> ui.Model {
       bots: process.new_subject(),
       plugins: process.new_subject(),
       mcp: process.new_subject(),
+      projects: process.new_subject(),
       models_timeout_ms: 60_000,
       thread: None,
       settings_tab: None,
@@ -111,6 +130,7 @@ fn new_model_with_thread(id: Option(String)) -> ui.Model {
       bots: process.new_subject(),
       plugins: process.new_subject(),
       mcp: process.new_subject(),
+      projects: process.new_subject(),
       models_timeout_ms: 60_000,
       thread: id,
       settings_tab: None,
@@ -3344,6 +3364,7 @@ pub fn meta_updated_refreshes_sidebar_test() {
         bots: bots,
         plugins: stub_plugins(),
         mcp: stub_mcp(),
+        projects: stub_projects(),
         models_timeout_ms: 60_000,
         thread: None,
         settings_tab: None,
@@ -3504,6 +3525,7 @@ pub fn send_moves_previous_day_row_into_today_immediately_test() {
         bots: bots,
         plugins: stub_plugins(),
         mcp: stub_mcp(),
+        projects: stub_projects(),
         models_timeout_ms: 60_000,
         thread: Some("s-old"),
         settings_tab: None,
@@ -3612,6 +3634,7 @@ pub fn connect_with_configured_provider_never_notes_no_provider_test() {
         bots: bots,
         plugins: stub_plugins(),
         mcp: stub_mcp(),
+        projects: stub_projects(),
         models_timeout_ms: 60_000,
         thread: None,
         settings_tab: None,
@@ -3794,6 +3817,7 @@ pub fn thread_switch_drops_left_thread_stream_test() {
         bots: bots,
         plugins: stub_plugins(),
         mcp: stub_mcp(),
+        projects: stub_projects(),
         models_timeout_ms: 60_000,
         thread: Some(a.id),
         settings_tab: None,
@@ -3894,6 +3918,7 @@ pub fn meta_updated_from_other_thread_refreshes_sidebar_test() {
         bots: bots,
         plugins: stub_plugins(),
         mcp: stub_mcp(),
+        projects: stub_projects(),
         models_timeout_ms: 60_000,
         thread: Some(a.id),
         settings_tab: None,
@@ -4708,6 +4733,7 @@ pub fn bot_picker_submit_roundtrip_test() {
         bots: bots,
         plugins: stub_plugins(),
         mcp: stub_mcp(),
+        projects: stub_projects(),
         models_timeout_ms: 60_000,
         thread: None,
         settings_tab: None,
@@ -5724,6 +5750,7 @@ fn boot_create_runtime(
         bots: bots,
         plugins: stub_plugins(),
         mcp: stub_mcp(),
+        projects: stub_projects(),
         models_timeout_ms: 60_000,
         thread: None,
         settings_tab: None,
@@ -12309,6 +12336,7 @@ pub fn settings_plugins_errors_refresh_bot_catalog_and_hostile_text_test() {
       process.new_subject(),
       process.new_subject(),
       process.new_subject(),
+      process.new_subject(),
       1000,
     )
   after_toggle.bot_tools |> should.equal(ui_settings.ToolCatalogIdle)
@@ -12535,6 +12563,7 @@ pub fn settings_mcp_tab_renders_crud_dialogs_and_hostile_text_test() {
       ui_settings.McpToggled("github", False, Ok(github)),
       test_admin_principal(),
       store_mock.seam(store_mock.start()),
+      process.new_subject(),
       process.new_subject(),
       process.new_subject(),
       process.new_subject(),
@@ -12785,6 +12814,7 @@ pub fn settings_mcp_http_form_parsing_and_validation_test() {
       process.new_subject(),
       process.new_subject(),
       process.new_subject(),
+      process.new_subject(),
       1000,
     )
   after_add.mcp_open |> should.equal(False)
@@ -12843,6 +12873,7 @@ pub fn settings_mcp_http_form_parsing_and_validation_test() {
       ui_settings.McpUpdated("remote_http", Ok(remote_http)),
       test_admin_principal(),
       store_mock.seam(store_mock.start()),
+      process.new_subject(),
       process.new_subject(),
       process.new_subject(),
       process.new_subject(),
@@ -13116,6 +13147,7 @@ pub fn settings_mcp_oauth_ui_flows_and_no_secret_leak_test() {
       process.new_subject(),
       process.new_subject(),
       process.new_subject(),
+      process.new_subject(),
       1000,
     )
   after_req.pending_op
@@ -13135,6 +13167,7 @@ pub fn settings_mcp_oauth_ui_flows_and_no_secret_leak_test() {
       ),
       test_admin_principal(),
       store_mock.seam(store_mock.start()),
+      process.new_subject(),
       process.new_subject(),
       process.new_subject(),
       process.new_subject(),
@@ -13160,6 +13193,7 @@ pub fn settings_mcp_oauth_ui_flows_and_no_secret_leak_test() {
       bots: process.new_subject(),
       plugins: process.new_subject(),
       mcp: process.new_subject(),
+      projects: process.new_subject(),
       models_timeout_ms: 60_000,
       thread: None,
       settings_tab: Some(ui_settings.McpTab),
@@ -13183,6 +13217,7 @@ pub fn settings_mcp_oauth_ui_flows_and_no_secret_leak_test() {
       bots: process.new_subject(),
       plugins: process.new_subject(),
       mcp: process.new_subject(),
+      projects: process.new_subject(),
       models_timeout_ms: 60_000,
       thread: None,
       settings_tab: Some(ui_settings.McpTab),
@@ -13466,6 +13501,7 @@ fn new_model_with_role(role: auth.Role, username: String) -> ui.Model {
       bots: process.new_subject(),
       plugins: process.new_subject(),
       mcp: process.new_subject(),
+      projects: process.new_subject(),
       models_timeout_ms: 60_000,
       thread: None,
       settings_tab: None,
@@ -13758,12 +13794,14 @@ pub fn settings_shell_remediation_headers_scroll_mobile_nav_and_tokens_test() {
       model.principal,
       model.provider_list,
       model.bot_list,
+      model.project_list,
       model.plugin_list,
       model.mcp_list,
       model.account_list,
       model.api_key_list,
       model.providers_seen,
       model.bots_seen,
+      model.projects_seen,
       model.plugins_seen,
       model.mcp_seen,
       model.accounts_seen,
@@ -15746,4 +15784,339 @@ pub fn settings_critique_r4_f1_to_f5_test() {
     |> view_string
   should_contain(users_html, "class=\"badge ok\">active</span>")
   should_contain(users_html, "class=\"badge\">you</span>")
+}
+
+/// Projects Phase 4 — Settings → Projects tab (`docs/plans/completed/projects.md`):
+/// - Tab rail entry, empty/failed/populated states, hostile-text escaping.
+/// - Add form auto-suggests immutable slug from name until manually edited,
+///   highlights invalid fields inline, and closes on success.
+/// - Edit form shows immutable slug disabled, validates blank name inline.
+/// - Archive/restore badges and two-step delete confirmation warning about
+///   read-only archival and workspace deletion.
+pub fn projects_settings_tab_crud_and_hostile_text_test() {
+  ui_settings.parse_tab("projects")
+  |> should.equal(Some(ui_settings.ProjectsTab))
+
+  let hostile =
+    project.Project(
+      slug: "launch-q3",
+      name: "Launch <script>alert(1)</script>",
+      brief: "Context <img src=x onerror=alert(2)>",
+      archived_at: None,
+      created_at: 1_700_000_000,
+      updated_at: 1_700_000_000,
+    )
+  let archived_proj =
+    project.Project(
+      slug: "old-ops",
+      name: "Old Ops",
+      brief: "",
+      archived_at: Some(1_700_000_100),
+      created_at: 1_700_000_000,
+      updated_at: 1_700_000_100,
+    )
+
+  // Empty settled state on Projects tab.
+  let empty_model =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProjectsTab)))
+    |> step(ui.ProjectsLoaded(2, []))
+  let empty_html = view_string(empty_model)
+  should_contain(empty_html, "id=\"tab-projects\"")
+  should_contain(empty_html, "id=\"projects-panel\"")
+  should_contain(empty_html, "id=\"add-project\"")
+  should_contain(empty_html, "No projects yet.")
+
+  // Load-failed state renders Retry button.
+  let failed_html =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.ProjectsTab)))
+    |> step(ui.ProjectsFailed(2, "project registry is unavailable"))
+    |> view_string
+  should_contain(failed_html, "Projects could not be loaded.")
+  should_contain(failed_html, "id=\"retry-projects-load\"")
+
+  // Populated list escapes hostile text and marks archived projects.
+  let populated =
+    empty_model
+    |> step(ui.ProjectsLoaded(2, [hostile, archived_proj]))
+  let pop_html = view_string(populated)
+  should_contain(pop_html, "Launch &lt;script&gt;alert(1)&lt;/script&gt;")
+  should_not_contain(pop_html, "<script>alert(1)</script>")
+  should_contain(pop_html, "Context &lt;img src=x onerror=alert(2)&gt;")
+  should_not_contain(pop_html, "<img src=x")
+  should_contain(pop_html, "slug: launch-q3 · projects/launch-q3")
+  should_contain(pop_html, ">archived</span>")
+
+  // Add project form: name auto-suggests slug until slug is manually edited.
+  let add_typed =
+    populated
+    |> step(ui.Settings(ui_settings.ProjectAddToggled))
+    |> step(ui.Settings(ui_settings.ProjectAddNameTyped("Launch Q3!")))
+  add_typed.settings.project_add_slug_draft |> should.equal("launch-q3")
+  add_typed.settings.project_add_slug_touched |> should.equal(False)
+  let add_custom =
+    add_typed
+    |> step(ui.Settings(ui_settings.ProjectAddSlugTyped("custom-slug")))
+    |> step(ui.Settings(ui_settings.ProjectAddNameTyped("Renamed Title")))
+  add_custom.settings.project_add_slug_draft |> should.equal("custom-slug")
+  add_custom.settings.project_add_slug_touched |> should.equal(True)
+
+  // Validation error keeps add form open and highlights the slug field.
+  let add_err =
+    add_custom
+    |> step(
+      ui.Settings(
+        ui_settings.ProjectCreated(Error(project_registry.DuplicateSlug)),
+      ),
+    )
+  add_err.settings.projects_open |> should.equal(True)
+  add_err.settings.project_invalid_field
+  |> should.equal(Some(ui_settings.ProjectSlugField))
+  let add_err_html = view_string(add_err)
+  should_contain(add_err_html, "id=\"add-project-slug-err\"")
+  should_contain(add_err_html, "aria-invalid=\"true\"")
+
+  // Successful create closes form, emits ProjectsChanged, and shows status.
+  let #(after_create, _eff, create_sigs) =
+    ui_settings.update(
+      add_err.settings,
+      ui_settings.ProjectCreated(Ok(hostile)),
+      test_admin_principal(),
+      store_mock.seam(store_mock.start()),
+      process.new_subject(),
+      process.new_subject(),
+      process.new_subject(),
+      process.new_subject(),
+      process.new_subject(),
+      1000,
+    )
+  after_create.projects_open |> should.equal(False)
+  should.be_true(list.contains(create_sigs, ui_settings.ProjectsChanged))
+
+  // Edit form renders immutable slug disabled and rejects blank name inline.
+  let edit_err =
+    populated
+    |> step(ui.Settings(ui_settings.ProjectEditToggled("launch-q3")))
+    |> step(
+      ui.Settings(ui_settings.ProjectEditSubmitted("launch-q3", "   ", "brief")),
+    )
+  edit_err.settings.project_edit |> should.equal(Some("launch-q3"))
+  edit_err.settings.project_invalid_field
+  |> should.equal(Some(ui_settings.ProjectNameField))
+  let edit_html = view_string(edit_err)
+  should_contain(edit_html, "id=\"edit-project-slug\"")
+  should_contain(edit_html, "id=\"edit-project-name-err\"")
+
+  // Delete confirmation warns about read-only archival and workspace deletion,
+  // using the shared `.confirm-delete` contract + `keep_button`.
+  let del_confirm =
+    populated
+    |> step(ui.Settings(ui_settings.ProjectDeleteRequested("launch-q3")))
+  let del_html = view_string(del_confirm)
+  should_contain(del_html, "class=\"confirm-delete\"")
+  should_contain(del_html, "data-confirm-cancel")
+  should_contain(del_html, "Its threads will be archived read-only")
+  should_contain(del_html, "projects/launch-q3")
+  should_contain(del_html, "Delete project")
+
+  // Settled delete emits ProjectsChanged and ProjectDeleted(slug).
+  let #(after_del, _del_eff, del_sigs) =
+    ui_settings.update(
+      del_confirm.settings,
+      ui_settings.ProjectDeletedOk("launch-q3", "Launch Q3"),
+      test_admin_principal(),
+      store_mock.seam(store_mock.start()),
+      process.new_subject(),
+      process.new_subject(),
+      process.new_subject(),
+      process.new_subject(),
+      process.new_subject(),
+      1000,
+    )
+  after_del.project_confirm |> should.equal(None)
+  should.be_true(list.contains(del_sigs, ui_settings.ProjectsChanged))
+  should.be_true(list.contains(
+    del_sigs,
+    ui_settings.ProjectDeleted("launch-q3"),
+  ))
+}
+
+/// Projects Phase 4 — Sidebar project filter, thread/header badges, and
+/// compose-new project picker (`docs/plans/completed/projects.md`).
+pub fn projects_sidebar_filter_badges_and_compose_picker_test() {
+  let alpha =
+    project.Project(
+      slug: "alpha",
+      name: "Alpha Team",
+      brief: "Shared alpha brief",
+      archived_at: None,
+      created_at: 1_700_000_000,
+      updated_at: 1_700_000_000,
+    )
+  let archived_beta =
+    project.Project(
+      slug: "beta",
+      name: "Beta Archive",
+      brief: "",
+      archived_at: Some(1_700_000_100),
+      created_at: 1_700_000_000,
+      updated_at: 1_700_000_100,
+    )
+  let helper_bot =
+    bot.Bot(
+      id: "bot_1",
+      name: "Helper",
+      description: "",
+      provider_id: "p1",
+      model: "gpt-4o",
+      system_prompt: None,
+      tools: None,
+      mcp_servers: [],
+      context_window: None,
+      allow_inbound: True,
+      workspace_mode: bot.WorkspaceThread,
+      workspace_net: bot.NetNone,
+      workspace_domains: [],
+      created_at: 1_700_000_000,
+      updated_at: 1_700_000_000,
+    )
+  let t_alpha =
+    thread.ThreadSummary(
+      ..summary("t-alpha", False),
+      title: "Alpha discussion",
+      project_slug: Some("alpha"),
+    )
+  let t_none =
+    thread.ThreadSummary(
+      ..summary("t-none", False),
+      title: "Solo chat",
+      project_slug: None,
+    )
+
+  let base =
+    new_model()
+    |> step(ui.BotsLoaded([helper_bot]))
+    |> step(ui.ProjectsLoaded(0, [alpha, archived_beta]))
+    |> step(ui.ThreadsLoaded([t_alpha, t_none]))
+
+  // All projects: both rows appear, alpha row & header show project badge.
+  let all_html = view_string(base)
+  should_contain(all_html, "id=\"project-filter\"")
+  should_contain(all_html, "Alpha discussion")
+  should_contain(all_html, "Solo chat")
+  should_contain(all_html, "class=\"project-badge\"")
+  should_contain(all_html, "class=\"project-badge header-project-badge\"")
+  should_contain(all_html, ">Alpha Team</span>")
+
+  // FilterNoProject hides project threads from the sidebar list, keeps unassigned threads.
+  let no_proj_html =
+    base
+    |> step(ui.ProjectFilterChanged(ui.FilterNoProject))
+    |> view_string
+  should_not_contain(no_proj_html, "data-thread-id=\"t-alpha\"")
+  should_contain(no_proj_html, "data-thread-id=\"t-none\"")
+
+  // FilterProject("alpha") keeps alpha threads, hides unassigned threads.
+  let alpha_filtered =
+    base
+    |> step(ui.ProjectFilterChanged(ui.FilterProject("alpha")))
+  let alpha_html = view_string(alpha_filtered)
+  should_contain(alpha_html, "data-thread-id=\"t-alpha\"")
+  should_not_contain(alpha_html, "data-thread-id=\"t-none\"")
+
+  // Entering compose-new defaults #project-picker to the active sidebar filter,
+  // and excludes archived projects from the compose-new picker.
+  let compose =
+    alpha_filtered
+    |> step(ui.NewThreadToggled)
+  compose.create_project |> should.equal(Some("alpha"))
+  let compose_html = view_string(compose)
+  should_contain(compose_html, "id=\"project-picker\"")
+  should_contain(compose_html, "selected value=\"alpha\"")
+  // Archived project appears in sidebar filter with "(archived)", NOT in compose picker.
+  should_contain(compose_html, "Beta Archive (archived)")
+  should_not_contain(compose_html, ">Beta Archive</option>")
+
+  // Explicit "No project" choice in #project-picker survives sidebar filter
+  // changes and background ProjectsLoaded refreshes.
+  let explicit_none =
+    compose
+    |> step(ui.CreateProjectChanged(None))
+    |> step(ui.ProjectFilterChanged(ui.FilterProject("alpha")))
+    |> step(ui.ProjectsLoaded(compose.projects_gen, [alpha, archived_beta]))
+  explicit_none.create_project |> should.equal(None)
+
+  // If the selected project becomes archived on refresh, create_project clears.
+  let archived_alpha =
+    project.Project(..alpha, archived_at: Some(1_700_000_200))
+  let after_archive =
+    compose
+    |> step(ui.ProjectsLoaded(compose.projects_gen, [archived_alpha]))
+  after_archive.create_project |> should.equal(None)
+}
+
+/// Projects Phase 4 — Read-only archived threads (project deleted):
+/// - Hides Restore button in sidebar row and `#archived-bar`.
+/// - Shows `"Read-only (project deleted)"` indicator and read-only composer placeholder.
+/// - Ordinary archived threads (`read_only: False`) keep their Restore button.
+pub fn projects_read_only_archived_thread_ux_test() {
+  let deleted_proj_thread =
+    thread.ThreadSummary(
+      ..summary("t-ro", False),
+      title: "Old project thread",
+      archived: True,
+      project_slug: Some("gone-proj"),
+      read_only: True,
+    )
+  let ordinary_archived =
+    thread.ThreadSummary(
+      ..summary("t-arch", False),
+      title: "Normal archived thread",
+      archived: True,
+      project_slug: None,
+      read_only: False,
+    )
+
+  let model =
+    new_model_with_thread(Some("t-ro"))
+    |> step(ui.ThreadsLoaded([deleted_proj_thread, ordinary_archived]))
+    |> step(ui.ArchivedToggled)
+  let html = view_string(model)
+  should_contain(html, "Read-only (project deleted)")
+  should_contain(html, "Read-only — project deleted")
+  should_contain(html, ">read-only</span>")
+  // Header badge falls back to slug when project was deleted.
+  should_contain(html, ">gone-proj</span>")
+  // Restore button is hidden on #archived-bar for read-only thread,
+  // and hidden on t-ro's row (while still present on ordinary_archived's row).
+  should_not_contain(html, "id=\"restore-thread\"")
+  should_not_contain(html, "Restore Old project thread")
+  should_contain(html, "Restore Normal archived thread")
+
+  // Selecting the ordinary archived thread shows Restore in #archived-bar.
+  let normal_html =
+    model
+    |> step(ui.Select("t-arch"))
+    |> view_string
+  should_contain(normal_html, "id=\"restore-thread\"")
+  should_contain(normal_html, "This thread is archived.")
+
+  // Readonly principals also see the sidebar Read-only (project deleted) badge.
+  let ro_principal =
+    auth.Principal(
+      account_id: Some("acct_ro"),
+      username: "viewer",
+      role: auth.ReadOnly,
+      method: auth.SessionCookie("sess_ro"),
+    )
+  let ro_html =
+    ui.Model(..model, principal: ro_principal)
+    |> view_string
+  should_contain(
+    ro_html,
+    "class=\"read-only-badge\">Read-only (project deleted)</span>",
+  )
 }
