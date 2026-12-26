@@ -39,6 +39,7 @@ import nexus/bot_registry
 import nexus/config
 import nexus/llm/hackney
 import nexus/llm/provider_registry
+import nexus/project_registry
 import nexus/store
 import nexus/support/log
 import nexus/support/timing
@@ -714,6 +715,9 @@ fn start_nexus_e2e_rig(
       now_s,
       fn(_) { Nil },
     )
+  let projects_name = process.new_name("nexus_oauth_e2e_projects")
+  let assert Ok(_) =
+    project_registry.start(persistence, projects_name, fn(_, _) { Ok([]) })
   let assert Ok(_threads) =
     thread_registry.start(
       cfg,
@@ -726,7 +730,7 @@ fn start_nexus_e2e_rig(
         |> result.replace_error(thread_registry.ProviderUnknown)
       },
       bots_name,
-      None,
+      Some(projects_name),
       dict.new(),
       dict.new(),
       None,
@@ -741,7 +745,7 @@ fn start_nexus_e2e_rig(
       bots_name,
       plugins_name,
       mcp_name,
-      process.new_name("nexus_oauth_e2e_projects"),
+      projects_name,
       store: persistence,
       oauth_http_client: oauth_http,
       oauth_state: oauth_state,

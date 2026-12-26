@@ -294,7 +294,7 @@ pub fn main() -> Nil {
           }),
         )
         |> supervisor.add(
-          // Project registry (`docs/plans/projects.md`, Phase 1+2): right
+          // Project registry (`docs/plans/completed/projects.md`, Phase 1+2): right
           // alongside bot_registry (after store, before thread_registry).
           // Post-delete hook notifies `thread_registry` to archive/lock
           // affected threads and cancel/collect in-flight turn workers for

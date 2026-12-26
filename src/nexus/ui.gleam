@@ -673,7 +673,7 @@ pub type Msg {
   /// picker, thread subtitle provenance names).
   BotsLoaded(List(Bot))
   BotsFailed(String)
-  // ---- Projects (docs/plans/projects.md, Phase 4) ----
+  // ---- Projects (docs/plans/completed/projects.md, Phase 4) ----
   ProjectsLoaded(gen: Int, projects: List(Project))
   ProjectsFailed(gen: Int, reason: String)
   /// Sidebar project filter changed (`All`, `No project`, or specific slug).
@@ -1510,7 +1510,7 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         bot_id -> #(Model(..model, create_bot: Some(bot_id)), effect.none())
       }
 
-    // ---- Projects (docs/plans/projects.md, Phase 4) ----
+    // ---- Projects (docs/plans/completed/projects.md, Phase 4) ----
     ProjectsLoaded(gen, projects) ->
       case gen == model.projects_gen {
         False -> #(model, effect.none())
@@ -6885,6 +6885,13 @@ fn thread_row(model: Model, summary: thread.ThreadSummary) -> Element(Msg) {
           }),
         )
     },
+    case summary.read_only {
+      True ->
+        html.span([attr.class("read-only-badge")], [
+          html.text("Read-only (project deleted)"),
+        ])
+      False -> element.none()
+    },
     case auth.can_mutate_threads(model.principal.role) {
       False -> element.none()
       True ->
@@ -6918,10 +6925,7 @@ fn thread_row(model: Model, summary: thread.ThreadSummary) -> Element(Msg) {
             RenameToggled(id),
           ),
           case summary.read_only {
-            True ->
-              html.span([attr.class("read-only-badge")], [
-                html.text("Read-only (project deleted)"),
-              ])
+            True -> element.none()
             False ->
               ui_settings.control_labeled(
                 case summary.archived {

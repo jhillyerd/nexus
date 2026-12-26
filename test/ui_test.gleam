@@ -15786,7 +15786,7 @@ pub fn settings_critique_r4_f1_to_f5_test() {
   should_contain(users_html, "class=\"badge\">you</span>")
 }
 
-/// Projects Phase 4 — Settings → Projects tab (`docs/plans/projects.md`):
+/// Projects Phase 4 — Settings → Projects tab (`docs/plans/completed/projects.md`):
 /// - Tab rail entry, empty/failed/populated states, hostile-text escaping.
 /// - Add form auto-suggests immutable slug from name until manually edited,
 ///   highlights invalid fields inline, and closes on success.
@@ -15945,7 +15945,7 @@ pub fn projects_settings_tab_crud_and_hostile_text_test() {
 }
 
 /// Projects Phase 4 — Sidebar project filter, thread/header badges, and
-/// compose-new project picker (`docs/plans/projects.md`).
+/// compose-new project picker (`docs/plans/completed/projects.md`).
 pub fn projects_sidebar_filter_badges_and_compose_picker_test() {
   let alpha =
     project.Project(
@@ -16103,4 +16103,20 @@ pub fn projects_read_only_archived_thread_ux_test() {
     |> view_string
   should_contain(normal_html, "id=\"restore-thread\"")
   should_contain(normal_html, "This thread is archived.")
+
+  // Readonly principals also see the sidebar Read-only (project deleted) badge.
+  let ro_principal =
+    auth.Principal(
+      account_id: Some("acct_ro"),
+      username: "viewer",
+      role: auth.ReadOnly,
+      method: auth.SessionCookie("sess_ro"),
+    )
+  let ro_html =
+    ui.Model(..model, principal: ro_principal)
+    |> view_string
+  should_contain(
+    ro_html,
+    "class=\"read-only-badge\">Read-only (project deleted)</span>",
+  )
 }

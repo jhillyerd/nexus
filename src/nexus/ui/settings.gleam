@@ -550,7 +550,7 @@ pub type State {
     api_key_minted: Option(#(String, String)),
     /// Which API key's two-step revoke confirmation is armed (Account or Users tab).
     api_key_confirm_revoke: Option(String),
-    // ---- Projects (docs/plans/projects.md, Phase 4) ----
+    // ---- Projects (docs/plans/completed/projects.md, Phase 4) ----
     /// Whether the Add Project inline editor is open.
     projects_open: Bool,
     /// Which project's inline edit editor is open (by immutable `slug`).
@@ -918,7 +918,7 @@ pub type Msg {
   UserApiKeyRevokeCancelled
   UserApiKeyRevokeConfirmed(id: String)
   UserApiKeyRevoked(id: String, result: Result(Bool, String))
-  // ---- Projects (docs/plans/projects.md, Phase 4) ----
+  // ---- Projects (docs/plans/completed/projects.md, Phase 4) ----
   /// Retry loading the project list from the Settings surface.
   LoadRetryProjects
   ProjectAddToggled
@@ -4939,7 +4939,7 @@ fn update_authorized(
       [ApiKeysChanged],
     )
 
-    // ---- Projects (docs/plans/projects.md, Phase 4) ----
+    // ---- Projects (docs/plans/completed/projects.md, Phase 4) ----
     ProjectAddToggled ->
       case state.projects_open {
         True ->
@@ -14417,7 +14417,7 @@ fn disconnect_mcp_oauth_effect(
 }
 
 // ---------------------------------------------------------------------------
-// Projects section (docs/plans/projects.md, Phase 4)
+// Projects section (docs/plans/completed/projects.md, Phase 4)
 // ---------------------------------------------------------------------------
 
 fn projects_section(

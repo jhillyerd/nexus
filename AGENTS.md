@@ -796,13 +796,14 @@ silently:
   `projects/<slug>` tombstones or old plugin data) while preserving
   `thread.project_slug` as display provenance on read-only threads.
   `project.archived_at` is the reversible soft-hide from compose-new pickers.
-- **Shared project workspace replaces local `"workspace"`.** Project threads
-  (and any bot-to-bot DM channels they spawn via `create_dm`) bind
-  `thread.workspace_id` to `kind = 'project'`, `rel_path = 'projects/' <> slug`
-  (overriding `bot.workspace_mode`), while keeping per-thread ephemeral
-  `tmp/<thread_id>` and zero tool-schema or KV-cache churn. Non-empty
-  `project.brief` is appended to the frozen `system_prompt` at creation;
-  later edits affect new threads only.
+- **Shared project workspace replaces local `"workspace"` when env tools are
+  present.** Project threads (and any bot-to-bot DM channels they spawn via
+  `create_dm`) whose frozen toolset includes environment tools and a configured
+  workspace root bind `thread.workspace_id` to `kind = 'project'`,
+  `rel_path = 'projects/' <> slug` (overriding `bot.workspace_mode`), while
+  keeping per-thread ephemeral `tmp/<thread_id>` and zero tool-schema or
+  KV-cache churn. Non-empty `project.brief` is appended to the frozen
+  `system_prompt` at creation; later edits affect new threads only.
 - **Deletion is persistence-first and archives threads permanently read-only.**
   One transaction marks the project deleted, sets `archived_at`, `pinned =
   false`, `read_only = true`, and `workspace_id = null` recursively across

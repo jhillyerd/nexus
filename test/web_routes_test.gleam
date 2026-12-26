@@ -29,6 +29,7 @@ import nexus/llm/hackney
 import nexus/llm/openai
 import nexus/llm/provider_registry
 import nexus/node
+import nexus/project_registry
 import nexus/store
 import nexus/support/log
 import nexus/support/timing
@@ -254,6 +255,9 @@ fn start_server_rig(
   // Port 0: the kernel picks a free port and mist's after_start hands
   // it back; a bind failure now fails the test loudly at this line
   // instead of surfacing later as connection-refused noise.
+  let projects_name = process.new_name("nexus_routes_projects")
+  let assert Ok(_) =
+    project_registry.start(persistence, projects_name, fn(_, _) { Ok([]) })
   let bound = process.new_subject()
   let assert Ok(_) =
     mist.new(web.handler(
@@ -263,7 +267,7 @@ fn start_server_rig(
       bots_name,
       process.new_name("nexus_routes_plugins"),
       process.new_name("nexus_routes_mcp"),
-      process.new_name("nexus_routes_projects"),
+      projects_name,
       store: persistence,
     ))
     |> mist.bind("127.0.0.1")
@@ -2520,6 +2524,9 @@ fn start_oauth_server_rig(
       dict.new(),
       None,
     )
+  let projects_name = process.new_name("nexus_oauth_routes_projects")
+  let assert Ok(_) =
+    project_registry.start(persistence, projects_name, fn(_, _) { Ok([]) })
   let oauth_state = mcp_oauth_state.start_default()
   let bound = process.new_subject()
   let assert Ok(_) =
@@ -2530,7 +2537,7 @@ fn start_oauth_server_rig(
       bots_name,
       plugins_name,
       mcp_name,
-      process.new_name("nexus_oauth_routes_projects"),
+      projects_name,
       store: persistence,
       oauth_http_client: oauth_http,
       oauth_state: oauth_state,
