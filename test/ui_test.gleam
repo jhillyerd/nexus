@@ -3051,9 +3051,10 @@ pub fn replayed_reasoning_renders_collapsed_test() {
 
 pub fn view_groups_consecutive_chips_into_one_row_test() {
   // Collapsed chips flow like spans, not stacked blocks: committed
-  // reasoning + tool cards share one .chip-row, and an assistant turn
-  // ends the run. Each chip keeps its exact card markup inside the row —
-  // the compaction is the wrapper + CSS, not the chip itself.
+  // reasoning + tool cards share one .chip-row inside a collapsible
+  // <details class="chip-group">, and an assistant turn ends the run.
+  // Each chip keeps its exact card markup inside the row — the compaction
+  // is the wrapper + CSS, not the chip itself.
   let model =
     new_model()
     |> step(ui.ReasoningFull("the chain"))
@@ -3061,20 +3062,120 @@ pub fn view_groups_consecutive_chips_into_one_row_test() {
     |> step(ui.ToolResult("call_1", "web_search", True, "[]"))
     |> step(ui.AssistantFull("done", None))
   let html = model |> view_string
-  // The row opens with the reasoning chip and the tool chip is its
-  // sibling inside it — no </div> between the two chips.
+  // Multi-chip completed round wraps in a collapsed .chip-group with its
+  // summary label and the shared .chip-row inside.
   should_contain(
     html,
-    "<div class=\"chip-row\"><details class=\"turn reasoning\">",
+    "<details class=\"chip-group\"><summary class=\"chip-group-label\">1 thinking · 1 tool</summary><div class=\"chip-row\"><details class=\"turn reasoning\">",
   )
   should_contain(
     html,
     "</details><button aria-label=\"web_search (completed)\" class=\"turn tool done\"",
   )
-  // The assistant turn breaks the run: the row closes right before it.
+  // The assistant turn breaks the run: the group closes right before it.
   // Committed assistant turns render markdown (nexus/ui/markdown) and
   // carry the .md class that switches the bubble to block flow.
-  should_contain(html, "</div><div class=\"turn assistant md\">")
+  should_contain(html, "</div></details><div class=\"turn assistant md\">")
+}
+
+pub fn view_chip_group_open_while_running_and_collapses_on_response_test() {
+  // While the turn is streaming and before response text begins rendering,
+  // the trailing multi-chip round stays open so every chip is visible.
+  let running =
+    new_model()
+    |> step(ui.UserEcho("check it", None, None))
+    |> step(ui.Reasoning("step 1"))
+    |> step(ui.ToolCallAssembled("call_1", "web_search", "{}", None))
+  let running_html = running |> view_string
+  should_contain(
+    running_html,
+    "<details class=\"chip-group has-running\" open><summary class=\"chip-group-label\">1 thinking · 1 tool</summary><div class=\"chip-row\">",
+  )
+
+  // Invisible whitespace tokens do not collapse the round yet.
+  let ws_only =
+    running
+    |> step(ui.ToolResult("call_1", "web_search", True, "[]"))
+    |> step(ui.Token("  \n"))
+  should_contain(ws_only |> view_string, "<details class=\"chip-group\" open>")
+
+  // As soon as visible response text starts rendering, the round collapses
+  // into a single expandable summary chip.
+  let responding = ws_only |> step(ui.Token("Here is the answer"))
+  let responding_html = responding |> view_string
+  should_contain(
+    responding_html,
+    "<details class=\"chip-group\"><summary class=\"chip-group-label\">1 thinking · 1 tool</summary><div class=\"chip-row\">",
+  )
+  should_not_contain(responding_html, "chip-group\" open")
+  should_contain(
+    responding_html,
+    "</div></details><div class=\"turn assistant\">",
+  )
+
+  // After TurnDone, the round remains collapsed ahead of the committed turn.
+  let done_html = responding |> step(ui.TurnDone(None)) |> view_string
+  should_contain(done_html, "<details class=\"chip-group\"><summary")
+  should_not_contain(done_html, "chip-group\" open")
+}
+
+pub fn view_single_chip_stays_bare_chip_row_test() {
+  // Wrapping a single chip in another expandable chip adds a tap for zero
+  // space saved: single-chip runs stay a bare .chip-row.
+  let model =
+    new_model()
+    |> step(ui.ToolCallAssembled("call_1", "web_search", "{}", None))
+    |> step(ui.ToolResult("call_1", "web_search", True, "[]"))
+    |> step(ui.AssistantFull("done", None))
+  let html = model |> view_string
+  should_not_contain(html, "chip-group")
+  should_contain(
+    html,
+    "<div class=\"chip-row\"><button aria-label=\"web_search (completed)\"",
+  )
+}
+
+pub fn view_earlier_chip_group_stays_collapsed_while_later_round_runs_test() {
+  // An earlier multi-chip round followed by an assistant message stays
+  // collapsed even while a later round in the same thread is running.
+  let model =
+    new_model()
+    |> step(ui.ReasoningFull("round 1"))
+    |> step(ui.ToolCallAssembled("call_1", "web_search", "{}", None))
+    |> step(ui.ToolResult("call_1", "web_search", True, "[]"))
+    |> step(ui.AssistantFull("intermediate", None))
+    |> step(ui.Reasoning("round 2"))
+    |> step(ui.ToolCallAssembled("call_2", "web_fetch", "{}", None))
+  let html = model |> view_string
+  // Round 1 is collapsed; round 2 is open and marked has-running.
+  should_contain(
+    html,
+    "<details class=\"chip-group\"><summary class=\"chip-group-label\">1 thinking · 1 tool</summary>",
+  )
+  should_contain(
+    html,
+    "<details class=\"chip-group has-running\" open><summary class=\"chip-group-label\">1 thinking · 1 tool</summary>",
+  )
+}
+
+pub fn chip_group_summary_and_failed_class_test() {
+  let model =
+    new_model()
+    |> step(ui.ToolCallAssembled("call_1", "web_search", "{}", None))
+    |> step(ui.ToolResult("call_1", "web_search", True, "ok"))
+    |> step(ui.ToolCallAssembled("call_2", "web_fetch", "{}", None))
+    |> step(ui.ToolResult("call_2", "web_fetch", False, "boom"))
+    |> step(ui.AssistantFull("sorry", None))
+  let html = model |> view_string
+  should_contain(
+    html,
+    "<details class=\"chip-group has-failed\"><summary class=\"chip-group-label\">2 tools · 1 failed</summary>",
+  )
+  ui.chip_group_summary([
+    ui.ReasoningLine("a"),
+    ui.ReasoningLine("b"),
+  ])
+  |> should.equal("2 thinking")
 }
 
 pub fn view_keeps_live_thinking_outside_chip_rows_test() {
