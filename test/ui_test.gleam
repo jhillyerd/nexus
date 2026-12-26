@@ -15790,7 +15790,7 @@ pub fn settings_critique_r4_f1_to_f5_test() {
 /// - Tab rail entry, empty/failed/populated states, hostile-text escaping.
 /// - Add form auto-suggests immutable slug from name until manually edited,
 ///   highlights invalid fields inline, and closes on success.
-/// - Edit form shows immutable slug disabled, validates blank name inline.
+/// - Edit form shows immutable slug in the footer summary (no redundant disabled input) and validates blank name inline.
 /// - Archive/restore badges and two-step delete confirmation warning about
 ///   read-only archival and workspace deletion.
 pub fn projects_settings_tab_crud_and_hostile_text_test() {
@@ -15878,6 +15878,11 @@ pub fn projects_settings_tab_crud_and_hostile_text_test() {
   let add_err_html = view_string(add_err)
   should_contain(add_err_html, "id=\"add-project-slug-err\"")
   should_contain(add_err_html, "aria-invalid=\"true\"")
+  should_contain(
+    add_err_html,
+    "<small data-lustre-key=\"slug-hint\" class=\"muted\">Lowercase letters, digits, hyphens, or underscores.",
+  )
+  should_not_contain(add_err_html, "field-hint")
 
   // Successful create closes form, emits ProjectsChanged, and shows status.
   let #(after_create, _eff, create_sigs) =
@@ -15896,7 +15901,8 @@ pub fn projects_settings_tab_crud_and_hostile_text_test() {
   after_create.projects_open |> should.equal(False)
   should.be_true(list.contains(create_sigs, ui_settings.ProjectsChanged))
 
-  // Edit form renders immutable slug disabled and rejects blank name inline.
+  // Edit form surfaces immutable slug in the footer summary (not as a disabled
+  // input) and rejects blank name inline.
   let edit_err =
     populated
     |> step(ui.Settings(ui_settings.ProjectEditToggled("launch-q3")))
@@ -15907,8 +15913,14 @@ pub fn projects_settings_tab_crud_and_hostile_text_test() {
   edit_err.settings.project_invalid_field
   |> should.equal(Some(ui_settings.ProjectNameField))
   let edit_html = view_string(edit_err)
-  should_contain(edit_html, "id=\"edit-project-slug\"")
+  should_not_contain(edit_html, "id=\"edit-project-slug\"")
+  should_contain(edit_html, "Slug: launch-q3 (immutable) · projects/launch-q3")
   should_contain(edit_html, "id=\"edit-project-name-err\"")
+  should_contain(
+    edit_html,
+    "<small data-lustre-key=\"brief-hint\" class=\"muted\">Edits apply to new threads only;",
+  )
+  should_not_contain(edit_html, "field-hint")
 
   // Delete confirmation warns about read-only archival and workspace deletion,
   // using the shared `.confirm-delete` contract + `keep_button`.

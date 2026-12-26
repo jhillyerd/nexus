@@ -1116,6 +1116,18 @@ pub fn m3_settings_page_restyle_css_test() {
   ))
   should.be_true(string.contains(
     css,
+    "#app .settings-editor-head { display: flex; flex-direction: column; align-items: stretch; gap: .45rem;\n  padding: 0 0 .7rem;",
+  ))
+  should.be_true(string.contains(
+    css,
+    "#app .settings-editor-back { display: inline-flex; align-items: center; gap: .35rem;\n  padding: .22rem .55rem; margin: 0 0 0 -.55rem;",
+  ))
+  should.be_true(string.contains(
+    css,
+    "#app .provider-form small { display: block; margin: 0; }",
+  ))
+  should.be_true(string.contains(
+    css,
     "#app .provider-form small.field-error { color: var(--nexus-status-err); }",
   ))
   should.be_true(string.contains(

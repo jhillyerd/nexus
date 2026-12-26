@@ -14725,7 +14725,7 @@ fn add_project_form(state: State) -> Element(Msg) {
             ),
             #(
               "slug-hint",
-              html.small([attr.class("field-hint")], [
+              html.small([attr.class("muted")], [
                 html.text(
                   "Lowercase letters, digits, hyphens, or underscores. Used for "
                   <> "projects/<slug> and plugin partitioning; cannot be changed later.",
@@ -14813,21 +14813,6 @@ fn project_edit_form(state: State, p: Project) -> Element(Msg) {
     ),
     [
       #(
-        "slug-readonly",
-        html.div([attr.class("form-field")], [
-          html.label([attr.for("edit-project-slug")], [
-            html.text("Slug (immutable)"),
-          ]),
-          html.input([
-            attr.id("edit-project-slug"),
-            attr.type_("text"),
-            attr.value(slug),
-            attr.disabled(True),
-            attr.aria("label", "Project slug (immutable)"),
-          ]),
-        ]),
-      ),
-      #(
         "name-field",
         keyed.element("div", [attr.class("form-field")], [
           #(
@@ -14884,7 +14869,7 @@ fn project_edit_form(state: State, p: Project) -> Element(Msg) {
           ),
           #(
             "brief-hint",
-            html.small([attr.class("field-hint")], [
+            html.small([attr.class("muted")], [
               html.text(
                 "Edits apply to new threads only; existing threads keep the "
                 <> "brief frozen at creation.",
