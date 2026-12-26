@@ -1226,11 +1226,15 @@ async function main() {
       // INSIDE a .chip-row wrapper (chips flow together since #43), so the
       // scan flattens one level into chip rows to keep the order assertion.
       const classes = await page.$$eval("#log .conversation > *", (els) =>
-        els.flatMap((e) =>
-          /(^| )chip-row( |$)/.test(e.className)
+        els.flatMap((e) => {
+          if (/(^| )chip-group( |$)/.test(e.className)) {
+            const row = e.querySelector(":scope > .chip-row");
+            return row ? [...row.children].map((c) => c.className) : [];
+          }
+          return /(^| )chip-row( |$)/.test(e.className)
             ? [...e.children].map((c) => c.className)
-            : [e.className],
-        ),
+            : [e.className];
+        }),
       );
       // Within the LAST turn: its reasoning block must precede its answer.
       const reasoningAt = classes.findLastIndex((c) => /(^| )reasoning( |$)/.test(c));

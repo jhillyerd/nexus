@@ -3513,6 +3513,24 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
 .chip-row > details[open] { flex: 1 1 100%; }
 .chip-row > details.turn.reasoning[open] { padding: .35rem .7rem; }
 .chip-row > details > summary { margin: 0; }
+/* Collapsible round wrapper (nexus/ui chip_group): wraps 2+ consecutive
+   thinking/tool chips in a native <details> that stays open while the
+   round is running and collapses into one expandable chip as soon as
+   the response starts rendering. Closed, it matches the compact dashed
+   pill language of details.turn.reasoning / details.turn.bot; open, it
+   takes the full 46rem lane so an expanded reasoning chip inside
+   .chip-row still resolves flex-basis: 100% against a definite width. */
+details.chip-group { margin: 0; align-self: flex-start; max-width: min(46rem, 100%);
+  padding: .1rem .5rem; border-radius: 10px;
+  font-size: var(--nexus-text-sm);
+  border: 1px dashed color-mix(in srgb, currentColor 22%, transparent);
+  background: color-mix(in srgb, currentColor 4%, transparent); }
+details.chip-group[open] { width: 100%; padding: .3rem .55rem .45rem; }
+details.chip-group.has-running { border-color: color-mix(in srgb, var(--nexus-status-warn) 50%, transparent); }
+details.chip-group.has-failed { border-color: color-mix(in srgb, var(--nexus-status-err) 50%, transparent); }
+details.chip-group > summary { cursor: pointer; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--nexus-text-meta); color: var(--pico-muted-color); margin: 0; white-space: normal; }
+details.chip-group[open] > .chip-row { margin-top: .35rem; }
 #loop-status { padding: .3rem 1rem; font-size: var(--nexus-text-meta);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums;
   border-top: 1px dashed color-mix(in srgb, currentColor 15%, transparent); color: var(--pico-muted-color); }
@@ -3770,6 +3788,19 @@ details.turn.reasoning.live > summary { color: var(--nexus-status-warn); }
     padding-block: .45rem;
   }
   #app .chip-row { gap: .45rem .5rem; }
+  #app details.chip-group > summary {
+    min-height: max(44px, 2.75rem);
+    padding-block: 0;
+    display: flex;
+    align-items: center;
+    gap: .4rem;
+  }
+  #app details.chip-group > summary::after {
+    margin-left: auto;
+    float: none;
+  }
+  #app details.chip-group { padding-block: 0; }
+  #app details.chip-group[open] { padding: 0 .55rem .5rem; }
   #app .row-controls, #app .row-menu, #app .tag-chips, #app .inline-editor { gap: .4rem; }
   /* Wave 4 (F18): AAA 2.5.5 (≥44px) touch targets for the form fields —
      inputs, selects, textareas, and the ROW the checkbox/switch lives in

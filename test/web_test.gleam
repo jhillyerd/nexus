@@ -2104,3 +2104,31 @@ pub fn mobile_thread_view_consistency_css_test() {
     "#app .info-pop .kv { flex-direction: column; align-items: stretch; gap: .12rem; }",
   ))
 }
+
+pub fn chip_group_collapsible_round_css_test() {
+  let html = nexus_page.html()
+  should.be_true(string.contains(
+    html,
+    "details.chip-group { margin: 0; align-self: flex-start; max-width: min(46rem, 100%);",
+  ))
+  should.be_true(string.contains(
+    html,
+    "details.chip-group[open] { width: 100%; padding: .3rem .55rem .45rem; }",
+  ))
+  should.be_true(string.contains(
+    html,
+    "details.chip-group.has-running { border-color: color-mix(in srgb, var(--nexus-status-warn) 50%, transparent); }",
+  ))
+  should.be_true(string.contains(
+    html,
+    "details.chip-group.has-failed { border-color: color-mix(in srgb, var(--nexus-status-err) 50%, transparent); }",
+  ))
+
+  let assert Ok(#(_, coarse_rest)) =
+    string.split_once(html, "@media (pointer: coarse) {")
+  let assert Ok(#(coarse, _)) = string.split_once(coarse_rest, "@media")
+  should.be_true(string.contains(
+    coarse,
+    "#app details.chip-group > summary {\n    min-height: max(44px, 2.75rem);",
+  ))
+}

@@ -7652,8 +7652,18 @@ fn log_lines(model: Model) -> List(Element(Msg)) {
     || model.create_pending
     || selected_archived(model)
     || is_read_only(model)
+  let response_started = case model.bubble {
+    Some(_) -> !model.bubble_hidden
+    None -> False
+  }
+  let active_tail = model.streaming && !response_started
   let committed =
-    group_chips(model.md_cache, retry_disabled, list.reverse(model.log))
+    group_chips(
+      model.md_cache,
+      retry_disabled,
+      active_tail,
+      list.reverse(model.log),
+    )
   let with_thinking = case model.thinking {
     Some(text) -> list.append(committed, [reasoning_block(text, True)])
     None -> committed
@@ -7952,22 +7962,29 @@ fn alert_action_button(
 /// cards — render inside one `.chip-row` wrapper, so their collapsed
 /// chips flow together like inline spans on a shared row instead of each
 /// stacking a full-width block (a tool-heavy turn used to cost a whole
-/// row plus the conversation gap per chip). Any other line ends the run;
-/// an expanded chip takes its full row back via CSS off the native
-/// `[open]` attribute, no script involved. Tail-recursive on purpose:
-/// thread history is unbounded and the per-connection UI process must
-/// not grow a stack frame per transcript group.
+/// row plus the conversation gap per chip). Runs of two or more chips
+/// further wrap in a collapsible `<details class="chip-group">` that
+/// stays open while the trailing round is running (`active_tail == True`)
+/// and collapses into a single expandable summary chip as soon as the
+/// assistant response starts rendering or another line follows. Any other
+/// line ends the run; an expanded reasoning chip takes its full row back
+/// via CSS off the native `[open]` attribute, no script involved.
+/// Tail-recursive on purpose: thread history is unbounded and the
+/// per-connection UI process must not grow a stack frame per transcript
+/// group.
 fn group_chips(
   md_cache: dict.Dict(String, List(Element(Msg))),
   retry_disabled: Bool,
+  active_tail: Bool,
   lines: List(Line),
 ) -> List(Element(Msg)) {
-  group_chips_loop(md_cache, retry_disabled, lines, [])
+  group_chips_loop(md_cache, retry_disabled, active_tail, lines, [])
 }
 
 fn group_chips_loop(
   md_cache: dict.Dict(String, List(Element(Msg))),
   retry_disabled: Bool,
+  active_tail: Bool,
   lines: List(Line),
   acc: List(Element(Msg)),
 ) -> List(Element(Msg)) {
@@ -7976,14 +7993,15 @@ fn group_chips_loop(
     [line, ..rest] ->
       case is_chip(line) {
         False ->
-          group_chips_loop(md_cache, retry_disabled, rest, [
+          group_chips_loop(md_cache, retry_disabled, active_tail, rest, [
             render_line(md_cache, retry_disabled, line),
             ..acc
           ])
         True -> {
           let #(run, rest) = take_chips([line], rest)
-          group_chips_loop(md_cache, retry_disabled, rest, [
-            chip_row(md_cache, retry_disabled, list.reverse(run)),
+          let active = active_tail && rest == []
+          group_chips_loop(md_cache, retry_disabled, active_tail, rest, [
+            chip_group(md_cache, retry_disabled, list.reverse(run), active),
             ..acc
           ])
         }
@@ -8061,6 +8079,86 @@ fn compaction_divider(cp: transcript.Compaction) -> Element(Msg) {
       ]),
     ],
   )
+}
+
+/// Wrap a run of consecutive chips. A single chip stays a bare
+/// `.chip-row` (wrapping one chip in another expandable chip adds a tap
+/// for zero vertical space saved). Two or more chips wrap in a native
+/// `<details class="chip-group">`: open while the round is actively
+/// running (`active == True`), and collapsed into a single expandable
+/// summary chip as soon as the response starts rendering or the round is
+/// no longer trailing.
+fn chip_group(
+  md_cache: dict.Dict(String, List(Element(Msg))),
+  retry_disabled: Bool,
+  lines: List(Line),
+  active: Bool,
+) -> Element(Msg) {
+  let row = chip_row(md_cache, retry_disabled, lines)
+  case lines {
+    [_] -> row
+    _ -> {
+      let #(label, has_running, has_failed) = chip_group_meta(lines)
+      let class =
+        "chip-group"
+        <> case has_failed {
+          True -> " has-failed"
+          False -> ""
+        }
+        <> case has_running {
+          True -> " has-running"
+          False -> ""
+        }
+      html.details([attr.class(class), attr.open(active)], [
+        html.summary([attr.class("chip-group-label")], [html.text(label)]),
+        row,
+      ])
+    }
+  }
+}
+
+/// Summary label for a multi-chip round, e.g. `"1 thinking · 3 tools"`
+/// or `"2 tools · 1 failed"`. Pure and hostile-text safe (counts and
+/// static words only).
+pub fn chip_group_summary(lines: List(Line)) -> String {
+  let #(label, _, _) = chip_group_meta(lines)
+  label
+}
+
+fn chip_group_meta(lines: List(Line)) -> #(String, Bool, Bool) {
+  let #(thinking, tools, running, failed) =
+    list.fold(lines, #(0, 0, 0, 0), fn(acc, line) {
+      let #(th, tl, rn, fl) = acc
+      case line {
+        ReasoningLine(_) -> #(th + 1, tl, rn, fl)
+        ToolLine(_, _, _, ToolRunning, _) -> #(th, tl + 1, rn + 1, fl)
+        ToolLine(_, _, _, ToolDone(True), _) -> #(th, tl + 1, rn, fl)
+        ToolLine(_, _, _, ToolDone(False), _) -> #(th, tl + 1, rn, fl + 1)
+        _ -> acc
+      }
+    })
+  let parts =
+    []
+    |> fn(ps) {
+      case failed {
+        0 -> ps
+        n -> [int.to_string(n) <> " failed", ..ps]
+      }
+    }
+    |> fn(ps) {
+      case tools {
+        0 -> ps
+        1 -> ["1 tool", ..ps]
+        n -> [int.to_string(n) <> " tools", ..ps]
+      }
+    }
+    |> fn(ps) {
+      case thinking {
+        0 -> ps
+        n -> [int.to_string(n) <> " thinking", ..ps]
+      }
+    }
+  #(string.join(parts, " · "), running > 0, failed > 0)
 }
 
 fn chip_row(
