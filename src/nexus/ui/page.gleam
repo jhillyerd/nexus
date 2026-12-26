@@ -2486,6 +2486,17 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 .section-actions { display: inline-flex; align-items: center; gap: .25rem; }
 #app #new-thread { font-size: var(--nexus-text-sm); padding: .28rem .7rem; }
 .filter-row { display: flex; margin-bottom: .45rem; }
+.project-filter-row select { width: 100%; margin: 0; height: auto; padding: .3rem .6rem;
+  font-size: var(--nexus-text-sm); }
+.project-badge { display: inline-flex; align-items: center; font-size: var(--nexus-text-label);
+  border: 1px solid color-mix(in srgb, var(--pico-primary) 35%, transparent);
+  background: color-mix(in srgb, var(--pico-primary) 8%, transparent);
+  color: var(--pico-primary); border-radius: 999px; padding: .04rem .42rem;
+  margin-left: .35rem; max-width: 10rem; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; vertical-align: middle; }
+#app .header-project-badge { margin-left: 0; flex-shrink: 0; }
+.read-only-badge { font-size: var(--nexus-text-label); color: var(--pico-muted-color);
+  font-style: italic; padding: .1rem .35rem; }
 /* The clear × floats INSIDE the input (#107) instead of dangling beside
    it: `.filter-box` is the positioning context, the input reserves the
    glyph's width with padding-right so text never runs under it, and the

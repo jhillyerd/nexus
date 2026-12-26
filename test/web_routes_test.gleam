@@ -263,7 +263,8 @@ fn start_server_rig(
       bots_name,
       process.new_name("nexus_routes_plugins"),
       process.new_name("nexus_routes_mcp"),
-      persistence,
+      process.new_name("nexus_routes_projects"),
+      store: persistence,
     ))
     |> mist.bind("127.0.0.1")
     |> mist.port(0)
@@ -2529,6 +2530,7 @@ fn start_oauth_server_rig(
       bots_name,
       plugins_name,
       mcp_name,
+      process.new_name("nexus_oauth_routes_projects"),
       store: persistence,
       oauth_http_client: oauth_http,
       oauth_state: oauth_state,

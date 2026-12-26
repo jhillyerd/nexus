@@ -45,6 +45,11 @@ import nexus/bot_registry
 import nexus/llm/openai
 import nexus/llm/provider.{type Provider}
 import nexus/llm/provider_registry
+import nexus/project.{
+  type Project, type ProjectParams, type ProjectUpdate, ProjectParams,
+  ProjectUpdate,
+}
+import nexus/project_registry
 import nexus/store
 import nexus/support/rescue
 import nexus/support/timing
@@ -69,6 +74,7 @@ import nexus/tools/tool_provider.{
 /// explicitly to `ProvidersTab` via `select_tab`.
 pub type SettingsTab {
   BotsTab
+  ProjectsTab
   ProvidersTab
   PluginsTab
   McpTab
@@ -80,6 +86,7 @@ pub type SettingsTab {
 pub fn parse_tab(raw: String) -> Option(SettingsTab) {
   case string.lowercase(string.trim(raw)) {
     "bots" -> Some(BotsTab)
+    "projects" -> Some(ProjectsTab)
     "providers" -> Some(ProvidersTab)
     "plugins" -> Some(PluginsTab)
     "mcp" -> Some(McpTab)
@@ -119,6 +126,8 @@ pub type LoadSeen {
 pub const load_providers_error_prefix = "could not load providers:"
 
 pub const load_bots_error_prefix = "could not load bots:"
+
+pub const load_projects_error_prefix = "could not load projects:"
 
 pub const load_plugins_error_prefix = "could not load plugins:"
 
@@ -194,6 +203,12 @@ pub type BotField {
   BotWorkspaceDomainsField
 }
 
+/// Which field of an open project form failed validation.
+pub type ProjectField {
+  ProjectNameField
+  ProjectSlugField
+}
+
 /// Which field of an open MCP server form failed validation (`F5`).
 pub type McpField {
   McpNameField
@@ -239,6 +254,11 @@ pub type PendingOp {
   TogglingBotInbound(id: String)
   DuplicatingBot(id: String)
   DeletingBot(id: String)
+  AddingProject
+  EditingProject(slug: String)
+  ArchivingProject(slug: String)
+  RestoringProject(slug: String)
+  DeletingProject(slug: String)
   ConfiguringPlugin(name: String)
   TogglingPlugin(name: String)
   AddingMcp
@@ -530,6 +550,25 @@ pub type State {
     api_key_minted: Option(#(String, String)),
     /// Which API key's two-step revoke confirmation is armed (Account or Users tab).
     api_key_confirm_revoke: Option(String),
+    // ---- Projects (docs/plans/projects.md, Phase 4) ----
+    /// Whether the Add Project inline editor is open.
+    projects_open: Bool,
+    /// Which project's inline edit editor is open (by immutable `slug`).
+    project_edit: Option(String),
+    /// Which project's two-step delete confirmation is armed (by `slug`).
+    project_confirm: Option(String),
+    /// Latest Projects CRUD error.
+    project_last_error: Option(String),
+    /// Which field of an open project form caused `project_last_error`.
+    project_invalid_field: Option(ProjectField),
+    /// Key generation for Add Project's uncontrolled inputs.
+    add_project_form_gen: Int,
+    /// Key generation for Edit Project's uncontrolled inputs.
+    edit_project_gen: Int,
+    /// Auto-suggested or user-typed slug draft in the Add Project form.
+    project_add_slug_draft: String,
+    /// True once the user edits the slug field manually (stops name-driven auto-suggest).
+    project_add_slug_touched: Bool,
   )
 }
 
@@ -879,6 +918,33 @@ pub type Msg {
   UserApiKeyRevokeCancelled
   UserApiKeyRevokeConfirmed(id: String)
   UserApiKeyRevoked(id: String, result: Result(Bool, String))
+  // ---- Projects (docs/plans/projects.md, Phase 4) ----
+  /// Retry loading the project list from the Settings surface.
+  LoadRetryProjects
+  ProjectAddToggled
+  ProjectAddCancelled
+  ProjectAddNameTyped(name: String)
+  ProjectAddSlugTyped(slug: String)
+  ProjectAddSubmitted(name: String, slug: String, brief: String)
+  ProjectCreated(result: Result(Project, project_registry.RegistryError))
+  ProjectEditToggled(slug: String)
+  ProjectEditCancelled
+  ProjectEditSubmitted(slug: String, name: String, brief: String)
+  ProjectEdited(
+    slug: String,
+    result: Result(Project, project_registry.RegistryError),
+  )
+  ProjectArchiveToggled(slug: String, archive: Bool)
+  ProjectArchiveUpdated(
+    slug: String,
+    archive: Bool,
+    result: Result(Project, project_registry.RegistryError),
+  )
+  ProjectDeleteRequested(slug: String)
+  ProjectDeleteCancelled
+  ProjectDeleteConfirmed(slug: String, name: String)
+  ProjectDeletedOk(slug: String, name: String)
+  ProjectDeleteFailed(slug: String, error: project_registry.RegistryError)
 }
 
 /// What the sub-component asks the parent (chat) model to do. Signals
@@ -889,6 +955,11 @@ pub type Signal {
   ProvidersChanged
   /// The bot list must be reloaded (a bot mutation landed).
   BotsChanged
+  /// The project list must be reloaded (a project mutation landed).
+  ProjectsChanged
+  /// A project was permanently soft-deleted: reload projects AND threads
+  /// (affected threads are now archived read-only).
+  ProjectDeleted(slug: String)
   /// The plugin list must be reloaded (a plugin mutation landed).
   PluginsChanged
   /// The MCP server list must be reloaded (an MCP server mutation landed).
@@ -1004,6 +1075,15 @@ pub fn init_for(role: auth.Role) -> State {
     api_key_error_in_form: False,
     api_key_minted: None,
     api_key_confirm_revoke: None,
+    projects_open: False,
+    project_edit: None,
+    project_confirm: None,
+    project_last_error: None,
+    project_invalid_field: None,
+    add_project_form_gen: 0,
+    edit_project_gen: 0,
+    project_add_slug_draft: "",
+    project_add_slug_touched: False,
   )
 }
 
@@ -1015,6 +1095,15 @@ pub fn clear_status(state: State) -> State {
     status_notice: None,
     api_key_minted: None,
     api_key_confirm_revoke: None,
+    projects_open: False,
+    project_edit: None,
+    project_confirm: None,
+    project_last_error: None,
+    project_invalid_field: None,
+    add_project_form_gen: 0,
+    edit_project_gen: 0,
+    project_add_slug_draft: "",
+    project_add_slug_touched: False,
   )
 }
 
@@ -1156,6 +1245,21 @@ fn stand_down_forms(state: State) -> State {
       state.user_role_select_gen,
       option.is_some(state.user_confirm_role),
     ),
+    projects_open: False,
+    project_edit: None,
+    project_confirm: None,
+    project_last_error: None,
+    project_invalid_field: None,
+    add_project_form_gen: bump_if(
+      state.add_project_form_gen,
+      state.projects_open,
+    ),
+    edit_project_gen: bump_if(
+      state.edit_project_gen,
+      option.is_some(state.project_edit),
+    ),
+    project_add_slug_draft: "",
+    project_add_slug_touched: False,
   )
 }
 
@@ -1214,6 +1318,10 @@ fn stale_reply_signals(reply: Msg) -> List(Signal) {
     BotCreated(_) | BotEdited(_, _) | BotMutated(_) -> [BotsChanged]
     BotDuplicated(_) -> [BotsChanged]
     BotDeletedOk(id, _) -> [BotsChanged, BotRemoved(id)]
+    ProjectCreated(Ok(_))
+    | ProjectEdited(_, Ok(_))
+    | ProjectArchiveUpdated(_, _, Ok(_)) -> [ProjectsChanged]
+    ProjectDeletedOk(slug, _) -> [ProjectsChanged, ProjectDeleted(slug)]
     PluginConfigured(_, Ok(_)) | PluginToggled(_, _, Ok(_)) -> [PluginsChanged]
     McpAdded(Ok(_))
     | McpUpdated(_, Ok(_))
@@ -1347,6 +1455,7 @@ pub fn update(
   bots: Subject(bot_registry.Msg),
   plugins: Subject(plugin_registry.Msg),
   mcp: Subject(mcp_registry.Msg),
+  projects: Subject(project_registry.Msg),
   models_timeout_ms: Int,
 ) -> #(State, Effect(Msg), List(Signal)) {
   // Defense in depth (docs/plans/completed/auth.md §1.5): non-admin roles may only
@@ -1363,6 +1472,7 @@ pub fn update(
         bots,
         plugins,
         mcp,
+        projects,
         models_timeout_ms,
       )
   }
@@ -1403,6 +1513,7 @@ fn update_authorized(
   bots: Subject(bot_registry.Msg),
   plugins: Subject(plugin_registry.Msg),
   mcp: Subject(mcp_registry.Msg),
+  projects: Subject(project_registry.Msg),
   models_timeout_ms: Int,
 ) -> #(State, Effect(Msg), List(Signal)) {
   case msg {
@@ -1415,6 +1526,7 @@ fn update_authorized(
     // retry is a no-op here, never a crash.
     LoadRetryProviders
     | LoadRetryBots
+    | LoadRetryProjects
     | LoadRetryPlugins
     | LoadRetryMcp
     | LoadRetryAccounts
@@ -1439,6 +1551,7 @@ fn update_authorized(
             True -> [
               ProvidersChanged,
               BotsChanged,
+              ProjectsChanged,
               PluginsChanged,
               McpChanged,
               AccountsChanged,
@@ -1532,11 +1645,13 @@ fn update_authorized(
             bots,
             plugins,
             mcp,
+            projects,
             models_timeout_ms,
           )
         Some(DiscardSwitchTab(tab)) -> #(select_tab(state, tab), effect.none(), [
           ProvidersChanged,
           BotsChanged,
+          ProjectsChanged,
           PluginsChanged,
           McpChanged,
           AccountsChanged,
@@ -2654,6 +2769,8 @@ fn update_authorized(
         provider_invalid_field: None,
         bot_last_error: None,
         bot_invalid_field: None,
+        project_last_error: None,
+        project_invalid_field: None,
         plugin_last_error: None,
         mcp_last_error: None,
         user_last_error: None,
@@ -2714,6 +2831,26 @@ fn update_authorized(
               ),
               effect.none(),
               [OpFailed("bot operation failed: " <> reason)],
+            )
+            AddingProject
+            | EditingProject(_)
+            | ArchivingProject(_)
+            | RestoringProject(_)
+            | DeletingProject(_) -> #(
+              State(
+                ..state,
+                pending_op: None,
+                pending_op_gen: next_gen,
+                project_confirm: case op {
+                  DeletingProject(_) -> None
+                  _ -> state.project_confirm
+                },
+                status_notice: None,
+                project_last_error: Some(reason),
+                project_invalid_field: None,
+              ),
+              effect.none(),
+              [OpFailed("project operation failed: " <> reason)],
             )
             ConfiguringPlugin(_) | TogglingPlugin(_) -> #(
               State(
@@ -2877,6 +3014,7 @@ fn update_authorized(
             bots,
             plugins,
             mcp,
+            projects,
             models_timeout_ms,
           )
         False -> #(state, effect.none(), stale_reply_signals(reply))
@@ -4800,6 +4938,335 @@ fn update_authorized(
       effect.none(),
       [ApiKeysChanged],
     )
+
+    // ---- Projects (docs/plans/projects.md, Phase 4) ----
+    ProjectAddToggled ->
+      case state.projects_open {
+        True ->
+          guard_close(state, DiscardClose(ProjectAddToggled), fn(s) {
+            #(stand_down_forms(s), effect.none(), [])
+          })
+        False -> {
+          let base = stand_down_forms(state)
+          #(
+            State(
+              ..base,
+              projects_open: True,
+              add_project_form_gen: base.add_project_form_gen + 1,
+              project_add_slug_draft: "",
+              project_add_slug_touched: False,
+            ),
+            effect.none(),
+            [],
+          )
+        }
+      }
+
+    ProjectAddCancelled ->
+      guard_close(state, DiscardClose(ProjectAddToggled), fn(s) {
+        #(stand_down_forms(s), effect.none(), [])
+      })
+
+    ProjectAddNameTyped(name) -> {
+      let next_slug = case state.project_add_slug_touched {
+        True -> state.project_add_slug_draft
+        False -> project.suggest_slug(name)
+      }
+      #(
+        State(
+          ..state,
+          dialog_dirty: True,
+          discard_pending: None,
+          project_add_slug_draft: next_slug,
+        ),
+        effect.none(),
+        [],
+      )
+    }
+
+    ProjectAddSlugTyped(slug) -> #(
+      State(
+        ..state,
+        dialog_dirty: True,
+        discard_pending: None,
+        project_add_slug_draft: slug,
+        project_add_slug_touched: True,
+      ),
+      effect.none(),
+      [],
+    )
+
+    ProjectAddSubmitted(name, slug, brief) ->
+      case state.pending_op {
+        Some(_) -> #(state, effect.none(), [])
+        None -> {
+          let effective_slug = case string.trim(slug) {
+            "" -> state.project_add_slug_draft
+            raw -> raw
+          }
+          let params =
+            ProjectParams(slug: effective_slug, name: name, brief: brief)
+          let next =
+            State(
+              ..state,
+              project_last_error: None,
+              project_invalid_field: None,
+              discard_pending: None,
+            )
+          arm_pending(
+            next,
+            AddingProject,
+            create_project_effect(projects, params),
+          )
+        }
+      }
+
+    ProjectCreated(Ok(created)) -> {
+      let base = stand_down_forms(state)
+      #(
+        State(
+          ..base,
+          pending_op: None,
+          status_notice: Some(named_notice("Project", created.name, "created")),
+        ),
+        effect.none(),
+        [ProjectsChanged],
+      )
+    }
+
+    ProjectCreated(Error(err)) -> {
+      let reason = project_registry.describe(err)
+      let field = project_error_field(err)
+      #(
+        State(
+          ..state,
+          pending_op: None,
+          project_last_error: Some(reason),
+          project_invalid_field: field,
+          status_notice: None,
+        ),
+        effect.none(),
+        [OpFailed("project operation failed: " <> reason)],
+      )
+    }
+
+    ProjectEditToggled(slug) ->
+      case state.project_edit == Some(slug) {
+        True ->
+          guard_close(state, DiscardClose(ProjectEditToggled(slug)), fn(s) {
+            #(stand_down_forms(s), effect.none(), [])
+          })
+        False -> {
+          let base = stand_down_forms(state)
+          #(
+            State(
+              ..base,
+              project_edit: Some(slug),
+              edit_project_gen: base.edit_project_gen + 1,
+            ),
+            effect.none(),
+            [],
+          )
+        }
+      }
+
+    ProjectEditCancelled ->
+      case state.project_edit {
+        Some(slug) ->
+          guard_close(state, DiscardClose(ProjectEditToggled(slug)), fn(s) {
+            #(stand_down_forms(s), effect.none(), [])
+          })
+        None -> #(state, effect.none(), [])
+      }
+
+    ProjectEditSubmitted(slug, name, brief) ->
+      case state.pending_op {
+        Some(_) -> #(state, effect.none(), [])
+        None ->
+          case project.validate_name(name) {
+            Error(err) -> {
+              let reason = project.describe(err)
+              #(
+                State(
+                  ..state,
+                  project_last_error: Some(reason),
+                  project_invalid_field: Some(ProjectNameField),
+                  status_notice: None,
+                ),
+                effect.none(),
+                [OpFailed("project operation failed: " <> reason)],
+              )
+            }
+            Ok(valid_name) -> {
+              let patch =
+                ProjectUpdate(name: Some(valid_name), brief: Some(brief))
+              let next =
+                State(
+                  ..state,
+                  project_last_error: None,
+                  project_invalid_field: None,
+                  discard_pending: None,
+                )
+              arm_pending(
+                next,
+                EditingProject(slug),
+                update_project_effect(projects, slug, patch),
+              )
+            }
+          }
+      }
+
+    ProjectEdited(_slug, Ok(updated)) -> {
+      let base = stand_down_forms(state)
+      #(
+        State(
+          ..base,
+          pending_op: None,
+          status_notice: Some(named_notice("Project", updated.name, "saved")),
+        ),
+        effect.none(),
+        [ProjectsChanged],
+      )
+    }
+
+    ProjectEdited(_slug, Error(err)) -> {
+      let reason = project_registry.describe(err)
+      let field = project_error_field(err)
+      #(
+        State(
+          ..state,
+          pending_op: None,
+          project_last_error: Some(reason),
+          project_invalid_field: field,
+          status_notice: None,
+        ),
+        effect.none(),
+        [OpFailed("project operation failed: " <> reason)],
+      )
+    }
+
+    ProjectArchiveToggled(slug, archive) ->
+      case state.pending_op {
+        Some(_) -> #(state, effect.none(), [])
+        None -> {
+          let op = case archive {
+            True -> ArchivingProject(slug)
+            False -> RestoringProject(slug)
+          }
+          let next =
+            State(
+              ..state,
+              project_confirm: None,
+              project_last_error: None,
+              project_invalid_field: None,
+            )
+          arm_pending(next, op, archive_project_effect(projects, slug, archive))
+        }
+      }
+
+    ProjectArchiveUpdated(_slug, archive, Ok(updated)) -> #(
+      State(
+        ..state,
+        pending_op: None,
+        project_last_error: None,
+        project_invalid_field: None,
+        status_notice: Some(
+          named_notice("Project", updated.name, case archive {
+            True -> "archived"
+            False -> "restored"
+          }),
+        ),
+      ),
+      effect.none(),
+      [ProjectsChanged],
+    )
+
+    ProjectArchiveUpdated(_slug, _archive, Error(err)) -> {
+      let reason = project_registry.describe(err)
+      #(
+        State(
+          ..state,
+          pending_op: None,
+          project_last_error: Some(reason),
+          project_invalid_field: None,
+          status_notice: None,
+        ),
+        effect.none(),
+        [OpFailed("project operation failed: " <> reason)],
+      )
+    }
+
+    ProjectDeleteRequested(slug) ->
+      case state.pending_op {
+        Some(_) -> #(state, effect.none(), [])
+        None -> {
+          let base = stand_down_forms(state)
+          #(State(..base, project_confirm: Some(slug)), effect.none(), [])
+        }
+      }
+
+    ProjectDeleteCancelled ->
+      case state.pending_op {
+        Some(DeletingProject(_)) -> #(state, effect.none(), [])
+        _ -> #(State(..state, project_confirm: None), effect.none(), [])
+      }
+
+    ProjectDeleteConfirmed(slug, name) ->
+      case state.pending_op {
+        Some(_) -> #(state, effect.none(), [])
+        None -> {
+          let next =
+            State(
+              ..state,
+              project_last_error: None,
+              project_invalid_field: None,
+            )
+          arm_pending(
+            next,
+            DeletingProject(slug),
+            delete_project_effect(projects, slug, name),
+          )
+        }
+      }
+
+    ProjectDeletedOk(slug, name) -> #(
+      State(
+        ..state,
+        pending_op: None,
+        project_confirm: case state.project_confirm == Some(slug) {
+          True -> None
+          False -> state.project_confirm
+        },
+        project_edit: case state.project_edit == Some(slug) {
+          True -> None
+          False -> state.project_edit
+        },
+        project_last_error: None,
+        project_invalid_field: None,
+        status_notice: Some(named_notice("Project", name, "deleted")),
+      ),
+      effect.none(),
+      [ProjectsChanged, ProjectDeleted(slug)],
+    )
+
+    ProjectDeleteFailed(slug, err) -> {
+      let reason = project_registry.describe(err)
+      #(
+        State(
+          ..state,
+          pending_op: None,
+          project_confirm: case state.project_confirm == Some(slug) {
+            True -> None
+            False -> state.project_confirm
+          },
+          project_last_error: Some(reason),
+          project_invalid_field: None,
+          status_notice: None,
+        ),
+        effect.none(),
+        [OpFailed("project operation failed: " <> reason)],
+      )
+    }
   }
 }
 
@@ -4844,12 +5311,14 @@ pub fn view(
   principal: auth.Principal,
   provider_list: List(Provider),
   bot_list: List(Bot),
+  project_list: List(Project),
   plugin_list: List(PluginInfo),
   mcp_list: List(McpServerInfo),
   account_list: List(auth.Account),
   api_key_list: List(auth.ApiKeyRecord),
   providers_seen: LoadSeen,
   bots_seen: LoadSeen,
+  projects_seen: LoadSeen,
   plugins_seen: LoadSeen,
   mcp_seen: LoadSeen,
   accounts_seen: LoadSeen,
@@ -4866,6 +5335,7 @@ pub fn view(
       is_admin,
       active_tab,
       nav_count(bots_seen, bot_list),
+      nav_count(projects_seen, project_list),
       nav_count(providers_seen, provider_list),
       nav_count(plugins_seen, plugin_list),
       nav_count(mcp_seen, mcp_list),
@@ -4878,6 +5348,7 @@ pub fn view(
         active_tab,
         provider_list,
         bot_list,
+        project_list,
         plugin_list,
         mcp_list,
         account_list,
@@ -4896,6 +5367,7 @@ pub fn view(
             bots_seen,
             mcp_seen,
           ),
+          projects_section(state, project_list, projects_seen),
           providers_section(state, provider_list, bot_list, providers_seen),
           plugins_section(state, plugin_list, plugins_seen),
           mcp_section(state, mcp_list, mcp_seen),
@@ -5015,6 +5487,7 @@ fn settings_alert_banner(
   active_tab: SettingsTab,
   provider_list: List(Provider),
   bot_list: List(Bot),
+  project_list: List(Project),
   plugin_list: List(PluginInfo),
   mcp_list: List(McpServerInfo),
   account_list: List(auth.Account),
@@ -5036,6 +5509,15 @@ fn settings_alert_banner(
       { state.bots_open && provider_list != [] }
       || case state.bot_edit {
         Some(id) -> list.any(bot_list, fn(b) { b.id == id })
+        None -> False
+      }
+    }
+  let project_form_open =
+    active_tab == ProjectsTab
+    && {
+      state.projects_open
+      || case state.project_edit {
+        Some(slug) -> list.any(project_list, fn(p) { p.slug == slug })
         None -> False
       }
     }
@@ -5072,21 +5554,26 @@ fn settings_alert_banner(
       case bot_form_open, state.bot_last_error {
         True, Some(err) -> Some("bot operation failed: " <> err)
         _, _ ->
-          case plugin_form_open, state.plugin_last_error {
-            True, Some(err) -> Some("plugin operation failed: " <> err)
+          case project_form_open, state.project_last_error {
+            True, Some(err) -> Some("project operation failed: " <> err)
             _, _ ->
-              case mcp_form_open, state.mcp_last_error {
-                True, Some(err) -> Some("MCP server operation failed: " <> err)
+              case plugin_form_open, state.plugin_last_error {
+                True, Some(err) -> Some("plugin operation failed: " <> err)
                 _, _ ->
-                  case user_form_open, state.user_last_error {
-                    True, Some(err) -> Some(err)
+                  case mcp_form_open, state.mcp_last_error {
+                    True, Some(err) ->
+                      Some("MCP server operation failed: " <> err)
                     _, _ ->
-                      case account_pw_inline, state.account_pw_error {
+                      case user_form_open, state.user_last_error {
                         True, Some(err) -> Some(err)
                         _, _ ->
-                          case api_key_inline, state.api_key_error {
+                          case account_pw_inline, state.account_pw_error {
                             True, Some(err) -> Some(err)
-                            _, _ -> None
+                            _, _ ->
+                              case api_key_inline, state.api_key_error {
+                                True, Some(err) -> Some(err)
+                                _, _ -> None
+                              }
                           }
                       }
                   }
@@ -5102,6 +5589,10 @@ fn settings_alert_banner(
     BotsTab ->
       option.map(state.bot_last_error, fn(err) {
         "bot operation failed: " <> err
+      })
+    ProjectsTab ->
+      option.map(state.project_last_error, fn(err) {
+        "project operation failed: " <> err
       })
     PluginsTab ->
       option.map(state.plugin_last_error, fn(err) {
@@ -5240,20 +5731,26 @@ fn load_retry_for(text: String) -> Option(Msg) {
       case string.starts_with(text, load_bots_error_prefix) {
         True -> Some(LoadRetryBots)
         False ->
-          case string.starts_with(text, load_plugins_error_prefix) {
-            True -> Some(LoadRetryPlugins)
+          case string.starts_with(text, load_projects_error_prefix) {
+            True -> Some(LoadRetryProjects)
             False ->
-              case string.starts_with(text, load_mcp_error_prefix) {
-                True -> Some(LoadRetryMcp)
+              case string.starts_with(text, load_plugins_error_prefix) {
+                True -> Some(LoadRetryPlugins)
                 False ->
-                  case string.starts_with(text, load_accounts_error_prefix) {
-                    True -> Some(LoadRetryAccounts)
+                  case string.starts_with(text, load_mcp_error_prefix) {
+                    True -> Some(LoadRetryMcp)
                     False ->
                       case
-                        string.starts_with(text, load_api_keys_error_prefix)
+                        string.starts_with(text, load_accounts_error_prefix)
                       {
-                        True -> Some(LoadRetryApiKeys)
-                        False -> None
+                        True -> Some(LoadRetryAccounts)
+                        False ->
+                          case
+                            string.starts_with(text, load_api_keys_error_prefix)
+                          {
+                            True -> Some(LoadRetryApiKeys)
+                            False -> None
+                          }
                       }
                   }
               }
@@ -5278,6 +5775,7 @@ fn settings_nav(
   is_admin: Bool,
   active: SettingsTab,
   bot_count: Option(Int),
+  project_count: Option(Int),
   provider_count: Option(Int),
   plugin_count: Option(Int),
   mcp_count: Option(Int),
@@ -5300,6 +5798,7 @@ fn settings_nav(
           [html.text("Assistant")],
         ),
         tab_button("bots", "Bots", BotsTab, active, bot_count),
+        tab_button("projects", "Projects", ProjectsTab, active, project_count),
         tab_button(
           "providers",
           "Providers",
@@ -13912,6 +14411,609 @@ fn disconnect_mcp_oauth_effect(
         Error(_) -> Error("MCP registry is unavailable")
       }
       dispatch(Settled(gen, McpOAuthDisconnected(name, outcome)))
+    })
+    Nil
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Projects section (docs/plans/projects.md, Phase 4)
+// ---------------------------------------------------------------------------
+
+fn projects_section(
+  state: State,
+  project_list: List(Project),
+  projects_seen: LoadSeen,
+) -> Element(Msg) {
+  let editing_project = case state.project_edit {
+    Some(slug) ->
+      list.find(project_list, fn(p) { p.slug == slug }) |> option.from_result
+    None -> None
+  }
+  html.section(
+    [
+      attr.id("projects-panel"),
+      attr.role("tabpanel"),
+      attr.aria("labelledby", "tab-projects"),
+      attr.hidden(state.tab != ProjectsTab),
+    ],
+    case state.projects_open, editing_project {
+      True, _ -> [add_project_form(state)]
+      False, Some(p) -> [project_edit_form(state, p)]
+      False, None -> [
+        html.header([attr.class("settings-sec-head")], [
+          html.div([], [
+            html.h2([], [html.text("Projects")]),
+            html.p([attr.class("settings-sec-sub")], [
+              html.text(
+                "A project gives its threads and bot DM channels a shared "
+                <> "managed workspace, an optional frozen brief, and isolated "
+                <> "plugin data.",
+              ),
+            ]),
+          ]),
+          html.button(
+            [
+              attr.id("add-project"),
+              attr.type_("button"),
+              attr.class("settings-add-btn"),
+              attr.title("Add a new project"),
+              event.on_click(ProjectAddToggled),
+            ],
+            [html.text("Add project")],
+          ),
+        ]),
+        case project_list, projects_seen {
+          [], Loading -> loading_line()
+          [], Retrying -> loading_line()
+          [], LoadFailed ->
+            load_failed_row(
+              "Projects could not be loaded.",
+              "retry-projects-load",
+              LoadRetryProjects,
+            )
+          [], Loaded ->
+            html.p([attr.class("muted")], [
+              html.text(
+                "No projects yet. Add one to share a workspace and brief "
+                <> "across threads.",
+              ),
+            ])
+          projects, _ ->
+            element.fragment([
+              keyed.element(
+                "div",
+                [attr.class("provider-list project-list")],
+                list.map(projects, fn(p) { #(p.slug, project_row(state, p)) }),
+              ),
+              ..case projects_seen {
+                LoadFailed -> [
+                  stale_refresh_row("retry-projects-load", LoadRetryProjects),
+                ]
+                _ -> []
+              }
+            ])
+        },
+      ]
+    },
+  )
+}
+
+fn project_row(state: State, p: Project) -> Element(Msg) {
+  let slug = p.slug
+  let archived = project.is_archived(p)
+  let confirm_open = state.project_confirm == Some(slug)
+  let archiving = state.pending_op == Some(ArchivingProject(slug))
+  let restoring = state.pending_op == Some(RestoringProject(slug))
+  let deleting = state.pending_op == Some(DeletingProject(slug))
+  let busy = option.is_some(state.pending_op)
+  let brief_preview = case string.trim(p.brief) {
+    "" -> element.none()
+    brief ->
+      html.span([attr.class("provider-sub")], [
+        html.text(case string.length(brief) > 140 {
+          True -> string.slice(brief, 0, 140) <> "…"
+          False -> brief
+        }),
+      ])
+  }
+  html.div(
+    [attr.class("provider-row project-row"), attr.data("project-slug", slug)],
+    [
+      html.div([attr.class("provider-main")], [
+        html.div([attr.class("provider-head")], [
+          html.strong([attr.class("provider-name")], [html.text(p.name)]),
+          case archived {
+            True -> span_badge("off", "archived")
+            False -> element.none()
+          },
+        ]),
+        html.span([attr.class("provider-sub mono-meta")], [
+          html.text("slug: " <> slug <> " · projects/" <> slug),
+        ]),
+        brief_preview,
+      ]),
+      html.div([attr.class("row-controls")], [
+        settings_control(
+          "Edit",
+          "Edit this project",
+          "Edit project " <> p.name,
+          busy,
+          False,
+          ProjectEditToggled(slug),
+          [],
+        ),
+        settings_control(
+          case archiving, restoring, archived {
+            True, _, _ -> "Archiving…"
+            _, True, _ -> "Restoring…"
+            _, _, True -> "Restore"
+            _, _, False -> "Archive"
+          },
+          case archived {
+            True -> "Restore this project to compose-new pickers"
+            False -> "Hide this project from compose-new pickers"
+          },
+          case archived {
+            True -> "Restore project " <> p.name
+            False -> "Archive project " <> p.name
+          },
+          busy,
+          archiving || restoring,
+          ProjectArchiveToggled(slug, !archived),
+          [],
+        ),
+        settings_danger_control(
+          case deleting {
+            True -> "Deleting…"
+            False -> "Delete"
+          },
+          "Delete this project",
+          "Delete project " <> p.name,
+          busy,
+          deleting,
+          ProjectDeleteRequested(slug),
+        ),
+      ]),
+      html.div(
+        [
+          attr.class("confirm-delete"),
+          attr.role("status"),
+          attr.aria("live", "polite"),
+          attr.hidden(!confirm_open),
+        ],
+        [
+          html.span([], [
+            html.text(
+              "Delete \""
+              <> p.name
+              <> "\"? Its threads will be archived read-only, its shared "
+              <> "workspace (projects/"
+              <> slug
+              <> ") will be permanently deleted, and the slug cannot be reused.",
+            ),
+          ]),
+          html.button(
+            [
+              attr.type_("button"),
+              attr.class("danger"),
+              attr.disabled(busy),
+              event.on_click(ProjectDeleteConfirmed(slug, p.name)),
+              ..busy_attrs(deleting)
+            ],
+            [
+              html.text(case deleting {
+                True -> "Deleting…"
+                False -> "Delete project"
+              }),
+            ],
+          ),
+          keep_button(p.name, busy, ProjectDeleteCancelled),
+        ],
+      ),
+    ],
+  )
+}
+
+fn add_project_form(state: State) -> Element(Msg) {
+  let gen = int.to_string(state.add_project_form_gen)
+  let name_err =
+    active_field_error(
+      True,
+      state.project_last_error,
+      state.project_invalid_field,
+      ProjectNameField,
+    )
+  let slug_err =
+    active_field_error(
+      True,
+      state.project_last_error,
+      state.project_invalid_field,
+      ProjectSlugField,
+    )
+  let general_err =
+    active_form_error(
+      True,
+      state.project_last_error,
+      state.project_invalid_field,
+    )
+  let saving = state.pending_op == Some(AddingProject)
+  let busy = option.is_some(state.pending_op)
+  let summary = case string.trim(state.project_add_slug_draft) {
+    "" -> "Workspace: projects/<slug>"
+    slug -> "Workspace: projects/" <> slug
+  }
+  settings_editor_shell(
+    EditorShellConfig(
+      id: "add-project-editor",
+      extra_class: "",
+      data_tab: None,
+      title_id: "add-project-editor-title",
+      back_label: "Back to Projects",
+      title: "Add project",
+      entity: None,
+      back_msg: ProjectAddToggled,
+      cancel_msg: ProjectAddCancelled,
+      cancel_id: None,
+      form_id: "add-project-form",
+      on_submit: project_add_submitted(),
+      submit_id: None,
+      submit_label: "Add project",
+      submit_title: None,
+      saving: saving,
+      submit_disabled: busy,
+      sub_tabs: None,
+      discard_pending: state.discard_pending,
+      summary: summary,
+      summary_compact: summary,
+    ),
+    [
+      #(
+        "identity-pair",
+        html.div([attr.class("form-grid-2")], [
+          keyed.element("div", [attr.class("form-field")], [
+            #(
+              "lbl",
+              html.label([attr.for("add-project-name")], [
+                html.text("Name"),
+                required_mark(),
+              ]),
+            ),
+            #(
+              "name-" <> gen,
+              html.input([
+                attr.id("add-project-name"),
+                attr.type_("text"),
+                attr.name("name"),
+                attr.aria("required", "true"),
+                attr.placeholder("e.g. Launch Q3"),
+                attr.aria("label", "New project name"),
+                attr.data("editor-autofocus", ""),
+                event.on_input(ProjectAddNameTyped),
+                ..invalid_field_attrs(
+                  option.is_some(name_err),
+                  "add-project-name-err",
+                )
+              ]),
+            ),
+            #("name-err", field_error("add-project-name-err", name_err)),
+          ]),
+          keyed.element("div", [attr.class("form-field")], [
+            #(
+              "lbl",
+              html.label([attr.for("add-project-slug")], [
+                html.text("Slug (immutable)"),
+                required_mark(),
+              ]),
+            ),
+            #(
+              "slug-" <> gen,
+              html.input([
+                attr.id("add-project-slug"),
+                attr.type_("text"),
+                attr.name("slug"),
+                attr.value(state.project_add_slug_draft),
+                attr.aria("required", "true"),
+                attr.placeholder("e.g. launch-q3"),
+                attr.aria("label", "New project slug"),
+                event.on_input(ProjectAddSlugTyped),
+                ..invalid_field_attrs(
+                  option.is_some(slug_err),
+                  "add-project-slug-err",
+                )
+              ]),
+            ),
+            #(
+              "slug-hint",
+              html.small([attr.class("field-hint")], [
+                html.text(
+                  "Lowercase letters, digits, hyphens, or underscores. Used for "
+                  <> "projects/<slug> and plugin partitioning; cannot be changed later.",
+                ),
+              ]),
+            ),
+            #("slug-err", field_error("add-project-slug-err", slug_err)),
+          ]),
+        ]),
+      ),
+      #(
+        "brief-field",
+        keyed.element("div", [attr.class("form-field")], [
+          #(
+            "lbl",
+            html.label([attr.for("add-project-brief")], [
+              html.text("Brief (optional)"),
+            ]),
+          ),
+          #(
+            "brief-" <> gen,
+            html.textarea(
+              [
+                attr.id("add-project-brief"),
+                attr.name("brief"),
+                attr.rows(4),
+                attr.placeholder(
+                  "Short shared context frozen into new threads' system prompts…",
+                ),
+                attr.aria("label", "New project brief"),
+                touched_input(),
+              ],
+              "",
+            ),
+          ),
+        ]),
+      ),
+      #("form-err", form_error("project operation failed: ", general_err)),
+    ],
+  )
+}
+
+fn project_edit_form(state: State, p: Project) -> Element(Msg) {
+  let slug = p.slug
+  let gen = slug <> "-" <> int.to_string(state.edit_project_gen)
+  let name_err =
+    active_field_error(
+      True,
+      state.project_last_error,
+      state.project_invalid_field,
+      ProjectNameField,
+    )
+  let general_err =
+    active_form_error(
+      True,
+      state.project_last_error,
+      state.project_invalid_field,
+    )
+  let saving = state.pending_op == Some(EditingProject(slug))
+  let busy = option.is_some(state.pending_op)
+  let summary = "Slug: " <> slug <> " (immutable) · projects/" <> slug
+  settings_editor_shell(
+    EditorShellConfig(
+      id: "edit-project-editor",
+      extra_class: "",
+      data_tab: None,
+      title_id: "edit-project-editor-title",
+      back_label: "Back to Projects",
+      title: "Edit project",
+      entity: Some(p.name),
+      back_msg: ProjectEditToggled(slug),
+      cancel_msg: ProjectEditCancelled,
+      cancel_id: None,
+      form_id: "edit-project-form",
+      on_submit: project_edit_submitted(slug),
+      submit_id: None,
+      submit_label: "Save changes",
+      submit_title: None,
+      saving: saving,
+      submit_disabled: busy,
+      sub_tabs: None,
+      discard_pending: state.discard_pending,
+      summary: summary,
+      summary_compact: "projects/" <> slug,
+    ),
+    [
+      #(
+        "slug-readonly",
+        html.div([attr.class("form-field")], [
+          html.label([attr.for("edit-project-slug")], [
+            html.text("Slug (immutable)"),
+          ]),
+          html.input([
+            attr.id("edit-project-slug"),
+            attr.type_("text"),
+            attr.value(slug),
+            attr.disabled(True),
+            attr.aria("label", "Project slug (immutable)"),
+          ]),
+        ]),
+      ),
+      #(
+        "name-field",
+        keyed.element("div", [attr.class("form-field")], [
+          #(
+            "lbl",
+            html.label([attr.for("edit-project-name")], [
+              html.text("Name"),
+              required_mark(),
+            ]),
+          ),
+          #(
+            "name-" <> gen,
+            html.input([
+              attr.id("edit-project-name"),
+              attr.type_("text"),
+              attr.name("name"),
+              attr.value(p.name),
+              attr.aria("required", "true"),
+              attr.aria("label", "Project name"),
+              attr.data("editor-autofocus", ""),
+              touched_input(),
+              ..invalid_field_attrs(
+                option.is_some(name_err),
+                "edit-project-name-err",
+              )
+            ]),
+          ),
+          #("name-err", field_error("edit-project-name-err", name_err)),
+        ]),
+      ),
+      #(
+        "brief-field",
+        keyed.element("div", [attr.class("form-field")], [
+          #(
+            "lbl",
+            html.label([attr.for("edit-project-brief")], [
+              html.text("Brief (optional)"),
+            ]),
+          ),
+          #(
+            "brief-" <> gen,
+            html.textarea(
+              [
+                attr.id("edit-project-brief"),
+                attr.name("brief"),
+                attr.rows(4),
+                attr.placeholder(
+                  "Short shared context frozen into new threads' system prompts…",
+                ),
+                attr.aria("label", "Project brief"),
+                touched_input(),
+              ],
+              p.brief,
+            ),
+          ),
+          #(
+            "brief-hint",
+            html.small([attr.class("field-hint")], [
+              html.text(
+                "Edits apply to new threads only; existing threads keep the "
+                <> "brief frozen at creation.",
+              ),
+            ]),
+          ),
+        ]),
+      ),
+      #("form-err", form_error("project operation failed: ", general_err)),
+    ],
+  )
+}
+
+fn project_add_submitted() -> attr.Attribute(Msg) {
+  event.on_submit(fn(entries) {
+    let name = result.unwrap(form_field(entries, "name"), "")
+    let slug = result.unwrap(form_field(entries, "slug"), "")
+    let brief = result.unwrap(form_field(entries, "brief"), "")
+    ProjectAddSubmitted(name, slug, brief)
+  })
+  |> server_component.include(["detail.formData"])
+}
+
+fn project_edit_submitted(slug: String) -> attr.Attribute(Msg) {
+  event.on_submit(fn(entries) {
+    let name = result.unwrap(form_field(entries, "name"), "")
+    let brief = result.unwrap(form_field(entries, "brief"), "")
+    ProjectEditSubmitted(slug, name, brief)
+  })
+  |> server_component.include(["detail.formData"])
+}
+
+fn project_error_field(
+  err: project_registry.RegistryError,
+) -> Option(ProjectField) {
+  case err {
+    project_registry.InvalidName -> Some(ProjectNameField)
+    project_registry.InvalidSlug
+    | project_registry.ReservedSlug
+    | project_registry.DuplicateSlug -> Some(ProjectSlugField)
+    project_registry.Unknown | project_registry.StoreFailed(_) -> None
+  }
+}
+
+fn create_project_effect(
+  projects: Subject(project_registry.Msg),
+  params: ProjectParams,
+) -> Effect(Msg) {
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      let outcome = case
+        rescue.rescue(fn() { project_registry.create_project(projects, params) })
+      {
+        Ok(res) -> res
+        Error(_) ->
+          Error(project_registry.StoreFailed("project registry is unavailable"))
+      }
+      dispatch(ProjectCreated(outcome))
+    })
+    Nil
+  })
+}
+
+fn update_project_effect(
+  projects: Subject(project_registry.Msg),
+  slug: String,
+  patch: ProjectUpdate,
+) -> Effect(Msg) {
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      let outcome = case
+        rescue.rescue(fn() {
+          project_registry.update_project(projects, slug, patch)
+        })
+      {
+        Ok(res) -> res
+        Error(_) ->
+          Error(project_registry.StoreFailed("project registry is unavailable"))
+      }
+      dispatch(ProjectEdited(slug, outcome))
+    })
+    Nil
+  })
+}
+
+fn archive_project_effect(
+  projects: Subject(project_registry.Msg),
+  slug: String,
+  archive: Bool,
+) -> Effect(Msg) {
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      let outcome = case
+        rescue.rescue(fn() {
+          case archive {
+            True -> project_registry.archive_project(projects, slug)
+            False -> project_registry.restore_project(projects, slug)
+          }
+        })
+      {
+        Ok(res) -> res
+        Error(_) ->
+          Error(project_registry.StoreFailed("project registry is unavailable"))
+      }
+      dispatch(ProjectArchiveUpdated(slug, archive, outcome))
+    })
+    Nil
+  })
+}
+
+fn delete_project_effect(
+  projects: Subject(project_registry.Msg),
+  slug: String,
+  name: String,
+) -> Effect(Msg) {
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      let outcome = case
+        rescue.rescue(fn() { project_registry.delete_project(projects, slug) })
+      {
+        Ok(Ok(_)) -> ProjectDeletedOk(slug, name)
+        Ok(Error(err)) -> ProjectDeleteFailed(slug, err)
+        Error(_) ->
+          ProjectDeleteFailed(
+            slug,
+            project_registry.StoreFailed("project registry is unavailable"),
+          )
+      }
+      dispatch(outcome)
     })
     Nil
   })

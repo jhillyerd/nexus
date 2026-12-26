@@ -47,6 +47,8 @@ import nexus/bot_registry
 import nexus/llm/provider.{type Provider}
 import nexus/llm/provider_registry
 import nexus/node
+import nexus/project.{type Project}
+import nexus/project_registry
 import nexus/store
 import nexus/support/rescue
 import nexus/support/timing
@@ -92,6 +94,9 @@ pub type Flags {
     /// The MCP server registry: the Settings MCP section manages stdio MCP
     /// servers directly.
     mcp: Subject(mcp_registry.Msg),
+    /// The project registry: Settings → Projects CRUD, sidebar filter,
+    /// compose-new project picker, and thread/header project badges.
+    projects: Subject(project_registry.Msg),
     models_timeout_ms: Int,
     thread: Option(String),
     /// Optional initial Settings tab requested via `/?settings=<tab>` (e.g.
@@ -122,6 +127,14 @@ pub type ToolStatus {
   ToolRunning
   /// The tool finished; `ok` is the executor's verdict.
   ToolDone(ok: Bool)
+}
+
+/// Sidebar project filter selection: show all threads, only unassigned
+/// threads, or only threads belonging to one project `slug`.
+pub type ProjectFilter {
+  FilterAllProjects
+  FilterNoProject
+  FilterProject(slug: String)
 }
 
 /// Recovery actions attached to an actionable error alert (`AlertLine`, Wave 6 F12).
@@ -271,6 +284,8 @@ pub type Model {
     plugins: Subject(plugin_registry.Msg),
     /// The MCP server registry subject (see Flags).
     mcp: Subject(mcp_registry.Msg),
+    /// The project registry subject (see Flags).
+    projects: Subject(project_registry.Msg),
     /// The shared live-model budget (`thread_create.models_timeout`):
     /// every list_models call this connection makes — the picker
     /// reload, the Settings Test control, the bot-form comboboxes.
@@ -292,6 +307,9 @@ pub type Model {
     /// compose-new picker, and bot-name resolution for thread
     /// subtitles). Reloaded whenever a bot mutation lands.
     bot_list: List(Bot),
+    /// All non-deleted projects (Settings → Projects, sidebar project
+    /// filter, compose-new project picker, and project badge display names).
+    project_list: List(Project),
     /// All compiled-in plugins as masked metadata (Settings → Plugins).
     plugin_list: List(PluginInfo),
     /// All configured MCP servers as masked metadata (Settings → MCP).
@@ -306,6 +324,17 @@ pub type Model {
     /// a fresh compose state is one send away from live; changing it is
     /// a pure model write that never touches the (uncontrolled) draft.
     create_bot: Option(String),
+    /// Optional project slug selected in the composer's compose-new project
+    /// picker. Defaults to the active sidebar project filter when one is
+    /// selected; cleared if the project is archived or deleted.
+    create_project: Option(String),
+    /// True once the user explicitly changes `#project-picker` during
+    /// compose-new; prevents sidebar filter changes or background
+    /// `ProjectsLoaded` refreshes from overriding a deliberate choice
+    /// (including an explicit "No project"). Reset on `NewThreadToggled`.
+    create_project_touched: Bool,
+    /// Active sidebar project filter (`All`, `No project`, or a specific slug).
+    project_filter: ProjectFilter,
     /// The draft held aside while its bot-sourced create is in flight
     /// (compose-new send): `SendRequested` with no selection stashes the
     /// trimmed text here and starts the create worker; `Created` sends
@@ -353,6 +382,10 @@ pub type Model {
     /// (`F11`, re-critique R1) — an empty list before the first load is
     /// not known to be empty.
     bots_seen: ui_settings.LoadSeen,
+    /// The project list's load lifecycle (Settings → Projects).
+    projects_seen: ui_settings.LoadSeen,
+    /// Monotonic generation stamped onto `projects_effect` replies.
+    projects_gen: Int,
     /// The plugin list's load lifecycle (Settings → Plugins).
     plugins_seen: ui_settings.LoadSeen,
     /// Monotonic generation stamped onto `plugins_effect` replies so out-of-order
@@ -640,6 +673,13 @@ pub type Msg {
   /// picker, thread subtitle provenance names).
   BotsLoaded(List(Bot))
   BotsFailed(String)
+  // ---- Projects (docs/plans/projects.md, Phase 4) ----
+  ProjectsLoaded(gen: Int, projects: List(Project))
+  ProjectsFailed(gen: Int, reason: String)
+  /// Sidebar project filter changed (`All`, `No project`, or specific slug).
+  ProjectFilterChanged(ProjectFilter)
+  /// Compose-new project picker changed.
+  CreateProjectChanged(Option(String))
   // ---- Plugins (docs/plans/completed/plugin-config.md, Phase 3) ----
   PluginsLoaded(gen: Int, plugins: List(PluginInfo))
   PluginsFailed(gen: Int, reason: String)
@@ -963,17 +1003,22 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       bots: flags.bots,
       plugins: flags.plugins,
       mcp: flags.mcp,
+      projects: flags.projects,
       store: flags.store,
       models_timeout_ms: flags.models_timeout_ms,
       pair_base: flags.pair_base,
       events: None,
       provider_list: [],
       bot_list: [],
+      project_list: [],
       plugin_list: [],
       mcp_list: [],
       account_list: [],
       api_key_list: [],
       create_bot: None,
+      create_project: None,
+      create_project_touched: False,
+      project_filter: FilterAllProjects,
       pending_send: None,
       create_pending: False,
       view: initial_view,
@@ -982,6 +1027,8 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       settings_manual: initial_manual,
       providers_seen: ui_settings.Loading,
       bots_seen: ui_settings.Loading,
+      projects_seen: ui_settings.Loading,
+      projects_gen: 0,
       plugins_seen: ui_settings.Loading,
       plugins_gen: 0,
       mcp_seen: ui_settings.Loading,
@@ -1097,6 +1144,9 @@ fn is_readonly_allowed_msg(msg: Msg) -> Bool {
     | ProvidersFailed(_)
     | BotsLoaded(_)
     | BotsFailed(_)
+    | ProjectsLoaded(_, _)
+    | ProjectsFailed(_, _)
+    | ProjectFilterChanged(_)
     | PluginsLoaded(_, _)
     | PluginsFailed(_, _)
     | McpLoaded(_, _)
@@ -1192,6 +1242,7 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           ..model,
           events: Some(subject),
           visit: model.visit + 1,
+          projects_gen: model.projects_gen + 1,
           plugins_gen: model.plugins_gen + 1,
           mcp_gen: model.mcp_gen + 1,
           accounts_gen: case model.view {
@@ -1218,6 +1269,7 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           // picker and pulls the selected provider's models with it.
           providers_effect(model),
           bots_effect(model),
+          projects_effect(model),
           plugins_effect(model),
           mcp_effect(model),
           threads_effect(model),
@@ -1225,6 +1277,7 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         None -> [
           providers_effect(model),
           bots_effect(model),
+          projects_effect(model),
           plugins_effect(model),
           mcp_effect(model),
           threads_effect(model),
@@ -1457,6 +1510,98 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         bot_id -> #(Model(..model, create_bot: Some(bot_id)), effect.none())
       }
 
+    // ---- Projects (docs/plans/projects.md, Phase 4) ----
+    ProjectsLoaded(gen, projects) ->
+      case gen == model.projects_gen {
+        False -> #(model, effect.none())
+        True -> {
+          let settings_error =
+            clear_surface_error(
+              model.settings_error,
+              ui_settings.load_projects_error_prefix,
+            )
+          let create_project = case model.create_project {
+            Some(slug) ->
+              case is_active_project(projects, slug) {
+                True -> Some(slug)
+                False -> None
+              }
+            None ->
+              case model.selected, model.create_project_touched {
+                None, False ->
+                  default_create_project(model.project_filter, projects)
+                _, _ -> None
+              }
+          }
+          #(
+            Model(
+              ..model,
+              project_list: projects,
+              create_project: create_project,
+              settings_error: settings_error,
+              projects_seen: ui_settings.Loaded,
+            ),
+            effect.none(),
+          )
+        }
+      }
+
+    ProjectsFailed(gen, reason) ->
+      case gen == model.projects_gen {
+        False -> #(model, effect.none())
+        True -> {
+          let text = ui_settings.load_projects_error_prefix <> " " <> reason
+          case model.view {
+            SettingsView -> #(
+              Model(
+                ..model,
+                projects_seen: ui_settings.LoadFailed,
+                settings_error: Some(text),
+              ),
+              effect.none(),
+            )
+            ChatView -> #(
+              Model(..model, projects_seen: ui_settings.LoadFailed),
+              effect.none(),
+            )
+          }
+        }
+      }
+
+    ProjectFilterChanged(filter) -> {
+      let create_project = case model.selected, model.create_project_touched {
+        None, False -> default_create_project(filter, model.project_list)
+        _, _ -> model.create_project
+      }
+      #(
+        Model(..model, project_filter: filter, create_project: create_project),
+        effect.none(),
+      )
+    }
+
+    CreateProjectChanged(slug) ->
+      case slug {
+        None -> #(
+          Model(..model, create_project: None, create_project_touched: True),
+          effect.none(),
+        )
+        Some(raw) ->
+          case string.trim(raw) {
+            "" -> #(
+              Model(..model, create_project: None, create_project_touched: True),
+              effect.none(),
+            )
+            trimmed -> #(
+              Model(
+                ..model,
+                create_project: Some(trimmed),
+                create_project_touched: True,
+              ),
+              effect.none(),
+            )
+          }
+      }
+
     PluginsLoaded(gen, plugins) ->
       case gen == model.plugins_gen {
         False -> #(model, effect.none())
@@ -1614,6 +1759,7 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                 Model(
                   ..model,
                   view: ChatView,
+                  projects_gen: model.projects_gen + 1,
                   settings: case auth.can_admin(model.principal.role) {
                     True -> ui_settings.clear_status(guarded)
                     False ->
@@ -1633,6 +1779,7 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                 effect.batch([
                   providers_effect(next),
                   bots_effect(next),
+                  projects_effect(next),
                   threads_effect(next),
                 ]),
               )
@@ -1643,6 +1790,7 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             Model(
               ..model,
               view: SettingsView,
+              projects_gen: model.projects_gen + 1,
               plugins_gen: model.plugins_gen + 1,
               mcp_gen: model.mcp_gen + 1,
               accounts_gen: model.accounts_gen + 1,
@@ -1665,6 +1813,7 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               effect.batch([
                 providers_effect(next),
                 bots_effect(next),
+                projects_effect(next),
                 plugins_effect(next),
                 mcp_effect(next),
                 accounts_effect(next),
@@ -1774,6 +1923,22 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       )
     }
 
+    Settings(ui_settings.LoadRetryProjects) -> {
+      let settings_error =
+        clear_surface_error(
+          model.settings_error,
+          ui_settings.load_projects_error_prefix,
+        )
+      let next =
+        Model(
+          ..model,
+          projects_seen: ui_settings.Retrying,
+          projects_gen: model.projects_gen + 1,
+          settings_error: settings_error,
+        )
+      #(next, projects_effect(next))
+    }
+
     Settings(ui_settings.LoadRetryPlugins) -> {
       let settings_error =
         clear_surface_error(
@@ -1849,6 +2014,7 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       let prev_had_error =
         option.is_some(model.settings.last_error)
         || option.is_some(model.settings.bot_last_error)
+        || option.is_some(model.settings.project_last_error)
         || option.is_some(model.settings.plugin_last_error)
         || option.is_some(model.settings.mcp_last_error)
       let #(settings, inner_eff, signals) =
@@ -1861,11 +2027,13 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           model.bots,
           model.plugins,
           model.mcp,
+          model.projects,
           model.models_timeout_ms,
         )
       let next_has_error =
         option.is_some(settings.last_error)
         || option.is_some(settings.bot_last_error)
+        || option.is_some(settings.project_last_error)
         || option.is_some(settings.plugin_last_error)
         || option.is_some(settings.mcp_last_error)
       let base_settings_error = case prev_had_error && !next_has_error {
@@ -1909,6 +2077,34 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                 ),
                 [bots_effect(model), ..effs],
               )
+              ui_settings.ProjectsChanged -> {
+                let next =
+                  Model(
+                    ..model,
+                    projects_gen: model.projects_gen + 1,
+                    settings_error: clear_surface_error(
+                      model.settings_error,
+                      ui_settings.load_projects_error_prefix,
+                    ),
+                  )
+                #(next, [projects_effect(next), ..effs])
+              }
+              ui_settings.ProjectDeleted(slug) -> {
+                let next =
+                  Model(
+                    ..model,
+                    create_project: case model.create_project == Some(slug) {
+                      True -> None
+                      False -> model.create_project
+                    },
+                    project_filter: case model.project_filter {
+                      FilterProject(s) if s == slug -> FilterAllProjects
+                      other -> other
+                    },
+                    threads_gen: model.threads_gen + 1,
+                  )
+                #(next, [threads_effect(next), ..effs])
+              }
               ui_settings.PluginsChanged -> {
                 let next =
                   Model(
@@ -2054,13 +2250,24 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       // sidebar reflect any additions from another session.
       case model.selected {
         Some(current) -> {
-          let next = Model(..deselect(model, "new thread"), drawer_open: False)
+          let next =
+            Model(
+              ..deselect(model, "new thread"),
+              drawer_open: False,
+              projects_gen: model.projects_gen + 1,
+              create_project: default_create_project(
+                model.project_filter,
+                model.project_list,
+              ),
+              create_project_touched: False,
+            )
           #(
             next,
             effect.batch([
               leave_effect(model, current),
               providers_effect(next),
               bots_effect(next),
+              projects_effect(next),
               threads_effect(next),
             ]),
           )
@@ -2076,12 +2283,19 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               drawer_open: False,
               archived_undo: None,
               menu_open: None,
+              projects_gen: model.projects_gen + 1,
+              create_project: default_create_project(
+                model.project_filter,
+                model.project_list,
+              ),
+              create_project_touched: False,
             )
           #(
             next,
             effect.batch([
               providers_effect(next),
               bots_effect(next),
+              projects_effect(next),
               threads_effect(next),
             ]),
           )
@@ -4096,6 +4310,24 @@ fn bots_effect(model: Model) -> Effect(Msg) {
   })
 }
 
+/// All non-deleted projects (Settings → Projects, sidebar filter, compose-new picker).
+fn projects_effect(model: Model) -> Effect(Msg) {
+  let projects = model.projects
+  let gen = model.projects_gen
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      case rescue.rescue(fn() { project_registry.list_projects(projects) }) {
+        Ok(Ok(all)) -> dispatch(ProjectsLoaded(gen, all))
+        Ok(Error(error)) ->
+          dispatch(ProjectsFailed(gen, project_registry.describe(error)))
+        Error(_) ->
+          dispatch(ProjectsFailed(gen, "project registry is unavailable"))
+      }
+    })
+    Nil
+  })
+}
+
 /// All compiled-in plugins as masked metadata (Settings → Plugins).
 fn plugins_effect(model: Model) -> Effect(Msg) {
   let plugins = model.plugins
@@ -4662,6 +4894,8 @@ fn create_from_bot_effect(model: Model, bot_id: String) -> Effect(Msg) {
   let registry = model.registry
   let providers = model.providers
   let bots = model.bots
+  let projects = model.projects
+  let project_slug = model.create_project
   effect.from(fn(dispatch) {
     // OFF the runtime loop (#88), the `models_effect` shape: the
     // worker's registry asks must never block this connection's UI.
@@ -4671,11 +4905,13 @@ fn create_from_bot_effect(model: Model, bot_id: String) -> Effect(Msg) {
       let outcome =
         rescue.rescue(fn() {
           case
-            thread_create.create_thread_from_bot(
+            thread_create.create_thread_from_bot_in_project(
               bots,
               providers,
+              projects,
               registry,
               bot_id,
+              project_slug,
             )
           {
             Ok(summary) -> Ok(summary)
@@ -4980,12 +5216,31 @@ pub fn view(model: Model) -> Element(Msg) {
           // The archived chip rides the header while any archived thread or
           // channel is viewed: the actor refuses Sends and the composer stands
           // down, so the state is legible at a glance.
-          case selected_archived(model), model.view {
-            True, ChatView ->
+          case selected_project_slug(model), model.view {
+            Some(slug), ChatView ->
+              html.span(
+                [
+                  attr.class("project-badge header-project-badge"),
+                  attr.title("Project: " <> slug),
+                ],
+                [html.text(project_display(model, slug))],
+              )
+            _, _ -> element.none()
+          },
+          case
+            selected_archived(model),
+            selected_project_read_only(model),
+            model.view
+          {
+            True, True, ChatView ->
+              html.span([attr.class("ch-archived-chip")], [
+                html.text("read-only"),
+              ])
+            True, False, ChatView ->
               html.span([attr.class("ch-archived-chip")], [
                 html.text("archived"),
               ])
-            _, _ -> element.none()
+            _, _, _ -> element.none()
           },
           info_button(model),
           usage_pill(model),
@@ -5072,12 +5327,14 @@ pub fn view(model: Model) -> Element(Msg) {
               model.principal,
               model.provider_list,
               model.bot_list,
+              model.project_list,
               model.plugin_list,
               model.mcp_list,
               model.account_list,
               model.api_key_list,
               model.providers_seen,
               model.bots_seen,
+              model.projects_seen,
               model.plugins_seen,
               model.mcp_seen,
               model.accounts_seen,
@@ -6102,6 +6359,7 @@ fn sidebar(model: Model) -> Element(Msg) {
           ),
         ]),
       ]),
+      project_filter_row(model),
       tag_filter_row(model),
       html.div(
         [attr.id("thread-list"), attr.class("thread-list")],
@@ -6215,26 +6473,65 @@ fn bot_picker_bar(model: Model) -> Element(Msg) {
           [html.text("Open Settings")],
         ),
       ])
-    bots ->
-      html.div([attr.id("composer-bot")], [
-        html.label([attr.for("bot-picker")], [html.text("Bot")]),
-        html.select(
+    bots -> {
+      let active_projects =
+        list.filter(model.project_list, fn(p) { !project.is_archived(p) })
+      html.div(
+        [attr.id("composer-bot")],
+        list.flatten([
           [
-            attr.id("bot-picker"),
-            attr.aria("label", "Bot for the new thread"),
-            create_bot_change(),
-          ],
-          list.map(bots, fn(bot) {
-            html.option(
+            html.label([attr.for("bot-picker")], [html.text("Bot")]),
+            html.select(
               [
-                attr.value(bot.id),
-                attr.selected(model.create_bot == Some(bot.id)),
+                attr.id("bot-picker"),
+                attr.aria("label", "Bot for the new thread"),
+                create_bot_change(),
               ],
-              bot.name,
-            )
-          }),
-        ),
-      ])
+              list.map(bots, fn(bot) {
+                html.option(
+                  [
+                    attr.value(bot.id),
+                    attr.selected(model.create_bot == Some(bot.id)),
+                  ],
+                  bot.name,
+                )
+              }),
+            ),
+          ],
+          case active_projects {
+            [] -> []
+            projects -> [
+              html.label([attr.for("project-picker")], [html.text("Project")]),
+              html.select(
+                [
+                  attr.id("project-picker"),
+                  attr.aria("label", "Project for the new thread"),
+                  create_project_change(),
+                ],
+                [
+                  html.option(
+                    [
+                      attr.value(""),
+                      attr.selected(model.create_project == None),
+                    ],
+                    "No project",
+                  ),
+                  ..list.map(projects, fn(p) {
+                    html.option(
+                      [
+                        attr.value(p.slug),
+                        attr.selected(model.create_project == Some(p.slug)),
+                      ],
+                      p.name,
+                    )
+                  })
+                ],
+              ),
+            ]
+          },
+        ]),
+      )
+    }
   }
 }
 
@@ -6291,7 +6588,8 @@ fn tag_filter_row(model: Model) -> Element(Msg) {
 fn thread_rows(model: Model) -> List(Element(Msg)) {
   let visible =
     list.filter(model.threads, fn(summary) {
-      matches_filter(summary, model.tag_filter)
+      matches_project_filter(summary, model.project_filter)
+      && matches_filter(summary, model.tag_filter)
     })
   case list.any(visible, fn(summary) { !summary.archived }) {
     False ->
@@ -6342,7 +6640,9 @@ fn archived_rows(model: Model) -> Element(Msg) {
     True -> {
       let archived =
         list.filter(model.threads, fn(summary) {
-          summary.archived && matches_filter(summary, model.tag_filter)
+          summary.archived
+          && matches_project_filter(summary, model.project_filter)
+          && matches_filter(summary, model.tag_filter)
         })
       case archived {
         [] -> element.none()
@@ -6366,15 +6666,18 @@ fn archived_rows(model: Model) -> Element(Msg) {
 }
 
 fn empty_state_text(model: Model) -> String {
-  case string.trim(model.tag_filter) {
-    "" ->
+  case
+    string.trim(model.tag_filter) == ""
+    && model.project_filter == FilterAllProjects
+  {
+    True ->
       case model.show_archived {
         // The muted line is the ACTIVE section's empty state; with the
         // archive revealed, archived rows may still sit below the toggle.
         True -> "No active threads."
         False -> "No threads yet."
       }
-    _ -> "No threads match the filter."
+    False -> "No threads match the filter."
   }
 }
 
@@ -6515,12 +6818,22 @@ fn thread_row(model: Model, summary: thread.ThreadSummary) -> Element(Msg) {
   // F28): a bot-sourced thread leads with the bot's name; a deleted bot shows
   // nothing and self-heals on rehydrate (SET NULL). The relative age rides a
   // `<time data-epoch data-compact="true">` so `timestamps_js` keeps it fresh.
-  let sub_children = case bot_display(model, summary.bot_id) {
+  let sub_base = case bot_display(model, summary.bot_id) {
     Some(bot_name) -> [
       html.text(bot_name <> " · "),
       compact_time_stamp(summary.last_active_at),
     ]
     None -> [compact_time_stamp(summary.last_active_at)]
+  }
+  let sub_children = case summary.project_slug {
+    Some(slug) ->
+      list.append(sub_base, [
+        html.span(
+          [attr.class("project-badge"), attr.title("Project: " <> slug)],
+          [html.text(project_display(model, slug))],
+        ),
+      ])
+    None -> sub_base
   }
   let delete_prompt = case confirm_is_open, model.confirm_delete_channels {
     True, Some(1) ->
@@ -6604,21 +6917,28 @@ fn thread_row(model: Model, summary: thread.ThreadSummary) -> Element(Msg) {
             "Rename " <> title,
             RenameToggled(id),
           ),
-          ui_settings.control_labeled(
-            case summary.archived {
-              True -> "Restore"
-              False -> "Archive"
-            },
-            case summary.archived {
-              True -> "Restore this thread to the active list"
-              False -> "Archive (soft-hide) this thread"
-            },
-            case summary.archived {
-              True -> "Restore " <> title
-              False -> "Archive " <> title
-            },
-            Archived(id, !summary.archived),
-          ),
+          case summary.read_only {
+            True ->
+              html.span([attr.class("read-only-badge")], [
+                html.text("Read-only (project deleted)"),
+              ])
+            False ->
+              ui_settings.control_labeled(
+                case summary.archived {
+                  True -> "Restore"
+                  False -> "Archive"
+                },
+                case summary.archived {
+                  True -> "Restore this thread to the active list"
+                  False -> "Archive (soft-hide) this thread"
+                },
+                case summary.archived {
+                  True -> "Restore " <> title
+                  False -> "Archive " <> title
+                },
+                Archived(id, !summary.archived),
+              )
+          },
           html.button(
             [
               attr.class(case menu_is_open {
@@ -7113,9 +7433,20 @@ fn read_only_bar(model: Model) -> Element(Msg) {
 /// under an archived parent); nested grandchild channels link back to
 /// their parent; individually archived channels restore themselves.
 fn archived_bar(model: Model) -> Element(Msg) {
-  case selected_archived(model), model.selected, model.channel_ctx {
-    False, _, _ | _, None, _ -> element.none()
-    True, Some(id), None ->
+  case
+    selected_archived(model),
+    selected_project_read_only(model),
+    model.selected,
+    model.channel_ctx
+  {
+    False, _, _, _ | _, _, None, _ -> element.none()
+    True, True, Some(_), _ ->
+      html.div([attr.id("archived-bar"), attr.class("read-only-archived")], [
+        html.span([attr.role("status")], [
+          html.text("Read-only (project deleted)"),
+        ]),
+      ])
+    True, False, Some(id), None ->
       html.div([attr.id("archived-bar")], [
         html.span([attr.role("status")], [html.text("This thread is archived.")]),
         case auth.can_mutate_threads(model.principal.role) {
@@ -7132,7 +7463,7 @@ fn archived_bar(model: Model) -> Element(Msg) {
             )
         },
       ])
-    True, Some(id), Some(ctx) -> {
+    True, False, Some(id), Some(ctx) -> {
       let #(notice, label, title, msg) = case
         list.find(model.threads, fn(s) { s.id == ctx.parent_id })
       {
@@ -7199,7 +7530,8 @@ fn composer(model: Model, has_thread: Bool) -> Element(Msg) {
   // button stands down too — the update-level guard rejects duplicates,
   // and the button stays honest with it (the #88 rule, composer edition).
   let archived = selected_archived(model)
-  let read_only = is_read_only(model)
+  let project_read_only = selected_project_read_only(model)
+  let read_only = is_read_only(model) || project_read_only
   let can_send =
     !archived && !read_only && { has_thread || model.create_bot != None }
   let busy = model.streaming || model.compacting
@@ -7220,15 +7552,18 @@ fn composer(model: Model, has_thread: Bool) -> Element(Msg) {
             attr.name("text"),
             attr.aria("label", "Message"),
             attr.rows(3),
-            attr.placeholder(case read_only, archived, has_thread {
-              True, _, _ -> "Read-only — thread could not be started"
-              False, True, _ -> "Archived — restore to send messages"
-              False, False, True ->
-                "Send a message… (Enter · Shift+Enter for a new line)"
-              False, False, False ->
-                "Describe your first message — it starts the thread with"
-                <> " the picked bot (Enter to send)"
-            }),
+            attr.placeholder(
+              case project_read_only, read_only, archived, has_thread {
+                True, _, _, _ -> "Read-only — project deleted"
+                False, True, _, _ -> "Read-only — thread could not be started"
+                False, False, True, _ -> "Archived — restore to send messages"
+                False, False, False, True ->
+                  "Send a message… (Enter · Shift+Enter for a new line)"
+                False, False, False, False ->
+                  "Describe your first message — it starts the thread with"
+                  <> " the picked bot (Enter to send)"
+              },
+            ),
             attr.autofocus(True),
             // A pending compose-new create also stands the textarea down:
             // `Created` sends the STASHED draft and `SendAccepted` re-keys
@@ -8069,6 +8404,155 @@ fn create_bot_change() -> attr.Attribute(Msg) {
     |> decode.map(CreateBotChanged)
   event.on("change", decoder)
   |> server_component.include(["target.value"])
+}
+
+fn create_project_change() -> attr.Attribute(Msg) {
+  let decoder =
+    decode.at(["target", "value"], decode.string)
+    |> decode.map(fn(val) {
+      case string.trim(val) {
+        "" -> CreateProjectChanged(None)
+        slug -> CreateProjectChanged(Some(slug))
+      }
+    })
+  event.on("change", decoder)
+  |> server_component.include(["target.value"])
+}
+
+const project_filter_none_sentinel = "__none__"
+
+fn project_filter_change() -> attr.Attribute(Msg) {
+  let decoder =
+    decode.at(["target", "value"], decode.string)
+    |> decode.map(fn(val) {
+      case string.trim(val) {
+        "" -> ProjectFilterChanged(FilterAllProjects)
+        raw if raw == project_filter_none_sentinel ->
+          ProjectFilterChanged(FilterNoProject)
+        slug -> ProjectFilterChanged(FilterProject(slug))
+      }
+    })
+  event.on("change", decoder)
+  |> server_component.include(["target.value"])
+}
+
+fn project_filter_row(model: Model) -> Element(Msg) {
+  let has_any =
+    model.project_list != []
+    || list.any(model.threads, fn(s) { option.is_some(s.project_slug) })
+  case has_any {
+    False -> element.none()
+    True ->
+      html.div([attr.class("filter-row project-filter-row")], [
+        html.select(
+          [
+            attr.id("project-filter"),
+            attr.aria("label", "Filter threads by project"),
+            project_filter_change(),
+          ],
+          [
+            html.option(
+              [
+                attr.value(""),
+                attr.selected(model.project_filter == FilterAllProjects),
+              ],
+              "All projects",
+            ),
+            html.option(
+              [
+                attr.value(project_filter_none_sentinel),
+                attr.selected(model.project_filter == FilterNoProject),
+              ],
+              "No project",
+            ),
+            ..list.map(model.project_list, fn(p) {
+              let label = case project.is_archived(p) {
+                True -> p.name <> " (archived)"
+                False -> p.name
+              }
+              html.option(
+                [
+                  attr.value(p.slug),
+                  attr.selected(model.project_filter == FilterProject(p.slug)),
+                ],
+                label,
+              )
+            })
+          ],
+        ),
+      ])
+  }
+}
+
+pub fn matches_project_filter(
+  summary: thread.ThreadSummary,
+  filter: ProjectFilter,
+) -> Bool {
+  case filter {
+    FilterAllProjects -> True
+    FilterNoProject -> option.is_none(summary.project_slug)
+    FilterProject(slug) -> summary.project_slug == Some(slug)
+  }
+}
+
+fn project_display(model: Model, slug: String) -> String {
+  case list.find(model.project_list, fn(p) { p.slug == slug }) {
+    Ok(p) -> p.name
+    Error(_) -> slug
+  }
+}
+
+fn is_active_project(projects: List(Project), slug: String) -> Bool {
+  case list.find(projects, fn(p) { p.slug == slug }) {
+    Ok(p) -> !project.is_archived(p)
+    Error(_) -> False
+  }
+}
+
+fn default_create_project(
+  filter: ProjectFilter,
+  projects: List(Project),
+) -> Option(String) {
+  case filter {
+    FilterProject(slug) ->
+      case is_active_project(projects, slug) {
+        True -> Some(slug)
+        False -> None
+      }
+    FilterAllProjects | FilterNoProject -> None
+  }
+}
+
+fn selected_project_slug(model: Model) -> Option(String) {
+  case model.selected, model.channel_ctx {
+    None, _ -> None
+    Some(_), Some(ctx) ->
+      case list.find(model.threads, fn(s) { s.id == ctx.parent_id }) {
+        Ok(parent) -> parent.project_slug
+        Error(_) -> None
+      }
+    Some(id), None ->
+      case list.find(model.threads, fn(s) { s.id == id }) {
+        Ok(summary) -> summary.project_slug
+        Error(_) -> None
+      }
+  }
+}
+
+fn selected_project_read_only(model: Model) -> Bool {
+  case model.selected, model.channel_ctx {
+    None, _ -> False
+    Some(_), Some(ctx) ->
+      case list.find(model.threads, fn(s) { s.id == ctx.parent_id }) {
+        Ok(parent) -> parent.read_only
+        Error(_) -> False
+      }
+    Some(id), None ->
+      case list.find(model.threads, fn(s) { s.id == id }) {
+        Ok(summary) -> summary.read_only
+        Error(_) -> False
+      }
+  }
 }
 
 /// The display name for a summary's creating bot, resolved from the

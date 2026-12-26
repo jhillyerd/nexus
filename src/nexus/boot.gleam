@@ -371,6 +371,7 @@ pub fn main() -> Nil {
               bot_registry_name,
               plugin_registry_name,
               mcp_registry_name,
+              project_registry_name,
               store: persist.seam(process.named_subject(store_name)),
               oauth_http_client: mcp_oauth.default_http_client(),
               oauth_state: process.named_subject(mcp_oauth_state_name),

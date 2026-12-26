@@ -741,6 +741,7 @@ fn start_nexus_e2e_rig(
       bots_name,
       plugins_name,
       mcp_name,
+      process.new_name("nexus_oauth_e2e_projects"),
       store: persistence,
       oauth_http_client: oauth_http,
       oauth_state: oauth_state,

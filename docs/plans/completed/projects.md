@@ -1,8 +1,8 @@
 ---
 title: Nexus — Projects (shared workspace, brief, and plugin partitioning)
-status: planned
+status: completed
 tags: [computing, self-hosting, local-llm, agents, gleam, beam, projects, workspaces, plugins, ui]
-updated: 2026-12-24
+updated: 2026-12-26
 ---
 
 # Projects: Shared Collaboration Space & Plugin Partitioning
@@ -148,8 +148,8 @@ persistence-first transaction:
    `read_only = True`), notifies live actors via the existing bounded
    `try_send` `SetArchived(True)` path, and cancels/collects any in-flight turn
    worker PIDs on those threads.
-5. **Enforce read-only on Restore:** Both `thread_registry.restore` (pre-check
-   returning `RestoreReadOnly`) and `unarchive.sql` (`AND NOT read_only`)
+5. **Enforce read-only on Restore:** Both `thread_registry`'s
+   `SetArchived(_, False)` guard and `unarchive.sql` (`AND NOT read_only`)
    refuse to unarchive any `read_only` thread. Because archived threads already
    refuse human Sends, `bot_message` deliveries, and manual compaction, these
    threads remain permanently readable history.

@@ -781,6 +781,45 @@ log.info("store", "boot sweep deleted idle nodes", [
   `NEXUS_UI_TOKEN`, plugin secrets, `NEXUS_PG_PASSWORD`, node
   tokens, and pairing codes must never appear in messages or fields.
 
+## Projects invariants (Phases 1–4 shipped)
+
+`docs/plans/completed/projects.md` carries the design; the rules that bite
+silently:
+
+- **Immutable lowercase `slug` is the primary key (`^[a-z0-9][a-z0-9_-]*$`,
+  1–64 chars, excluding reserved words).** `name` and `brief` are mutable;
+  `slug` never changes so `projects/<slug>` workspace paths and plugin data
+  partitions stay rename-proof.
+- **Permanent soft-delete reserves the slug.** `project.deleted_at` keeps the
+  row in Postgres so `insert_project`'s `ON CONFLICT (slug) DO NOTHING`
+  prevents recreating a deleted slug (avoiding collisions with pending
+  `projects/<slug>` tombstones or old plugin data) while preserving
+  `thread.project_slug` as display provenance on read-only threads.
+  `project.archived_at` is the reversible soft-hide from compose-new pickers.
+- **Shared project workspace replaces local `"workspace"`.** Project threads
+  (and any bot-to-bot DM channels they spawn via `create_dm`) bind
+  `thread.workspace_id` to `kind = 'project'`, `rel_path = 'projects/' <> slug`
+  (overriding `bot.workspace_mode`), while keeping per-thread ephemeral
+  `tmp/<thread_id>` and zero tool-schema or KV-cache churn. Non-empty
+  `project.brief` is appended to the frozen `system_prompt` at creation;
+  later edits affect new threads only.
+- **Deletion is persistence-first and archives threads permanently read-only.**
+  One transaction marks the project deleted, sets `archived_at`, `pinned =
+  false`, `read_only = true`, and `workspace_id = null` recursively across
+  project threads and their DM channels, and tombstones the project workspace.
+  `thread_registry`'s `SetArchived(_, False)` guard and `unarchive.sql`
+  (`and not read_only`) refuse to unarchive read-only threads; disk GC waits
+  for cancelled in-flight turn workers (`workspace_gc.cleanup_async_after`).
+- **Trusted `CallContext` for compiled-in plugins.** `thread_registry`'s
+  per-thread runner wrapper injects `tool_provider.CallContext(project,
+  thread_id, bot_id)` on every call (including inherited DM channels; `None`
+  on unassigned threads) so plugins partition data server-side without asking
+  the LLM for a project identifier.
+- **No HTTP API for Projects.** All CRUD rides `project_registry` and the
+  Lustre server-component UI over `/ws` (Settings → Projects, sidebar project
+  filter + badges, compose-new project picker, and hidden Restore on
+  `read_only` archived threads).
+
 ## Gleam API pitfalls (training data lags the pinned toolchain)
 
 A flash model hit all three of these repeatedly during the issue #88

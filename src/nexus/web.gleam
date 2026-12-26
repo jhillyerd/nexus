@@ -38,6 +38,7 @@ import nexus/llm/provider
 import nexus/llm/provider_registry
 import nexus/node
 import nexus/node/adapter as node_adapter
+import nexus/project_registry
 import nexus/store
 import nexus/support/timing
 import nexus/thread
@@ -66,6 +67,7 @@ pub fn handler(
   bots_name: process.Name(bot_registry.Msg),
   plugins_name: process.Name(plugin_registry.Msg),
   mcp_name: process.Name(mcp_registry.Msg),
+  projects_name: process.Name(project_registry.Msg),
   store store: store.Store,
 ) -> fn(Request(mist.Connection)) -> Response(mist.ResponseData) {
   handler_with_oauth_options(
@@ -75,6 +77,7 @@ pub fn handler(
     bots_name,
     plugins_name,
     mcp_name,
+    projects_name,
     store: store,
     oauth_http_client: mcp_oauth.default_http_client(),
     oauth_state: mcp_oauth_state.start_default(),
@@ -91,6 +94,7 @@ pub fn handler_with_oauth_options(
   bots_name: process.Name(bot_registry.Msg),
   plugins_name: process.Name(plugin_registry.Msg),
   mcp_name: process.Name(mcp_registry.Msg),
+  projects_name: process.Name(project_registry.Msg),
   store store: store.Store,
   oauth_http_client oauth_http_client: mcp_oauth.HttpClient,
   oauth_state oauth_state: process.Subject(mcp_oauth_state.Msg),
@@ -101,6 +105,7 @@ pub fn handler_with_oauth_options(
   let bots = process.named_subject(bots_name)
   let plugins = process.named_subject(plugins_name)
   let mcp = process.named_subject(mcp_name)
+  let projects = process.named_subject(projects_name)
   let limiter =
     rate_limit.start(
       rate_limit.default_max_attempts,
@@ -177,6 +182,7 @@ pub fn handler_with_oauth_options(
             bots,
             plugins,
             mcp,
+            projects,
             thread_create.models_timeout(cfg),
             store,
             pair_base(cfg),
