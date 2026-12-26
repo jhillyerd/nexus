@@ -2926,12 +2926,12 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
    AGENTS.md cascade trap 2. */
 #app .settings-editor { display: flex; flex-direction: column; gap: .85rem; width: 100%; }
 #app .settings-editor-head { display: flex; flex-direction: column; align-items: stretch; gap: .45rem;
-  padding-bottom: .7rem;
+  padding: 0 0 .7rem;
   border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent); }
 #app .settings-editor-head.has-tabs { padding-bottom: 0; }
 #app .settings-editor-nav { display: flex; align-items: center; }
 #app .settings-editor-back { display: inline-flex; align-items: center; gap: .35rem;
-  padding: .22rem .55rem; margin: 0; border-color: transparent; background: transparent;
+  padding: .22rem .55rem; margin: 0 0 0 -.55rem; border-color: transparent; background: transparent;
   color: var(--pico-muted-color); font-size: var(--nexus-text-sm); font-weight: 500; }
 #app .settings-editor-back:hover:not(:disabled) { color: var(--pico-color);
   background: color-mix(in srgb, currentColor 6%, transparent); border-color: transparent; }
@@ -3024,11 +3024,7 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
    input's border. Zero those so the flex gap rules the rhythm (the
    hint keeps Pico's width:100% block). */
 #app .provider-form button { margin: 0; }
-#app .provider-form .combo-wrap + small,
-#app .provider-form small.context-window-hint,
-#app .provider-form small.field-error,
-#app .provider-form small.settings-warn-inline,
-#app .provider-form small.muted { display: block; margin: 0; }
+#app .provider-form small { display: block; margin: 0; }
 #app .provider-form small.field-error { color: var(--nexus-status-err); }
 #app .provider-form small.settings-warn-inline { color: var(--nexus-status-warn);
   font-size: var(--nexus-text-meta); }
