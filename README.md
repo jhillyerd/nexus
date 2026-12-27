@@ -24,7 +24,7 @@ Some of my goals for this project:
 - **KV prefix-cache preservation** — strict append-only request encoding and per-thread frozen toolsets keep prompt prefixes byte-stable across turns.
 - **Bot templates & inter-bot channels** — reusable bots (provider, model, system prompt, toolset, workspace network policy) that can delegate to each other over dedicated child DM channels (`bot_message`, `list_bots`).
 - **Durable, organized threads** — Postgres-backed threads with projects, pinning, tags, automatic utility titles/tags, archiving, mid-turn reconnect replay, and context compaction.
-- **Sandboxed workspaces & remote nodes** — per-thread or per-bot local workspaces (`bash`, `read_file`, `write_file`, `list_dir`) confined with `bwrap` or `nono`, plus remote hosts paired via [nexus-tui](https://github.com/jhillyerd/nexus-tui).
+- **Workspaces & remote nodes** — per-thread or per-bot local workspaces (`bash`, `read_file`, `write_file`, `list_dir`) optionally confined with `bwrap` or `nono` (unsandboxed by default), plus remote hosts paired via [nexus-tui](https://github.com/jhillyerd/nexus-tui).
 - **Tools, plugins & MCP** — built-in web fetch and codemode tools, configurable plugins (Exa, SearXNG), and remote MCP servers with OAuth support, toggleable in Settings.
 - **Self-hosted web UI & auth** — zero-CDN Lustre WebSocket UI with hostile-text-safe markdown, collapsible reasoning traces, tool-call inspection dialogs, user accounts, and optional bearer-token API access.
 - **NixOS & Docker deployment** — first-class NixOS module (local Postgres provisioning, immutable sandbox toolchains, systemd hardening) and a standalone Docker Compose deploy stack.
