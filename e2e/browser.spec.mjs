@@ -2327,7 +2327,7 @@ async function main() {
         async () => (await page.locator("#providers-panel .provider-row").count()) === 1,
         { timeout: 15_000, message: "seeded provider row" },
       );
-      const seededRow = page.locator(".provider-row").first();
+      const seededRow = page.locator("#providers-panel .provider-row").first();
       assert(
         (await seededRow.locator(".provider-sub").textContent()) === fakeUrl,
         "seeded provider base url",
