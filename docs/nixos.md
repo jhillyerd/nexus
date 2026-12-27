@@ -62,18 +62,24 @@ unquoted paths into `/nix/store`. Use quoted strings or paths exposed by
 
 - **`environmentFile`** — systemd `EnvironmentFile` holding runtime
   secrets:
-  - `NEXUS_ENCRYPTION_KEY` (**required**): base64 of 32 random bytes
-    (`openssl rand -base64 32`), used to encrypt provider API keys and plugin
-    secrets at rest.
-  - `NEXUS_UI_TOKEN` (strongly recommended if reachable beyond localhost):
-    bearer token protecting the UI and HTTP API.
-  - > **Upgrading:** `NEXUS_PLUGINS`, `NEXUS_SEARXNG_BASE_URL`, and
-    > `NEXUS_SEARXNG_TOKEN` have been removed. If any of them are still set in
-    > this file, Nexus refuses to boot; remove them and configure plugins in
-    > **Settings → Plugins**.
+  - `NEXUS_ENCRYPTION_KEY` (**required**): base64 of exactly 32 random bytes
+    (`openssl rand -base64 32`), used to encrypt provider API keys, plugin
+    secrets, and MCP OAuth tokens at rest.
+  - `NEXUS_UI_TOKEN` (optional): static `admin` bearer token
+    (`Authorization: Bearer`) for headless HTTP API automation. Browser auth
+    always uses Postgres-backed user accounts (`/setup`, `/login`) and
+    `HttpOnly` cookie sessions; for scoped API access, prefer per-account
+    `nxk_...` keys minted in **Settings → Account**.
+  - > **Upgrading:** `NEXUS_PLUGINS`, `NEXUS_SEARXNG_BASE_URL`,
+    > `NEXUS_SEARXNG_TOKEN`, and `NEXUS_MCP_SERVERS_JSON` have been removed.
+    > If any of them are still set in this file, Nexus refuses to boot; remove
+    > them and configure plugins and MCP servers in **Settings → Plugins** and
+    > **Settings → MCP**.
 - **`database.passwordFile`** — single-line PostgreSQL password loaded via
   systemd `LoadCredential` (`pg-password`) and exported as
-  `NEXUS_PG_PASSWORD` to both `nexus-migrate` and `nexus`.
+  `NEXUS_PG_PASSWORD` to both `nexus-migrate` and `nexus`. (Both binaries
+  consume `NEXUS_PG_*` wired by the module; do not set `DATABASE_URL` in
+  `environmentFile`.)
 
 ## PostgreSQL & migrations
 
@@ -201,7 +207,8 @@ By default Nexus binds to `127.0.0.1:8080`. When placing it behind a
 reverse proxy, set `publicUrl` (exports `NEXUS_PUBLIC_URL`, accepted by
 WebSocket/CSRF `Origin` checks and required for MCP OAuth 2.1), enable
 WebSocket upgrades for `/ws` (web UI) and `/node/ws` (remote node TUIs),
-and set `NEXUS_UI_TOKEN` in `environmentFile`:
+and forward `X-Forwarded-Proto: https` (or set `NEXUS_SECURE_COOKIES=true`
+in `extraEnvironment`) so session cookies use `Secure` and `__Host-`:
 
 ```nix
 services.nexus-agent.publicUrl = "https://nexus.example.com";
@@ -226,12 +233,14 @@ services.nginx = {
   nix build .#checks.x86_64-linux.nixos-module-hardening
   nix build .#checks.x86_64-linux.nixos-service
   ```
-- **Inspect the running service:**
+- **Inspect the running service & first-run bootstrap:**
   ```sh
   systemctl status nexus-agent
   journalctl -u nexus-agent -f
-  curl -fsS http://127.0.0.1:8080/healthz
+  curl -fsS http://127.0.0.1:8080/healthz   # expected: {"ok":true}
   ```
+  On a fresh database, open your Nexus URL in a browser: `/` redirects (`303`)
+  to `/setup` to create the initial `admin` account.
 - **Confirm cgroup v2 delegation is active:**
   ```sh
   cat /sys/fs/cgroup/system.slice/nexus-agent.service/cgroup.controllers

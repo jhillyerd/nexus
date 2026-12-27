@@ -167,12 +167,15 @@ hardening details, or [nix/module.nix](nix/module.nix) for all module options.
 
 ## Documentation
 
-- [docs/configuration.md](docs/configuration.md) — full environment variable reference
+- [llms.txt](llms.txt) — compact routing index for external agents installing and operating nexus
+- [docs/configuration.md](docs/configuration.md) — full environment variable reference and common footguns
 - [docs/deploy.md](docs/deploy.md) — one-command Docker Compose deployment
 - [docs/nixos.md](docs/nixos.md) — NixOS module setup, workspace toolchains, and hardening
 - [docs/api.md](docs/api.md) — HTTP/WebSocket API and `dev_seed` CLI
 - [docs/node-tui.md](docs/node-tui.md) — remote node TUI pairing and `/nodes` API
+- [docs/mcp-oauth.md](docs/mcp-oauth.md) — remote Streamable HTTP MCP OAuth 2.1 setup
 - [docs/audit.md](docs/audit.md) — warm/cold TTFT prefix-cache audit tool
+- [priv/docs/INDEX.md](priv/docs/INDEX.md) — bundled user/operator guides packaged for runtime self-knowledge
 - [ARCHITECTURE.md](ARCHITECTURE.md) — OTP process model, supervision tree, and message flow
 - [AGENTS.md](AGENTS.md) — schema, UI, and agent-loop invariants
 - [e2e/README.md](e2e/README.md) — Playwright browser and integration test suites

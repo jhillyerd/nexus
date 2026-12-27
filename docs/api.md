@@ -2,6 +2,8 @@
 
 The browser UI talks exclusively to the Lustre server component over
 `/ws`. The JSON routes below are the scripting, automation, and e2e API.
+Projects, plugins, MCP servers, and user accounts/API keys are managed
+through the Settings web UI over `/ws` (no JSON REST endpoints).
 
 ## Authentication
 
@@ -19,12 +21,20 @@ roles (`admin`, `member`, `readonly`), and one of three credentials:
   optional `admin` escape hatch for headless scripts and NixOS VM tests when
   `NEXUS_UI_TOKEN` is configured.
 
+Role permissions across API routes:
+
+- **`readonly`**: `GET /threads`, `GET /threads/<id>/state`, `GET /providers`,
+  `GET /providers/<id>/models`, `GET /bots`, `/ws`, `/lustre/runtime.mjs`
+- **`member`**: all `readonly` routes plus thread mutations (`POST/PATCH/DELETE /threads*`, `send`, `stop`) and `/nodes` management
+- **`admin`**: all `member` routes plus `POST/PATCH/DELETE` on `/providers` and `/bots`, and MCP OAuth routes
+
 Unauthenticated browser HTML requests (`GET /`, `GET /threads/<id>`) redirect
 (`303`) to `/setup` (when zero accounts exist) or `/login`; API and `/ws`
 requests return `401`. Public routes:
 
-- `GET /healthz`, `GET /css/pico.min.css` — liveness probe and stylesheet
+- `GET /healthz`, `GET /css/pico.min.css` — liveness probe (`200 {"ok":true}`) and stylesheet
 - `GET|POST /setup`, `GET|POST /login`, `POST /logout` — browser auth forms
+- `GET /oauth/client.json` — MCP OAuth 2.1 Client ID Metadata Document (requires `NEXUS_PUBLIC_URL`)
 - `GET /node/ws` — authenticated by a per-thread node token (`token`
   query param or `Authorization: Bearer`)
 - `POST /nodes/pair` — public pairing exchange authenticated by the

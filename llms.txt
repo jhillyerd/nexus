@@ -1,0 +1,39 @@
+# nexus
+
+> Self-hosted Gleam-on-BEAM personal assistant and agent harness talking to any OpenAI-compatible `/v1` provider, with a zero-CDN Lustre WebSocket UI, durable Postgres-backed threads, bot templates, inter-bot channels, projects, sandboxed local workspaces, remote `nexus-tui` pairing, and strict append-only request encoding for KV prefix-cache reuse.
+
+## Install & Deploy
+
+- [Quickstart & Local Dev](README.md): Local development with `nix develop`, dev Postgres (`docker-compose.yml` on `127.0.0.1:5433`), migrations, and first-run setup.
+- [Docker Compose Deploy](docs/deploy.md): Standalone `nexus-deploy` stack (`docker-compose.deploy.yml`) with internal Postgres and automatic migrations.
+- [NixOS Module & Flake](docs/nixos.md): Production NixOS deployment (`services.nexus-agent`), local Postgres provisioning, immutable `bwrap` workspace toolchains, and systemd hardening.
+- [NixOS Module Options](nix/module.nix): Complete NixOS module option definitions and defaults.
+
+## Operate & Integrate
+
+- [Configuration Reference](docs/configuration.md): All environment variables, defaults, validation rules, and common boot/runtime footguns.
+- [HTTP & WebSocket API](docs/api.md): Auth model (cookies, `nxk_...` API keys, `NEXUS_UI_TOKEN`), role matrix, JSON endpoints, and `dev_seed` CLI.
+- [Remote Node TUI Pairing](docs/node-tui.md): Pairing `nexus-tui` hosts over `/node/ws` (`env` and `viewer` roles) via web UI pairing URLs or `/nodes` API.
+- [MCP OAuth 2.1 Setup](docs/mcp-oauth.md): Connecting remote Streamable HTTP MCP servers (including Home Assistant `/api/mcp/assist`) with PKCE, CIMD, and DCR.
+- [TTFT Prefix-Cache Audit](docs/audit.md): Benchmarking warm vs. cold time-to-first-token against an OpenAI-compatible endpoint.
+
+## Runtime Self-Knowledge (Bundled in `priv/docs/`)
+
+Curated, concise operator and user guides packaged inside the OTP release for Nexus's planned built-in `nexus` skill (see [docs/plans/skills.md](docs/plans/skills.md) §5a):
+
+- [Self-Knowledge Topic Index](priv/docs/INDEX.md): Compact topic index for bots, channels, projects, workspaces, remote nodes, plugins/MCP, compaction, and configuration.
+
+## Architecture & Contributor Reference
+
+- [Product Overview](PRODUCT.md): Target users, terminology, UX principles, and non-negotiable invariants.
+- [Architecture](ARCHITECTURE.md): OTP process model, supervision tree, and message flow.
+- [Agent & Repo Invariants](AGENTS.md): Schema, UI, bot-channel, workspace, and KV-cache rules for contributors.
+- [E2E Test Suites](e2e/README.md): Playwright browser and integration verification suites.
+
+## Critical Footguns
+
+- **`NEXUS_ENCRYPTION_KEY` is required** and must be base64 of exactly 32 random bytes (`openssl rand -base64 32`). Losing it makes encrypted provider API keys, plugin secrets, and MCP OAuth tokens unreadable.
+- **`DATABASE_URL` vs `NEXUS_PG_*`:** The `nexus` server reads only `NEXUS_PG_*` (defaults match `docker-compose.yml`: `127.0.0.1:5433`, db/user `nexus`). `nexus/store/migrate` prefers `DATABASE_URL` and falls back to `NEXUS_PG_*`; `nexus/dev_seed` and `squirrel` read `DATABASE_URL`.
+- **First-run `/setup` bootstrap:** A fresh database has zero accounts. Browser visits to `/` redirect (`303`) to `/setup` to create the initial administrator account. `NEXUS_UI_TOKEN` is an optional static `admin` bearer token for headless automation; it is also accepted on protected browser routes but does not create a browser session.
+- **Workspace sandbox default is `none`:** When `NEXUS_WORKSPACE_ROOT` is set, `NEXUS_WORKSPACE_SANDBOX` defaults to `none` (unsandboxed `bash`). Use `bwrap` (recommended on Linux) or `nono` (requires `NEXUS_WORKSPACE_STATE_DIR`) for OS confinement.
+- **Health check:** `curl -fsS http://127.0.0.1:8080/healthz` returns `200 {"ok":true}`.

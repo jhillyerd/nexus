@@ -21,7 +21,12 @@ credentials.
 2. **Expose `GET /oauth/client.json` publicly** (no extra reverse-proxy auth in
    front of it). Nexus serves a static, secret-free Client ID Metadata Document
    at `<NEXUS_PUBLIC_URL>/oauth/client.json` declaring its `client_id` and
-   `redirect_uris: ["<NEXUS_PUBLIC_URL>/mcp/oauth/callback"]`.
+   `redirect_uris: ["<NEXUS_PUBLIC_URL>/mcp/oauth/callback"]`. Verify it is
+   reachable before clicking **Connect**:
+
+   ```sh
+   curl -fsS "$NEXUS_PUBLIC_URL/oauth/client.json"
+   ```
 3. **Ensure `NEXUS_ENCRYPTION_KEY` is set** (required by Nexus). OAuth access
    tokens, refresh tokens, and optional client secrets are encrypted at rest
    with AES-256-GCM (`AAD = "mcp_server_oauth:" <> name`) and are never
