@@ -31,7 +31,7 @@ name: nexus
 
 services:
   nexus-db:
-    image: postgres:17
+    image: postgres:19
     container_name: nexus-db
     environment:
       POSTGRES_USER: nexus
