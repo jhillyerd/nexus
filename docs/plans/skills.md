@@ -2,7 +2,7 @@
 title: Nexus — Postgres-backed skills (progressive disclosure via `read_skill`)
 status: active
 tags: [computing, self-hosting, local-llm, agents, gleam, beam, skills, postgres]
-updated: 2026-11-27
+updated: 2026-12-27
 ---
 
 # Skills: Postgres-backed progressive disclosure for bots and threads
@@ -27,8 +27,9 @@ Exposing skills through a **dedicated compiled-in `read_skill` tool** (rather th
 - **Tier 1 (Discovery)** — the terse `<available_skills>` catalog (`name` + `description` only) appended to the resolved `system_prompt` and frozen on `thread.system_prompt` at thread creation.
 - **Tier 2 (Activation)** — the model calling `read_skill(name)` to load the skill's `body` (plus a listing of any bundled `skill_file` paths) as a normal tool result at the transcript tail.
 - **Tier 3 (Resources)** — loading a bundled file via `read_skill(name, path)` *(Phase 2)* or executing a staged read-only script inside a sandboxed local workspace *(Phase 3)*.
-- **Skill binding (`thread_skill`)** — the frozen per-thread snapshot of which skills a thread was granted at creation, mapping the frozen `name` in `<available_skills>` to its `skill.id` so later renames never break an active thread and deletions fail cleanly.
-- **Skill mode (`bot.skill_mode`)** — how a bot selects skills for new threads: `'selected'` (default; uses the bot's explicit `bot_skill` rows, 0 rows = no skills) or `'all'` (live template that snapshots all currently defined skills at thread creation).
+- **Skill binding (`thread_skill`)** — the frozen per-thread snapshot of which skills a thread was granted at creation, mapping the frozen `name` in `<available_skills>` to its `source` (`'db'`, `'builtin'`, or `'disk'`) and (for DB skills) `skill.id` so later renames never break an active thread and deletions fail cleanly.
+- **Static skill source (`builtin` / `disk`)** — a read-only skill layer resolved outside Postgres (e.g., bundled `priv/docs/` for nexus self-knowledge, or a future declarative NixOS `NEXUS_SKILLS_DIR`) exposed through the same discovery and `SkillLoader` seams as Postgres skills.
+- **Skill mode (`bot.skill_mode`)** — how a bot selects skills for new threads: `'selected'` (default; uses the bot's explicit `bot_skill` / `bot_static_skill` rows, 0 rows = no skills) or `'all'` (live template that snapshots all currently defined DB and static skills at thread creation).
 
 ---
 
@@ -74,14 +75,28 @@ CREATE TABLE bot_skill (
 -- FK lookup index so DELETE FROM skill never seq-scans bot_skill.
 CREATE INDEX bot_skill_skill ON bot_skill (skill_id);
 
+-- Bot assignments to non-DB read-only skills (compiled-in/priv docs or
+-- future NixOS disk skills). Kept separate from bot_skill so bot_skill
+-- keeps a strict NOT NULL FK to skill(id) with zero nullable PK columns.
+CREATE TABLE bot_static_skill (
+  bot_id text NOT NULL REFERENCES bot(id) ON DELETE CASCADE,
+  source text NOT NULL CHECK (source IN ('builtin', 'disk')),
+  name   text NOT NULL,
+  PRIMARY KEY (bot_id, source, name),
+  CHECK (name = lower(name))
+);
+
 -- Per-thread frozen skill bindings: maps the frozen name placed into
--- thread.system_prompt to its skill row so a later rename keeps working
--- and a deletion degrades cleanly to a tool error.
+-- thread.system_prompt to its source and (for DB skills) skill row so a
+-- later rename keeps working and a deletion degrades cleanly to a tool error.
 CREATE TABLE thread_skill (
   thread_id text NOT NULL REFERENCES thread(id) ON DELETE CASCADE,
   name      text NOT NULL,                    -- frozen name at thread creation
+  source    text NOT NULL DEFAULT 'db'
+    CHECK (source IN ('db', 'builtin', 'disk')),
   skill_id  text REFERENCES skill(id) ON DELETE SET NULL,
-  PRIMARY KEY (thread_id, name)
+  PRIMARY KEY (thread_id, name),
+  CHECK (source = 'db' OR skill_id IS NULL)
 );
 
 -- FK lookup index so DELETE FROM skill never seq-scans thread_skill.
@@ -89,15 +104,16 @@ CREATE INDEX thread_skill_skill ON thread_skill (skill_id)
   WHERE skill_id IS NOT NULL;
 ```
 
-Why `bot_skill` (join table) instead of `bot.skills text[]`:
-- Referential integrity: Postgres guarantees every assigned skill exists.
-- Rename-safe: renaming a skill never breaks bots that reference it.
-- Delete-safe: `ON DELETE CASCADE` cleanly detaches a deleted skill from bots without leaving dangling IDs (unlike `provider`, a bot remains usable without a deleted skill; the UI delete confirmation can still report how many bots reference it).
+Why `bot_skill` + `bot_static_skill` instead of `bot.skills text[]` or nullable columns:
+- Referential integrity: Postgres guarantees every assigned DB skill exists, and `ON DELETE CASCADE` cleanly detaches a deleted DB skill from bots without leaving dangling IDs (unlike `provider`, a bot remains usable without a deleted skill; the UI delete confirmation can still report how many bots reference it).
+- Rename-safe: renaming a DB skill never breaks bots that reference it.
+- Clean static-skill support: built-in skills (e.g. bundled `priv/docs/` self-knowledge) and future NixOS disk skills live outside Postgres so they upgrade with the binary/package without boot-time DB syncs or nullable PK hacks.
 
-Why `thread_skill` (with `name` + nullable `skill_id`):
+Why `thread_skill` (with `name`, `source`, and nullable `skill_id`):
 - Authorizes `read_skill` strictly to the skills frozen on this thread (a prompt-injected thread cannot enumerate or read skills assigned only to other bots).
-- Survives skill renames (`thread.system_prompt` still advertises the creation-time `name`, which resolves through `thread_skill.skill_id` to the renamed row).
-- Survives skill deletion (`skill_id` becomes `NULL`; `read_skill` answers with an honest tool error rather than crashing hydration).
+- Distinguishes a deleted DB skill (`source = 'db'`, `skill_id IS NULL`) from a built-in/disk skill (`source IN ('builtin', 'disk')`, `skill_id IS NULL`) without ambiguity.
+- Survives DB skill renames (`thread.system_prompt` still advertises the creation-time `name`, which resolves through `thread_skill.skill_id` to the renamed row).
+- Survives skill deletion or removal (`skill_id` becomes `NULL`, or the static skill is no longer present in the boot catalog; `read_skill` answers with an honest tool error rather than crashing hydration).
 
 #### Phase 2 table (`0004_skill_files.sql`)
 
@@ -166,7 +182,21 @@ Formatting rules:
 
 - **Execution seam (`tools.ToolCtx`):**
   - `ToolCtx` gains `skills: Option(SkillLoader)` beside `delivery` and `environment`, injected by `thread_registry`'s per-thread runner wrapper.
-  - `SkillLoader` closes over the thread's frozen `thread_skill` map (`Dict(String, Option(String))`: frozen name → `Option(skill_id)`) and a read-only store lookup fn — no `skill_registry` ask during tool execution.
+  - `SkillLoader` closes over the thread's frozen `thread_skill` map (`Dict(String, SkillBinding)`: frozen name → `Db(Option(skill_id)) | Builtin(name) | Disk(name)`), a read-only store lookup fn, and the boot-loaded static `SkillSource`s — no `skill_registry` ask during tool execution.
+
+### 5a. Built-in & read-only skill sources (why not a hidden plugin API)
+
+Built-in skills (such as nexus self-knowledge backed by `priv/docs/`) and Phase 4 NixOS disk skills plug into the **same `SkillSource` / `SkillLoader` seam** rather than `nexus/tools/plugin.gleam`:
+
+- **Why not `tool_provider` plugins:** plugins mint namespaced tools (`<plugin>__<tool>`), run per-call worker processes, and have no concept of creation-time `<available_skills>` discovery or per-thread skill bindings.
+- **Two-method seam (`SkillSource`):**
+  1. **Discovery (`list()`):** returns read-only skill summaries (`source`, `name`, `description`) merged with Postgres skills at bot validation, Settings UI listing, and thread creation.
+  2. **Read (`read(name, path)`):** returns `(body, bundled_paths)` when `path == None`, or the file content when `path == Some(rel_path)`. Because static sources can serve relative files from `priv/docs/` directly, multi-file built-in docs work with `read_skill(name, path)` immediately — even before Phase 2's `skill_file` DB table ships.
+- **Name collision & precedence rules:**
+  - `skill_registry` refuses creating or renaming a DB skill to any active `builtin` skill name (`409` `"name is reserved by a built-in skill"`), so `thread_skill (thread_id, name)` never collides.
+  - When Phase 4 adds a `disk` layer (`NEXUS_SKILLS_DIR`), `builtin` names remain reserved and `db` shadows `disk` if the same slug exists in both, keeping `skill_mode = 'all'` deterministic.
+- **Visible, not hidden:** built-in skills appear in `GET /skills`, **Settings → Skills** (with a read-only badge; non-editable and non-deletable), and the bot skill picker using canonical ref IDs (`"sk1"` for DB skills, `"builtin:<name>"` for built-in skills). Operators can inspect what nexus knows about itself and opt bots in or out cleanly.
+- **First built-in skill (`nexus`):** exposes curated user/operator docs packaged under `priv/docs/` — `read_skill("nexus")` returns a compact topic index and `read_skill("nexus", "<topic>.md")` loads the relevant guide at the transcript tail without bloating system prompts for small local LLMs.
 - **Outcomes (all failures are ordinary tool errors, never loop errors):**
   - Unknown `name` (not in this thread's `thread_skill` bindings): `Error("unknown skill \"<name>\". available skills: a, b")` (or `"no skills are attached to this thread"` when empty) — self-healing, matching `env.gleam`'s unknown-target rule.
   - Deleted skill (`skill_id == None`, or row vanished): `Error("skill \"<name>\" is no longer available")`.
@@ -209,12 +239,12 @@ Answering #152's core question explicitly:
 
 #### HTTP routes (`src/nexus/web.gleam`, all gated by `requires_auth`)
 
-- `GET /skills` — list skills (`id`, `name`, `description`, `body`, `bot_count`, `created_at`, `updated_at`), with optional `?name=<slug>` filter
-- `GET /skills/:id` — get one skill by canonical `id` (ID-only, matching `/bots/:id` and `/providers/:id` so slugs like `sk1` are never ambiguous with generated IDs)
-- `POST /skills` — create skill (`name`, `description`, `body`) → `201` (or `400` validation, `409` duplicate name)
-- `PATCH /skills/:id` — partial update (`name`, `description`, `body`) → `200` (`400` / `404` / `409`)
-- `DELETE /skills/:id` — hard delete (cascades `bot_skill`, nulls `thread_skill.skill_id`) → `204` (`404`)
-- `POST /bots` & `PATCH /bots/:id` — accept optional `skill_mode` (`"selected"` | `"all"`) and `skill_ids` (`List(String)`). `GET /bots` returns both fields.
+- `GET /skills` — list skills (`id`, `source`, `read_only`, `name`, `description`, `body`, `bot_count`, `created_at`, `updated_at`), including built-in read-only skills (`id: "builtin:<name>"`), with optional `?name=<slug>` filter
+- `GET /skills/:id` — get one skill by canonical `id` (`sk<N>` or `builtin:<name>`, matching `/bots/:id` and `/providers/:id` so slugs are never ambiguous with generated IDs)
+- `POST /skills` — create DB skill (`name`, `description`, `body`) → `201` (or `400` validation, `409` duplicate or reserved built-in name)
+- `PATCH /skills/:id` — partial update of a DB skill (`name`, `description`, `body`) → `200` (`400` / `404` / `405` or `400` on read-only static skills / `409`)
+- `DELETE /skills/:id` — hard delete a DB skill (cascades `bot_skill`, nulls `thread_skill.skill_id`) → `204` (`404` / `405` or `400` on read-only static skills)
+- `POST /bots` & `PATCH /bots/:id` — accept optional `skill_mode` (`"selected"` | `"all"`) and `skill_ids` (`List(String)`, accepting both `"sk<N>"` and `"builtin:<name>"` refs, routed to `bot_skill` vs `bot_static_skill`). `GET /bots` returns both fields.
 
 #### Web UI (`src/nexus/ui_settings.gleam`, `src/nexus/ui.gleam`)
 
@@ -232,13 +262,14 @@ Answering #152's core question explicitly:
 Deliverable: end-to-end markdown skills stored in Postgres, editable in Settings UI and HTTP API, assignable to bots, snapshotted onto threads, and loadable by the model via `read_skill`.
 
 1. **Schema & store:**
-   - Add `sql/migrations/0003_skills.sql` (`skill`, `bot.skill_mode`, `bot_skill`, `thread_skill`).
+   - Add `sql/migrations/0003_skills.sql` (`skill`, `bot.skill_mode`, `bot_skill`, `bot_static_skill`, `thread_skill` with `source`).
    - Add SQL queries under `src/nexus/store/sql/` (including extending `insert_thread.sql`'s single-statement CTE with a `thread_skill` `json_to_recordset` insert so `thread`, `workspace`, `thread_toolset`, `thread_skill`, and the seed `thread_message` commit atomically) and regenerate `sql.gleam` via `gleam run -m squirrel`.
    - Extend `nexus/store`, `nexus/store/persist`, `test/store_mock.gleam`, and the differential Postgres-vs-mock contract suite (#174), including an atomicity/rollback test for `insert_thread` with `thread_skill` bindings.
-2. **Domain & registry:**
-   - Add `nexus/skill.gleam` (validation, `<available_skills>` formatting, pure unit tests).
-   - Add `nexus/skill_registry.gleam` and wire into `boot.gleam` before `bot_registry`.
-   - Extend `nexus/bot.gleam` and `nexus/bot_registry.gleam` (`skill_mode`, `skill_ids`, store-backed validation closure, chat-only refusal).
+2. **Domain, static source & registry:**
+   - Add `nexus/skill.gleam` (validation, `<available_skills>` formatting, `SkillSource` / `SkillBinding` types, pure unit tests).
+   - Add the built-in read-only `SkillSource` (e.g. bundled `priv/docs/` `nexus` self-knowledge skill) behind the same discovery + `SkillLoader` seam.
+   - Add `nexus/skill_registry.gleam` (rejecting DB names that collide with reserved built-in names) and wire into `boot.gleam` before `bot_registry`.
+   - Extend `nexus/bot.gleam` and `nexus/bot_registry.gleam` (`skill_mode`, `skill_ids` supporting both `sk<N>` and `builtin:<name>`, store+catalog validation closure, chat-only refusal).
 3. **Thread creation, hydration, and tool execution:**
    - Add `read_skill` to `nexus/tools.gleam` (`ToolCtx.skills`, `catalog_names`, excluded from `default_names`).
    - Update `nexus/thread_registry.gleam` (`start_new_thread`, `create_dm`, hydration, `effective_toolset`) to resolve skills from `state.store`, append `<available_skills>` to the frozen `system_prompt`, pass the resolved bindings into `insert_thread` (atomic with `thread` and `thread_toolset`), and inject `ToolCtx.skills`.
