@@ -727,6 +727,8 @@ pub fn thread_hydration_filters_disabled_mcp_server_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
 

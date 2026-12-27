@@ -33,6 +33,8 @@ import nexus/bot_registry
 import nexus/config
 import nexus/llm/provider_registry
 import nexus/project_registry
+import nexus/skill_builtin
+import nexus/skill_registry
 import nexus/store/persist
 import nexus/support/log
 import nexus/support/rescue
@@ -119,7 +121,9 @@ pub fn main() -> Nil {
       let mcp_registry_name = process.new_name("nexus_mcp_registry")
       let mcp_oauth_state_name = process.new_name("nexus_mcp_oauth_state")
       let provider_registry_name = process.new_name("nexus_provider_registry")
+      let skill_registry_name = process.new_name("nexus_skill_registry")
       let bot_registry_name = process.new_name("nexus_bot_registry")
+      let static_skill_sources = [skill_builtin.builtin_source()]
       let project_registry_name = process.new_name("nexus_project_registry")
       let factory_name = process.new_name("nexus_factory")
       let registry_name = process.new_name("nexus_registry")
@@ -214,6 +218,20 @@ pub fn main() -> Nil {
           }),
         )
         |> supervisor.add(
+          // Skill registry (`docs/plans/skills.md`, Phase 1): right after
+          // provider_registry and before bot_registry. Probes store at boot
+          // and serves Postgres-backed skills merged with static read-only
+          // sources (`priv/docs/` `nexus` skill).
+          supervision.supervisor(fn() {
+            skill_registry.start(
+              persist.seam(process.named_subject(store_name)),
+              skill_registry_name,
+              static_skill_sources,
+              cfg.skill_max_bytes,
+            )
+          }),
+        )
+        |> supervisor.add(
           // Bot registry third (bots plan P1, #74): after the provider
           // registry (the settings entities group; strictly it needs only
           // the store) and before the factory/thread registry. It loads
@@ -225,8 +243,9 @@ pub fn main() -> Nil {
           // check, the provider delete guard's bot count) reaches it
           // through its own seam or its own caller.
           supervision.supervisor(fn() {
-            bot_registry.start(
-              persist.seam(process.named_subject(store_name)),
+            let store_seam = persist.seam(process.named_subject(store_name))
+            bot_registry.start_with_skills(
+              store_seam,
               bot_registry_name,
               // The catalog check (bots plan P2): submitted toolsets are
               // validated against the compiled ∪ plugin catalog.
@@ -259,6 +278,13 @@ pub fn main() -> Nil {
                   Error(_) -> Error("MCP registry is unavailable")
                 }
               },
+              // The skill-catalog check (`docs/plans/skills.md`, Phase 1):
+              // reads directly through `store` + boot static sources (no
+              // cross-registry actor call).
+              bot_registry.store_validate_skills(
+                store_seam,
+                static_skill_sources,
+              ),
               // The pinnable-catalog enumeration (issue #121): reads live
               // enabled plugin tools from `plugin_registry` alongside
               // compiled-in tools.
@@ -324,7 +350,7 @@ pub fn main() -> Nil {
         )
         |> supervisor.add(
           supervision.supervisor(fn() {
-            thread_registry.start(
+            thread_registry.start_with_skills(
               cfg,
               factory_supervisor.get_by_name(factory_name),
               registry_name,
@@ -346,6 +372,7 @@ pub fn main() -> Nil {
               )),
               // Optional in-memory web_fetch cache seam (isolated OneForOne).
               fetch_cache,
+              static_skill_sources,
             )
           }),
         )
@@ -372,6 +399,7 @@ pub fn main() -> Nil {
               plugin_registry_name,
               mcp_registry_name,
               project_registry_name,
+              skill_registry_name,
               store: persist.seam(process.named_subject(store_name)),
               oauth_http_client: mcp_oauth.default_http_client(),
               oauth_state: process.named_subject(mcp_oauth_state_name),

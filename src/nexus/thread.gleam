@@ -42,6 +42,7 @@ import glopenai/chat
 import glopenai/shared.{type CompletionUsage}
 import nexus/config.{type Config}
 import nexus/llm/openai
+import nexus/skill
 import nexus/support/log
 import nexus/support/timing
 import nexus/thread/compaction
@@ -386,6 +387,7 @@ pub type TurnRunner =
     Option(delivery.Delivery),
     Option(Environment),
     tool_provider.CallContext,
+    Option(skill.SkillLoader),
     fn(loop.LoopEvent) -> Nil,
   ) -> TurnOutcome
 
@@ -820,6 +822,9 @@ pub type ThreadSummary {
     /// (display-only projection of `ThreadSpec.toolset.names` / stored
     /// `thread_toolset` manifest). Empty list means chat-only (no tools).
     toolset: List(String),
+    /// The frozen skill names attached to this thread at creation
+    /// (display-only projection of `thread_skill.name`, sorted ascending).
+    skills: List(String),
     message_count: Int,
     streaming: Bool,
     created_at: Int,
@@ -1199,9 +1204,18 @@ pub fn agent_runner(
   max_iterations: Int,
   specs: List(tools.ToolSpec),
 ) -> TurnRunner {
-  fn(endpoint, tr, cancel, delivery, environment, call_context, on_event) {
+  fn(
+    endpoint,
+    tr,
+    cancel,
+    delivery,
+    environment,
+    call_context,
+    skills,
+    on_event,
+  ) {
     case
-      loop.run(
+      loop.run_with_skills(
         specs,
         max_iterations,
         // The thread's frozen endpoint threads straight through: one
@@ -1213,6 +1227,7 @@ pub fn agent_runner(
         delivery,
         environment,
         call_context,
+        skills,
         on_event,
       )
     {
@@ -2460,6 +2475,7 @@ fn start_send_turn(
                   None,
                   None,
                   tool_provider.empty_call_context(),
+                  None,
                   on_event,
                 )
               process.send(self, WorkerDone(pid, outcome))
@@ -3458,6 +3474,7 @@ fn retry_overflow_turn(state: State) -> actor.Next(State, Msg) {
               None,
               None,
               tool_provider.empty_call_context(),
+              None,
               on_event,
             )
           process.send(self, WorkerDone(pid, outcome))

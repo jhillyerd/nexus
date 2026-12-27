@@ -77,6 +77,7 @@ fn test_config() -> config.Config {
     session_ttl_days: 30,
     secure_cookies: False,
     public_url: None,
+    skill_max_bytes: 65_536,
   )
 }
 
@@ -248,6 +249,7 @@ pub fn secret_encryption_keep_clear_and_reconfigure_test() {
       delivery: None,
       environment: None,
       call_context: tool_provider.empty_call_context(),
+      skills: option.None,
     )
   spec1.run(ctx, "{}") |> should.equal(Ok("v1:secret=s3cr3t-v1"))
 
@@ -514,6 +516,8 @@ pub fn hydration_filters_disabled_compiled_plugin_and_live_refresh_toggles_test(
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
   created.toolset |> should.equal(["web_fetch", "example__echo"])
@@ -586,6 +590,7 @@ pub fn hydration_filters_disabled_compiled_plugin_and_live_refresh_toggles_test(
           schema_json: None,
         ),
       ],
+      skills: [],
       workspace_root: None,
       workspaces: None,
       workspace_net: bot.NetNone,

@@ -34,6 +34,7 @@ import gleam/string
 import glopenai/chat
 import glopenai/shared
 import nexus/llm/openai
+import nexus/skill.{type SkillLoader}
 import nexus/support/timing
 import nexus/thread/delivery
 import nexus/thread/tool_calls.{type Accumulator}
@@ -164,6 +165,33 @@ pub fn run(
   call_context: CallContext,
   on_event: fn(LoopEvent) -> Nil,
 ) -> LoopOutcome {
+  run_with_skills(
+    specs,
+    max_iterations,
+    stream,
+    tr,
+    cancel,
+    delivery,
+    environment,
+    call_context,
+    None,
+    on_event,
+  )
+}
+
+/// Like `run`, also threading the per-thread `SkillLoader` into `ToolCtx.skills`.
+pub fn run_with_skills(
+  specs: List(ToolSpec),
+  max_iterations: Int,
+  stream: StreamFn,
+  tr: Transcript,
+  cancel: Subject(Nil),
+  delivery: Option(delivery.Delivery),
+  environment: Option(Environment),
+  call_context: CallContext,
+  skills: Option(SkillLoader),
+  on_event: fn(LoopEvent) -> Nil,
+) -> LoopOutcome {
   cell_init()
   iterate(
     specs,
@@ -174,6 +202,7 @@ pub fn run(
     delivery,
     environment,
     call_context,
+    skills,
     on_event,
     1,
     StatsAcc(None, 0, 0, 0, 0, 0, 0, False, None),
@@ -203,6 +232,7 @@ fn iterate(
   delivery,
   environment,
   call_context,
+  skills,
   on_event,
   iteration,
   stats: StatsAcc,
@@ -252,6 +282,7 @@ fn iterate(
                   delivery,
                   environment,
                   call_context,
+                  skills,
                   assembled,
                   flushed_at,
                   on_event,
@@ -273,6 +304,7 @@ fn iterate(
                     delivery,
                     environment,
                     call_context,
+                    skills,
                     on_event,
                     iteration + 1,
                     stats,
@@ -406,6 +438,7 @@ fn execute_all(
   delivery: Option(delivery.Delivery),
   environment: Option(workspace.Environment),
   call_context: CallContext,
+  skills: Option(SkillLoader),
   assembled: List(tool_calls.ToolCall),
   flushed_at: Int,
   on_event: fn(LoopEvent) -> Nil,
@@ -421,7 +454,10 @@ fn execute_all(
   // every env tool executor's routing, built by the same wrapper.
   // `call_context` rides beside them (projects plan §4): trusted-side
   // project/thread/bot provenance for compiled-in plugins.
-  let ctx = tools.ToolCtx(cancel:, delivery:, environment:, call_context:)
+  // `skills` rides beside them (skills plan Phase 1): per-thread frozen
+  // skill bindings loader for `read_skill`.
+  let ctx =
+    tools.ToolCtx(cancel:, delivery:, environment:, call_context:, skills:)
   let stamped = Some(flushed_at)
   let state =
     list.fold(assembled, ExecRunning(tr), fn(state, call: tool_calls.ToolCall) {

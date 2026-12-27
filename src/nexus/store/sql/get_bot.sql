@@ -16,6 +16,19 @@ select
   workspace_mode,
   workspace_net,
   workspace_domains,
+  skill_mode,
+  (select coalesce(array_agg(bs.skill_id order by bs.skill_id), '{}'::text[])
+     from bot_skill bs
+    where bs.bot_id = bot.id) as skill_ids,
+  (select coalesce(
+      json_agg(
+        json_build_object('source', bss.source, 'name', bss.name)
+        order by bss.source, bss.name
+      ),
+      '[]'::json
+    )::text
+     from bot_static_skill bss
+    where bss.bot_id = bot.id) as static_skills,
   extract(epoch from created_at)::int8 as created_s,
   extract(epoch from updated_at)::int8 as updated_s
 from bot

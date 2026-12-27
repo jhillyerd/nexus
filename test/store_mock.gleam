@@ -14,11 +14,13 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/order
 import gleam/otp/actor
+import gleam/result
 import gleam/string
 import nexus/auth
 import nexus/bot
 import nexus/node
 import nexus/project
+import nexus/skill
 import nexus/store.{
   type Store, type StoredBot, type StoredProvider, type StoredSummary,
 }
@@ -327,6 +329,19 @@ pub type MockMsg {
     account_id: String,
     reply: Subject(Result(Bool, String)),
   )
+  // ---- skill rows (`docs/plans/skills.md`, Phase 1) ----
+  ListSkills(reply: Subject(Result(List(store.StoredSkill), String)))
+  GetSkill(id: String, reply: Subject(Result(store.StoredSkill, String)))
+  InsertSkill(skill: store.StoredSkill, reply: Subject(Result(Nil, String)))
+  UpdateSkill(skill: store.StoredSkill, reply: Subject(Result(Bool, String)))
+  DeleteSkill(id: String, reply: Subject(Result(Bool, String)))
+  ListStaticSkillBotCounts(
+    reply: Subject(Result(List(store.StaticSkillBotCount), String)),
+  )
+  ListThreadSkills(
+    thread_id: String,
+    reply: Subject(Result(List(skill.ThreadSkill), String)),
+  )
   // ---- test-only introspection ----
   Events(reply: Subject(List(Event)))
   Rows(reply: Subject(List(#(String, List(store.MessageRow)))))
@@ -388,6 +403,7 @@ type State {
     accounts: Dict(String, store.StoredAccount),
     sessions: Dict(String, store.StoredAccountSession),
     api_keys: Dict(String, store.StoredApiKey),
+    skills: Dict(String, store.StoredSkill),
     events: List(Event),
   )
 }
@@ -452,6 +468,8 @@ pub fn fixture_bot() -> StoredBot {
     workspace_mode: bot.WorkspaceThread,
     workspace_net: bot.NetNone,
     workspace_domains: [],
+    skill_mode: bot.SkillsSelected,
+    skill_ids: [],
     created_at: 0,
     updated_at: 0,
   )
@@ -491,6 +509,7 @@ pub fn start() -> Subject(MockMsg) {
           accounts: dict.new(),
           sessions: dict.new(),
           api_keys: dict.new(),
+          skills: dict.new(),
           events: [],
         ),
       )
@@ -705,6 +724,17 @@ pub fn seam(mock: Subject(MockMsg)) -> Store {
     delete_api_key: fn(id) { call(mock, 5000, fn(r) { DeleteApiKey(id, r) }) },
     delete_api_key_for_account: fn(id, account_id) {
       call(mock, 5000, fn(r) { DeleteApiKeyForAccount(id, account_id, r) })
+    },
+    list_skills: fn() { call(mock, 5000, ListSkills) },
+    get_skill: fn(id) { call(mock, 5000, fn(r) { GetSkill(id, r) }) },
+    insert_skill: fn(s) { call(mock, 5000, fn(r) { InsertSkill(s, r) }) },
+    update_skill: fn(s) { call(mock, 5000, fn(r) { UpdateSkill(s, r) }) },
+    delete_skill: fn(id) { call(mock, 5000, fn(r) { DeleteSkill(id, r) }) },
+    list_static_skill_bot_counts: fn() {
+      call(mock, 5000, ListStaticSkillBotCounts)
+    },
+    list_thread_skills: fn(thread_id) {
+      call(mock, 5000, fn(r) { ListThreadSkills(thread_id, r) })
     },
   )
 }
@@ -1073,12 +1103,23 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
                     }
                     _, None -> Ok(state.workspaces)
                   }
-                  case next_workspaces {
-                    Error(err) -> {
+                  case
+                    next_workspaces,
+                    validate_thread_skills_fk(summary.skills, state.skills)
+                  {
+                    Error(err), _ -> {
                       process.send(reply, Error(err))
                       actor.continue(state)
                     }
-                    Ok(workspaces) -> {
+                    _, Error(err) -> {
+                      process.send(reply, Error(err))
+                      actor.continue(state)
+                    }
+                    Ok(workspaces), Ok(Nil) -> {
+                      let sorted_skills =
+                        list.sort(summary.skills, fn(a, b) {
+                          string.compare(a.name, b.name)
+                        })
                       process.send(reply, Ok(Nil))
                       actor.continue(
                         State(
@@ -1094,6 +1135,7 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
                             Stored(
                               store.StoredSummary(
                                 ..summary,
+                                skills: sorted_skills,
                                 meta: thread.ThreadMeta(
                                   ..summary.meta,
                                   archived: False,
@@ -2247,19 +2289,26 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
           process.send(reply, Error("bot.context_window check violation"))
           actor.continue(state)
         }
-        False, False, True, True -> {
-          // insert_bot.sql writes created_at and updated_at from the same
-          // $9 timestamp.
-          let stored = bot.Bot(..bot, updated_at: bot.created_at)
-          process.send(reply, Ok(Nil))
-          actor.continue(
-            State(
-              ..state,
-              bots: dict.insert(state.bots, bot.id, stored),
-              events: [EvInsertBot(bot.id), ..state.events],
-            ),
-          )
-        }
+        False, False, True, True ->
+          case validate_bot_skills_fk(bot.skill_ids, state.skills) {
+            Error(err) -> {
+              process.send(reply, Error(err))
+              actor.continue(state)
+            }
+            Ok(Nil) -> {
+              // insert_bot.sql writes created_at and updated_at from the same
+              // $9 timestamp.
+              let stored = bot.Bot(..bot, updated_at: bot.created_at)
+              process.send(reply, Ok(Nil))
+              actor.continue(
+                State(
+                  ..state,
+                  bots: dict.insert(state.bots, bot.id, stored),
+                  events: [EvInsertBot(bot.id), ..state.events],
+                ),
+              )
+            }
+          }
       }
 
     UpdateBot(bot, reply) ->
@@ -2298,24 +2347,31 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
               process.send(reply, Error("bot.context_window check violation"))
               actor.continue(state)
             }
-            False, True, True -> {
-              // Mirrors update_bot.sql: created_at stays from the stored
-              // row, and updated_at is server-side now().
-              let updated =
-                bot.Bot(
-                  ..bot,
-                  created_at: stored.created_at,
-                  updated_at: timing.wall_now_s(),
-                )
-              process.send(reply, Ok(Nil))
-              actor.continue(
-                State(
-                  ..state,
-                  bots: dict.insert(state.bots, bot.id, updated),
-                  events: [EvUpdateBot(bot.id), ..state.events],
-                ),
-              )
-            }
+            False, True, True ->
+              case validate_bot_skills_fk(bot.skill_ids, state.skills) {
+                Error(err) -> {
+                  process.send(reply, Error(err))
+                  actor.continue(state)
+                }
+                Ok(Nil) -> {
+                  // Mirrors update_bot.sql: created_at stays from the stored
+                  // row, and updated_at is server-side now().
+                  let updated =
+                    bot.Bot(
+                      ..bot,
+                      created_at: stored.created_at,
+                      updated_at: timing.wall_now_s(),
+                    )
+                  process.send(reply, Ok(Nil))
+                  actor.continue(
+                    State(
+                      ..state,
+                      bots: dict.insert(state.bots, bot.id, updated),
+                      events: [EvUpdateBot(bot.id), ..state.events],
+                    ),
+                  )
+                }
+              }
           }
       }
 
@@ -3367,6 +3423,209 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
         }
       }
 
+    // ---- skill rows (`docs/plans/skills.md`, Phase 1) ----
+    ListSkills(reply) -> {
+      let skills =
+        state.skills
+        |> dict.values
+        |> list.map(fn(s) {
+          skill.StoredSkill(
+            ..s,
+            bot_count: count_bots_for_db_skill(state.bots, s.id),
+          )
+        })
+        |> list.sort(fn(a, b) {
+          case string.compare(a.name, b.name) {
+            order.Eq -> string.compare(a.id, b.id)
+            other -> other
+          }
+        })
+      process.send(reply, Ok(skills))
+      actor.continue(state)
+    }
+
+    GetSkill(id, reply) ->
+      case dict.get(state.skills, id) {
+        Ok(s) -> {
+          process.send(
+            reply,
+            Ok(
+              skill.StoredSkill(
+                ..s,
+                bot_count: count_bots_for_db_skill(state.bots, s.id),
+              ),
+            ),
+          )
+          actor.continue(state)
+        }
+        Error(_) -> {
+          process.send(reply, Error("no stored skill " <> id))
+          actor.continue(state)
+        }
+      }
+
+    InsertSkill(s, reply) ->
+      case
+        dict.has_key(state.skills, s.id),
+        list.any(dict.values(state.skills), fn(existing) {
+          existing.name == s.name
+        }),
+        s.name == string.lowercase(s.name)
+      {
+        True, _, _ -> {
+          process.send(reply, Error("skill " <> s.id <> " exists"))
+          actor.continue(state)
+        }
+        False, True, _ -> {
+          process.send(reply, Error("skill name " <> s.name <> " exists"))
+          actor.continue(state)
+        }
+        False, False, False -> {
+          process.send(reply, Error("skill.name check violation"))
+          actor.continue(state)
+        }
+        False, False, True -> {
+          let stored =
+            skill.StoredSkill(..s, bot_count: 0, updated_at: s.created_at)
+          process.send(reply, Ok(Nil))
+          actor.continue(
+            State(..state, skills: dict.insert(state.skills, s.id, stored)),
+          )
+        }
+      }
+
+    UpdateSkill(s, reply) ->
+      case dict.get(state.skills, s.id) {
+        Error(_) -> {
+          process.send(reply, Ok(False))
+          actor.continue(state)
+        }
+        Ok(existing) ->
+          case
+            list.any(dict.values(state.skills), fn(other) {
+              other.id != s.id && other.name == s.name
+            }),
+            s.name == string.lowercase(s.name)
+          {
+            True, _ -> {
+              process.send(reply, Error("skill name " <> s.name <> " exists"))
+              actor.continue(state)
+            }
+            False, False -> {
+              process.send(reply, Error("skill.name check violation"))
+              actor.continue(state)
+            }
+            False, True -> {
+              let updated =
+                skill.StoredSkill(
+                  ..existing,
+                  name: s.name,
+                  description: s.description,
+                  body: s.body,
+                  updated_at: timing.wall_now_s(),
+                )
+              process.send(reply, Ok(True))
+              actor.continue(
+                State(..state, skills: dict.insert(state.skills, s.id, updated)),
+              )
+            }
+          }
+      }
+
+    DeleteSkill(id, reply) ->
+      case dict.has_key(state.skills, id) {
+        False -> {
+          process.send(reply, Ok(False))
+          actor.continue(state)
+        }
+        True -> {
+          // ON DELETE CASCADE on bot_skill: detach from bots.
+          let bots =
+            dict.map_values(state.bots, fn(_bid, b) {
+              bot.Bot(
+                ..b,
+                skill_ids: list.filter(b.skill_ids, fn(sid) { sid != id }),
+              )
+            })
+          // ON DELETE SET NULL on thread_skill.skill_id: preserve frozen name.
+          let threads =
+            dict.map_values(state.threads, fn(_tid, stored) {
+              let next_skills =
+                list.map(stored.summary.skills, fn(ts) {
+                  case ts.binding {
+                    skill.DbBinding(Some(sid)) if sid == id ->
+                      skill.ThreadSkill(..ts, binding: skill.DbBinding(None))
+                    _ -> ts
+                  }
+                })
+              Stored(
+                ..stored,
+                summary: store.StoredSummary(
+                  ..stored.summary,
+                  skills: next_skills,
+                ),
+              )
+            })
+          process.send(reply, Ok(True))
+          actor.continue(
+            State(
+              ..state,
+              skills: dict.delete(state.skills, id),
+              bots: bots,
+              threads: threads,
+            ),
+          )
+        }
+      }
+
+    ListStaticSkillBotCounts(reply) -> {
+      let counts =
+        state.bots
+        |> dict.values
+        |> list.flat_map(fn(b) {
+          list.filter_map(b.skill_ids, fn(ref_str) {
+            case skill.parse_ref(ref_str) {
+              Ok(skill.StaticRef(src, name)) -> Ok(#(src, name))
+              _ -> Error(Nil)
+            }
+          })
+        })
+        |> list.fold(dict.new(), fn(acc, key) {
+          let current = result.unwrap(dict.get(acc, key), 0)
+          dict.insert(acc, key, current + 1)
+        })
+        |> dict.to_list
+        |> list.map(fn(entry) {
+          let #(#(src, name), count) = entry
+          store.StaticSkillBotCount(source: src, name: name, bot_count: count)
+        })
+        |> list.sort(fn(a, b) {
+          case
+            string.compare(
+              skill.source_kind_to_string(a.source),
+              skill.source_kind_to_string(b.source),
+            )
+          {
+            order.Eq -> string.compare(a.name, b.name)
+            other -> other
+          }
+        })
+      process.send(reply, Ok(counts))
+      actor.continue(state)
+    }
+
+    ListThreadSkills(thread_id, reply) -> {
+      let skills = case dict.get(state.threads, thread_id) {
+        Ok(stored) ->
+          list.sort(stored.summary.skills, fn(a, b) {
+            string.compare(a.name, b.name)
+          })
+        Error(_) -> []
+      }
+      process.send(reply, Ok(skills))
+      actor.continue(state)
+    }
+
     Accounts(reply) -> {
       process.send(reply, sorted_accounts(state.accounts))
       actor.continue(state)
@@ -3666,4 +3925,62 @@ fn has_other_active_admin(
   |> list.any(fn(a) {
     a.id != exclude_id && a.role == auth.Admin && a.disabled_at == None
   })
+}
+
+fn count_bots_for_db_skill(
+  bots: Dict(String, StoredBot),
+  skill_id: String,
+) -> Int {
+  bots
+  |> dict.values
+  |> list.count(fn(b) { list.contains(b.skill_ids, skill_id) })
+}
+
+fn validate_bot_skills_fk(
+  skill_ids: List(String),
+  skills: Dict(String, store.StoredSkill),
+) -> Result(Nil, String) {
+  let seen =
+    list.fold(skill_ids, dict.new(), fn(acc, ref_str) {
+      dict.insert(acc, ref_str, True)
+    })
+  case dict.size(seen) == list.length(skill_ids) {
+    False -> Error("duplicate bot skill reference")
+    True ->
+      list.try_each(skill_ids, fn(ref_str) {
+        case skill.parse_ref(ref_str) {
+          Ok(skill.DbRef(id)) ->
+            case dict.has_key(skills, id) {
+              True -> Ok(Nil)
+              False -> Error("unknown skill " <> id)
+            }
+          Ok(skill.StaticRef(_, _)) -> Ok(Nil)
+          Error(reason) -> Error(reason)
+        }
+      })
+  }
+}
+
+fn validate_thread_skills_fk(
+  thread_skills: List(skill.ThreadSkill),
+  skills: Dict(String, store.StoredSkill),
+) -> Result(Nil, String) {
+  let seen =
+    list.fold(thread_skills, dict.new(), fn(acc, ts) {
+      dict.insert(acc, ts.name, True)
+    })
+  case dict.size(seen) == list.length(thread_skills) {
+    False -> Error("duplicate thread_skill name")
+    True ->
+      list.try_each(thread_skills, fn(ts) {
+        case ts.binding {
+          skill.DbBinding(Some(id)) ->
+            case dict.has_key(skills, id) {
+              True -> Ok(Nil)
+              False -> Error("unknown skill " <> id)
+            }
+          _ -> Ok(Nil)
+        }
+      })
+  }
 }

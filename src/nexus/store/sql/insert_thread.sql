@@ -88,6 +88,20 @@ manifest as (
        json_to_recordset($12::json)
          as e(seq int, name text, description text, schema_json text)
 ),
+-- Frozen per-thread skill bindings, persisted atomically with the thread row
+-- and toolset manifest. Entries:
+-- [{"name":"...","source":"db"|"builtin"|"disk","skill_id":"sk1"|null}]
+skills as (
+  insert into thread_skill (thread_id, name, source, skill_id)
+  select
+    new_thread.id,
+    s.name,
+    s.source,
+    s.skill_id
+  from new_thread,
+       json_to_recordset($26::json)
+         as s(name text, source text, skill_id text)
+),
 -- Environments plan Phase 1: the creation-time roster row, persisted
 -- in the SAME statement so the write-behind watermark (seeded from
 -- message_count, which counts it) matches the stored rows from the

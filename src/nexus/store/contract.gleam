@@ -19,6 +19,7 @@ import nexus/auth
 import nexus/bot
 import nexus/node
 import nexus/project
+import nexus/skill
 import nexus/store.{type Store}
 import nexus/support/crypto
 import nexus/support/timing
@@ -55,6 +56,10 @@ pub fn cases() -> List(Case) {
     Case("api_keys", case_api_keys),
     Case("mcp_servers_and_oauth", case_mcp_servers_and_oauth),
     Case("projects_and_workspaces", case_projects_and_workspaces),
+    Case(
+      "skills_and_atomic_thread_skills",
+      case_skills_and_atomic_thread_skills,
+    ),
   ]
 }
 
@@ -139,6 +144,8 @@ fn make_bot(id: String, name: String, provider_id: String) -> store.StoredBot {
     workspace_mode: bot.WorkspaceThread,
     workspace_net: bot.NetNone,
     workspace_domains: [],
+    skill_mode: bot.SkillsSelected,
+    skill_ids: [],
     created_at: test_epoch,
     updated_at: test_epoch,
   )
@@ -180,6 +187,7 @@ fn make_summary(
     toolset: [
       tools.ToolsetEntry(name: "web_search", description: "", schema_json: None),
     ],
+    skills: [],
     workspace_root: None,
     workspaces: None,
     workspace_net: bot.NetNone,
@@ -471,6 +479,7 @@ fn case_atomic_creation_roster_and_watermarks(s: Store) -> Result(Nil, String) {
       toolset: [
         tools.ToolsetEntry(name: "bash", description: "", schema_json: None),
       ],
+      skills: [],
       workspace_root: Some("/srv/workspaces"),
       workspaces: Some(store.ThreadWorkspaces(
         workspace_id: "ws-thread-t-env",
@@ -2913,4 +2922,193 @@ fn case_projects_and_workspaces(s: Store) -> Result(Nil, String) {
     "ensure_project_workspace deleted slug refused",
     s.ensure_project_workspace("alpha", root, "projects/alpha", now + 80),
   )
+}
+
+// ---------------------------------------------------------------------------
+// Case 12: Skills CRUD, bot_skill/bot_static_skill, atomic thread_skill CTE
+// ---------------------------------------------------------------------------
+
+fn case_skills_and_atomic_thread_skills(s: Store) -> Result(Nil, String) {
+  use _ <- result.try(seed_base(s))
+
+  let sk1 =
+    skill.StoredSkill(
+      id: "sk1",
+      name: "deploy-app",
+      description: "Deploy services safely",
+      body: "# Deploy\nRun checks first.",
+      bot_count: 0,
+      created_at: test_epoch,
+      updated_at: test_epoch,
+    )
+  let sk2 =
+    skill.StoredSkill(
+      id: "sk2",
+      name: "triage-bug",
+      description: "Triage incoming issues",
+      body: "# Triage\nReproduce before fixing.",
+      bot_count: 0,
+      created_at: test_epoch + 1,
+      updated_at: test_epoch + 1,
+    )
+
+  use _ <- result.try(expect_ok("insert sk1", s.insert_skill(sk1)))
+  use _ <- result.try(expect_ok("insert sk2", s.insert_skill(sk2)))
+  use _ <- result.try(expect_err(
+    "duplicate skill name refused",
+    s.insert_skill(skill.StoredSkill(..sk1, id: "sk3")),
+  ))
+  use _ <- result.try(expect_err(
+    "uppercase skill name refused by check",
+    s.insert_skill(skill.StoredSkill(..sk1, id: "sk4", name: "UpperCase")),
+  ))
+
+  use got1 <- result.try(expect_ok("get sk1", s.get_skill("sk1")))
+  use _ <- result.try(expect_eq("sk1 name", got1.name, "deploy-app"))
+  use _ <- result.try(expect_eq("sk1 body", got1.body, sk1.body))
+  use _ <- result.try(expect_eq("sk1 initial bot_count", got1.bot_count, 0))
+
+  // Update bot b1 with skill_mode = selected + DB sk1 + builtin:nexus.
+  use b1 <- result.try(expect_ok("get b1", s.get_bot("b1")))
+  let b1_updated =
+    bot.Bot(..b1, skill_mode: bot.SkillsSelected, skill_ids: [
+      "builtin:nexus",
+      "sk1",
+    ])
+  use _ <- result.try(expect_ok("update b1 skills", s.update_bot(b1_updated)))
+  // Re-updating b1 while retaining existing skill assignments must succeed
+  // without a PK conflict on (bot_id, skill_id) or (bot_id, source, name).
+  use _ <- result.try(expect_ok(
+    "re-update b1 retaining skills",
+    s.update_bot(bot.Bot(..b1_updated, description: "Retained skills")),
+  ))
+  use b1_after <- result.try(expect_ok("get b1 after update", s.get_bot("b1")))
+  use _ <- result.try(expect_eq(
+    "b1 skill_mode",
+    b1_after.skill_mode,
+    bot.SkillsSelected,
+  ))
+  use _ <- result.try(
+    expect_eq("b1 skill_ids round-trip", b1_after.skill_ids, [
+      "builtin:nexus",
+      "sk1",
+    ]),
+  )
+
+  // Bot referencing counts reflect both DB bot_skill and static bot_static_skill.
+  use got1_counted <- result.try(expect_ok(
+    "get sk1 counted",
+    s.get_skill("sk1"),
+  ))
+  use _ <- result.try(expect_eq("sk1 bot_count = 1", got1_counted.bot_count, 1))
+  use static_counts <- result.try(expect_ok(
+    "list_static_skill_bot_counts",
+    s.list_static_skill_bot_counts(),
+  ))
+  use _ <- result.try(
+    expect_eq("builtin:nexus bot_count = 1", static_counts, [
+      store.StaticSkillBotCount(
+        source: skill.Builtin,
+        name: "nexus",
+        bot_count: 1,
+      ),
+    ]),
+  )
+
+  // Atomic insert_thread with DB + builtin thread_skill bindings.
+  let bindings = [
+    skill.ThreadSkill(name: "deploy-app", binding: skill.DbBinding(Some("sk1"))),
+    skill.ThreadSkill(name: "nexus", binding: skill.BuiltinBinding("nexus")),
+  ]
+  let t_skills =
+    store.StoredSummary(
+      ..make_summary("t-skills", "p1", Some("b1"), None, test_epoch + 10),
+      skills: bindings,
+    )
+  use _ <- result.try(expect_ok(
+    "insert_thread with skills",
+    s.insert_thread(t_skills, "sys + skills"),
+  ))
+  use got_t <- result.try(expect_ok(
+    "get_thread t-skills",
+    s.get_thread("t-skills"),
+  ))
+  use _ <- result.try(expect_eq(
+    "get_thread skills round-trip",
+    got_t.summary.skills,
+    bindings,
+  ))
+  use listed_ts <- result.try(expect_ok(
+    "list_thread_skills t-skills",
+    s.list_thread_skills("t-skills"),
+  ))
+  use _ <- result.try(expect_eq(
+    "list_thread_skills matches",
+    listed_ts,
+    bindings,
+  ))
+
+  // Atomicity / rollback: inserting a thread with a nonexistent DB skill_id
+  // must fail and roll back the thread row (no half-thread).
+  let bad_thread =
+    store.StoredSummary(
+      ..make_summary("t-bad-skill", "p1", Some("b1"), None, test_epoch + 11),
+      skills: [
+        skill.ThreadSkill(
+          name: "ghost",
+          binding: skill.DbBinding(Some("sk999")),
+        ),
+      ],
+    )
+  use _ <- result.try(expect_err(
+    "insert_thread with unknown skill_id refused",
+    s.insert_thread(bad_thread, "sys"),
+  ))
+  use _ <- result.try(expect_err(
+    "rolled-back thread t-bad-skill does not exist",
+    s.get_thread("t-bad-skill"),
+  ))
+
+  // Update skill sk1 (rename): thread_skill still points to sk1 by id.
+  use updated_ok <- result.try(expect_ok(
+    "update sk1 rename",
+    s.update_skill(
+      skill.StoredSkill(
+        ..sk1,
+        name: "deploy-v2",
+        description: "Updated desc",
+        body: "# Deploy v2",
+      ),
+    ),
+  ))
+  use _ <- result.try(expect_eq("update_skill returned True", updated_ok, True))
+  use got1_renamed <- result.try(expect_ok(
+    "get sk1 renamed",
+    s.get_skill("sk1"),
+  ))
+  use _ <- result.try(expect_eq("sk1 renamed", got1_renamed.name, "deploy-v2"))
+
+  // Delete skill sk1: ON DELETE CASCADE detaches bot_skill, ON DELETE SET NULL
+  // preserves thread_skill row with skill_id = None.
+  use deleted_ok <- result.try(expect_ok("delete sk1", s.delete_skill("sk1")))
+  use _ <- result.try(expect_eq("delete_skill returned True", deleted_ok, True))
+  use b1_post_del <- result.try(expect_ok(
+    "get b1 after sk1 delete",
+    s.get_bot("b1"),
+  ))
+  use _ <- result.try(
+    expect_eq(
+      "b1 detached deleted sk1, kept builtin:nexus",
+      b1_post_del.skill_ids,
+      ["builtin:nexus"],
+    ),
+  )
+  use ts_post_del <- result.try(expect_ok(
+    "list_thread_skills after sk1 delete",
+    s.list_thread_skills("t-skills"),
+  ))
+  expect_eq("thread_skill nulled deleted sk1", ts_post_del, [
+    skill.ThreadSkill(name: "deploy-app", binding: skill.DbBinding(None)),
+    skill.ThreadSkill(name: "nexus", binding: skill.BuiltinBinding("nexus")),
+  ])
 }

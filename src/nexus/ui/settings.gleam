@@ -50,6 +50,10 @@ import nexus/project.{
   ProjectUpdate,
 }
 import nexus/project_registry
+import nexus/skill.{
+  type SkillParams, type SkillUpdate, type SkillView, SkillParams, SkillUpdate,
+}
+import nexus/skill_registry
 import nexus/store
 import nexus/support/rescue
 import nexus/support/timing
@@ -75,6 +79,7 @@ import nexus/tools/tool_provider.{
 pub type SettingsTab {
   BotsTab
   ProjectsTab
+  SkillsTab
   ProvidersTab
   PluginsTab
   McpTab
@@ -87,6 +92,7 @@ pub fn parse_tab(raw: String) -> Option(SettingsTab) {
   case string.lowercase(string.trim(raw)) {
     "bots" -> Some(BotsTab)
     "projects" -> Some(ProjectsTab)
+    "skills" -> Some(SkillsTab)
     "providers" -> Some(ProvidersTab)
     "plugins" -> Some(PluginsTab)
     "mcp" -> Some(McpTab)
@@ -129,6 +135,8 @@ pub const load_bots_error_prefix = "could not load bots:"
 
 pub const load_projects_error_prefix = "could not load projects:"
 
+pub const load_skills_error_prefix = "could not load skills:"
+
 pub const load_plugins_error_prefix = "could not load plugins:"
 
 pub const load_mcp_error_prefix = "could not load MCP servers:"
@@ -145,6 +153,7 @@ pub const load_api_keys_error_prefix = "could not load API keys:"
 pub type BotDialogTab {
   BotGeneralTab
   BotToolsTab
+  BotSkillsTab
   BotWorkspaceTab
 }
 
@@ -198,9 +207,17 @@ pub type BotField {
   BotModelField
   BotContextWindowField
   BotToolsField
+  BotSkillsField
   BotWorkspaceModeField
   BotWorkspaceNetField
   BotWorkspaceDomainsField
+}
+
+/// Which field of an open skill form failed validation.
+pub type SkillField {
+  SkillNameField
+  SkillDescriptionField
+  SkillBodyField
 }
 
 /// Which field of an open project form failed validation.
@@ -259,6 +276,9 @@ pub type PendingOp {
   ArchivingProject(slug: String)
   RestoringProject(slug: String)
   DeletingProject(slug: String)
+  AddingSkill
+  EditingSkill(id: String)
+  DeletingSkill(id: String)
   ConfiguringPlugin(name: String)
   TogglingPlugin(name: String)
   AddingMcp
@@ -424,6 +444,10 @@ pub type State {
     bot_tools_custom: Bool,
     /// Enabled MCP server names in the currently open Bot Add/Edit dialog.
     bot_mcp_picked: List(String),
+    /// Skill selection mode in the currently open Bot Add/Edit dialog.
+    bot_skill_mode: bot.SkillMode,
+    /// Selected canonical skill IDs in the currently open Bot Add/Edit dialog.
+    bot_skills_picked: List(String),
     /// Client-side filter query for the open bot dialog's tool picker
     /// (wave7-recritique R4): hides non-matching checkboxes without
     /// altering `bot_tools_picked` or bumping `dialog_dirty`. `gen`
@@ -569,6 +593,14 @@ pub type State {
     project_add_slug_draft: String,
     /// True once the user edits the slug field manually (stops name-driven auto-suggest).
     project_add_slug_touched: Bool,
+    // ---- Skills (`docs/plans/skills.md`, Phase 1) ----
+    skills_open: Bool,
+    skill_edit: Option(String),
+    skill_confirm: Option(String),
+    skill_last_error: Option(String),
+    skill_invalid_field: Option(SkillField),
+    add_skill_form_gen: Int,
+    edit_skill_gen: Int,
   )
 }
 
@@ -714,6 +746,8 @@ pub type Msg {
     model: String,
     tools: Option(List(String)),
     mcp_servers: List(String),
+    skill_mode: bot.SkillMode,
+    skill_ids: List(String),
   )
   /// The edit form submitted: blank REQUIRED fields (name, model) are
   /// REFUSED locally — the editor stays open with the field's fixed
@@ -789,6 +823,8 @@ pub type Msg {
   BotToolToggled(name: String)
   /// One MCP server checkbox flipped on the open Bot Add/Edit dialog.
   BotMcpToggled(name: String)
+  BotSkillModePicked(mode: bot.SkillMode)
+  BotSkillToggled(id: String)
   /// The picker's Defaults/All/None toggles: Defaults ticks this deployment's
   /// default tools (`F3`), All ticks every catalog name, None clears the
   /// picks — which, saved with the switch ON, is chat-only (no tools at all).
@@ -945,6 +981,29 @@ pub type Msg {
   ProjectDeleteConfirmed(slug: String, name: String)
   ProjectDeletedOk(slug: String, name: String)
   ProjectDeleteFailed(slug: String, error: project_registry.RegistryError)
+  // ---- Skills (`docs/plans/skills.md`, Phase 1) ----
+  LoadRetrySkills
+  SkillAddToggled
+  SkillAddCancelled
+  SkillAddSubmitted(name: String, description: String, body: String)
+  SkillCreated(result: Result(SkillView, skill_registry.RegistryError))
+  SkillEditToggled(id: String)
+  SkillEditCancelled
+  SkillEditSubmitted(
+    id: String,
+    name: String,
+    description: String,
+    body: String,
+  )
+  SkillEdited(
+    id: String,
+    result: Result(SkillView, skill_registry.RegistryError),
+  )
+  SkillDeleteRequested(id: String)
+  SkillDeleteCancelled
+  SkillDeleteConfirmed(id: String, name: String)
+  SkillDeletedOk(id: String, name: String)
+  SkillDeleteFailed(id: String, error: skill_registry.RegistryError)
 }
 
 /// What the sub-component asks the parent (chat) model to do. Signals
@@ -960,6 +1019,8 @@ pub type Signal {
   /// A project was permanently soft-deleted: reload projects AND threads
   /// (affected threads are now archived read-only).
   ProjectDeleted(slug: String)
+  /// The skill list must be reloaded (a skill mutation landed).
+  SkillsChanged
   /// The plugin list must be reloaded (a plugin mutation landed).
   PluginsChanged
   /// The MCP server list must be reloaded (an MCP server mutation landed).
@@ -1026,6 +1087,8 @@ pub fn init_for(role: auth.Role) -> State {
     bot_tools_picked: [],
     bot_tools_custom: False,
     bot_mcp_picked: [],
+    bot_skill_mode: bot.SkillsSelected,
+    bot_skills_picked: [],
     bot_tools_filter: "",
     bot_tools_filter_gen: 0,
     bot_tools_seed_defaults: False,
@@ -1084,6 +1147,13 @@ pub fn init_for(role: auth.Role) -> State {
     edit_project_gen: 0,
     project_add_slug_draft: "",
     project_add_slug_touched: False,
+    skills_open: False,
+    skill_edit: None,
+    skill_confirm: None,
+    skill_last_error: None,
+    skill_invalid_field: None,
+    add_skill_form_gen: 0,
+    edit_skill_gen: 0,
   )
 }
 
@@ -1104,6 +1174,13 @@ pub fn clear_status(state: State) -> State {
     edit_project_gen: 0,
     project_add_slug_draft: "",
     project_add_slug_touched: False,
+    skills_open: False,
+    skill_edit: None,
+    skill_confirm: None,
+    skill_last_error: None,
+    skill_invalid_field: None,
+    add_skill_form_gen: 0,
+    edit_skill_gen: 0,
   )
 }
 
@@ -1181,6 +1258,8 @@ fn stand_down_forms(state: State) -> State {
     bot_edit_sync_pending: False,
     bot_tools_seed_defaults: False,
     bot_mcp_picked: [],
+    bot_skill_mode: bot.SkillsSelected,
+    bot_skills_picked: [],
     bot_tools_filter: "",
     bot_tools_filter_gen: bump_if(
       state.bot_tools_filter_gen,
@@ -1260,6 +1339,16 @@ fn stand_down_forms(state: State) -> State {
     ),
     project_add_slug_draft: "",
     project_add_slug_touched: False,
+    skills_open: False,
+    skill_edit: None,
+    skill_confirm: None,
+    skill_last_error: None,
+    skill_invalid_field: None,
+    add_skill_form_gen: bump_if(state.add_skill_form_gen, state.skills_open),
+    edit_skill_gen: bump_if(
+      state.edit_skill_gen,
+      option.is_some(state.skill_edit),
+    ),
   )
 }
 
@@ -1322,6 +1411,8 @@ fn stale_reply_signals(reply: Msg) -> List(Signal) {
     | ProjectEdited(_, Ok(_))
     | ProjectArchiveUpdated(_, _, Ok(_)) -> [ProjectsChanged]
     ProjectDeletedOk(slug, _) -> [ProjectsChanged, ProjectDeleted(slug)]
+    SkillCreated(Ok(_)) | SkillEdited(_, Ok(_)) -> [SkillsChanged]
+    SkillDeletedOk(_, _) -> [SkillsChanged, BotsChanged]
     PluginConfigured(_, Ok(_)) | PluginToggled(_, _, Ok(_)) -> [PluginsChanged]
     McpAdded(Ok(_))
     | McpUpdated(_, Ok(_))
@@ -1409,6 +1500,8 @@ pub fn sync_edited_bot(
               bot_tools_picked: option.unwrap(b.tools, []),
               bot_tools_custom: option.is_some(b.tools),
               bot_mcp_picked: b.mcp_servers,
+              bot_skill_mode: b.skill_mode,
+              bot_skills_picked: b.skill_ids,
               bot_tools_seed_defaults: False,
               bot_edit_sync_pending: False,
             )
@@ -1456,6 +1549,7 @@ pub fn update(
   plugins: Subject(plugin_registry.Msg),
   mcp: Subject(mcp_registry.Msg),
   projects: Subject(project_registry.Msg),
+  skills: Subject(skill_registry.Msg),
   models_timeout_ms: Int,
 ) -> #(State, Effect(Msg), List(Signal)) {
   // Defense in depth (docs/plans/completed/auth.md §1.5): non-admin roles may only
@@ -1473,6 +1567,7 @@ pub fn update(
         plugins,
         mcp,
         projects,
+        skills,
         models_timeout_ms,
       )
   }
@@ -1514,6 +1609,7 @@ fn update_authorized(
   plugins: Subject(plugin_registry.Msg),
   mcp: Subject(mcp_registry.Msg),
   projects: Subject(project_registry.Msg),
+  skills: Subject(skill_registry.Msg),
   models_timeout_ms: Int,
 ) -> #(State, Effect(Msg), List(Signal)) {
   case msg {
@@ -1552,6 +1648,7 @@ fn update_authorized(
               ProvidersChanged,
               BotsChanged,
               ProjectsChanged,
+              SkillsChanged,
               PluginsChanged,
               McpChanged,
               AccountsChanged,
@@ -1646,12 +1743,14 @@ fn update_authorized(
             plugins,
             mcp,
             projects,
+            skills,
             models_timeout_ms,
           )
         Some(DiscardSwitchTab(tab)) -> #(select_tab(state, tab), effect.none(), [
           ProvidersChanged,
           BotsChanged,
           ProjectsChanged,
+          SkillsChanged,
           PluginsChanged,
           McpChanged,
           AccountsChanged,
@@ -2140,6 +2239,13 @@ fn update_authorized(
               // validation errors preserve typed inputs and highlight the
               // offending field.
               let tools = form_toolset(state, tools_text)
+              let #(effective_skill_mode, effective_skill_ids) = case
+                tools,
+                state.bot_mcp_picked
+              {
+                Some([]), [] -> #(bot.SkillsSelected, [])
+                _, _ -> #(state.bot_skill_mode, state.bot_skills_picked)
+              }
               arm_pending(
                 State(
                   ..state,
@@ -2161,6 +2267,8 @@ fn update_authorized(
                   workspace_mode,
                   workspace_net,
                   workspace_domains,
+                  effective_skill_mode,
+                  effective_skill_ids,
                 ),
               )
             }
@@ -2181,6 +2289,8 @@ fn update_authorized(
         bot_cw_draft: None,
         bot_tools_seed_defaults: False,
         bot_mcp_picked: [],
+        bot_skill_mode: bot.SkillsSelected,
+        bot_skills_picked: [],
         bot_tools_filter: "",
         bot_tools_filter_gen: bump_if(
           state.bot_tools_filter_gen,
@@ -2197,7 +2307,15 @@ fn update_authorized(
       [BotsChanged],
     )
 
-    BotEditToggled(id, provider_id, model, tools, mcp_servers) ->
+    BotEditToggled(
+      id,
+      provider_id,
+      model,
+      tools,
+      mcp_servers,
+      skill_mode,
+      skill_ids,
+    ) ->
       case state.pending_op {
         Some(EditingBot(pending_id)) if pending_id == id -> #(
           state,
@@ -2219,6 +2337,8 @@ fn update_authorized(
                   model,
                   tools,
                   mcp_servers,
+                  skill_mode,
+                  skill_ids,
                 )),
                 fn(state) { #(stand_down_forms(state), effect.none(), []) },
               )
@@ -2229,6 +2349,8 @@ fn update_authorized(
                 provider_id,
                 tools,
                 mcp_servers,
+                skill_mode,
+                skill_ids,
                 providers,
                 bots,
                 models_timeout_ms,
@@ -2287,6 +2409,13 @@ fn update_authorized(
                   // untouched form resubmits the stored state verbatim (bots plan
                   // P2). Keep the editor open until `BotEdited` lands.
                   let tools = form_toolset(state, tools_text)
+                  let #(effective_skill_mode, effective_skill_ids) = case
+                    tools,
+                    state.bot_mcp_picked
+                  {
+                    Some([]), [] -> #(bot.SkillsSelected, [])
+                    _, _ -> #(state.bot_skill_mode, state.bot_skills_picked)
+                  }
                   arm_pending(
                     State(
                       ..state,
@@ -2314,6 +2443,8 @@ fn update_authorized(
                       workspace_mode,
                       workspace_net,
                       workspace_domains,
+                      effective_skill_mode,
+                      effective_skill_ids,
                     ),
                   )
                 }
@@ -2695,6 +2826,43 @@ fn update_authorized(
         )
       }
 
+    BotSkillModePicked(mode) -> #(
+      State(
+        ..state,
+        bot_skill_mode: mode,
+        bot_edit_sync_pending: False,
+        dialog_dirty: True,
+      ),
+      effect.none(),
+      [],
+    )
+
+    BotSkillToggled(id) ->
+      case list.contains(state.bot_skills_picked, id) {
+        True -> #(
+          State(
+            ..state,
+            bot_skills_picked: list.filter(state.bot_skills_picked, fn(picked) {
+              picked != id
+            }),
+            bot_edit_sync_pending: False,
+            dialog_dirty: True,
+          ),
+          effect.none(),
+          [],
+        )
+        False -> #(
+          State(
+            ..state,
+            bot_skills_picked: list.append(state.bot_skills_picked, [id]),
+            bot_edit_sync_pending: False,
+            dialog_dirty: True,
+          ),
+          effect.none(),
+          [],
+        )
+      }
+
     BotToolsDefaults ->
       case state.bot_tools {
         ToolCatalogOk(catalog) -> #(
@@ -2851,6 +3019,22 @@ fn update_authorized(
               ),
               effect.none(),
               [OpFailed("project operation failed: " <> reason)],
+            )
+            AddingSkill | EditingSkill(_) | DeletingSkill(_) -> #(
+              State(
+                ..state,
+                pending_op: None,
+                pending_op_gen: next_gen,
+                skill_confirm: case op {
+                  DeletingSkill(_) -> None
+                  _ -> state.skill_confirm
+                },
+                status_notice: None,
+                skill_last_error: Some(reason),
+                skill_invalid_field: None,
+              ),
+              effect.none(),
+              [OpFailed("skill operation failed: " <> reason)],
             )
             ConfiguringPlugin(_) | TogglingPlugin(_) -> #(
               State(
@@ -3015,6 +3199,7 @@ fn update_authorized(
             plugins,
             mcp,
             projects,
+            skills,
             models_timeout_ms,
           )
         False -> #(state, effect.none(), stale_reply_signals(reply))
@@ -5267,6 +5452,231 @@ fn update_authorized(
         [OpFailed("project operation failed: " <> reason)],
       )
     }
+
+    // ---- Skills (`docs/plans/skills.md`, Phase 1) ----
+    LoadRetrySkills -> #(state, effect.none(), [])
+
+    SkillAddToggled ->
+      case state.skills_open {
+        True ->
+          guard_close(state, DiscardClose(SkillAddToggled), fn(s) {
+            #(stand_down_forms(s), effect.none(), [])
+          })
+        False -> {
+          let base = stand_down_forms(state)
+          #(
+            State(
+              ..base,
+              skills_open: True,
+              add_skill_form_gen: base.add_skill_form_gen + 1,
+            ),
+            effect.none(),
+            [],
+          )
+        }
+      }
+
+    SkillAddCancelled ->
+      guard_close(state, DiscardClose(SkillAddToggled), fn(s) {
+        #(stand_down_forms(s), effect.none(), [])
+      })
+
+    SkillAddSubmitted(name, description, body) ->
+      case state.pending_op {
+        Some(_) -> #(state, effect.none(), [])
+        None -> {
+          let params =
+            SkillParams(name: name, description: description, body: body)
+          let next =
+            State(
+              ..state,
+              skill_last_error: None,
+              skill_invalid_field: None,
+              discard_pending: None,
+            )
+          arm_pending(next, AddingSkill, create_skill_effect(skills, params))
+        }
+      }
+
+    SkillCreated(Ok(created)) -> {
+      let base = stand_down_forms(state)
+      #(
+        State(
+          ..base,
+          pending_op: None,
+          status_notice: Some(named_notice("Skill", created.name, "added")),
+        ),
+        effect.none(),
+        [SkillsChanged],
+      )
+    }
+
+    SkillCreated(Error(err)) -> {
+      let reason = skill_registry.describe(err)
+      let field = skill_error_field(err)
+      #(
+        State(
+          ..state,
+          pending_op: None,
+          skill_last_error: Some(reason),
+          skill_invalid_field: field,
+          status_notice: None,
+        ),
+        effect.none(),
+        [OpFailed("skill operation failed: " <> reason)],
+      )
+    }
+
+    SkillEditToggled(id) ->
+      case state.skill_edit == Some(id) {
+        True ->
+          guard_close(state, DiscardClose(SkillEditToggled(id)), fn(s) {
+            #(stand_down_forms(s), effect.none(), [])
+          })
+        False -> {
+          let base = stand_down_forms(state)
+          #(
+            State(
+              ..base,
+              skill_edit: Some(id),
+              edit_skill_gen: base.edit_skill_gen + 1,
+            ),
+            effect.none(),
+            [SkillsChanged],
+          )
+        }
+      }
+
+    SkillEditCancelled ->
+      case state.skill_edit {
+        None -> #(state, effect.none(), [])
+        Some(id) ->
+          guard_close(state, DiscardClose(SkillEditToggled(id)), fn(s) {
+            #(stand_down_forms(s), effect.none(), [])
+          })
+      }
+
+    SkillEditSubmitted(id, name, description, body) ->
+      case state.pending_op {
+        Some(_) -> #(state, effect.none(), [])
+        None -> {
+          let patch =
+            SkillUpdate(
+              name: Some(name),
+              description: Some(description),
+              body: Some(body),
+            )
+          let next =
+            State(
+              ..state,
+              skill_last_error: None,
+              skill_invalid_field: None,
+              discard_pending: None,
+            )
+          arm_pending(
+            next,
+            EditingSkill(id),
+            update_skill_effect(skills, id, patch),
+          )
+        }
+      }
+
+    SkillEdited(id, Ok(updated)) -> {
+      let base = case state.skill_edit == Some(id) {
+        True -> stand_down_forms(state)
+        False -> state
+      }
+      #(
+        State(
+          ..base,
+          pending_op: None,
+          status_notice: Some(named_notice("Skill", updated.name, "saved")),
+        ),
+        effect.none(),
+        [SkillsChanged],
+      )
+    }
+
+    SkillEdited(_id, Error(err)) -> {
+      let reason = skill_registry.describe(err)
+      let field = skill_error_field(err)
+      #(
+        State(
+          ..state,
+          pending_op: None,
+          skill_last_error: Some(reason),
+          skill_invalid_field: field,
+          status_notice: None,
+        ),
+        effect.none(),
+        [OpFailed("skill operation failed: " <> reason)],
+      )
+    }
+
+    SkillDeleteRequested(id) ->
+      case state.pending_op {
+        Some(_) -> #(state, effect.none(), [])
+        None -> #(
+          State(
+            ..state,
+            skill_confirm: toggle_open(state.skill_confirm, id),
+            skill_last_error: None,
+            status_notice: None,
+          ),
+          effect.none(),
+          [],
+        )
+      }
+
+    SkillDeleteCancelled -> #(
+      State(..state, skill_confirm: None),
+      effect.none(),
+      [],
+    )
+
+    SkillDeleteConfirmed(id, name) ->
+      case state.pending_op {
+        Some(_) -> #(state, effect.none(), [])
+        None ->
+          arm_pending(
+            State(..state, skill_last_error: None),
+            DeletingSkill(id),
+            delete_skill_effect(skills, id, name),
+          )
+      }
+
+    SkillDeletedOk(id, name) -> #(
+      State(
+        ..state,
+        pending_op: None,
+        skill_confirm: case state.skill_confirm == Some(id) {
+          True -> None
+          False -> state.skill_confirm
+        },
+        status_notice: Some(named_notice("Skill", name, "deleted")),
+      ),
+      effect.none(),
+      [SkillsChanged, BotsChanged],
+    )
+
+    SkillDeleteFailed(id, err) -> {
+      let reason = skill_registry.describe(err)
+      #(
+        State(
+          ..state,
+          pending_op: None,
+          skill_confirm: case state.skill_confirm == Some(id) {
+            True -> None
+            False -> state.skill_confirm
+          },
+          skill_last_error: Some(reason),
+          skill_invalid_field: None,
+          status_notice: None,
+        ),
+        effect.none(),
+        [OpFailed("skill operation failed: " <> reason)],
+      )
+    }
   }
 }
 
@@ -5312,6 +5722,7 @@ pub fn view(
   provider_list: List(Provider),
   bot_list: List(Bot),
   project_list: List(Project),
+  skill_list: List(SkillView),
   plugin_list: List(PluginInfo),
   mcp_list: List(McpServerInfo),
   account_list: List(auth.Account),
@@ -5319,6 +5730,7 @@ pub fn view(
   providers_seen: LoadSeen,
   bots_seen: LoadSeen,
   projects_seen: LoadSeen,
+  skills_seen: LoadSeen,
   plugins_seen: LoadSeen,
   mcp_seen: LoadSeen,
   accounts_seen: LoadSeen,
@@ -5336,6 +5748,7 @@ pub fn view(
       active_tab,
       nav_count(bots_seen, bot_list),
       nav_count(projects_seen, project_list),
+      nav_count(skills_seen, skill_list),
       nav_count(providers_seen, provider_list),
       nav_count(plugins_seen, plugin_list),
       nav_count(mcp_seen, mcp_list),
@@ -5349,6 +5762,7 @@ pub fn view(
         provider_list,
         bot_list,
         project_list,
+        skill_list,
         plugin_list,
         mcp_list,
         account_list,
@@ -5363,11 +5777,14 @@ pub fn view(
             provider_list,
             bot_list,
             mcp_list,
+            skill_list,
             providers_seen,
             bots_seen,
             mcp_seen,
+            skills_seen,
           ),
           projects_section(state, project_list, projects_seen),
+          skills_section(state, skill_list, skills_seen),
           providers_section(state, provider_list, bot_list, providers_seen),
           plugins_section(state, plugin_list, plugins_seen),
           mcp_section(state, mcp_list, mcp_seen),
@@ -5488,6 +5905,7 @@ fn settings_alert_banner(
   provider_list: List(Provider),
   bot_list: List(Bot),
   project_list: List(Project),
+  skill_list: List(SkillView),
   plugin_list: List(PluginInfo),
   mcp_list: List(McpServerInfo),
   account_list: List(auth.Account),
@@ -5518,6 +5936,15 @@ fn settings_alert_banner(
       state.projects_open
       || case state.project_edit {
         Some(slug) -> list.any(project_list, fn(p) { p.slug == slug })
+        None -> False
+      }
+    }
+  let skill_form_open =
+    active_tab == SkillsTab
+    && {
+      state.skills_open
+      || case state.skill_edit {
+        Some(id) -> list.any(skill_list, fn(s) { s.id == id && !s.read_only })
         None -> False
       }
     }
@@ -5557,22 +5984,26 @@ fn settings_alert_banner(
           case project_form_open, state.project_last_error {
             True, Some(err) -> Some("project operation failed: " <> err)
             _, _ ->
-              case plugin_form_open, state.plugin_last_error {
-                True, Some(err) -> Some("plugin operation failed: " <> err)
+              case skill_form_open, state.skill_last_error {
+                True, Some(err) -> Some("skill operation failed: " <> err)
                 _, _ ->
-                  case mcp_form_open, state.mcp_last_error {
-                    True, Some(err) ->
-                      Some("MCP server operation failed: " <> err)
+                  case plugin_form_open, state.plugin_last_error {
+                    True, Some(err) -> Some("plugin operation failed: " <> err)
                     _, _ ->
-                      case user_form_open, state.user_last_error {
-                        True, Some(err) -> Some(err)
+                      case mcp_form_open, state.mcp_last_error {
+                        True, Some(err) ->
+                          Some("MCP server operation failed: " <> err)
                         _, _ ->
-                          case account_pw_inline, state.account_pw_error {
+                          case user_form_open, state.user_last_error {
                             True, Some(err) -> Some(err)
                             _, _ ->
-                              case api_key_inline, state.api_key_error {
+                              case account_pw_inline, state.account_pw_error {
                                 True, Some(err) -> Some(err)
-                                _, _ -> None
+                                _, _ ->
+                                  case api_key_inline, state.api_key_error {
+                                    True, Some(err) -> Some(err)
+                                    _, _ -> None
+                                  }
                               }
                           }
                       }
@@ -5593,6 +6024,10 @@ fn settings_alert_banner(
     ProjectsTab ->
       option.map(state.project_last_error, fn(err) {
         "project operation failed: " <> err
+      })
+    SkillsTab ->
+      option.map(state.skill_last_error, fn(err) {
+        "skill operation failed: " <> err
       })
     PluginsTab ->
       option.map(state.plugin_last_error, fn(err) {
@@ -5734,22 +6169,29 @@ fn load_retry_for(text: String) -> Option(Msg) {
           case string.starts_with(text, load_projects_error_prefix) {
             True -> Some(LoadRetryProjects)
             False ->
-              case string.starts_with(text, load_plugins_error_prefix) {
-                True -> Some(LoadRetryPlugins)
+              case string.starts_with(text, load_skills_error_prefix) {
+                True -> Some(LoadRetrySkills)
                 False ->
-                  case string.starts_with(text, load_mcp_error_prefix) {
-                    True -> Some(LoadRetryMcp)
+                  case string.starts_with(text, load_plugins_error_prefix) {
+                    True -> Some(LoadRetryPlugins)
                     False ->
-                      case
-                        string.starts_with(text, load_accounts_error_prefix)
-                      {
-                        True -> Some(LoadRetryAccounts)
+                      case string.starts_with(text, load_mcp_error_prefix) {
+                        True -> Some(LoadRetryMcp)
                         False ->
                           case
-                            string.starts_with(text, load_api_keys_error_prefix)
+                            string.starts_with(text, load_accounts_error_prefix)
                           {
-                            True -> Some(LoadRetryApiKeys)
-                            False -> None
+                            True -> Some(LoadRetryAccounts)
+                            False ->
+                              case
+                                string.starts_with(
+                                  text,
+                                  load_api_keys_error_prefix,
+                                )
+                              {
+                                True -> Some(LoadRetryApiKeys)
+                                False -> None
+                              }
                           }
                       }
                   }
@@ -5776,6 +6218,7 @@ fn settings_nav(
   active: SettingsTab,
   bot_count: Option(Int),
   project_count: Option(Int),
+  skill_count: Option(Int),
   provider_count: Option(Int),
   plugin_count: Option(Int),
   mcp_count: Option(Int),
@@ -5799,6 +6242,7 @@ fn settings_nav(
         ),
         tab_button("bots", "Bots", BotsTab, active, bot_count),
         tab_button("projects", "Projects", ProjectsTab, active, project_count),
+        tab_button("skills", "Skills", SkillsTab, active, skill_count),
         tab_button(
           "providers",
           "Providers",
@@ -7173,9 +7617,11 @@ fn bots_section(
   provider_list: List(Provider),
   bot_list: List(Bot),
   mcp_list: List(McpServerInfo),
+  skill_list: List(SkillView),
   providers_seen: LoadSeen,
   bots_seen: LoadSeen,
   mcp_seen: LoadSeen,
+  skills_seen: LoadSeen,
 ) -> Element(Msg) {
   let no_providers = provider_list == []
   let editing_bot = case state.bot_edit {
@@ -7190,9 +7636,26 @@ fn bots_section(
       attr.hidden(state.tab != BotsTab),
     ],
     case state.bots_open && !no_providers, editing_bot {
-      True, _ -> [add_bot_form(state, provider_list, mcp_list, mcp_seen)]
+      True, _ -> [
+        add_bot_form(
+          state,
+          provider_list,
+          mcp_list,
+          skill_list,
+          mcp_seen,
+          skills_seen,
+        ),
+      ]
       False, Some(b) -> [
-        bot_edit_form(state, b, provider_list, mcp_list, mcp_seen),
+        bot_edit_form(
+          state,
+          b,
+          provider_list,
+          mcp_list,
+          skill_list,
+          mcp_seen,
+          skills_seen,
+        ),
       ]
       False, None -> [
         html.header([attr.class("settings-sec-head")], [
@@ -7383,7 +7846,15 @@ fn bot_row(
         "Edit bot " <> b.name,
         pending_targets_bot(state.pending_op, id),
         False,
-        BotEditToggled(id, b.provider_id, b.model, b.tools, b.mcp_servers),
+        BotEditToggled(
+          id,
+          b.provider_id,
+          b.model,
+          b.tools,
+          b.mcp_servers,
+          b.skill_mode,
+          b.skill_ids,
+        ),
         [],
       ),
       // Duplicate (nexus-twxl): one click copies the whole config into
@@ -7570,12 +8041,22 @@ fn bot_edit_form(
   b: Bot,
   provider_list: List(Provider),
   mcp_list: List(McpServerInfo),
+  skill_list: List(SkillView),
   mcp_seen: LoadSeen,
+  skills_seen: LoadSeen,
 ) -> Element(Msg) {
   let id = b.id
   let is_open = state.bot_edit == Some(id)
   let close_msg =
-    BotEditToggled(id, b.provider_id, b.model, b.tools, b.mcp_servers)
+    BotEditToggled(
+      id,
+      b.provider_id,
+      b.model,
+      b.tools,
+      b.mcp_servers,
+      b.skill_mode,
+      b.skill_ids,
+    )
   let active_tab = case is_open {
     True -> state.bot_dialog_tab
     False -> BotGeneralTab
@@ -7976,6 +8457,32 @@ fn bot_edit_form(
         ),
       ),
       #(
+        "skills",
+        html.div(
+          [
+            attr.id(prefix <> "-panel-skills"),
+            attr.class("editor-tabpanel"),
+            attr.role("tabpanel"),
+            attr.aria("labelledby", prefix <> "-tab-skills"),
+            attr.hidden(active_tab != BotSkillsTab),
+          ],
+          [
+            bot_skills_picker(
+              state,
+              skill_list,
+              skills_seen,
+              "bot-" <> id <> "-skills",
+              active_field_error(
+                is_open,
+                state.bot_last_error,
+                state.bot_invalid_field,
+                BotSkillsField,
+              ),
+            ),
+          ],
+        ),
+      ),
+      #(
         "workspace",
         keyed.element(
           "div",
@@ -8016,7 +8523,9 @@ fn add_bot_form(
   state: State,
   provider_list: List(Provider),
   mcp_list: List(McpServerInfo),
+  skill_list: List(SkillView),
   mcp_seen: LoadSeen,
+  skills_seen: LoadSeen,
 ) -> Element(Msg) {
   let gen = int.to_string(state.add_bot_form_gen)
   let is_open = state.bots_open
@@ -8409,6 +8918,32 @@ fn add_bot_form(
         ),
       ),
       #(
+        "skills",
+        html.div(
+          [
+            attr.id(prefix <> "-panel-skills"),
+            attr.class("editor-tabpanel"),
+            attr.role("tabpanel"),
+            attr.aria("labelledby", prefix <> "-tab-skills"),
+            attr.hidden(active_tab != BotSkillsTab),
+          ],
+          [
+            bot_skills_picker(
+              state,
+              skill_list,
+              skills_seen,
+              "add-bot-skills",
+              active_field_error(
+                is_open,
+                state.bot_last_error,
+                state.bot_invalid_field,
+                BotSkillsField,
+              ),
+            ),
+          ],
+        ),
+      ),
+      #(
         "workspace",
         keyed.element(
           "div",
@@ -8493,6 +9028,20 @@ fn bot_editor_subtabs(
         BotToolsTab,
         active_tab,
         err_tab == Some(BotToolsTab),
+      ),
+      bot_dialog_tab_btn(
+        prefix,
+        "skills",
+        "Skills",
+        Some(case state.bot_skill_mode, list.length(state.bot_skills_picked) {
+          bot.SkillsAll, _ -> "all"
+          bot.SkillsSelected, 0 -> "none"
+          bot.SkillsSelected, n -> int.to_string(n)
+        }),
+        False,
+        BotSkillsTab,
+        active_tab,
+        err_tab == Some(BotSkillsTab),
       ),
       bot_dialog_tab_btn(
         prefix,
@@ -8648,6 +9197,7 @@ fn dialog_tab_slug(tab: BotDialogTab) -> String {
   case tab {
     BotGeneralTab -> "general"
     BotToolsTab -> "tools"
+    BotSkillsTab -> "skills"
     BotWorkspaceTab -> "workspace"
   }
 }
@@ -8664,6 +9214,7 @@ fn bot_field_tab(field: BotField) -> BotDialogTab {
   case field {
     BotNameField | BotModelField | BotContextWindowField -> BotGeneralTab
     BotToolsField -> BotToolsTab
+    BotSkillsField -> BotSkillsTab
     BotWorkspaceModeField | BotWorkspaceNetField | BotWorkspaceDomainsField ->
       BotWorkspaceTab
   }
@@ -10752,13 +11303,15 @@ fn bot_add_toggle(
           bot_tools_picked: [],
           bot_tools_custom: False,
           bot_mcp_picked: [],
+          bot_skill_mode: bot.SkillsSelected,
+          bot_skills_picked: [],
         ),
         bots,
       )
     False -> #(state, effect.none())
   }
   let signals = case opening {
-    True -> [ProvidersChanged, BotsChanged, McpChanged]
+    True -> [ProvidersChanged, BotsChanged, McpChanged, SkillsChanged]
     False -> []
   }
   #(state, effect.batch([fetch, tools_fetch]), signals)
@@ -10777,6 +11330,8 @@ fn bot_edit_toggle(
   provider_id: String,
   tools: Option(List(String)),
   mcp_servers: List(String),
+  skill_mode: bot.SkillMode,
+  skill_ids: List(String),
   providers: Subject(provider_registry.Msg),
   bots: Subject(bot_registry.Msg),
   models_timeout_ms: Int,
@@ -10804,13 +11359,15 @@ fn bot_edit_toggle(
           bot_tools_picked: option.unwrap(tools, []),
           bot_tools_custom: option.is_some(tools),
           bot_mcp_picked: mcp_servers,
+          bot_skill_mode: skill_mode,
+          bot_skills_picked: skill_ids,
         ),
         bots,
       )
     False -> #(state, effect.none())
   }
   let signals = case opening {
-    True -> [ProvidersChanged, BotsChanged, McpChanged]
+    True -> [ProvidersChanged, BotsChanged, McpChanged, SkillsChanged]
     False -> []
   }
   #(state, effect.batch([fetch, tools_fetch]), signals)
@@ -10940,6 +11497,8 @@ fn create_bot_effect(
   workspace_mode: bot.WorkspaceMode,
   workspace_net: bot.WorkspaceNet,
   workspace_domains: List(String),
+  skill_mode: bot.SkillMode,
+  skill_ids: List(String),
 ) -> Effect(Msg) {
   let params =
     bot.BotParams(
@@ -10957,6 +11516,8 @@ fn create_bot_effect(
       workspace_mode: workspace_mode,
       workspace_net: workspace_net,
       workspace_domains: workspace_domains,
+      skill_mode: skill_mode,
+      skill_ids: skill_ids,
     )
   effect.from(fn(dispatch) {
     case rescue.rescue(fn() { bot_registry.create_bot(bots, params) }) {
@@ -10991,6 +11552,8 @@ fn update_bot_effect(
   workspace_mode: bot.WorkspaceMode,
   workspace_net: bot.WorkspaceNet,
   workspace_domains: List(String),
+  skill_mode: bot.SkillMode,
+  skill_ids: List(String),
 ) -> Effect(Msg) {
   let patch =
     bot.BotUpdate(
@@ -11014,6 +11577,8 @@ fn update_bot_effect(
       workspace_mode: Some(workspace_mode),
       workspace_net: Some(workspace_net),
       workspace_domains: Some(workspace_domains),
+      skill_mode: Some(skill_mode),
+      skill_ids: Some(skill_ids),
     )
   effect.from(fn(dispatch) {
     case rescue.rescue(fn() { bot_registry.update_bot(bots, id, patch) }) {
@@ -11051,6 +11616,8 @@ fn set_bot_inbound_effect(
       workspace_mode: None,
       workspace_net: None,
       workspace_domains: None,
+      skill_mode: None,
+      skill_ids: None,
     )
   effect.from(fn(dispatch) {
     case rescue.rescue(fn() { bot_registry.update_bot(bots, id, patch) }) {
@@ -11104,6 +11671,7 @@ fn bot_error_field(error: bot_registry.RegistryError) -> Option(BotField) {
       Some(BotToolsField)
     bot_registry.InvalidContextWindow -> Some(BotContextWindowField)
     bot_registry.InvalidWorkspaceDomains(_) -> Some(BotWorkspaceDomainsField)
+    bot_registry.InvalidSkills(_) -> Some(BotSkillsField)
     bot_registry.Unknown | bot_registry.StoreFailed(_) -> None
   }
 }
@@ -14996,6 +15564,692 @@ fn delete_project_effect(
           ProjectDeleteFailed(
             slug,
             project_registry.StoreFailed("project registry is unavailable"),
+          )
+      }
+      dispatch(outcome)
+    })
+    Nil
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Skills section & bot skill picker (`docs/plans/skills.md`, Phase 1)
+// ---------------------------------------------------------------------------
+
+fn bot_skills_picker(
+  state: State,
+  skill_list: List(SkillView),
+  skills_seen: LoadSeen,
+  id_prefix: String,
+  err: Option(String),
+) -> Element(Msg) {
+  let is_chat_only =
+    state.bot_tools_custom
+    && state.bot_tools_picked == []
+    && state.bot_mcp_picked == []
+  html.fieldset([attr.class("tool-picker skill-picker")], [
+    html.legend([], [html.text("Skills")]),
+    case is_chat_only {
+      True ->
+        html.p([attr.class("muted")], [
+          html.text(
+            "Chat-only bots (0 tools selected) cannot enable skills. Switch Tools back to Default or select at least one tool to attach skills.",
+          ),
+        ])
+      False ->
+        html.div([attr.class("form-field")], [
+          html.label([attr.for(id_prefix <> "-mode")], [
+            html.text("Skill mode"),
+          ]),
+          html.select(
+            [
+              attr.id(id_prefix <> "-mode"),
+              attr.aria("label", "Bot skill mode"),
+              event.on_change(fn(raw) {
+                case bot.skill_mode_from_string(raw) {
+                  Ok(mode) -> BotSkillModePicked(mode)
+                  Error(Nil) -> Ignored
+                }
+              }),
+            ],
+            [
+              html.option(
+                [
+                  attr.value("selected"),
+                  attr.selected(state.bot_skill_mode == bot.SkillsSelected),
+                ],
+                "Selected skills",
+              ),
+              html.option(
+                [
+                  attr.value("all"),
+                  attr.selected(state.bot_skill_mode == bot.SkillsAll),
+                ],
+                "All skills (snapshots all defined skills at thread creation)",
+              ),
+            ],
+          ),
+        ])
+    },
+    case is_chat_only, state.bot_skill_mode {
+      True, _ | False, bot.SkillsAll -> element.none()
+      False, bot.SkillsSelected ->
+        case skill_list, skills_seen {
+          [], Loading | [], Retrying ->
+            html.span([attr.class("muted")], [html.text("Loading skills…")])
+          [], LoadFailed ->
+            html.span([attr.class("muted")], [
+              html.text("Skills could not be loaded."),
+            ])
+          [], Loaded ->
+            html.span([attr.class("muted")], [
+              html.text(
+                "No skills defined yet. Add skills in Settings → Skills.",
+              ),
+            ])
+          skills, _ ->
+            html.div(
+              [attr.class("tool-list")],
+              list.map(skills, fn(s) {
+                let checked = list.contains(state.bot_skills_picked, s.id)
+                html.label([attr.class("checkbox-field tool-option")], [
+                  html.input([
+                    attr.type_("checkbox"),
+                    attr.checked(checked),
+                    attr.aria("label", "Attach skill " <> s.name),
+                    event.on_click(BotSkillToggled(s.id)),
+                  ]),
+                  html.span([attr.class("tool-option-body")], [
+                    html.span([attr.class("tool-option-head")], [
+                      html.span([attr.class("tool-option-name")], [
+                        html.text(s.name),
+                      ]),
+                      case s.read_only {
+                        True ->
+                          html.span([attr.class("badge tool-default-badge")], [
+                            html.text("built-in"),
+                          ])
+                        False -> element.none()
+                      },
+                    ]),
+                    html.span([attr.class("muted tool-option-title")], [
+                      html.text(s.description),
+                    ]),
+                  ]),
+                ])
+              }),
+            )
+        }
+    },
+    field_error(id_prefix <> "-err", err),
+  ])
+}
+
+fn skills_section(
+  state: State,
+  skill_list: List(SkillView),
+  skills_seen: LoadSeen,
+) -> Element(Msg) {
+  let editing_skill = case state.skill_edit {
+    Some(id) ->
+      list.find(skill_list, fn(s) { s.id == id && !s.read_only })
+      |> option.from_result
+    None -> None
+  }
+  html.section(
+    [
+      attr.id("skills-panel"),
+      attr.role("tabpanel"),
+      attr.aria("labelledby", "tab-skills"),
+      attr.hidden(state.tab != SkillsTab),
+    ],
+    case state.skills_open, editing_skill {
+      True, _ -> [add_skill_form(state)]
+      False, Some(s) -> [skill_edit_form(state, s)]
+      False, None -> [
+        html.header([attr.class("settings-sec-head")], [
+          html.div([], [
+            html.h2([], [html.text("Skills")]),
+            html.p([attr.class("settings-sec-sub")], [
+              html.text(
+                "Reusable markdown playbooks loaded on demand via read_skill. "
+                <> "Read-only built-in skills are bundled with Nexus; Postgres "
+                <> "skills can be added, edited, and deleted here.",
+              ),
+            ]),
+          ]),
+          html.button(
+            [
+              attr.id("add-skill"),
+              attr.type_("button"),
+              attr.class("settings-add-btn"),
+              attr.title("Add a new skill"),
+              event.on_click(SkillAddToggled),
+            ],
+            [html.text("Add skill")],
+          ),
+        ]),
+        case skill_list, skills_seen {
+          [], Loading | [], Retrying -> loading_line()
+          [], LoadFailed ->
+            load_failed_row(
+              "Skills could not be loaded.",
+              "retry-skills-load",
+              LoadRetrySkills,
+            )
+          [], Loaded ->
+            html.p([attr.class("muted")], [
+              html.text(
+                "No skills yet. Add one to give bots reusable task playbooks.",
+              ),
+            ])
+          skills, _ ->
+            element.fragment([
+              keyed.element(
+                "div",
+                [attr.class("provider-list skill-list")],
+                list.map(skills, fn(s) { #(s.id, skill_row(state, s)) }),
+              ),
+              ..case skills_seen {
+                LoadFailed -> [
+                  stale_refresh_row("retry-skills-load", LoadRetrySkills),
+                ]
+                _ -> []
+              }
+            ])
+        },
+      ]
+    },
+  )
+}
+
+fn skill_row(state: State, s: SkillView) -> Element(Msg) {
+  let id = s.id
+  let confirm_open = state.skill_confirm == Some(id)
+  let deleting = state.pending_op == Some(DeletingSkill(id))
+  let busy = option.is_some(state.pending_op)
+  let usage_label = case s.bot_count {
+    0 -> "unused by bots"
+    1 -> "1 bot"
+    n -> int.to_string(n) <> " bots"
+  }
+  html.div([attr.class("provider-row skill-row"), attr.data("skill-id", id)], [
+    html.div([attr.class("provider-main")], [
+      html.div([attr.class("provider-head")], [
+        html.strong([attr.class("provider-name")], [html.text(s.name)]),
+        case s.read_only {
+          True -> span_badge("off", "read-only · built-in")
+          False -> element.none()
+        },
+      ]),
+      html.span([attr.class("provider-sub")], [html.text(s.description)]),
+      html.span([attr.class("provider-sub mono-meta")], [
+        html.text(id <> " · " <> usage_label),
+      ]),
+    ]),
+    case s.read_only {
+      True -> element.none()
+      False ->
+        html.div([attr.class("row-controls")], [
+          settings_control(
+            "Edit",
+            "Edit this skill",
+            "Edit skill " <> s.name,
+            busy,
+            False,
+            SkillEditToggled(id),
+            [],
+          ),
+          settings_danger_control(
+            case deleting {
+              True -> "Deleting…"
+              False -> "Delete"
+            },
+            "Delete this skill",
+            "Delete skill " <> s.name,
+            busy,
+            deleting,
+            SkillDeleteRequested(id),
+          ),
+        ])
+    },
+    case s.read_only {
+      True -> element.none()
+      False ->
+        html.div(
+          [
+            attr.class("confirm-delete"),
+            attr.role("status"),
+            attr.aria("live", "polite"),
+            attr.hidden(!confirm_open),
+          ],
+          [
+            html.span([], [
+              html.text(case s.bot_count {
+                0 -> "Delete \"" <> s.name <> "\"?"
+                1 ->
+                  "Delete \""
+                  <> s.name
+                  <> "\"? It is currently assigned to 1 bot and will be detached."
+                n ->
+                  "Delete \""
+                  <> s.name
+                  <> "\"? It is currently assigned to "
+                  <> int.to_string(n)
+                  <> " bots and will be detached."
+              }),
+            ]),
+            html.button(
+              [
+                attr.type_("button"),
+                attr.class("danger"),
+                attr.disabled(busy),
+                event.on_click(SkillDeleteConfirmed(id, s.name)),
+                ..busy_attrs(deleting)
+              ],
+              [
+                html.text(case deleting {
+                  True -> "Deleting…"
+                  False -> "Delete skill"
+                }),
+              ],
+            ),
+            keep_button(s.name, busy, SkillDeleteCancelled),
+          ],
+        )
+    },
+  ])
+}
+
+fn add_skill_form(state: State) -> Element(Msg) {
+  let gen = int.to_string(state.add_skill_form_gen)
+  let name_err =
+    active_field_error(
+      True,
+      state.skill_last_error,
+      state.skill_invalid_field,
+      SkillNameField,
+    )
+  let desc_err =
+    active_field_error(
+      True,
+      state.skill_last_error,
+      state.skill_invalid_field,
+      SkillDescriptionField,
+    )
+  let body_err =
+    active_field_error(
+      True,
+      state.skill_last_error,
+      state.skill_invalid_field,
+      SkillBodyField,
+    )
+  let general_err =
+    active_form_error(True, state.skill_last_error, state.skill_invalid_field)
+  let saving = state.pending_op == Some(AddingSkill)
+  let busy = option.is_some(state.pending_op)
+  settings_editor_shell(
+    EditorShellConfig(
+      id: "add-skill-editor",
+      extra_class: "",
+      data_tab: None,
+      title_id: "add-skill-editor-title",
+      back_label: "Back to Skills",
+      title: "Add skill",
+      entity: None,
+      back_msg: SkillAddToggled,
+      cancel_msg: SkillAddCancelled,
+      cancel_id: None,
+      form_id: "add-skill-form",
+      on_submit: skill_add_submitted(),
+      submit_id: None,
+      submit_label: "Add skill",
+      submit_title: None,
+      saving: saving,
+      submit_disabled: busy,
+      sub_tabs: None,
+      discard_pending: state.discard_pending,
+      summary: "Loaded on demand via read_skill",
+      summary_compact: "read_skill",
+    ),
+    [
+      #(
+        "name",
+        keyed.element("div", [attr.class("form-field")], [
+          #(
+            "lbl",
+            html.label([attr.for("add-skill-name")], [
+              html.text("Slug name"),
+              required_mark(),
+            ]),
+          ),
+          #(
+            "name-" <> gen,
+            html.input([
+              attr.id("add-skill-name"),
+              attr.type_("text"),
+              attr.name("name"),
+              attr.aria("required", "true"),
+              attr.placeholder("e.g. code-review"),
+              attr.aria("label", "New skill slug name"),
+              attr.data("editor-autofocus", ""),
+              event.on_input(fn(_) { DialogTouched }),
+              ..invalid_field_attrs(
+                option.is_some(name_err),
+                "add-skill-name-err",
+              )
+            ]),
+          ),
+          #("name-err", field_error("add-skill-name-err", name_err)),
+        ]),
+      ),
+      #(
+        "description",
+        keyed.element("div", [attr.class("form-field")], [
+          #(
+            "lbl",
+            html.label([attr.for("add-skill-description")], [
+              html.text("Description"),
+              required_mark(),
+            ]),
+          ),
+          #(
+            "desc-" <> gen,
+            html.input([
+              attr.id("add-skill-description"),
+              attr.type_("text"),
+              attr.name("description"),
+              attr.aria("required", "true"),
+              attr.placeholder("One-line summary shown in <available_skills>"),
+              attr.aria("label", "New skill description"),
+              event.on_input(fn(_) { DialogTouched }),
+              ..invalid_field_attrs(
+                option.is_some(desc_err),
+                "add-skill-desc-err",
+              )
+            ]),
+          ),
+          #("desc-err", field_error("add-skill-desc-err", desc_err)),
+        ]),
+      ),
+      #(
+        "body",
+        keyed.element("div", [attr.class("form-field")], [
+          #(
+            "lbl",
+            html.label([attr.for("add-skill-body")], [
+              html.text("Instructions (Markdown)"),
+              required_mark(),
+            ]),
+          ),
+          #(
+            "body-" <> gen,
+            html.textarea(
+              [
+                attr.id("add-skill-body"),
+                attr.name("body"),
+                attr.rows(12),
+                attr.class("mono-input"),
+                attr.aria("required", "true"),
+                attr.placeholder("# Skill instructions..."),
+                attr.aria("label", "New skill markdown instructions"),
+                event.on_input(fn(_) { DialogTouched }),
+                ..invalid_field_attrs(
+                  option.is_some(body_err),
+                  "add-skill-body-err",
+                )
+              ],
+              "",
+            ),
+          ),
+          #("body-err", field_error("add-skill-body-err", body_err)),
+        ]),
+      ),
+      #("form-err", form_error("skill operation failed: ", general_err)),
+    ],
+  )
+}
+
+fn skill_edit_form(state: State, s: SkillView) -> Element(Msg) {
+  let gen = int.to_string(state.edit_skill_gen)
+  let name_err =
+    active_field_error(
+      True,
+      state.skill_last_error,
+      state.skill_invalid_field,
+      SkillNameField,
+    )
+  let desc_err =
+    active_field_error(
+      True,
+      state.skill_last_error,
+      state.skill_invalid_field,
+      SkillDescriptionField,
+    )
+  let body_err =
+    active_field_error(
+      True,
+      state.skill_last_error,
+      state.skill_invalid_field,
+      SkillBodyField,
+    )
+  let general_err =
+    active_form_error(True, state.skill_last_error, state.skill_invalid_field)
+  let saving = state.pending_op == Some(EditingSkill(s.id))
+  let busy = option.is_some(state.pending_op)
+  settings_editor_shell(
+    EditorShellConfig(
+      id: "edit-skill-editor",
+      extra_class: "",
+      data_tab: None,
+      title_id: "edit-skill-editor-title",
+      back_label: "Back to Skills",
+      title: "Edit skill",
+      entity: Some(s.name),
+      back_msg: SkillEditToggled(s.id),
+      cancel_msg: SkillEditCancelled,
+      cancel_id: None,
+      form_id: "edit-skill-form",
+      on_submit: skill_edit_submitted(s.id),
+      submit_id: None,
+      submit_label: "Save changes",
+      submit_title: None,
+      saving: saving,
+      submit_disabled: busy,
+      sub_tabs: None,
+      discard_pending: state.discard_pending,
+      summary: "ID: " <> s.id,
+      summary_compact: s.id,
+    ),
+    [
+      #(
+        "name",
+        keyed.element("div", [attr.class("form-field")], [
+          #(
+            "lbl",
+            html.label([attr.for("edit-skill-name")], [
+              html.text("Slug name"),
+              required_mark(),
+            ]),
+          ),
+          #(
+            "name-" <> gen,
+            html.input([
+              attr.id("edit-skill-name"),
+              attr.type_("text"),
+              attr.name("name"),
+              attr.value(s.name),
+              attr.aria("required", "true"),
+              attr.aria("label", "Skill slug name"),
+              attr.data("editor-autofocus", ""),
+              event.on_input(fn(_) { DialogTouched }),
+              ..invalid_field_attrs(
+                option.is_some(name_err),
+                "edit-skill-name-err",
+              )
+            ]),
+          ),
+          #("name-err", field_error("edit-skill-name-err", name_err)),
+        ]),
+      ),
+      #(
+        "description",
+        keyed.element("div", [attr.class("form-field")], [
+          #(
+            "lbl",
+            html.label([attr.for("edit-skill-description")], [
+              html.text("Description"),
+              required_mark(),
+            ]),
+          ),
+          #(
+            "desc-" <> gen,
+            html.input([
+              attr.id("edit-skill-description"),
+              attr.type_("text"),
+              attr.name("description"),
+              attr.value(s.description),
+              attr.aria("required", "true"),
+              attr.aria("label", "Skill description"),
+              event.on_input(fn(_) { DialogTouched }),
+              ..invalid_field_attrs(
+                option.is_some(desc_err),
+                "edit-skill-desc-err",
+              )
+            ]),
+          ),
+          #("desc-err", field_error("edit-skill-desc-err", desc_err)),
+        ]),
+      ),
+      #(
+        "body",
+        keyed.element("div", [attr.class("form-field")], [
+          #(
+            "lbl",
+            html.label([attr.for("edit-skill-body")], [
+              html.text("Instructions (Markdown)"),
+              required_mark(),
+            ]),
+          ),
+          #(
+            "body-" <> gen,
+            html.textarea(
+              [
+                attr.id("edit-skill-body"),
+                attr.name("body"),
+                attr.rows(12),
+                attr.class("mono-input"),
+                attr.aria("required", "true"),
+                attr.aria("label", "Skill markdown instructions"),
+                event.on_input(fn(_) { DialogTouched }),
+                ..invalid_field_attrs(
+                  option.is_some(body_err),
+                  "edit-skill-body-err",
+                )
+              ],
+              s.body,
+            ),
+          ),
+          #("body-err", field_error("edit-skill-body-err", body_err)),
+        ]),
+      ),
+      #("form-err", form_error("skill operation failed: ", general_err)),
+    ],
+  )
+}
+
+fn skill_add_submitted() -> attr.Attribute(Msg) {
+  event.on_submit(fn(fields) {
+    let name = result.unwrap(form_field(fields, "name"), "")
+    let description = result.unwrap(form_field(fields, "description"), "")
+    let body = result.unwrap(form_field(fields, "body"), "")
+    SkillAddSubmitted(name, description, body)
+  })
+  |> server_component.include(["detail.formData"])
+}
+
+fn skill_edit_submitted(id: String) -> attr.Attribute(Msg) {
+  event.on_submit(fn(fields) {
+    let name = result.unwrap(form_field(fields, "name"), "")
+    let description = result.unwrap(form_field(fields, "description"), "")
+    let body = result.unwrap(form_field(fields, "body"), "")
+    SkillEditSubmitted(id, name, description, body)
+  })
+  |> server_component.include(["detail.formData"])
+}
+
+fn skill_error_field(
+  error: skill_registry.RegistryError,
+) -> Option(SkillField) {
+  case error {
+    skill_registry.InvalidName
+    | skill_registry.DuplicateName
+    | skill_registry.ReservedName -> Some(SkillNameField)
+    skill_registry.InvalidDescription | skill_registry.DescriptionTooLong ->
+      Some(SkillDescriptionField)
+    skill_registry.InvalidBody | skill_registry.BodyTooLarge(_) ->
+      Some(SkillBodyField)
+    skill_registry.Unknown
+    | skill_registry.ReadOnly
+    | skill_registry.StoreFailed(_) -> None
+  }
+}
+
+fn create_skill_effect(
+  skills: Subject(skill_registry.Msg),
+  params: SkillParams,
+) -> Effect(Msg) {
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      let outcome = case
+        rescue.rescue(fn() { skill_registry.create(skills, params) })
+      {
+        Ok(res) -> res
+        Error(_) ->
+          Error(skill_registry.StoreFailed("skill registry is unavailable"))
+      }
+      dispatch(SkillCreated(outcome))
+    })
+    Nil
+  })
+}
+
+fn update_skill_effect(
+  skills: Subject(skill_registry.Msg),
+  id: String,
+  patch: SkillUpdate,
+) -> Effect(Msg) {
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      let outcome = case
+        rescue.rescue(fn() { skill_registry.update(skills, id, patch) })
+      {
+        Ok(res) -> res
+        Error(_) ->
+          Error(skill_registry.StoreFailed("skill registry is unavailable"))
+      }
+      dispatch(SkillEdited(id, outcome))
+    })
+    Nil
+  })
+}
+
+fn delete_skill_effect(
+  skills: Subject(skill_registry.Msg),
+  id: String,
+  name: String,
+) -> Effect(Msg) {
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      let outcome = case
+        rescue.rescue(fn() { skill_registry.delete(skills, id) })
+      {
+        Ok(Ok(Nil)) -> SkillDeletedOk(id, name)
+        Ok(Error(err)) -> SkillDeleteFailed(id, err)
+        Error(_) ->
+          SkillDeleteFailed(
+            id,
+            skill_registry.StoreFailed("skill registry is unavailable"),
           )
       }
       dispatch(outcome)

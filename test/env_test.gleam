@@ -2432,6 +2432,7 @@ pub fn sandbox_tools_wiring_passes_config_test() {
       delivery: None,
       environment: env_for(root),
       call_context: tool_provider.empty_call_context(),
+      skills: option.None,
     )
   let res = spec.run(ctx, "{\"target\":\"workspace\",\"command\":\"echo hi\"}")
   let _ = simplifile.delete(root)

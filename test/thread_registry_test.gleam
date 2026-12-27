@@ -87,6 +87,7 @@ fn test_config() -> config.Config {
     session_ttl_days: 30,
     secure_cookies: False,
     public_url: None,
+    skill_max_bytes: 65_536,
   )
 }
 
@@ -111,6 +112,7 @@ fn happy_runner(
   _delivery,
   _environment,
   _call_context,
+  _skills,
   on_event: fn(loop.LoopEvent) -> Nil,
 ) -> thread.TurnOutcome {
   on_event(loop.StreamEvent(openai.TokenDelta("hi")))
@@ -240,6 +242,8 @@ fn new_thread(provider_id: String, model: String) -> thread_registry.NewThread {
     workspace_mode: bot.WorkspaceThread,
     workspace_net: bot.NetNone,
     workspace_domains: [],
+    skill_mode: bot.SkillsSelected,
+    skill_ids: [],
   )
 }
 
@@ -667,6 +671,7 @@ fn blocking_runner(
   _delivery,
   _environment,
   _call_context,
+  _skills,
   _on_event,
 ) -> thread.TurnOutcome {
   let selector =
@@ -712,6 +717,7 @@ fn seed_with_tags(seam: store.Store, id: String, tags: List(String)) -> Nil {
         toolset: thread_registry.plain_entries(
           tools.default_names(test_config()),
         ),
+        skills: [],
         workspace_root: None,
         workspaces: None,
         roster: None,
@@ -1072,6 +1078,7 @@ fn seed_at(
         toolset: thread_registry.plain_entries(
           tools.default_names(test_config()),
         ),
+        skills: [],
         workspace_root: None,
         workspaces: None,
         roster: None,
@@ -1105,6 +1112,7 @@ fn seed_env(seam: store.Store, id: String, message_count: Int) -> Nil {
         model: "alpha",
         meta: thread.ThreadMeta(..fresh_meta(), created_at: 1_700_000_000),
         toolset: thread_registry.plain_entries(["bash"]),
+        skills: [],
         workspace_root: Some("/srv/old-root"),
         workspaces: None,
         roster: None,
@@ -1148,6 +1156,7 @@ fn seed_channel(seam: store.Store, id: String, parent: String) -> Nil {
         toolset: thread_registry.plain_entries(
           tools.default_names(test_config()),
         ),
+        skills: [],
         workspace_root: None,
         workspaces: None,
         roster: None,
@@ -1348,6 +1357,7 @@ pub fn created_thread_runner_gets_resolved_endpoint_test() {
     _delivery,
     _environment,
     _call_context,
+    _skills,
     _on_event,
   ) {
     process.send(seen, endpoint)
@@ -1445,6 +1455,8 @@ fn seed_bot_with_tools(
       workspace_mode: bot.WorkspaceThread,
       workspace_net: bot.NetNone,
       workspace_domains: [],
+      skill_mode: bot.SkillsSelected,
+      skill_ids: [],
     ),
   )
 }
@@ -1471,6 +1483,7 @@ fn stored_with_toolset(id: String, names: List(String)) -> store.StoredSummary {
       created_at: timing.wall_now_s(),
     ),
     toolset: thread_registry.plain_entries(names),
+    skills: [],
     workspace_root: None,
     workspaces: None,
     roster: None,
@@ -1561,6 +1574,8 @@ pub fn create_from_bot_freezes_columns_and_provenance_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
       toolset(happy_runner),
     )
@@ -1611,6 +1626,8 @@ pub fn create_from_null_prompt_bot_freezes_config_default_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
       toolset(happy_runner),
     )
@@ -1647,6 +1664,8 @@ pub fn chat_only_toolset_create_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
   let assert Ok(stored) = seam.get_thread(summary.id)
@@ -1672,6 +1691,8 @@ pub fn chat_only_toolset_create_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
   let assert Ok(second_stored) = seam.get_thread(second.id)
@@ -1701,6 +1722,8 @@ pub fn unknown_toolset_create_refused_test() {
       workspace_mode: bot.WorkspaceThread,
       workspace_net: bot.NetNone,
       workspace_domains: [],
+      skill_mode: bot.SkillsSelected,
+      skill_ids: [],
     ),
   )
   |> should.equal(
@@ -1778,6 +1801,8 @@ pub fn plugin_toolset_create_resolves_through_provider_table_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
   let assert Ok(stored) = seam.get_thread(summary.id)
@@ -1804,6 +1829,8 @@ pub fn plugin_toolset_create_resolves_through_provider_table_test() {
       workspace_mode: bot.WorkspaceThread,
       workspace_net: bot.NetNone,
       workspace_domains: [],
+      skill_mode: bot.SkillsSelected,
+      skill_ids: [],
     ),
   )
   // Per-bot MCP server toggles: a QUALIFIED name is no longer live-resolved
@@ -1842,6 +1869,8 @@ pub fn create_from_bot_toolset_snapshot_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
   let assert Ok(stored) = seam.get_thread(summary.id)
@@ -1873,6 +1902,8 @@ pub fn create_from_bot_toolset_snapshot_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
   let assert Ok(stored) = seam.get_thread(from_default_bot.id)
@@ -1906,6 +1937,8 @@ pub fn create_from_bot_toolset_snapshot_test() {
       workspace_mode: bot.WorkspaceThread,
       workspace_net: bot.NetNone,
       workspace_domains: [],
+      skill_mode: bot.SkillsSelected,
+      skill_ids: [],
     ),
   )
   |> should.equal(Error(thread_registry.BotRequired))
@@ -1979,6 +2012,8 @@ pub fn create_from_bot_orchestration_carries_bot_toolset_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
   let assert Ok(summary) =
@@ -2003,6 +2038,8 @@ pub fn create_from_bot_orchestration_carries_bot_toolset_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
   let assert Ok(chat_summary) =
@@ -2205,6 +2242,7 @@ pub fn dormant_summary_carries_bot_provenance_test() {
         toolset: thread_registry.plain_entries(
           tools.default_names(test_config()),
         ),
+        skills: [],
         workspace_root: None,
         workspaces: None,
         roster: None,
@@ -2326,6 +2364,7 @@ pub fn bot_delete_scrubs_cached_provenance_test() {
           toolset: thread_registry.plain_entries(
             tools.default_names(test_config()),
           ),
+          skills: [],
           workspace_root: None,
           workspaces: None,
           roster: None,
@@ -2366,6 +2405,8 @@ pub fn bot_delete_scrubs_cached_provenance_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
       toolset(happy_runner),
     )
@@ -2438,6 +2479,8 @@ pub fn unpersisted_create_carries_no_provenance_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
       toolset(happy_runner),
     )
@@ -2523,6 +2566,7 @@ pub fn env_capable_dormant_thread_test() {
         model: "alpha",
         meta: fresh_meta(),
         toolset: thread_registry.plain_entries(["bash"]),
+        skills: [],
         workspace_root: Some("/srv/dormant"),
         workspaces: None,
         roster: Some(#(
@@ -2549,6 +2593,7 @@ pub fn env_capable_dormant_thread_test() {
         model: "alpha",
         meta: fresh_meta(),
         toolset: thread_registry.plain_entries(["http_fetch"]),
+        skills: [],
         workspace_root: None,
         workspaces: None,
         roster: None,
@@ -2649,6 +2694,7 @@ pub fn env_toolset_runner_receives_environment_handle_test() {
         _delivery,
         environment,
         _call_context,
+        _skills,
         _on_event,
       ) {
         process.send(seen, environment)
@@ -2715,6 +2761,7 @@ pub fn env_roster_row_persists_with_first_commit_test() {
         _delivery,
         _environment,
         _call_context,
+        _skills,
         _on_event,
       ) {
         thread.StreamDone(stats(), transcript.append_assistant(tr, "ok"))
@@ -2778,6 +2825,7 @@ pub fn env_toolset_hydrates_from_persisted_root_test() {
         model: "alpha",
         meta: fresh_meta(),
         toolset: thread_registry.plain_entries(["bash"]),
+        skills: [],
         workspace_root: Some(old_root),
         workspaces: None,
         // The creation-time roster row, as insert_thread persists it.
@@ -2834,6 +2882,7 @@ pub fn env_toolset_hydrate_injects_workspace_and_tmp_rel_paths_test() {
         model: "alpha",
         meta: fresh_meta(),
         toolset: thread_registry.plain_entries(["bash"]),
+        skills: [],
         workspace_root: Some(old_root),
         workspaces: Some(store.ThreadWorkspaces(
           workspace_id: "ws-thread-s78",
@@ -2869,6 +2918,7 @@ pub fn env_toolset_hydrate_injects_workspace_and_tmp_rel_paths_test() {
         _delivery,
         environment,
         _call_context,
+        _skills,
         _on_event,
       ) {
         process.send(seen, environment)
@@ -2954,6 +3004,7 @@ pub fn env_roster_legacy_row_falls_back_to_workspace_test() {
         model: "alpha",
         meta: fresh_meta(),
         toolset: thread_registry.plain_entries(["bash"]),
+        skills: [],
         workspace_root: Some("/srv/old-root"),
         workspaces: None,
         roster: Some(#(legacy_text, 1_700_000_000)),
@@ -3035,6 +3086,7 @@ pub fn env_roster_rehydrates_from_persisted_attach_row_test() {
         model: "alpha",
         meta: fresh_meta(),
         toolset: thread_registry.plain_entries(["bash"]),
+        skills: [],
         workspace_root: Some("/srv/old-root"),
         workspaces: None,
         roster: Some(#(
@@ -3239,9 +3291,17 @@ pub fn codemode_survives_many_prior_threads_without_heap_blowup_test() {
     delivery,
     environment,
     call_context,
+    _skills,
     _on_event,
   ) {
-    let ctx = tools.ToolCtx(cancel:, delivery:, environment:, call_context:)
+    let ctx =
+      tools.ToolCtx(
+        cancel:,
+        delivery:,
+        environment:,
+        call_context:,
+        skills: option.None,
+      )
     let res =
       tools.execute(
         specs,
@@ -3301,6 +3361,7 @@ pub fn shared_bot_workspace_and_frozen_net_policy_across_hydration_test() {
     _delivery,
     environment,
     _call_context,
+    _skills,
     _on_event,
   ) {
     process.send(seen, environment)
@@ -3339,6 +3400,8 @@ pub fn shared_bot_workspace_and_frozen_net_policy_across_hydration_test() {
       workspace_mode: bot.WorkspaceBot,
       workspace_net: bot.NetProxy,
       workspace_domains: ["api.github.com", "*.pypi.org"],
+      skill_mode: bot.SkillsSelected,
+      skill_ids: [],
     )
   let assert Ok(s1) =
     thread_registry.create_with_toolset(registry, req, env_bundle)
@@ -3395,6 +3458,7 @@ pub fn shared_bot_workspace_and_frozen_net_policy_across_hydration_test() {
         _delivery,
         environment,
         _call_context,
+        _skills,
         _on_event,
       ) {
         process.send(seen_rehydrated, environment)
@@ -3670,6 +3734,8 @@ pub fn env_workspace_net_follows_live_bot_updates_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
 
@@ -3685,6 +3751,7 @@ pub fn env_workspace_net_follows_live_bot_updates_test() {
         _delivery,
         environment,
         _call_context,
+        _skills,
         _on_event,
       ) {
         process.send(seen, environment)
@@ -3724,6 +3791,8 @@ pub fn env_workspace_net_follows_live_bot_updates_test() {
         bot_id: bot_row.id,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
       env_toolset,
     )
@@ -3760,6 +3829,8 @@ pub fn env_workspace_net_follows_live_bot_updates_test() {
         workspace_mode: None,
         workspace_net: Some(bot.NetProxy),
         workspace_domains: Some(["api.github.com"]),
+        skill_mode: option.None,
+        skill_ids: option.None,
       ),
     )
 
@@ -3792,6 +3863,8 @@ pub fn env_workspace_net_follows_live_bot_updates_test() {
         workspace_mode: None,
         workspace_net: None,
         workspace_domains: Some(["api.github.com", "*.pypi.org"]),
+        skill_mode: option.None,
+        skill_ids: option.None,
       ),
     )
 
@@ -3853,6 +3926,8 @@ pub fn env_hydrated_thread_follows_live_bot_network_policy_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetProxy,
         workspace_domains: ["example.com"],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
 
@@ -3867,6 +3942,7 @@ pub fn env_hydrated_thread_follows_live_bot_network_policy_test() {
         last_active_at: 100,
         message_count: 1,
         toolset: thread_registry.plain_entries(["bash"]),
+        skills: [],
         workspace_root: Some(root),
         workspaces: Some(store.ThreadWorkspaces(
           workspace_id: "ws-hyd-net",
@@ -3895,6 +3971,7 @@ pub fn env_hydrated_thread_follows_live_bot_network_policy_test() {
         _delivery,
         environment,
         _call_context,
+        _skills,
         _on_event,
       ) {
         process.send(seen, environment)

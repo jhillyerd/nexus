@@ -101,6 +101,7 @@ fn test_config(workspace_root: Option(String)) -> config.Config {
     session_ttl_days: 30,
     secure_cookies: False,
     public_url: None,
+    skill_max_bytes: 65_536,
   )
 }
 
@@ -328,6 +329,8 @@ pub fn shared_project_workspace_overrides_bot_workspace_mode_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
   let assert Ok(bot_shared_mode) =
@@ -345,6 +348,8 @@ pub fn shared_project_workspace_overrides_bot_workspace_mode_test() {
         workspace_mode: bot.WorkspaceBot,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
 
@@ -423,6 +428,8 @@ pub fn create_dm_inherits_project_slug_workspace_and_brief_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
   let assert Ok(target_bot) =
@@ -440,6 +447,8 @@ pub fn create_dm_inherits_project_slug_workspace_and_brief_test() {
         workspace_mode: bot.WorkspaceBot,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
 
@@ -510,6 +519,8 @@ pub fn project_delete_archives_locks_subtree_and_refuses_restore_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
 
@@ -626,6 +637,7 @@ pub fn project_delete_waits_for_inflight_worker_before_disk_gc_test() {
     _delivery,
     _env,
     _call_context,
+    _skills,
     _emit,
   ) {
     let release_sig = process.new_subject()
@@ -709,6 +721,8 @@ pub fn project_delete_waits_for_inflight_worker_before_disk_gc_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
       custom_toolset,
     )
@@ -796,6 +810,7 @@ pub fn plugin_call_context_delivered_for_project_dm_unassigned_and_hydration_tes
     delivery_ctx,
     environment,
     call_context,
+    _skills,
     _emit,
   ) {
     let ctx =
@@ -804,6 +819,7 @@ pub fn plugin_call_context_delivered_for_project_dm_unassigned_and_hydration_tes
         delivery: delivery_ctx,
         environment: environment,
         call_context: call_context,
+        skills: option.None,
       )
     let assert Ok("ok") =
       tools.execute(plugin_specs, ctx, "ctxprobe__inspect", "{}")
@@ -884,6 +900,8 @@ pub fn plugin_call_context_delivered_for_project_dm_unassigned_and_hydration_tes
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
   let assert Ok(target_bot) =
@@ -901,6 +919,8 @@ pub fn plugin_call_context_delivered_for_project_dm_unassigned_and_hydration_tes
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
 
@@ -929,6 +949,8 @@ pub fn plugin_call_context_delivered_for_project_dm_unassigned_and_hydration_tes
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
       plugin_bundle,
     )
@@ -993,6 +1015,8 @@ pub fn plugin_call_context_delivered_for_project_dm_unassigned_and_hydration_tes
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
       plugin_bundle,
     )

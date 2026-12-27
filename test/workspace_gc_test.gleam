@@ -80,6 +80,7 @@ fn test_config(root: String) -> config.Config {
     session_ttl_days: 30,
     secure_cookies: False,
     public_url: None,
+    skill_max_bytes: 65_536,
   )
 }
 
@@ -116,6 +117,7 @@ fn env_summary(
     model: "alpha",
     meta: fresh_meta(parent, last_active_at),
     toolset: thread_registry.plain_entries(["bash"]),
+    skills: [],
     workspace_root: Some(root),
     workspaces: Some(store.ThreadWorkspaces(
       workspace_id: "ws-thread-" <> id,
@@ -352,6 +354,8 @@ pub fn registry_create_tracks_workspaces_lazily_and_delete_cleans_disk_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
 

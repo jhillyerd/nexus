@@ -39,6 +39,8 @@ import nexus/llm/provider_registry
 import nexus/node
 import nexus/node/adapter as node_adapter
 import nexus/project_registry
+import nexus/skill
+import nexus/skill_registry
 import nexus/store
 import nexus/support/timing
 import nexus/thread
@@ -68,6 +70,7 @@ pub fn handler(
   plugins_name: process.Name(plugin_registry.Msg),
   mcp_name: process.Name(mcp_registry.Msg),
   projects_name: process.Name(project_registry.Msg),
+  skills_name: process.Name(skill_registry.Msg),
   store store: store.Store,
 ) -> fn(Request(mist.Connection)) -> Response(mist.ResponseData) {
   handler_with_oauth_options(
@@ -78,6 +81,7 @@ pub fn handler(
     plugins_name,
     mcp_name,
     projects_name,
+    skills_name,
     store: store,
     oauth_http_client: mcp_oauth.default_http_client(),
     oauth_state: mcp_oauth_state.start_default(),
@@ -95,6 +99,7 @@ pub fn handler_with_oauth_options(
   plugins_name: process.Name(plugin_registry.Msg),
   mcp_name: process.Name(mcp_registry.Msg),
   projects_name: process.Name(project_registry.Msg),
+  skills_name: process.Name(skill_registry.Msg),
   store store: store.Store,
   oauth_http_client oauth_http_client: mcp_oauth.HttpClient,
   oauth_state oauth_state: process.Subject(mcp_oauth_state.Msg),
@@ -106,6 +111,7 @@ pub fn handler_with_oauth_options(
   let plugins = process.named_subject(plugins_name)
   let mcp = process.named_subject(mcp_name)
   let projects = process.named_subject(projects_name)
+  let skills = process.named_subject(skills_name)
   let limiter =
     rate_limit.start(
       rate_limit.default_max_attempts,
@@ -183,6 +189,7 @@ pub fn handler_with_oauth_options(
             plugins,
             mcp,
             projects,
+            skills,
             thread_create.models_timeout(cfg),
             store,
             pair_base(cfg),
@@ -206,6 +213,14 @@ pub fn handler_with_oauth_options(
         })
       Get, ["bots"] ->
         protected_api(cfg, store, req, NeedRead, fn(_) { bots_response(bots) })
+      Get, ["skills"] ->
+        protected_api(cfg, store, req, NeedRead, fn(_) {
+          skills_response(skills, req)
+        })
+      Get, ["skills", id] ->
+        protected_api(cfg, store, req, NeedRead, fn(_) {
+          get_skill_response(skills, id)
+        })
 
       // Member-level authenticated routes (admin, member).
       Post, ["threads"] ->
@@ -269,6 +284,18 @@ pub fn handler_with_oauth_options(
       Delete, ["bots", id] ->
         protected_api(cfg, store, req, NeedAdmin, fn(_) {
           delete_bot_response(registry, bots, id)
+        })
+      Post, ["skills"] ->
+        protected_api(cfg, store, req, NeedAdmin, fn(_) {
+          create_skill_response(req, skills)
+        })
+      Patch, ["skills", id] ->
+        protected_api(cfg, store, req, NeedAdmin, fn(_) {
+          patch_skill_response(req, skills, id)
+        })
+      Delete, ["skills", id] ->
+        protected_api(cfg, store, req, NeedAdmin, fn(_) {
+          delete_skill_response(skills, id)
         })
 
       // Node WebSocket and pairing exchange: own credential auth (public here).
@@ -719,7 +746,20 @@ pub type BotCreateFields {
     workspace_mode: bot.WorkspaceMode,
     workspace_net: bot.WorkspaceNet,
     workspace_domains: List(String),
+    skill_mode: bot.SkillMode,
+    skill_ids: List(String),
   )
+}
+
+fn skill_mode_decoder() -> decode.Decoder(bot.SkillMode) {
+  decode.string
+  |> decode.then(fn(raw) {
+    case bot.skill_mode_from_string(raw) {
+      Ok(mode) -> decode.success(mode)
+      Error(Nil) ->
+        decode.failure(bot.SkillsSelected, "skill_mode ('selected' or 'all')")
+    }
+  })
 }
 
 fn workspace_mode_decoder() -> decode.Decoder(bot.WorkspaceMode) {
@@ -810,6 +850,16 @@ pub fn bot_create_fields_decoder() -> decode.Decoder(BotCreateFields) {
     [],
     decode.list(decode.string),
   )
+  use skill_mode <- decode.optional_field(
+    "skill_mode",
+    bot.SkillsSelected,
+    skill_mode_decoder(),
+  )
+  use skill_ids <- decode.optional_field(
+    "skill_ids",
+    [],
+    decode.list(decode.string),
+  )
   decode.success(BotCreateFields(
     name: name,
     description: description,
@@ -822,6 +872,8 @@ pub fn bot_create_fields_decoder() -> decode.Decoder(BotCreateFields) {
     workspace_mode: workspace_mode,
     workspace_net: workspace_net,
     workspace_domains: workspace_domains,
+    skill_mode: skill_mode,
+    skill_ids: skill_ids,
   ))
 }
 
@@ -873,6 +925,10 @@ pub type BotPatchFields {
     workspace_net: Option(bot.WorkspaceNet),
     /// Proxy domain allowlist: absent keeps, array replaces ([] = public internet).
     workspace_domains: Option(List(String)),
+    /// Skill selection mode: absent keeps, 'selected'|'all' replaces.
+    skill_mode: Option(bot.SkillMode),
+    /// Skill reference IDs: absent keeps, array replaces.
+    skill_ids: Option(List(String)),
   )
 }
 
@@ -950,6 +1006,16 @@ pub fn bot_patch_fields_decoder() -> decode.Decoder(BotPatchFields) {
     None,
     decode.list(decode.string) |> decode.map(Some),
   )
+  use skill_mode <- decode.optional_field(
+    "skill_mode",
+    None,
+    skill_mode_decoder() |> decode.map(Some),
+  )
+  use skill_ids <- decode.optional_field(
+    "skill_ids",
+    None,
+    decode.list(decode.string) |> decode.map(Some),
+  )
   decode.success(BotPatchFields(
     name: blank_as_none(name),
     description: description,
@@ -963,6 +1029,8 @@ pub fn bot_patch_fields_decoder() -> decode.Decoder(BotPatchFields) {
     workspace_mode: workspace_mode,
     workspace_net: workspace_net,
     workspace_domains: workspace_domains,
+    skill_mode: skill_mode,
+    skill_ids: skill_ids,
   ))
 }
 
@@ -1259,6 +1327,8 @@ fn create_bot_response(
                 workspace_mode: fields.workspace_mode,
                 workspace_net: fields.workspace_net,
                 workspace_domains: fields.workspace_domains,
+                skill_mode: fields.skill_mode,
+                skill_ids: fields.skill_ids,
               ),
             )
           {
@@ -1295,6 +1365,8 @@ fn patch_bot_response(
           workspace_mode: fields.workspace_mode,
           workspace_net: fields.workspace_net,
           workspace_domains: fields.workspace_domains,
+          skill_mode: fields.skill_mode,
+          skill_ids: fields.skill_ids,
         )
       case bot.empty_update(patch) {
         True -> json_response(400, err_json("empty patch"))
@@ -1402,10 +1474,207 @@ pub fn bot_error_fields(error: bot_registry.RegistryError) -> #(Int, String) {
     bot_registry.InvalidMcpServers(_) -> 400
     bot_registry.InvalidContextWindow -> 400
     bot_registry.InvalidWorkspaceDomains(_) -> 400
+    bot_registry.InvalidSkills(_) -> 400
     bot_registry.DuplicateName -> 409
     bot_registry.StoreFailed(_) -> 502
   }
   #(status, bot_registry.describe(error))
+}
+
+// ---------------------------------------------------------------------------
+// Skill routes (`docs/plans/skills.md`, Phase 1)
+// ---------------------------------------------------------------------------
+
+fn skills_response(
+  skills: process.Subject(skill_registry.Msg),
+  req: Request(mist.Connection),
+) -> Response(mist.ResponseData) {
+  let name_filter = case request.get_query(req) {
+    Ok(pairs) ->
+      case list.key_find(pairs, "name") {
+        Ok(raw) ->
+          case string.trim(raw) {
+            "" -> None
+            slug -> Some(slug)
+          }
+        Error(_) -> None
+      }
+    Error(_) -> None
+  }
+  case skill_registry.list_skills(skills) {
+    Error(error) -> skill_error_response(error)
+    Ok(all) -> {
+      let filtered = case name_filter {
+        None -> all
+        Some(slug) -> list.filter(all, fn(s) { s.name == slug })
+      }
+      json_response(200, skills_json(filtered))
+    }
+  }
+}
+
+fn get_skill_response(
+  skills: process.Subject(skill_registry.Msg),
+  id: String,
+) -> Response(mist.ResponseData) {
+  case skill_registry.get_skill(skills, id) {
+    Ok(found) -> json_response(200, skill_json(found))
+    Error(error) -> skill_error_response(error)
+  }
+}
+
+fn create_skill_response(
+  req: Request(mist.Connection),
+  skills: process.Subject(skill_registry.Msg),
+) -> Response(mist.ResponseData) {
+  case read_skill_create(req) {
+    Error(_) -> json_response(400, err_json("unreadable body"))
+    Ok(params) ->
+      case skill_registry.create(skills, params) {
+        Ok(created) -> json_response(201, skill_json(created))
+        Error(error) -> skill_error_response(error)
+      }
+  }
+}
+
+fn patch_skill_response(
+  req: Request(mist.Connection),
+  skills: process.Subject(skill_registry.Msg),
+  id: String,
+) -> Response(mist.ResponseData) {
+  case read_skill_patch(req) {
+    Error(_) -> json_response(400, err_json("unreadable body"))
+    Ok(patch) ->
+      case
+        option.is_none(patch.name)
+        && option.is_none(patch.description)
+        && option.is_none(patch.body)
+      {
+        True -> json_response(400, err_json("empty patch"))
+        False ->
+          case skill_registry.update(skills, id, patch) {
+            Ok(updated) -> json_response(200, skill_json(updated))
+            Error(error) -> skill_error_response(error)
+          }
+      }
+  }
+}
+
+fn delete_skill_response(
+  skills: process.Subject(skill_registry.Msg),
+  id: String,
+) -> Response(mist.ResponseData) {
+  case skill_registry.delete(skills, id) {
+    Ok(Nil) ->
+      response.new(204) |> response.set_body(mist.Bytes(bytes_tree.new()))
+    Error(error) -> skill_error_response(error)
+  }
+}
+
+fn read_skill_create(
+  req: Request(mist.Connection),
+) -> Result(skill.SkillParams, Nil) {
+  case mist.read_body(req, max_body_limit: 1_000_000) {
+    Error(_) -> Error(Nil)
+    Ok(read) ->
+      case bit_array.to_string(read.body) {
+        Error(_) -> Error(Nil)
+        Ok(body) -> {
+          let decoder = {
+            use name <- decode.field("name", decode.string)
+            use description <- decode.field("description", decode.string)
+            use skill_body <- decode.field("body", decode.string)
+            decode.success(skill.SkillParams(
+              name: name,
+              description: description,
+              body: skill_body,
+            ))
+          }
+          json.parse(body, using: decoder)
+          |> result.map_error(fn(_) { Nil })
+        }
+      }
+  }
+}
+
+fn read_skill_patch(
+  req: Request(mist.Connection),
+) -> Result(skill.SkillUpdate, Nil) {
+  case mist.read_body(req, max_body_limit: 1_000_000) {
+    Error(_) -> Error(Nil)
+    Ok(read) ->
+      case bit_array.to_string(read.body) {
+        Error(_) -> Error(Nil)
+        Ok(body) -> {
+          let decoder = {
+            use name <- decode.optional_field(
+              "name",
+              None,
+              decode.optional(decode.string),
+            )
+            use description <- decode.optional_field(
+              "description",
+              None,
+              decode.optional(decode.string),
+            )
+            use skill_body <- decode.optional_field(
+              "body",
+              None,
+              decode.optional(decode.string),
+            )
+            decode.success(skill.SkillUpdate(
+              name: name,
+              description: description,
+              body: skill_body,
+            ))
+          }
+          json.parse(body, using: decoder)
+          |> result.map_error(fn(_) { Nil })
+        }
+      }
+  }
+}
+
+pub fn skill_error_fields(
+  error: skill_registry.RegistryError,
+) -> #(Int, String) {
+  let status = case error {
+    skill_registry.Unknown -> 404
+    skill_registry.InvalidName
+    | skill_registry.InvalidDescription
+    | skill_registry.DescriptionTooLong
+    | skill_registry.InvalidBody
+    | skill_registry.BodyTooLarge(_) -> 400
+    skill_registry.DuplicateName | skill_registry.ReservedName -> 409
+    skill_registry.ReadOnly -> 405
+    skill_registry.StoreFailed(_) -> 502
+  }
+  #(status, skill_registry.describe(error))
+}
+
+fn skill_error_response(
+  error: skill_registry.RegistryError,
+) -> Response(mist.ResponseData) {
+  let #(status, message) = skill_error_fields(error)
+  json_response(status, err_json(message))
+}
+
+pub fn skills_json(all: List(skill.SkillView)) -> Json {
+  json.object([#("skills", json.array(all, skill_json))])
+}
+
+pub fn skill_json(s: skill.SkillView) -> Json {
+  json.object([
+    #("id", json.string(s.id)),
+    #("source", json.string(skill.source_kind_to_string(s.source))),
+    #("read_only", json.bool(s.read_only)),
+    #("name", json.string(s.name)),
+    #("description", json.string(s.description)),
+    #("body", json.string(s.body)),
+    #("bot_count", json.int(s.bot_count)),
+    #("created_at", optional_int_json(s.created_at)),
+    #("updated_at", optional_int_json(s.updated_at)),
+  ])
 }
 
 fn bot_error_response(
@@ -2709,6 +2978,8 @@ pub fn bot_json(b: bot.Bot) -> Json {
       json.string(bot.workspace_net_to_string(b.workspace_net)),
     ),
     #("workspace_domains", json.array(b.workspace_domains, json.string)),
+    #("skill_mode", json.string(bot.skill_mode_to_string(b.skill_mode))),
+    #("skill_ids", json.array(b.skill_ids, json.string)),
     #("created_at", json.int(b.created_at)),
     #("created_at_rfc3339", json.string(timing.wall_to_rfc3339(b.created_at))),
     #("updated_at", json.int(b.updated_at)),
@@ -2759,6 +3030,7 @@ pub fn thread_summary_json(summary: thread.ThreadSummary) -> Json {
       None -> json.null()
     }),
     #("toolset", json.array(summary.toolset, json.string)),
+    #("skills", json.array(summary.skills, json.string)),
     #("message_count", json.int(summary.message_count)),
     #("streaming", json.bool(summary.streaming)),
     // Epoch ints are what clients sort and bucket on; the RFC3339 twin is
@@ -3028,6 +3300,8 @@ pub fn requires_auth(method: Method, segments: List(String)) -> Bool {
     | Get, ["providers"]
     | Get, ["providers", _, "models"]
     | Get, ["bots"]
+    | Get, ["skills"]
+    | Get, ["skills", _]
     | Get, ["lustre", "runtime.mjs"]
     | Get, ["ws"]
     | Get, ["nodes"]
@@ -3039,6 +3313,7 @@ pub fn requires_auth(method: Method, segments: List(String)) -> Bool {
     | Post, ["threads", _, "stop"]
     | Post, ["providers"]
     | Post, ["bots"]
+    | Post, ["skills"]
     | Post, ["nodes"]
     -> True
     Patch, ["threads", _]
@@ -3047,6 +3322,8 @@ pub fn requires_auth(method: Method, segments: List(String)) -> Bool {
     | Delete, ["providers", _]
     | Patch, ["bots", _]
     | Delete, ["bots", _]
+    | Patch, ["skills", _]
+    | Delete, ["skills", _]
     | Delete, ["nodes", _]
     -> True
     // `GET /node/ws` is deliberately ABSENT: it carries its own

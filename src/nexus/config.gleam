@@ -206,6 +206,9 @@ pub type Config {
     /// `https://nexus.example.com`) accepted by `Origin` checks behind a
     /// reverse proxy.
     public_url: Option(String),
+    /// Maximum UTF-8 byte size for a skill body or bundled resource read
+    /// (`NEXUS_SKILL_MAX_BYTES`, default `65536` = 64 KiB, floor `1024`).
+    skill_max_bytes: Int,
   )
 }
 
@@ -615,6 +618,12 @@ fn parse_env(
     False,
   ))
   use public_url <- result.try(optional_public_url(get, "NEXUS_PUBLIC_URL"))
+  use skill_max_bytes <- result.try(optional_min_int(
+    get,
+    "NEXUS_SKILL_MAX_BYTES",
+    65_536,
+    min: 1024,
+  ))
   // The ASCII note rides the DEFAULT prompt only, and only while
   // codemode is enabled: an explicitly set NEXUS_SYSTEM_PROMPT is the
   // operator's own text and is never amended (enable codemode with a
@@ -679,6 +688,7 @@ fn parse_env(
     session_ttl_days: session_ttl_days,
     secure_cookies: secure_cookies,
     public_url: public_url,
+    skill_max_bytes: skill_max_bytes,
   ))
 }
 

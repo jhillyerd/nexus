@@ -45,6 +45,7 @@ fn seed_thread(seam: store.Store, id: String) -> Nil {
         ),
         last_active_at: 1_700_000_000,
         toolset: [],
+        skills: [],
         workspace_root: None,
         workspaces: None,
         roster: None,
@@ -215,6 +216,7 @@ fn sweep_config(node_idle_days: Int) -> config.Config {
     session_ttl_days: 30,
     secure_cookies: False,
     public_url: None,
+    skill_max_bytes: 65_536,
   )
 }
 

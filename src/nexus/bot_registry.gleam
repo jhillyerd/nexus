@@ -36,6 +36,7 @@ import gleam/otp/actor
 import gleam/result
 import gleam/string
 import nexus/bot
+import nexus/skill
 import nexus/store.{type Store, type StoredBot}
 import nexus/support/timing
 import nexus/workspace/gc as workspace_gc
@@ -53,6 +54,13 @@ pub type ValidateTools =
 /// The MCP-server validation seam: a submitted list of whole MCP server names
 /// → the validated list, or a reason string when any server is unknown.
 pub type ValidateMcpServers =
+  fn(List(String)) -> Result(List(String), String)
+
+/// The skill-catalog validation seam (`docs/plans/skills.md`, Phase 1): a
+/// submitted list of canonical skill refs (`sk<N>`, `builtin:<name>`,
+/// `disk:<name>`) → the validated list, or a reason string when any ref is
+/// unknown or two refs resolve to the same skill name.
+pub type ValidateSkills =
   fn(List(String)) -> Result(List(String), String)
 
 /// Where a catalog tool originates (issue #162): mirrors
@@ -117,6 +125,10 @@ pub type RegistryError {
   InvalidContextWindow
   /// One or more submitted proxy domain allowlist entries were malformed.
   InvalidWorkspaceDomains(reason: String)
+  /// A submitted skill_ids list was malformed, named an unknown skill, had
+  /// conflicting duplicate resolved names, or enabled skills on a chat-only
+  /// bot.
+  InvalidSkills(reason: String)
   /// The store refused or failed; carries the seam's sanitized text.
   StoreFailed(String)
 }
@@ -133,6 +145,7 @@ pub fn describe(error: RegistryError) -> String {
     InvalidMcpServers(reason) -> reason
     InvalidContextWindow -> bot.describe(bot.InvalidContextWindow)
     InvalidWorkspaceDomains(reason) -> reason
+    InvalidSkills(reason) -> reason
     StoreFailed(reason) -> reason
   }
 }
@@ -199,6 +212,8 @@ type State {
     validate_tools: ValidateTools,
     /// The MCP server check every submitted `mcp_servers` list passes through.
     validate_mcp_servers: ValidateMcpServers,
+    /// The skill check every submitted `skill_ids` list passes through.
+    validate_skills: ValidateSkills,
     /// The pinnable-catalog enumeration (see `CatalogFn`, issue #121).
     tool_catalog: CatalogFn,
     /// The actor's own subject — the catalog worker routes its result
@@ -207,18 +222,100 @@ type State {
   )
 }
 
-/// Start the registry actor (boot and tests). Boot semantics: the
-/// initialiser loads the whole table — an unreachable store fails start
-/// (and with the OneForAll root, the whole boot) loudly. `validate_tools`
-/// is the catalog check (boot wires `tools.by_names_with(cfg,
-/// providers, _)`; tests pass a pure list). `tool_catalog` enumerates
-/// the same catalog for the forms' picker (boot wires `tools.catalog`;
-/// tests pass a canned value).
+/// Build the default store-backed skill validation closure (no cross-registry
+/// actor call): checks every canonical ref (`sk<N>`, `builtin:<name>`,
+/// `disk:<name>`) against `store.list_skills()` + `static_sources` and
+/// refuses conflicting duplicate resolved names.
+pub fn store_validate_skills(
+  persistence: Store,
+  static_sources: List(skill.SkillSource),
+) -> ValidateSkills {
+  fn(refs) {
+    case refs {
+      [] -> Ok([])
+      _ ->
+        case persistence.list_skills() {
+          Error(err) -> Error("skill store unavailable: " <> err)
+          Ok(db_skills) -> {
+            let db_by_id =
+              list.fold(db_skills, dict.new(), fn(acc, s) {
+                dict.insert(acc, s.id, s.name)
+              })
+            let static_by_key =
+              static_sources
+              |> list.flat_map(fn(src) { src.list() })
+              |> list.fold(dict.new(), fn(acc, sum) {
+                dict.insert(acc, #(sum.source, sum.name), sum.name)
+              })
+            use resolved_names <- result.try(
+              list.try_map(refs, fn(ref_str) {
+                case skill.parse_ref(ref_str) {
+                  Error(reason) -> Error(reason)
+                  Ok(skill.DbRef(id)) ->
+                    case dict.get(db_by_id, id) {
+                      Ok(name) -> Ok(name)
+                      Error(Nil) -> Error("unknown skill: " <> id)
+                    }
+                  Ok(skill.StaticRef(src, name)) ->
+                    case dict.get(static_by_key, #(src, name)) {
+                      Ok(resolved) -> Ok(resolved)
+                      Error(Nil) -> Error("unknown skill: " <> ref_str)
+                    }
+                }
+              }),
+            )
+            case first_duplicate(resolved_names, dict.new()) {
+              Some(dup) -> Error("conflicting duplicate skill name: " <> dup)
+              None -> Ok(refs)
+            }
+          }
+        }
+    }
+  }
+}
+
+fn first_duplicate(
+  names: List(String),
+  seen: Dict(String, Nil),
+) -> Option(String) {
+  case names {
+    [] -> None
+    [head, ..tail] ->
+      case dict.has_key(seen, head) {
+        True -> Some(head)
+        False -> first_duplicate(tail, dict.insert(seen, head, Nil))
+      }
+  }
+}
+
+/// Start the registry actor (boot and tests) using the default store-backed
+/// DB skill validator (no static sources). See `start_with_skills` for
+/// wiring built-in/static skill sources at boot.
 pub fn start(
   persistence: Store,
   name: process.Name(Msg),
   validate_tools: ValidateTools,
   validate_mcp_servers: ValidateMcpServers,
+  tool_catalog: CatalogFn,
+) -> actor.StartResult(Subject(Msg)) {
+  start_with_skills(
+    persistence,
+    name,
+    validate_tools,
+    validate_mcp_servers,
+    store_validate_skills(persistence, []),
+    tool_catalog,
+  )
+}
+
+/// Start the registry actor with an explicit `ValidateSkills` closure
+/// (wired in `boot.gleam` against `store` + boot-loaded static `SkillSource`s).
+pub fn start_with_skills(
+  persistence: Store,
+  name: process.Name(Msg),
+  validate_tools: ValidateTools,
+  validate_mcp_servers: ValidateMcpServers,
+  validate_skills: ValidateSkills,
   tool_catalog: CatalogFn,
 ) -> actor.StartResult(Subject(Msg)) {
   let builder =
@@ -232,6 +329,7 @@ pub fn start(
             store: persistence,
             validate_tools: validate_tools,
             validate_mcp_servers: validate_mcp_servers,
+            validate_skills: validate_skills,
             tool_catalog: tool_catalog,
             self: self,
           ))
@@ -515,6 +613,16 @@ fn create_row(
     bot.validate_workspace_domains(params.workspace_domains)
     |> result.map_error(fn(err) { InvalidWorkspaceDomains(bot.describe(err)) }),
   )
+  use skill_ids <- result.try(validate_skills(state, params.skill_ids))
+  use Nil <- result.try(
+    bot.validate_skills_for_tools(
+      tools,
+      mcp_servers,
+      params.skill_mode,
+      skill_ids,
+    )
+    |> result.map_error(fn(err) { InvalidSkills(bot.describe(err)) }),
+  )
   let params =
     bot.BotParams(
       ..params,
@@ -522,6 +630,7 @@ fn create_row(
       mcp_servers: mcp_servers,
       context_window: context_window,
       workspace_domains: workspace_domains,
+      skill_ids: skill_ids,
     )
   // Uniqueness pre-check against loaded state (the schema's UNIQUE is
   // the cross-instance backstop, surfaced as StoreFailed).
@@ -577,10 +686,32 @@ fn update_row(
     }
     None -> Ok(patch)
   })
+  use patch <- result.try(case patch.skill_ids {
+    Some(ids) -> {
+      use ids <- result.try(validate_skills(state, ids))
+      Ok(bot.BotUpdate(..patch, skill_ids: Some(ids)))
+    }
+    None -> {
+      // Re-validate the existing row's skill_ids so a mode-only PATCH after
+      // a DB skill deletion fails cleanly with InvalidSkills (400) instead
+      // of hitting a Postgres FK error (502).
+      use ids <- result.try(validate_skills(state, row.skill_ids))
+      Ok(bot.BotUpdate(..patch, skill_ids: Some(ids)))
+    }
+  })
   // `apply_update` implements the identity fields' blank-keep rule, so
   // the merged row already carries the EFFECTIVE name/model — validation
   // sees exactly what would be stored.
   let merged = bot.apply_update(row, patch, timing.wall_now_s())
+  use Nil <- result.try(
+    bot.validate_skills_for_tools(
+      merged.tools,
+      merged.mcp_servers,
+      merged.skill_mode,
+      merged.skill_ids,
+    )
+    |> result.map_error(fn(err) { InvalidSkills(bot.describe(err)) }),
+  )
   use _name <- result.try(case bot.validate_name(merged.name) {
     Ok(name) -> Ok(name)
     Error(bot.InvalidName) -> Error(InvalidName)
@@ -678,6 +809,21 @@ fn validate_mcp_servers(
       case state.validate_mcp_servers(names) {
         Ok(names) -> Ok(names)
         Error(reason) -> Error(InvalidMcpServers(reason))
+      }
+  }
+}
+
+fn validate_skills(
+  state: State,
+  ids: List(String),
+) -> Result(List(String), RegistryError) {
+  case bot.normalize_skill_ids(ids) {
+    Error(bot_error) -> Error(InvalidSkills(bot.describe(bot_error)))
+    Ok([]) -> Ok([])
+    Ok(cleaned) ->
+      case state.validate_skills(cleaned) {
+        Ok(valid) -> Ok(valid)
+        Error(reason) -> Error(InvalidSkills(reason))
       }
   }
 }

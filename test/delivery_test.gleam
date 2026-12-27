@@ -90,6 +90,7 @@ fn test_config() -> Config {
     session_ttl_days: 30,
     secure_cookies: False,
     public_url: None,
+    skill_max_bytes: 65_536,
   )
 }
 
@@ -170,6 +171,8 @@ fn create_bot(
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
   // The create always opens the gate (P3a); PATCH it closed when a test
@@ -194,6 +197,8 @@ fn create_bot(
             workspace_mode: None,
             workspace_net: None,
             workspace_domains: None,
+            skill_mode: option.None,
+            skill_ids: option.None,
           ),
         )
       patch
@@ -252,6 +257,8 @@ fn create_bot_thread(
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
       bundle,
     )
@@ -298,7 +305,16 @@ fn bot_message_runner(
 ) -> thread.TurnRunner {
   let stream = bot_message_stream(to, text)
   let assert Ok(specs) = tools.by_names(test_config(), ["bot_message"])
-  fn(_endpoint, tr, cancel, delivery, _environment, call_context, on_event) {
+  fn(
+    _endpoint,
+    tr,
+    cancel,
+    delivery,
+    _environment,
+    call_context,
+    _skills,
+    on_event,
+  ) {
     // The registry's per-thread wrapper must have built the context —
     // a bot thread's runner never runs without one.
     let assert Some(_) = delivery
@@ -334,7 +350,16 @@ fn bot_message_runner(
 /// A blocking runner: holds the turn open until cancelled — the busy-target
 /// rig and the mid-turn delivery rig.
 fn blocking_runner() -> thread.TurnRunner {
-  fn(_endpoint, tr, cancel, _delivery, _environment, _call_context, _on_event) {
+  fn(
+    _endpoint,
+    tr,
+    cancel,
+    _delivery,
+    _environment,
+    _call_context,
+    _skills,
+    _on_event,
+  ) {
     let selector =
       process.new_selector()
       |> process.select_map(cancel, fn(_) { Nil })
@@ -372,6 +397,8 @@ fn create_parent_thread(
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
       thread.Toolset(
         names: [],
@@ -383,6 +410,7 @@ fn create_parent_thread(
           _delivery,
           _environment,
           _call_context,
+          _skills,
           _on_event,
         ) {
           thread.StreamDone(completed_stats(), tr)
@@ -852,6 +880,8 @@ pub fn deliver_by_thread_id_direct_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
       thread.Toolset(
         names: [],
