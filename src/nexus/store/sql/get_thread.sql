@@ -22,6 +22,15 @@ select
   (select coalesce(json_agg(row_to_json(e) order by e.seq), '[]'::json)::text
      from thread_toolset e
     where e.thread_id = thread.id) as toolset,
+  (select coalesce(
+      json_agg(
+        json_build_object('name', s.name, 'source', s.source, 'skill_id', s.skill_id)
+        order by s.name
+      ),
+      '[]'::json
+    )::text
+     from thread_skill s
+    where s.thread_id = thread.id) as skills,
   thread.bot_id,
   thread.workspace_root,
   thread.workspace_id,

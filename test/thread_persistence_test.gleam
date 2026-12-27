@@ -82,6 +82,7 @@ fn test_config() -> config.Config {
     session_ttl_days: 30,
     secure_cookies: False,
     public_url: None,
+    skill_max_bytes: 65_536,
   )
 }
 
@@ -133,6 +134,7 @@ fn happy_runner(
   _delivery,
   _environment,
   _call_context,
+  _skills,
   on_event: fn(loop.LoopEvent) -> Nil,
 ) -> thread.TurnOutcome {
   on_event(loop.StreamEvent(openai.TokenDelta("hi")))
@@ -148,6 +150,7 @@ fn tool_round_runner(
   _delivery,
   _environment,
   _call_context,
+  _skills,
   on_event: fn(loop.LoopEvent) -> Nil,
 ) -> thread.TurnOutcome {
   on_event(loop.ToolCallAssembled("call_a", "http_fetch", args_a, None))
@@ -422,6 +425,8 @@ fn new_thread(provider_id: String, model: String) -> thread_registry.NewThread {
     workspace_mode: bot.WorkspaceThread,
     workspace_net: bot.NetNone,
     workspace_domains: [],
+    skill_mode: bot.SkillsSelected,
+    skill_ids: [],
   )
 }
 
@@ -681,6 +686,7 @@ fn stored(id: String) -> store.StoredSummary {
     ),
     last_active_at: timing.wall_now_s(),
     toolset: thread_registry.plain_entries(tools.default_names(test_config())),
+    skills: [],
     workspace_root: None,
     workspaces: None,
     roster: None,
@@ -1253,6 +1259,8 @@ pub fn context_window_freezes_and_last_context_tokens_hydrates_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
       toolset(happy_runner),
     )
@@ -1279,6 +1287,8 @@ pub fn context_window_freezes_and_last_context_tokens_hydrates_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
       toolset(happy_runner),
     )
@@ -1381,6 +1391,8 @@ pub fn compaction_persists_atomically_and_rehydrates_byte_identically_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
       cp_bundle,
     )
@@ -1484,6 +1496,7 @@ pub fn hydration_skips_out_of_bounds_compaction_checkpoint_test() {
           created_at: 1000,
         ),
         toolset: [],
+        skills: [],
         workspace_root: None,
         workspaces: None,
         roster: None,

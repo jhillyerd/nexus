@@ -531,6 +531,7 @@ fn run_registered(
       delivery: None,
       environment: None,
       call_context: tool_provider.empty_call_context(),
+      skills: option.None,
     ),
     code_argument(code),
   )

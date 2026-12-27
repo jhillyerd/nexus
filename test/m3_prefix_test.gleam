@@ -36,6 +36,7 @@ import glopenai/config as oai_config
 import nexus/bot
 import nexus/config.{type Config}
 import nexus/llm/openai
+import nexus/skill_builtin
 import nexus/thread
 import nexus/thread/compaction
 import nexus/thread/loop
@@ -381,6 +382,8 @@ fn new_thread(provider_id: String, model: String) -> thread_registry.NewThread {
     workspace_mode: bot.WorkspaceThread,
     workspace_net: bot.NetNone,
     workspace_domains: [],
+    skill_mode: bot.SkillsSelected,
+    skill_ids: [],
   )
 }
 
@@ -465,6 +468,7 @@ fn happy_runner(
   _delivery,
   _environment,
   _call_context,
+  _skills,
   on_event: fn(loop.LoopEvent) -> Nil,
 ) -> thread.TurnOutcome {
   on_event(loop.StreamEvent(openai.TokenDelta("hi")))
@@ -620,4 +624,94 @@ pub fn golden_compaction_summarization_shares_kv_prefix_test() {
     )
   string.slice(mid_compact_body, 0, string.length(first_prefix) + 1)
   |> should.equal(first_prefix <> ",")
+}
+
+/// Companion skilled-thread golden: creating a thread with `builtin:nexus`
+/// freezes `<available_skills>` into `thread.system_prompt` and includes
+/// `read_skill` in the frozen toolset, and multi-turn `read_skill` tool calls
+/// grow strictly at the tail with byte-identical re-encoding and an unchanged
+/// envelope (`model`, `stream`, `tools`, `tool_choice`).
+pub fn golden_skilled_thread_prefix_is_byte_stable_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  store_mock.ensure_fixture_bot(seam)
+  let cfg = smoke_config()
+  let factory_name = process.new_name("prefix_skill_factory")
+  let assert Ok(_) =
+    factory_supervisor.start(thread_registry.factory_builder(factory_name))
+  let bots_name = process.new_name("prefix_skill_bots")
+  let reg_name = process.new_name("prefix_skill_reg")
+  let assert Ok(started) =
+    thread_registry.start_with_skills(
+      cfg,
+      factory_supervisor.get_by_name(factory_name),
+      reg_name,
+      seam,
+      fn(_) { Ok(test_endpoint()) },
+      bots_name,
+      None,
+      dict.new(),
+      dict.new(),
+      None,
+      [skill_builtin.builtin_source()],
+    )
+  let assert Ok(summary) =
+    thread_registry.create(
+      started.data,
+      thread_registry.NewThread(
+        provider_id: store_mock.fixture_provider_id,
+        model: "test-alias",
+        system_prompt: Some("You are a test assistant."),
+        bot_id: store_mock.fixture_bot_id,
+        toolset: Some(["web_fetch"]),
+        mcp_servers: [],
+        parent_thread_id: None,
+        project_slug: None,
+        project_brief: None,
+        title: "",
+        context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: ["builtin:nexus"],
+      ),
+    )
+  should.equal(summary.skills, ["nexus"])
+  should.be_true(list.contains(summary.toolset, "read_skill"))
+  let assert Ok(stored) = seam.get_thread(summary.id)
+  should.be_true(string.contains(stored.system_prompt, "<available_skills>"))
+
+  let assert Ok(specs) = tools.by_names(cfg, summary.toolset)
+  let opts = loop.frozen_options(specs)
+
+  let tr1 =
+    transcript.new(stored.summary.model, stored.system_prompt)
+    |> transcript.append_user("What is Nexus?")
+  let body1 = transcript.request_body(tr1, opts)
+  // Byte-identical re-encoding
+  transcript.request_body(tr1, opts) |> should.equal(body1)
+
+  let tr2 =
+    tr1
+    |> transcript.append_assistant_tool_calls(
+      text: None,
+      calls: [#("c1", "read_skill", "{\"name\":\"nexus\"}")],
+      reasoning: None,
+    )
+    |> transcript.append_tool_result(
+      tool_call_id: "c1",
+      content: "# Nexus Self-Knowledge Guide",
+      ok: True,
+    )
+    |> transcript.append_assistant("Nexus is a Gleam/BEAM harness.")
+    |> transcript.append_user("Tell me about workspaces.")
+  let body2 = transcript.request_body(tr2, opts)
+
+  // Suffix-only growth of messages and byte-identical envelope tail
+  let assert [prefix1, tail1] = string.split(body1, on: "],\"stream\"")
+  let assert [_prefix2, tail2] = string.split(body2, on: "],\"stream\"")
+  string.slice(body2, 0, string.length(prefix1) + 1)
+  |> should.equal(prefix1 <> ",")
+  tail2 |> should.equal(tail1)
 }

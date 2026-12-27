@@ -40,6 +40,7 @@ import nexus/config
 import nexus/llm/hackney
 import nexus/llm/provider_registry
 import nexus/project_registry
+import nexus/skill_registry
 import nexus/store
 import nexus/support/log
 import nexus/support/timing
@@ -664,6 +665,7 @@ fn test_config() -> config.Config {
     session_ttl_days: 30,
     secure_cookies: False,
     public_url: Some(nexus_public_url),
+    skill_max_bytes: 65_536,
   )
 }
 
@@ -735,6 +737,8 @@ fn start_nexus_e2e_rig(
       dict.new(),
       None,
     )
+  let skills_name = process.new_name("nexus_oauth_e2e_skills")
+  let assert Ok(_) = skill_registry.start(persistence, skills_name, [], 65_536)
   let oauth_state = mcp_oauth_state.start_default()
   let bound = process.new_subject()
   let assert Ok(_) =
@@ -746,6 +750,7 @@ fn start_nexus_e2e_rig(
       plugins_name,
       mcp_name,
       projects_name,
+      skills_name,
       store: persistence,
       oauth_http_client: oauth_http,
       oauth_state: oauth_state,

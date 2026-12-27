@@ -87,6 +87,7 @@ fn test_config() -> config.Config {
     session_ttl_days: 30,
     secure_cookies: False,
     public_url: None,
+    skill_max_bytes: 65_536,
   )
 }
 
@@ -311,6 +312,7 @@ pub fn boot_example_plugin_full_stack_test() {
         delivery: None,
         environment: None,
         call_context: tool_provider.empty_call_context(),
+        skills: option.None,
       ),
       "{\"text\":\"round trip\"}",
     ),
@@ -324,6 +326,7 @@ pub fn boot_example_plugin_full_stack_test() {
         delivery: None,
         environment: None,
         call_context: tool_provider.empty_call_context(),
+        skills: option.None,
       ),
       "{\"text\":\"<script>alert(1)</script>\"}",
     ),
@@ -451,6 +454,7 @@ pub fn sdk_and_catalog_forward_call_context_test() {
         delivery: None,
         environment: None,
         call_context: project_ctx,
+        skills: option.None,
       ),
       "{}",
     ),
@@ -472,6 +476,7 @@ pub fn sdk_and_catalog_forward_call_context_test() {
         delivery: None,
         environment: None,
         call_context: unassigned_ctx,
+        skills: option.None,
       ),
       "{}",
     ),

@@ -32,6 +32,7 @@ import gleam/string
 import glopenai/chat.{type ChatCompletionTool}
 import glopenai/shared.{FunctionObject}
 import nexus/config.{type Config}
+import nexus/skill.{type SkillLoader}
 import nexus/thread/delivery.{type Delivery}
 import nexus/tools/codemode
 import nexus/tools/http_fetch
@@ -65,6 +66,7 @@ pub type ToolCtx {
     delivery: Option(Delivery),
     environment: Option(Environment),
     call_context: tool_provider.CallContext,
+    skills: Option(SkillLoader),
   )
 }
 
@@ -149,6 +151,7 @@ pub fn catalog_names() -> List(String) {
     "web_fetch",
     "bot_message",
     "list_bots",
+    "read_skill",
     "codemode",
     ..workspace.tool_names()
   ]
@@ -188,7 +191,7 @@ pub fn default_names(cfg: Config) -> List(String) {
   catalog_names()
   |> list.filter(fn(name) {
     case name {
-      "bot_message" | "list_bots" | "http_fetch" -> False
+      "bot_message" | "list_bots" | "http_fetch" | "read_skill" -> False
       "codemode" -> cfg.codemode
       name -> !workspace.is_env_name(name) || option.is_some(cfg.workspace_root)
     }
@@ -254,6 +257,7 @@ pub fn by_names_with_cache(
         "web_fetch" -> Ok([web_fetch_spec(cfg, cache)])
         "bot_message" -> Ok([bot_message_spec()])
         "list_bots" -> Ok([list_bots_spec()])
+        "read_skill" -> Ok([read_skill_spec()])
         // Codemode is built last below, over the full sibling list.
         "codemode" -> Ok([])
         // The environment tools (environments plan Phase 1): compiled
@@ -388,6 +392,10 @@ fn compiled_catalog_tool(name: String) -> CatalogTool {
       Some("List available bots and whether they accept messages"),
       Some(list_bots_spec().tool),
     )
+    "read_skill" -> #(
+      Some("Load full instructions or a bundled file for an attached skill"),
+      Some(read_skill_spec().tool),
+    )
     "codemode" -> #(Some(codemode.title), Some(codemode.schema()))
     "bash" -> #(Some(workspace.bash_title), Some(workspace.bash_schema()))
     "read_file" -> #(
@@ -512,6 +520,7 @@ fn dispatch_entry(
       Ok([web_fetch_spec(cfg, web_fetch_cache)])
     ToolsetEntry("bot_message", _, _) -> Ok([bot_message_spec()])
     ToolsetEntry("list_bots", _, _) -> Ok([list_bots_spec()])
+    ToolsetEntry("read_skill", _, _) -> Ok([read_skill_spec()])
     // Codemode is built last below, over the full sibling list.
     ToolsetEntry("codemode", _, _) -> Ok([])
     ToolsetEntry("bash", _, _) -> Ok([env_bash_spec(cfg)])
@@ -826,6 +835,90 @@ pub fn flatten_bot_name(name: String) -> String {
   name
   |> string.replace("\n", " ")
   |> string.replace("\r", " ")
+}
+
+fn read_skill_spec() -> ToolSpec {
+  let schema =
+    json.object([
+      #("type", json.string("object")),
+      #(
+        "properties",
+        json.object([
+          #(
+            "name",
+            json.object([
+              #("type", json.string("string")),
+              #(
+                "description",
+                json.string("Exact name of the skill from <available_skills>."),
+              ),
+            ]),
+          ),
+          #(
+            "path",
+            json.object([
+              #("type", json.string("string")),
+              #(
+                "description",
+                json.string(
+                  "Optional relative path of a bundled resource file within the skill (for example, 'references/guide.md'). Omit to read the main skill instructions.",
+                ),
+              ),
+            ]),
+          ),
+        ]),
+      ),
+      #("required", json.array(["name"], json.string)),
+      #("additionalProperties", json.bool(False)),
+    ])
+    |> json.to_string
+  ToolSpec(
+    tool: function_tool(
+      name: "read_skill",
+      description: "Load the full instructions for an attached skill from <available_skills>, or read a bundled resource file by relative path.",
+      parameters_json: schema,
+    ),
+    run: read_skill_run,
+  )
+}
+
+fn read_skill_run(ctx: ToolCtx, arguments: String) -> Result(String, String) {
+  use raw_obj <- result.try(
+    json.parse(arguments, decode.dict(decode.string, decode.dynamic))
+    |> result.replace_error("read_skill arguments must be a JSON object"),
+  )
+  let unknown_keys =
+    raw_obj
+    |> dict.keys
+    |> list.filter(fn(k) { k != "name" && k != "path" })
+  use Nil <- result.try(case unknown_keys {
+    [] -> Ok(Nil)
+    [first, ..] ->
+      Error("read_skill: unknown argument field \"" <> first <> "\"")
+  })
+  let decoder = {
+    use name <- decode.field("name", decode.string)
+    use path <- decode.optional_field(
+      "path",
+      None,
+      decode.optional(decode.string),
+    )
+    decode.success(#(name, path))
+  }
+  use #(name, path) <- result.try(
+    json.parse(arguments, decoder)
+    |> result.replace_error(
+      "read_skill requires a string \"name\" and optional string \"path\"",
+    ),
+  )
+  case ctx.skills {
+    None -> Error("no skills are attached to this thread")
+    Some(loader) ->
+      case string.trim(name) {
+        "" -> Error("read_skill: \"name\" must be non-empty")
+        clean_name -> loader.read(clean_name, path)
+      }
+  }
 }
 
 /// The environment tools' spec assembly (environments plan Phase 1):

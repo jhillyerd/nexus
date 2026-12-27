@@ -198,6 +198,8 @@ fn do_create_thread_from_bot(
               workspace_mode: bot.workspace_mode,
               workspace_net: bot.workspace_net,
               workspace_domains: bot.workspace_domains,
+              skill_mode: bot.skill_mode,
+              skill_ids: bot.skill_ids,
             ),
           )
           |> result.map_error(CreateFailed)

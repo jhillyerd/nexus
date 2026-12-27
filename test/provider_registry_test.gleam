@@ -78,6 +78,7 @@ fn test_config() -> config.Config {
     session_ttl_days: 30,
     secure_cookies: False,
     public_url: None,
+    skill_max_bytes: 65_536,
   )
 }
 
@@ -138,6 +139,7 @@ fn pinned_thread(id: String, provider_id: String) -> store.StoredSummary {
     meta: fresh_meta(),
     last_active_at: 1_700_000_000,
     toolset: [],
+    skills: [],
     workspace_root: None,
     workspaces: None,
     roster: None,

@@ -78,6 +78,7 @@ fn test_config() {
     session_ttl_days: 30,
     secure_cookies: False,
     public_url: None,
+    skill_max_bytes: 65_536,
   )
 }
 
@@ -94,6 +95,8 @@ fn params(name: String) -> bot.BotParams {
     workspace_mode: bot.WorkspaceThread,
     workspace_net: bot.NetNone,
     workspace_domains: [],
+    skill_mode: bot.SkillsSelected,
+    skill_ids: [],
   )
 }
 
@@ -178,6 +181,8 @@ pub fn boot_loads_and_mints_past_stored_ids_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
   let registry = start_registry(seam)
@@ -222,6 +227,8 @@ pub fn mint_reseeds_past_rows_minted_elsewhere_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
   // The mint re-seeds past it instead of colliding on b1.
@@ -263,6 +270,8 @@ pub fn crud_round_trip_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
   should.equal(created.name, "Researcher")
@@ -297,6 +306,8 @@ pub fn crud_round_trip_test() {
         workspace_mode: None,
         workspace_net: None,
         workspace_domains: None,
+        skill_mode: option.None,
+        skill_ids: option.None,
       ),
     )
   should.equal(updated.name, "Researcher")
@@ -321,6 +332,8 @@ pub fn crud_round_trip_test() {
         workspace_mode: None,
         workspace_net: None,
         workspace_domains: None,
+        skill_mode: option.None,
+        skill_ids: option.None,
       ),
     )
   should.equal(cleared.system_prompt, None)
@@ -368,6 +381,8 @@ pub fn allow_inbound_patch_round_trip_test() {
         workspace_mode: None,
         workspace_net: None,
         workspace_domains: None,
+        skill_mode: option.None,
+        skill_ids: option.None,
       ),
     )
   should.be_false(closed.allow_inbound)
@@ -395,6 +410,8 @@ pub fn allow_inbound_patch_round_trip_test() {
         workspace_mode: None,
         workspace_net: None,
         workspace_domains: None,
+        skill_mode: option.None,
+        skill_ids: option.None,
       ),
     )
   should.equal(untouched.description, "described")
@@ -420,6 +437,8 @@ pub fn allow_inbound_patch_round_trip_test() {
         workspace_mode: None,
         workspace_net: None,
         workspace_domains: None,
+        skill_mode: option.None,
+        skill_ids: option.None,
       ),
     )
   should.be_true(opened.allow_inbound)
@@ -461,6 +480,8 @@ pub fn duplicate_name_pre_check_test() {
       workspace_mode: None,
       workspace_net: None,
       workspace_domains: None,
+      skill_mode: option.None,
+      skill_ids: option.None,
     ),
   )
   |> should.equal(Error(bot_registry.DuplicateName))
@@ -480,6 +501,8 @@ pub fn duplicate_name_pre_check_test() {
       workspace_mode: None,
       workspace_net: None,
       workspace_domains: None,
+      skill_mode: option.None,
+      skill_ids: option.None,
     ),
   )
   |> should.equal(Error(bot_registry.DuplicateName))
@@ -503,6 +526,8 @@ pub fn duplicate_name_pre_check_test() {
         workspace_mode: None,
         workspace_net: None,
         workspace_domains: None,
+        skill_mode: option.None,
+        skill_ids: option.None,
       ),
     )
 }
@@ -528,6 +553,8 @@ pub fn unknown_id_update_delete_refused_test() {
       workspace_mode: None,
       workspace_net: None,
       workspace_domains: None,
+      skill_mode: option.None,
+      skill_ids: option.None,
     ),
   )
   |> should.equal(Error(bot_registry.Unknown))
@@ -587,6 +614,8 @@ pub fn invalid_name_and_model_refused_test() {
         workspace_mode: None,
         workspace_net: None,
         workspace_domains: None,
+        skill_mode: option.None,
+        skill_ids: option.None,
       ),
     )
   should.equal(kept.name, "ok")
@@ -741,6 +770,8 @@ pub fn unknown_tool_name_refused_test() {
       workspace_mode: None,
       workspace_net: None,
       workspace_domains: None,
+      skill_mode: option.None,
+      skill_ids: option.None,
     ),
   )
   |> should.equal(Error(bot_registry.InvalidTools("unknown tool name: ghost")))
@@ -819,6 +850,8 @@ pub fn toolset_normalization_test() {
         workspace_mode: None,
         workspace_net: None,
         workspace_domains: None,
+        skill_mode: option.None,
+        skill_ids: option.None,
       ),
     )
   should.equal(replaced.tools, Some(["web_search"]))
@@ -840,6 +873,8 @@ pub fn toolset_normalization_test() {
         workspace_mode: None,
         workspace_net: None,
         workspace_domains: None,
+        skill_mode: option.None,
+        skill_ids: option.None,
       ),
     )
   should.equal(cleared.tools, None)
@@ -861,6 +896,8 @@ pub fn toolset_normalization_test() {
         workspace_mode: None,
         workspace_net: None,
         workspace_domains: None,
+        skill_mode: option.None,
+        skill_ids: option.None,
       ),
     )
   should.equal(kept.tools, None)
@@ -972,6 +1009,8 @@ pub fn context_window_create_update_clear_and_reject_test() {
         workspace_mode: None,
         workspace_net: None,
         workspace_domains: None,
+        skill_mode: option.None,
+        skill_ids: option.None,
       ),
     )
   kept.context_window |> should.equal(Some(32_768))
@@ -993,6 +1032,8 @@ pub fn context_window_create_update_clear_and_reject_test() {
       workspace_mode: None,
       workspace_net: None,
       workspace_domains: None,
+      skill_mode: option.None,
+      skill_ids: option.None,
     ),
   )
   |> should.equal(Error(bot_registry.InvalidContextWindow))
@@ -1017,6 +1058,8 @@ pub fn context_window_create_update_clear_and_reject_test() {
         workspace_mode: None,
         workspace_net: None,
         workspace_domains: None,
+        skill_mode: option.None,
+        skill_ids: option.None,
       ),
     )
   replaced.context_window |> should.equal(Some(131_072))
@@ -1038,6 +1081,8 @@ pub fn context_window_create_update_clear_and_reject_test() {
         workspace_mode: None,
         workspace_net: None,
         workspace_domains: None,
+        skill_mode: option.None,
+        skill_ids: option.None,
       ),
     )
   cleared.context_window |> should.equal(None)
@@ -1057,6 +1102,8 @@ pub fn workspace_policy_create_update_and_domain_validation_test() {
         ..params("bad-url-domain"),
         workspace_net: bot.NetProxy,
         workspace_domains: ["https://api.github.com"],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
   let assert Error(bot_registry.InvalidWorkspaceDomains(_)) =
@@ -1066,6 +1113,8 @@ pub fn workspace_policy_create_update_and_domain_validation_test() {
         ..params("bad-ip-domain"),
         workspace_net: bot.NetProxy,
         workspace_domains: ["127.0.0.1"],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
 
@@ -1078,6 +1127,8 @@ pub fn workspace_policy_create_update_and_domain_validation_test() {
         workspace_mode: bot.WorkspaceBot,
         workspace_net: bot.NetProxy,
         workspace_domains: ["  API.GitHub.COM ", "*.PyPI.org", "api.github.com"],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
   created.workspace_mode |> should.equal(bot.WorkspaceBot)
@@ -1102,6 +1153,8 @@ pub fn workspace_policy_create_update_and_domain_validation_test() {
         workspace_mode: None,
         workspace_net: None,
         workspace_domains: None,
+        skill_mode: option.None,
+        skill_ids: option.None,
       ),
     )
   kept.workspace_mode |> should.equal(bot.WorkspaceBot)
@@ -1125,6 +1178,8 @@ pub fn workspace_policy_create_update_and_domain_validation_test() {
         workspace_mode: None,
         workspace_net: None,
         workspace_domains: Some(["bad host"]),
+        skill_mode: option.None,
+        skill_ids: option.None,
       ),
     )
 
@@ -1146,6 +1201,8 @@ pub fn workspace_policy_create_update_and_domain_validation_test() {
         workspace_mode: Some(bot.WorkspaceThread),
         workspace_net: Some(bot.NetHost),
         workspace_domains: Some([]),
+        skill_mode: option.None,
+        skill_ids: option.None,
       ),
     )
   updated.workspace_mode |> should.equal(bot.WorkspaceThread)
@@ -1161,6 +1218,8 @@ pub fn workspace_policy_create_update_and_domain_validation_test() {
         ..params("inert-bad-dom"),
         workspace_net: bot.NetNone,
         workspace_domains: ["not a host"],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
   let assert Ok(inert_kept) =
@@ -1170,6 +1229,8 @@ pub fn workspace_policy_create_update_and_domain_validation_test() {
         ..params("inert-good-dom"),
         workspace_net: bot.NetNone,
         workspace_domains: ["API.GitHub.com"],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
   inert_kept.workspace_net |> should.equal(bot.NetNone)
@@ -1235,6 +1296,8 @@ pub fn mcp_servers_create_update_normalize_and_validate_test() {
         workspace_mode: None,
         workspace_net: None,
         workspace_domains: None,
+        skill_mode: option.None,
+        skill_ids: option.None,
       ),
     )
   kept.mcp_servers |> should.equal(["github", "linear"])
@@ -1257,6 +1320,8 @@ pub fn mcp_servers_create_update_normalize_and_validate_test() {
         workspace_mode: None,
         workspace_net: None,
         workspace_domains: None,
+        skill_mode: option.None,
+        skill_ids: option.None,
       ),
     )
   cleared.mcp_servers |> should.equal([])
@@ -1283,6 +1348,8 @@ fn clone_source(name: String) -> bot.Bot {
     workspace_mode: bot.WorkspaceBot,
     workspace_net: bot.NetProxy,
     workspace_domains: ["example.com"],
+    skill_mode: bot.SkillsSelected,
+    skill_ids: [],
     created_at: 1_700_000_000,
     updated_at: 1_700_000_001,
   )

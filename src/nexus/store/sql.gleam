@@ -1024,6 +1024,43 @@ delete from provider where id = $1
   |> pog.execute(db)
 }
 
+/// A row you get from running the `delete_skill` query
+/// defined in `./src/nexus/store/sql/delete_skill.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type DeleteSkillRow {
+  DeleteSkillRow(id: String)
+}
+
+/// Hard-delete one Postgres-backed skill row. Cascades `bot_skill` and
+/// sets `thread_skill.skill_id = NULL` so existing threads degrade cleanly.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn delete_skill(
+  db: pog.Connection,
+  id: String,
+) -> Result(pog.Returned(DeleteSkillRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    decode.success(DeleteSkillRow(id:))
+  }
+
+  "-- Hard-delete one Postgres-backed skill row. Cascades `bot_skill` and
+-- sets `thread_skill.skill_id = NULL` so existing threads degrade cleanly.
+delete from skill
+where id = $1
+returning id
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// Hard-delete a thread (cascading its channel subtree and messages).
 /// Run inside a transaction after tombstoning owned workspaces so
 /// ON DELETE SET NULL never overlaps with setting deleted_at.
@@ -1560,6 +1597,9 @@ pub type GetBotRow {
     workspace_mode: String,
     workspace_net: String,
     workspace_domains: List(String),
+    skill_mode: String,
+    skill_ids: List(String),
+    static_skills: String,
     created_s: Int,
     updated_s: Int,
   )
@@ -1591,8 +1631,11 @@ pub fn get_bot(
     use workspace_mode <- decode.field(10, decode.string)
     use workspace_net <- decode.field(11, decode.string)
     use workspace_domains <- decode.field(12, decode.list(decode.string))
-    use created_s <- decode.field(13, decode.int)
-    use updated_s <- decode.field(14, decode.int)
+    use skill_mode <- decode.field(13, decode.string)
+    use skill_ids <- decode.field(14, decode.list(decode.string))
+    use static_skills <- decode.field(15, decode.string)
+    use created_s <- decode.field(16, decode.int)
+    use updated_s <- decode.field(17, decode.int)
     decode.success(GetBotRow(
       id:,
       name:,
@@ -1607,6 +1650,9 @@ pub fn get_bot(
       workspace_mode:,
       workspace_net:,
       workspace_domains:,
+      skill_mode:,
+      skill_ids:,
+      static_skills:,
       created_s:,
       updated_s:,
     ))
@@ -1630,6 +1676,19 @@ select
   workspace_mode,
   workspace_net,
   workspace_domains,
+  skill_mode,
+  (select coalesce(array_agg(bs.skill_id order by bs.skill_id), '{}'::text[])
+     from bot_skill bs
+    where bs.bot_id = bot.id) as skill_ids,
+  (select coalesce(
+      json_agg(
+        json_build_object('source', bss.source, 'name', bss.name)
+        order by bss.source, bss.name
+      ),
+      '[]'::json
+    )::text
+     from bot_static_skill bss
+    where bss.bot_id = bot.id) as static_skills,
   extract(epoch from created_at)::int8 as created_s,
   extract(epoch from updated_at)::int8 as updated_s
 from bot
@@ -1944,6 +2003,70 @@ where id = $1
   |> pog.execute(db)
 }
 
+/// A row you get from running the `get_skill` query
+/// defined in `./src/nexus/store/sql/get_skill.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type GetSkillRow {
+  GetSkillRow(
+    id: String,
+    name: String,
+    description: String,
+    body: String,
+    bot_count: Int,
+    created_s: Int,
+    updated_s: Int,
+  )
+}
+
+/// One Postgres-backed skill row by id, including referencing bot count.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn get_skill(
+  db: pog.Connection,
+  skill_id: String,
+) -> Result(pog.Returned(GetSkillRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    use name <- decode.field(1, decode.string)
+    use description <- decode.field(2, decode.string)
+    use body <- decode.field(3, decode.string)
+    use bot_count <- decode.field(4, decode.int)
+    use created_s <- decode.field(5, decode.int)
+    use updated_s <- decode.field(6, decode.int)
+    decode.success(GetSkillRow(
+      id:,
+      name:,
+      description:,
+      body:,
+      bot_count:,
+      created_s:,
+      updated_s:,
+    ))
+  }
+
+  "-- One Postgres-backed skill row by id, including referencing bot count.
+select
+  skill.id,
+  skill.name,
+  skill.description,
+  skill.body,
+  (select count(*)::int8 from bot_skill bs where bs.skill_id = skill.id) as bot_count,
+  extract(epoch from skill.created_at)::int8 as created_s,
+  extract(epoch from skill.updated_at)::int8 as updated_s
+from skill
+where skill.id = $1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(skill_id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `get_thread` query
 /// defined in `./src/nexus/store/sql/get_thread.sql`.
 ///
@@ -1964,6 +2087,7 @@ pub type GetThreadRow {
     tags_manual: List(String),
     tags_source: String,
     toolset: String,
+    skills: String,
     bot_id: Option(String),
     workspace_root: Option(String),
     workspace_id: Option(String),
@@ -2013,22 +2137,23 @@ pub fn get_thread(
     use tags_manual <- decode.field(9, decode.list(decode.string))
     use tags_source <- decode.field(10, decode.string)
     use toolset <- decode.field(11, decode.string)
-    use bot_id <- decode.field(12, decode.optional(decode.string))
-    use workspace_root <- decode.field(13, decode.optional(decode.string))
-    use workspace_id <- decode.field(14, decode.optional(decode.string))
-    use workspace_rel_path <- decode.field(15, decode.string)
-    use tmp_workspace_id <- decode.field(16, decode.optional(decode.string))
-    use tmp_rel_path <- decode.field(17, decode.string)
-    use workspace_net <- decode.field(18, decode.string)
-    use workspace_domains <- decode.field(19, decode.list(decode.string))
-    use parent_thread_id <- decode.field(20, decode.optional(decode.string))
-    use project_slug <- decode.field(21, decode.optional(decode.string))
-    use read_only <- decode.field(22, decode.bool)
-    use context_window <- decode.field(23, decode.optional(decode.int))
-    use last_context_tokens <- decode.field(24, decode.optional(decode.int))
-    use created_s <- decode.field(25, decode.int)
-    use last_active_s <- decode.field(26, decode.int)
-    use message_count <- decode.field(27, decode.int)
+    use skills <- decode.field(12, decode.string)
+    use bot_id <- decode.field(13, decode.optional(decode.string))
+    use workspace_root <- decode.field(14, decode.optional(decode.string))
+    use workspace_id <- decode.field(15, decode.optional(decode.string))
+    use workspace_rel_path <- decode.field(16, decode.string)
+    use tmp_workspace_id <- decode.field(17, decode.optional(decode.string))
+    use tmp_rel_path <- decode.field(18, decode.string)
+    use workspace_net <- decode.field(19, decode.string)
+    use workspace_domains <- decode.field(20, decode.list(decode.string))
+    use parent_thread_id <- decode.field(21, decode.optional(decode.string))
+    use project_slug <- decode.field(22, decode.optional(decode.string))
+    use read_only <- decode.field(23, decode.bool)
+    use context_window <- decode.field(24, decode.optional(decode.int))
+    use last_context_tokens <- decode.field(25, decode.optional(decode.int))
+    use created_s <- decode.field(26, decode.int)
+    use last_active_s <- decode.field(27, decode.int)
+    use message_count <- decode.field(28, decode.int)
     decode.success(GetThreadRow(
       id:,
       provider_id:,
@@ -2042,6 +2167,7 @@ pub fn get_thread(
       tags_manual:,
       tags_source:,
       toolset:,
+      skills:,
       bot_id:,
       workspace_root:,
       workspace_id:,
@@ -2085,6 +2211,15 @@ select
   (select coalesce(json_agg(row_to_json(e) order by e.seq), '[]'::json)::text
      from thread_toolset e
     where e.thread_id = thread.id) as toolset,
+  (select coalesce(
+      json_agg(
+        json_build_object('name', s.name, 'source', s.source, 'skill_id', s.skill_id)
+        order by s.name
+      ),
+      '[]'::json
+    )::text
+     from thread_skill s
+    where s.thread_id = thread.id) as skills,
   thread.bot_id,
   thread.workspace_root,
   thread.workspace_id,
@@ -2299,6 +2434,16 @@ values (
   |> pog.execute(db)
 }
 
+/// A row you get from running the `insert_bot` query
+/// defined in `./src/nexus/store/sql/insert_bot.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type InsertBotRow {
+  InsertBotRow(id: String)
+}
+
 /// A new bot row. `system_prompt` is NULL = global default (resolved at
 /// thread creation, never at request time); the '' sentinel inserts NULL —
 /// Postgres exposes no parameter nullability, so squirrel parameters cannot
@@ -2317,6 +2462,10 @@ values (
 /// `workspace_mode` ($12), `workspace_net` ($13), `workspace_domains` ($14):
 /// per-bot workspace sharing and network egress policy.
 /// `mcp_servers` ($15): whole MCP server names enabled for this bot.
+/// `skill_mode` ($16): 'selected' or 'all'.
+/// `db_skill_ids` ($17): DB skill ids (`sk<N>`) linked in `bot_skill`.
+/// `static_skills` ($18): JSON array of `{"source":"builtin"|"disk","name":"..."}`
+/// linked in `bot_static_skill`.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -2338,8 +2487,14 @@ pub fn insert_bot(
   arg_13: String,
   arg_14: List(String),
   arg_15: List(String),
-) -> Result(pog.Returned(Nil), pog.QueryError) {
-  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+  arg_16: String,
+  arg_17: List(String),
+  arg_18: Json,
+) -> Result(pog.Returned(InsertBotRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    decode.success(InsertBotRow(id:))
+  }
 
   "-- A new bot row. `system_prompt` is NULL = global default (resolved at
 -- thread creation, never at request time); the '' sentinel inserts NULL —
@@ -2359,8 +2514,27 @@ pub fn insert_bot(
 -- `workspace_mode` ($12), `workspace_net` ($13), `workspace_domains` ($14):
 -- per-bot workspace sharing and network egress policy.
 -- `mcp_servers` ($15): whole MCP server names enabled for this bot.
-insert into bot (id, name, description, provider_id, model, system_prompt, tools, mcp_servers, allow_inbound, context_window, workspace_mode, workspace_net, workspace_domains, created_at, updated_at)
-values ($1, $2, $3, $4, $5, nullif($6, ''), case when $8::boolean then null else $7::text[] end, $15::text[], $10::boolean, nullif($11::int, 0), $12, $13, $14::text[], to_timestamp($9), to_timestamp($9))
+-- `skill_mode` ($16): 'selected' or 'all'.
+-- `db_skill_ids` ($17): DB skill ids (`sk<N>`) linked in `bot_skill`.
+-- `static_skills` ($18): JSON array of `{\"source\":\"builtin\"|\"disk\",\"name\":\"...\"}`
+-- linked in `bot_static_skill`.
+with new_bot as (
+  insert into bot (id, name, description, provider_id, model, system_prompt, tools, mcp_servers, allow_inbound, context_window, workspace_mode, workspace_net, workspace_domains, skill_mode, created_at, updated_at)
+  values ($1, $2, $3, $4, $5, nullif($6, ''), case when $8::boolean then null else $7::text[] end, $15::text[], $10::boolean, nullif($11::int, 0), $12, $13, $14::text[], $16, to_timestamp($9), to_timestamp($9))
+  returning id
+),
+db_skills as (
+  insert into bot_skill (bot_id, skill_id)
+  select new_bot.id, s.skill_id
+  from new_bot, unnest($17::text[]) as s(skill_id)
+),
+static_skills as (
+  insert into bot_static_skill (bot_id, source, name)
+  select new_bot.id, s.source, s.name
+  from new_bot,
+       json_to_recordset($18::json) as s(source text, name text)
+)
+select id from new_bot
 "
   |> pog.query
   |> pog.parameter(pog.text(arg_1))
@@ -2378,6 +2552,9 @@ values ($1, $2, $3, $4, $5, nullif($6, ''), case when $8::boolean then null else
   |> pog.parameter(pog.text(arg_13))
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_14))
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_15))
+  |> pog.parameter(pog.text(arg_16))
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_17))
+  |> pog.parameter(pog.text(json.to_string(arg_18)))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -2757,6 +2934,35 @@ values ($1, $2, $3, nullif($4, ''::bytea), $5, $6, $7, to_timestamp($8), to_time
   |> pog.execute(db)
 }
 
+/// Insert a new Postgres-backed skill row.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn insert_skill(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: String,
+  arg_3: String,
+  arg_4: String,
+  arg_5: Float,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Insert a new Postgres-backed skill row.
+insert into skill (id, name, description, body, created_at, updated_at)
+values ($1, $2, $3, $4, to_timestamp($5), to_timestamp($5))
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.text(arg_3))
+  |> pog.parameter(pog.text(arg_4))
+  |> pog.parameter(pog.float(arg_5))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `insert_thread` query
 /// defined in `./src/nexus/store/sql/insert_thread.sql`.
 ///
@@ -2835,6 +3041,7 @@ pub fn insert_thread(
   arg_23: String,
   arg_24: List(String),
   arg_25: String,
+  arg_26: Json,
 ) -> Result(pog.Returned(InsertThreadRow), pog.QueryError) {
   let decoder = {
     use id <- decode.field(0, decode.string)
@@ -2931,6 +3138,20 @@ manifest as (
        json_to_recordset($12::json)
          as e(seq int, name text, description text, schema_json text)
 ),
+-- Skills Phase 1 (`docs/plans/skills.md`): frozen per-thread skill bindings,
+-- persisted atomically with the thread row and toolset manifest. Entries:
+-- [{\"name\":\"...\",\"source\":\"db\"|\"builtin\"|\"disk\",\"skill_id\":\"sk1\"|null}]
+skills as (
+  insert into thread_skill (thread_id, name, source, skill_id)
+  select
+    new_thread.id,
+    s.name,
+    s.source,
+    s.skill_id
+  from new_thread,
+       json_to_recordset($26::json)
+         as s(name text, source text, skill_id text)
+),
 -- Environments plan Phase 1: the creation-time roster row, persisted
 -- in the SAME statement so the write-behind watermark (seeded from
 -- message_count, which counts it) matches the stored rows from the
@@ -2972,6 +3193,7 @@ select id from new_thread
   |> pog.parameter(pog.text(arg_23))
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_24))
   |> pog.parameter(pog.text(arg_25))
+  |> pog.parameter(pog.text(json.to_string(arg_26)))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -3258,6 +3480,9 @@ pub type ListBotsRow {
     workspace_mode: String,
     workspace_net: String,
     workspace_domains: List(String),
+    skill_mode: String,
+    skill_ids: List(String),
+    static_skills: String,
     created_s: Int,
     updated_s: Int,
   )
@@ -3289,8 +3514,11 @@ pub fn list_bots(
     use workspace_mode <- decode.field(10, decode.string)
     use workspace_net <- decode.field(11, decode.string)
     use workspace_domains <- decode.field(12, decode.list(decode.string))
-    use created_s <- decode.field(13, decode.int)
-    use updated_s <- decode.field(14, decode.int)
+    use skill_mode <- decode.field(13, decode.string)
+    use skill_ids <- decode.field(14, decode.list(decode.string))
+    use static_skills <- decode.field(15, decode.string)
+    use created_s <- decode.field(16, decode.int)
+    use updated_s <- decode.field(17, decode.int)
     decode.success(ListBotsRow(
       id:,
       name:,
@@ -3305,6 +3533,9 @@ pub fn list_bots(
       workspace_mode:,
       workspace_net:,
       workspace_domains:,
+      skill_mode:,
+      skill_ids:,
+      static_skills:,
       created_s:,
       updated_s:,
     ))
@@ -3329,6 +3560,19 @@ select
   workspace_mode,
   workspace_net,
   workspace_domains,
+  skill_mode,
+  (select coalesce(array_agg(bs.skill_id order by bs.skill_id), '{}'::text[])
+     from bot_skill bs
+    where bs.bot_id = bot.id) as skill_ids,
+  (select coalesce(
+      json_agg(
+        json_build_object('source', bss.source, 'name', bss.name)
+        order by bss.source, bss.name
+      ),
+      '[]'::json
+    )::text
+     from bot_static_skill bss
+    where bss.bot_id = bot.id) as static_skills,
   extract(epoch from created_at)::int8 as created_s,
   extract(epoch from updated_at)::int8 as updated_s
 from bot
@@ -3799,6 +4043,109 @@ order by id
   |> pog.execute(db)
 }
 
+/// A row you get from running the `list_skills` query
+/// defined in `./src/nexus/store/sql/list_skills.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type ListSkillsRow {
+  ListSkillsRow(
+    id: String,
+    name: String,
+    description: String,
+    body: String,
+    bot_count: Int,
+    created_s: Int,
+    updated_s: Int,
+  )
+}
+
+/// All Postgres-backed skill rows, ordered by name then id, including the
+/// number of bots explicitly referencing each skill in `bot_skill`.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn list_skills(
+  db: pog.Connection,
+) -> Result(pog.Returned(ListSkillsRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    use name <- decode.field(1, decode.string)
+    use description <- decode.field(2, decode.string)
+    use body <- decode.field(3, decode.string)
+    use bot_count <- decode.field(4, decode.int)
+    use created_s <- decode.field(5, decode.int)
+    use updated_s <- decode.field(6, decode.int)
+    decode.success(ListSkillsRow(
+      id:,
+      name:,
+      description:,
+      body:,
+      bot_count:,
+      created_s:,
+      updated_s:,
+    ))
+  }
+
+  "-- All Postgres-backed skill rows, ordered by name then id, including the
+-- number of bots explicitly referencing each skill in `bot_skill`.
+select
+  skill.id,
+  skill.name,
+  skill.description,
+  skill.body,
+  (select count(*)::int8 from bot_skill bs where bs.skill_id = skill.id) as bot_count,
+  extract(epoch from skill.created_at)::int8 as created_s,
+  extract(epoch from skill.updated_at)::int8 as updated_s
+from skill
+order by skill.name asc, skill.id asc
+"
+  |> pog.query
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `list_static_skill_bot_counts` query
+/// defined in `./src/nexus/store/sql/list_static_skill_bot_counts.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type ListStaticSkillBotCountsRow {
+  ListStaticSkillBotCountsRow(source: String, name: String, bot_count: Int)
+}
+
+/// Referencing bot counts for static (non-DB) skills in `bot_static_skill`.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn list_static_skill_bot_counts(
+  db: pog.Connection,
+) -> Result(pog.Returned(ListStaticSkillBotCountsRow), pog.QueryError) {
+  let decoder = {
+    use source <- decode.field(0, decode.string)
+    use name <- decode.field(1, decode.string)
+    use bot_count <- decode.field(2, decode.int)
+    decode.success(ListStaticSkillBotCountsRow(source:, name:, bot_count:))
+  }
+
+  "-- Referencing bot counts for static (non-DB) skills in `bot_static_skill`.
+select
+  source,
+  name,
+  count(*)::int8 as bot_count
+from bot_static_skill
+group by source, name
+order by source asc, name asc
+"
+  |> pog.query
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `list_summaries` query
 /// defined in `./src/nexus/store/sql/list_summaries.sql`.
 ///
@@ -3818,6 +4165,7 @@ pub type ListSummariesRow {
     tags_manual: List(String),
     tags_source: String,
     toolset: String,
+    skills: String,
     bot_id: Option(String),
     workspace_root: Option(String),
     workspace_id: Option(String),
@@ -3863,22 +4211,23 @@ pub fn list_summaries(
     use tags_manual <- decode.field(8, decode.list(decode.string))
     use tags_source <- decode.field(9, decode.string)
     use toolset <- decode.field(10, decode.string)
-    use bot_id <- decode.field(11, decode.optional(decode.string))
-    use workspace_root <- decode.field(12, decode.optional(decode.string))
-    use workspace_id <- decode.field(13, decode.optional(decode.string))
-    use workspace_rel_path <- decode.field(14, decode.string)
-    use tmp_workspace_id <- decode.field(15, decode.optional(decode.string))
-    use tmp_rel_path <- decode.field(16, decode.string)
-    use workspace_net <- decode.field(17, decode.string)
-    use workspace_domains <- decode.field(18, decode.list(decode.string))
-    use parent_thread_id <- decode.field(19, decode.optional(decode.string))
-    use project_slug <- decode.field(20, decode.optional(decode.string))
-    use read_only <- decode.field(21, decode.bool)
-    use context_window <- decode.field(22, decode.optional(decode.int))
-    use last_context_tokens <- decode.field(23, decode.optional(decode.int))
-    use created_s <- decode.field(24, decode.int)
-    use last_active_s <- decode.field(25, decode.int)
-    use message_count <- decode.field(26, decode.int)
+    use skills <- decode.field(11, decode.string)
+    use bot_id <- decode.field(12, decode.optional(decode.string))
+    use workspace_root <- decode.field(13, decode.optional(decode.string))
+    use workspace_id <- decode.field(14, decode.optional(decode.string))
+    use workspace_rel_path <- decode.field(15, decode.string)
+    use tmp_workspace_id <- decode.field(16, decode.optional(decode.string))
+    use tmp_rel_path <- decode.field(17, decode.string)
+    use workspace_net <- decode.field(18, decode.string)
+    use workspace_domains <- decode.field(19, decode.list(decode.string))
+    use parent_thread_id <- decode.field(20, decode.optional(decode.string))
+    use project_slug <- decode.field(21, decode.optional(decode.string))
+    use read_only <- decode.field(22, decode.bool)
+    use context_window <- decode.field(23, decode.optional(decode.int))
+    use last_context_tokens <- decode.field(24, decode.optional(decode.int))
+    use created_s <- decode.field(25, decode.int)
+    use last_active_s <- decode.field(26, decode.int)
+    use message_count <- decode.field(27, decode.int)
     decode.success(ListSummariesRow(
       id:,
       provider_id:,
@@ -3891,6 +4240,7 @@ pub fn list_summaries(
       tags_manual:,
       tags_source:,
       toolset:,
+      skills:,
       bot_id:,
       workspace_root:,
       workspace_id:,
@@ -3931,6 +4281,15 @@ select
   (select coalesce(json_agg(row_to_json(e) order by e.seq), '[]'::json)::text
      from thread_toolset e
     where e.thread_id = thread.id) as toolset,
+  (select coalesce(
+      json_agg(
+        json_build_object('name', s.name, 'source', s.source, 'skill_id', s.skill_id)
+        order by s.name
+      ),
+      '[]'::json
+    )::text
+     from thread_skill s
+    where s.thread_id = thread.id) as skills,
   thread.bot_id,
   thread.workspace_root,
   thread.workspace_id,
@@ -3953,6 +4312,47 @@ left join workspace tw on tw.id = thread.tmp_workspace_id
 order by thread.id
 "
   |> pog.query
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `list_thread_skills` query
+/// defined in `./src/nexus/store/sql/list_thread_skills.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type ListThreadSkillsRow {
+  ListThreadSkillsRow(name: String, source: String, skill_id: Option(String))
+}
+
+/// All frozen skill bindings for one thread, ordered by frozen name.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn list_thread_skills(
+  db: pog.Connection,
+  thread_id: String,
+) -> Result(pog.Returned(ListThreadSkillsRow), pog.QueryError) {
+  let decoder = {
+    use name <- decode.field(0, decode.string)
+    use source <- decode.field(1, decode.string)
+    use skill_id <- decode.field(2, decode.optional(decode.string))
+    decode.success(ListThreadSkillsRow(name:, source:, skill_id:))
+  }
+
+  "-- All frozen skill bindings for one thread, ordered by frozen name.
+select
+  name,
+  source,
+  skill_id
+from thread_skill
+where thread_id = $1
+order by name asc
+"
+  |> pog.query
+  |> pog.parameter(pog.text(thread_id))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -4810,6 +5210,16 @@ returning account.id
   |> pog.execute(db)
 }
 
+/// A row you get from running the `update_bot` query
+/// defined in `./src/nexus/store/sql/update_bot.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type UpdateBotRow {
+  UpdateBotRow(id: String)
+}
+
 /// Full-metadata bot update (the registry merges the PATCH onto the row
 /// first, so this is a plain replace). `system_prompt` rides the ''
 /// sentinel for NULL = global default (see insert_bot.sql). `tools` rides
@@ -4821,6 +5231,10 @@ returning account.id
 /// `workspace_mode` ($11), `workspace_net` ($12), `workspace_domains` ($13):
 /// per-bot workspace sharing and network egress policy.
 /// `mcp_servers` ($14): whole MCP server names enabled for this bot.
+/// `skill_mode` ($15): 'selected' or 'all'.
+/// `db_skill_ids` ($16): DB skill ids (`sk<N>`) linked in `bot_skill`.
+/// `static_skills` ($17): JSON array of `{"source":"builtin"|"disk","name":"..."}`
+/// linked in `bot_static_skill`.
 /// `updated_at` is server-side now(), like the provider/thread metadata
 /// writes.
 ///
@@ -4843,8 +5257,14 @@ pub fn update_bot(
   arg_12: String,
   arg_13: List(String),
   arg_14: List(String),
-) -> Result(pog.Returned(Nil), pog.QueryError) {
-  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+  arg_15: String,
+  arg_16: List(String),
+  arg_17: Json,
+) -> Result(pog.Returned(UpdateBotRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    decode.success(UpdateBotRow(id:))
+  }
 
   "-- Full-metadata bot update (the registry merges the PATCH onto the row
 -- first, so this is a plain replace). `system_prompt` rides the ''
@@ -4857,23 +5277,51 @@ pub fn update_bot(
 -- `workspace_mode` ($11), `workspace_net` ($12), `workspace_domains` ($13):
 -- per-bot workspace sharing and network egress policy.
 -- `mcp_servers` ($14): whole MCP server names enabled for this bot.
+-- `skill_mode` ($15): 'selected' or 'all'.
+-- `db_skill_ids` ($16): DB skill ids (`sk<N>`) linked in `bot_skill`.
+-- `static_skills` ($17): JSON array of `{\"source\":\"builtin\"|\"disk\",\"name\":\"...\"}`
+-- linked in `bot_static_skill`.
 -- `updated_at` is server-side now(), like the provider/thread metadata
 -- writes.
-update bot set
-  name = $2,
-  description = $3,
-  provider_id = $4,
-  model = $5,
-  system_prompt = nullif($6, ''),
-  tools = case when $8::boolean then null else $7::text[] end,
-  mcp_servers = $14::text[],
-  allow_inbound = $9::boolean,
-  context_window = nullif($10::int, 0),
-  workspace_mode = $11,
-  workspace_net = $12,
-  workspace_domains = $13::text[],
-  updated_at = now()
-where id = $1
+with updated as (
+  update bot set
+    name = $2,
+    description = $3,
+    provider_id = $4,
+    model = $5,
+    system_prompt = nullif($6, ''),
+    tools = case when $8::boolean then null else $7::text[] end,
+    mcp_servers = $14::text[],
+    allow_inbound = $9::boolean,
+    context_window = nullif($10::int, 0),
+    workspace_mode = $11,
+    workspace_net = $12,
+    workspace_domains = $13::text[],
+    skill_mode = $15,
+    updated_at = now()
+  where id = $1
+  returning id
+),
+del_db as (
+  delete from bot_skill
+  where bot_id in (select id from updated)
+),
+del_static as (
+  delete from bot_static_skill
+  where bot_id in (select id from updated)
+),
+ins_db as (
+  insert into bot_skill (bot_id, skill_id)
+  select updated.id, s.skill_id
+  from updated, unnest($16::text[]) as s(skill_id)
+),
+ins_static as (
+  insert into bot_static_skill (bot_id, source, name)
+  select updated.id, s.source, s.name
+  from updated,
+       json_to_recordset($17::json) as s(source text, name text)
+)
+select id from updated
 "
   |> pog.query
   |> pog.parameter(pog.text(id))
@@ -4890,6 +5338,9 @@ where id = $1
   |> pog.parameter(pog.text(arg_12))
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_13))
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_14))
+  |> pog.parameter(pog.text(arg_15))
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_16))
+  |> pog.parameter(pog.text(json.to_string(arg_17)))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -4989,6 +5440,51 @@ where id = $1
   |> pog.parameter(pog.bytea(arg_5))
   |> pog.parameter(pog.int(arg_6))
   |> pog.parameter(pog.bool(arg_7))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `update_skill` query
+/// defined in `./src/nexus/store/sql/update_skill.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type UpdateSkillRow {
+  UpdateSkillRow(id: String)
+}
+
+/// Full-metadata skill update (the registry merges the PATCH first).
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn update_skill(
+  db: pog.Connection,
+  id: String,
+  arg_2: String,
+  arg_3: String,
+  arg_4: String,
+) -> Result(pog.Returned(UpdateSkillRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    decode.success(UpdateSkillRow(id:))
+  }
+
+  "-- Full-metadata skill update (the registry merges the PATCH first).
+update skill set
+  name = $2,
+  description = $3,
+  body = $4,
+  updated_at = now()
+where id = $1
+returning id
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.text(arg_3))
+  |> pog.parameter(pog.text(arg_4))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }

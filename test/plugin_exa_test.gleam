@@ -180,6 +180,7 @@ pub fn boot_mounts_exa_search_and_executes_test() {
       delivery: None,
       environment: None,
       call_context: tool_provider.empty_call_context(),
+      skills: option.None,
     )
   let assert Ok(content) = spec.run(ctx, "{\"query\":\"gleam\"}")
   should.be_true(string.contains(content, "\"title\":\"Gleam\""))

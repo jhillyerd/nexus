@@ -198,6 +198,7 @@ pub fn catalog_enumerates_compiled_and_plugin_tools_test() {
     "nexus_example__echo",
     "nexus_example__raw",
     "read_file",
+    "read_skill",
     "web_fetch",
     "write_file",
   ])
@@ -247,6 +248,7 @@ fn run_toolset_codemode(
       delivery: option.None,
       environment: option.None,
       call_context: tool_provider.empty_call_context(),
+      skills: option.None,
     ),
     arguments,
   )
@@ -292,6 +294,7 @@ pub fn bot_message_without_delivery_ctx_errors_test() {
         delivery: option.None,
         environment: option.None,
         call_context: tool_provider.empty_call_context(),
+        skills: option.None,
       ),
       "{\"to\":\"x\",\"text\":\"y\"}",
     )
@@ -395,6 +398,7 @@ pub fn list_bots_without_delivery_ctx_errors_test() {
         delivery: option.None,
         environment: option.None,
         call_context: tool_provider.empty_call_context(),
+        skills: option.None,
       ),
       "{}",
     )
@@ -490,6 +494,7 @@ fn with_fake_delivery_list_bots(
       cancel: process.new_subject(),
       environment: option.None,
       call_context: tool_provider.empty_call_context(),
+      skills: option.None,
       delivery: option.Some(delivery.Delivery(
         thread_id: "s9",
         bot_id: "b1",
@@ -542,6 +547,7 @@ pub fn env_tool_without_handle_errors_test() {
         delivery: option.None,
         environment: option.None,
         call_context: tool_provider.empty_call_context(),
+        skills: option.None,
       ),
       "{\"target\":\"workspace\",\"command\":\"echo hi\"}",
     )

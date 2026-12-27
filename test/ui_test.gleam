@@ -110,6 +110,7 @@ fn new_model() -> ui.Model {
       plugins: process.new_subject(),
       mcp: process.new_subject(),
       projects: process.new_subject(),
+      skills: process.new_subject(),
       models_timeout_ms: 60_000,
       thread: None,
       settings_tab: None,
@@ -131,6 +132,7 @@ fn new_model_with_thread(id: Option(String)) -> ui.Model {
       plugins: process.new_subject(),
       mcp: process.new_subject(),
       projects: process.new_subject(),
+      skills: process.new_subject(),
       models_timeout_ms: 60_000,
       thread: id,
       settings_tab: None,
@@ -159,6 +161,7 @@ fn summary(id: String, streaming: Bool) -> thread.ThreadSummary {
     project_slug: None,
     read_only: False,
     toolset: [],
+    skills: [],
     message_count: 0,
     streaming: streaming,
     created_at: 0,
@@ -1739,6 +1742,7 @@ fn meta_summary(
     project_slug: None,
     read_only: False,
     toolset: [],
+    skills: [],
     message_count: 2,
     streaming: False,
     created_at: last_active_at,
@@ -2430,7 +2434,17 @@ pub fn settings_tab_switch_stands_forms_down_test() {
   let with_bot_edit =
     step(
       base,
-      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          "b1",
+          "p1",
+          "smart",
+          None,
+          [],
+          bot.SkillsSelected,
+          [],
+        ),
+      ),
     )
   with_bot_edit.settings.bot_edit |> should.equal(Some("b1"))
   assert_settings_transients_down(step(with_bot_edit, providers))
@@ -2878,7 +2892,17 @@ pub fn bot_edit_model_combobox_scopes_to_bot_provider_test() {
     |> step(ui.BotsLoaded([bot_row("b1", "Writer", "", None)]))
     |> step(ui.SettingsToggled)
     |> step(
-      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          "b1",
+          "p1",
+          "smart",
+          None,
+          [],
+          bot.SkillsSelected,
+          [],
+        ),
+      ),
     )
   model.settings.bot_alias_provider |> should.equal(option.Some("p1"))
 
@@ -3466,6 +3490,7 @@ pub fn meta_updated_refreshes_sidebar_test() {
         plugins: stub_plugins(),
         mcp: stub_mcp(),
         projects: stub_projects(),
+        skills: process.new_subject(),
         models_timeout_ms: 60_000,
         thread: None,
         settings_tab: None,
@@ -3543,6 +3568,7 @@ pub fn send_moves_previous_day_row_into_today_immediately_test() {
         toolset: thread_registry.plain_entries(
           tools.default_names(test_config()),
         ),
+        skills: [],
         workspace_root: None,
         workspaces: None,
         roster: None,
@@ -3627,6 +3653,7 @@ pub fn send_moves_previous_day_row_into_today_immediately_test() {
         plugins: stub_plugins(),
         mcp: stub_mcp(),
         projects: stub_projects(),
+        skills: process.new_subject(),
         models_timeout_ms: 60_000,
         thread: Some("s-old"),
         settings_tab: None,
@@ -3736,6 +3763,7 @@ pub fn connect_with_configured_provider_never_notes_no_provider_test() {
         plugins: stub_plugins(),
         mcp: stub_mcp(),
         projects: stub_projects(),
+        skills: process.new_subject(),
         models_timeout_ms: 60_000,
         thread: None,
         settings_tab: None,
@@ -3771,6 +3799,7 @@ fn unused_turn_runner(
   _delivery,
   _environment,
   _call_context,
+  _skills,
   _on_event,
 ) -> thread.TurnOutcome {
   thread.StreamErrored("no turn expected in this test")
@@ -3787,6 +3816,7 @@ fn parked_runner(
   _delivery,
   _environment,
   _call_context,
+  _skills,
   _on_event,
 ) -> thread.TurnOutcome {
   let selector =
@@ -3806,6 +3836,7 @@ fn leak_runner(
   _delivery,
   _environment,
   _call_context,
+  _skills,
   on_event: fn(loop.LoopEvent) -> Nil,
 ) -> thread.TurnOutcome {
   on_event(loop.StreamEvent(openai.TokenDelta("LEAK-TOKEN")))
@@ -3919,6 +3950,7 @@ pub fn thread_switch_drops_left_thread_stream_test() {
         plugins: stub_plugins(),
         mcp: stub_mcp(),
         projects: stub_projects(),
+        skills: process.new_subject(),
         models_timeout_ms: 60_000,
         thread: Some(a.id),
         settings_tab: None,
@@ -4020,6 +4052,7 @@ pub fn meta_updated_from_other_thread_refreshes_sidebar_test() {
         plugins: stub_plugins(),
         mcp: stub_mcp(),
         projects: stub_projects(),
+        skills: process.new_subject(),
         models_timeout_ms: 60_000,
         thread: Some(a.id),
         settings_tab: None,
@@ -4089,6 +4122,8 @@ fn new_thread(provider_id: String, model: String) -> thread_registry.NewThread {
     workspace_mode: bot.WorkspaceThread,
     workspace_net: bot.NetNone,
     workspace_domains: [],
+    skill_mode: bot.SkillsSelected,
+    skill_ids: [],
   )
 }
 
@@ -4165,6 +4200,7 @@ fn test_config() -> config.Config {
     session_ttl_days: 30,
     secure_cookies: False,
     public_url: None,
+    skill_max_bytes: 65_536,
   )
 }
 
@@ -4249,6 +4285,8 @@ fn bot_row(
     workspace_mode: bot.WorkspaceThread,
     workspace_net: bot.NetNone,
     workspace_domains: [],
+    skill_mode: bot.SkillsSelected,
+    skill_ids: [],
   )
 }
 
@@ -4319,7 +4357,17 @@ pub fn view_settings_bots_section_test() {
     |> step(ui.BotsLoaded([bot_row("b1", "Writer", "", Some("be terse"))]))
     |> step(ui.SettingsToggled)
     |> step(
-      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          "b1",
+          "p1",
+          "smart",
+          None,
+          [],
+          bot.SkillsSelected,
+          [],
+        ),
+      ),
     )
     |> view_string
   should.be_true(string.contains(editing, ">Edit bot<"))
@@ -4429,6 +4477,8 @@ pub fn view_settings_bots_tools_display_test() {
           "smart",
           Some(["http_fetch"]),
           [],
+          bot.SkillsSelected,
+          [],
         ),
       ),
     )
@@ -4450,7 +4500,17 @@ pub fn view_settings_bots_tools_display_test() {
     )
     |> step(ui.SettingsToggled)
     |> step(
-      ui.Settings(ui_settings.BotEditToggled("b2", "p1", "smart", Some([]), [])),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          "b2",
+          "p1",
+          "smart",
+          Some([]),
+          [],
+          bot.SkillsSelected,
+          [],
+        ),
+      ),
     )
     |> view_string
   should.be_true(string.contains(editing_chat_only, ">Custom tools<"))
@@ -4514,7 +4574,15 @@ pub fn view_settings_bots_tool_picker_test() {
     |> step(ui.SettingsToggled)
   let open_b1 =
     ui.Settings(
-      ui_settings.BotEditToggled("b1", "p1", "smart", Some(["http_fetch"]), []),
+      ui_settings.BotEditToggled(
+        "b1",
+        "p1",
+        "smart",
+        Some(["http_fetch"]),
+        [],
+        bot.SkillsSelected,
+        [],
+      ),
     )
 
   // The settled picker: four catalog boxes, the Custom switch (ON —
@@ -4574,6 +4642,8 @@ pub fn view_settings_bots_tool_picker_test() {
           "p1",
           "smart",
           Some(["http_fetch", "<script>alert(2)</script>"]),
+          [],
+          bot.SkillsSelected,
           [],
         ),
       ),
@@ -4693,6 +4763,8 @@ pub fn view_settings_bots_tool_picker_groups_and_escapes_test() {
           "p1",
           "smart",
           Some(["web_fetch", "removed__tool"]),
+          [],
+          bot.SkillsSelected,
           [],
         ),
       ),
@@ -4835,6 +4907,7 @@ pub fn bot_picker_submit_roundtrip_test() {
         plugins: stub_plugins(),
         mcp: stub_mcp(),
         projects: stub_projects(),
+        skills: process.new_subject(),
         models_timeout_ms: 60_000,
         thread: None,
         settings_tab: None,
@@ -4991,6 +5064,8 @@ pub fn settings_inbound_toggle_runtime_round_trip_test() {
             workspace_mode: bot.WorkspaceThread,
             workspace_net: bot.NetNone,
             workspace_domains: [],
+            skill_mode: bot.SkillsSelected,
+            skill_ids: [],
           ),
         )
       },
@@ -5852,6 +5927,7 @@ fn boot_create_runtime(
         plugins: stub_plugins(),
         mcp: stub_mcp(),
         projects: stub_projects(),
+        skills: process.new_subject(),
         models_timeout_ms: 60_000,
         thread: None,
         settings_tab: None,
@@ -5920,6 +5996,8 @@ pub fn create_worker_lands_off_list_alias_and_runtime_stays_live_test() {
             workspace_mode: bot.WorkspaceThread,
             workspace_net: bot.NetNone,
             workspace_domains: [],
+            skill_mode: bot.SkillsSelected,
+            skill_ids: [],
           ),
         )
       },
@@ -5988,6 +6066,8 @@ pub fn create_from_bot_worker_lands_provenance_test() {
             workspace_mode: bot.WorkspaceThread,
             workspace_net: bot.NetNone,
             workspace_domains: [],
+            skill_mode: bot.SkillsSelected,
+            skill_ids: [],
           ),
         )
       },
@@ -6045,6 +6125,8 @@ pub fn create_worker_crash_releases_guard_test() {
             workspace_mode: bot.WorkspaceThread,
             workspace_net: bot.NetNone,
             workspace_domains: [],
+            skill_mode: bot.SkillsSelected,
+            skill_ids: [],
           ),
         )
       },
@@ -7228,6 +7310,8 @@ pub fn settings_enter_and_tab_switch_sync_other_session_changes_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
 
@@ -7318,6 +7402,8 @@ pub fn first_run_settings_exit_syncs_other_session_chat_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
   let assert Ok(_) =
@@ -7338,6 +7424,8 @@ pub fn first_run_settings_exit_syncs_other_session_chat_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
 
@@ -7429,6 +7517,8 @@ pub fn bot_edit_toggle_refreshes_bots_from_other_session_test() {
         workspace_mode: None,
         workspace_net: None,
         workspace_domains: None,
+        skill_mode: option.None,
+        skill_ids: option.None,
       ),
     )
 
@@ -7444,6 +7534,8 @@ pub fn bot_edit_toggle_refreshes_bots_from_other_session_test() {
           store_mock.fixture_provider_id,
           "alias-1",
           None,
+          [],
+          bot.SkillsSelected,
           [],
         ),
       ),
@@ -7501,13 +7593,25 @@ pub fn bot_edit_sync_respects_local_edits_and_remote_delete_test() {
       workspace_mode: bot.WorkspaceThread,
       workspace_net: bot.NetNone,
       workspace_domains: [],
+      skill_mode: bot.SkillsSelected,
+      skill_ids: [],
     )
   // Opening arms sync, then user flips Custom ON and ticks `http_fetch`
   // before `BotsLoaded` arrives -> local choice must win.
   let edited =
     new_model()
     |> step(
-      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          "b1",
+          "p1",
+          "smart",
+          None,
+          [],
+          bot.SkillsSelected,
+          [],
+        ),
+      ),
     )
     |> step(ui.Settings(ui_settings.BotToolsCustomToggled))
     |> step(ui.Settings(ui_settings.BotToolToggled("http_fetch")))
@@ -7520,7 +7624,17 @@ pub fn bot_edit_sync_respects_local_edits_and_remote_delete_test() {
   let vanished =
     new_model()
     |> step(
-      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          "b1",
+          "p1",
+          "smart",
+          None,
+          [],
+          bot.SkillsSelected,
+          [],
+        ),
+      ),
     )
     |> step(ui.BotsLoaded([]))
   vanished.settings.bot_edit |> should.equal(None)
@@ -7952,6 +8066,8 @@ pub fn bot_settings_workspace_policy_fields_summary_and_validation_test() {
       workspace_mode: bot.WorkspaceBot,
       workspace_net: bot.NetProxy,
       workspace_domains: ["api.github.com", "*.pypi.org"],
+      skill_mode: bot.SkillsSelected,
+      skill_ids: [],
     )
   let list_model =
     new_model()
@@ -8315,7 +8431,17 @@ pub fn bot_forms_stay_open_and_highlight_invalid_field_test() {
   let editing =
     step(
       model,
-      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          "b1",
+          "p1",
+          "smart",
+          None,
+          [],
+          bot.SkillsSelected,
+          [],
+        ),
+      ),
     )
     |> step(
       ui.Settings(ui_settings.BotEditSubmitted(
@@ -9804,7 +9930,17 @@ pub fn settings_wave1_bot_tabbed_dialog_and_workspace_fields_test() {
     |> step(ui.SettingsToggled)
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
     |> step(
-      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          "b1",
+          "p1",
+          "smart",
+          None,
+          [],
+          bot.SkillsSelected,
+          [],
+        ),
+      ),
     )
   let edit_html = view_string(edit_open)
   should_contain(
@@ -10010,7 +10146,17 @@ pub fn settings_wave2_generation_keys_reset_on_cancel_save_and_tab_switch_test()
   let b_open =
     p_tabbed
     |> step(
-      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          "b1",
+          "p1",
+          "smart",
+          None,
+          [],
+          bot.SkillsSelected,
+          [],
+        ),
+      ),
     )
     |> step(ui.Settings(ui_settings.BotModelChanged("draft-model")))
   b_open.settings.edit_bot_gen |> should.equal(0)
@@ -10056,7 +10202,17 @@ pub fn settings_wave2_generation_keys_reset_on_cancel_save_and_tab_switch_test()
   let b_saved =
     b_cancelled
     |> step(
-      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          "b1",
+          "p1",
+          "smart",
+          None,
+          [],
+          bot.SkillsSelected,
+          [],
+        ),
+      ),
     )
     |> step(
       ui.Settings(ui_settings.BotEditSubmitted(
@@ -10079,7 +10235,17 @@ pub fn settings_wave2_generation_keys_reset_on_cancel_save_and_tab_switch_test()
   let b_tabbed =
     b_saved
     |> step(
-      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          "b1",
+          "p1",
+          "smart",
+          None,
+          [],
+          bot.SkillsSelected,
+          [],
+        ),
+      ),
     )
     |> step(ui.Settings(ui_settings.BotModelChanged("abandoned")))
     // Dirty dialog: the switch arms the discard confirm (Wave 6 F1);
@@ -10116,7 +10282,17 @@ pub fn settings_wave2_generation_keys_reset_on_cancel_save_and_tab_switch_test()
   let stood_down =
     p_tabbed
     |> step(
-      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          "b1",
+          "p1",
+          "smart",
+          None,
+          [],
+          bot.SkillsSelected,
+          [],
+        ),
+      ),
     )
     |> step(
       ui.Settings(ui_settings.BotDialogTabSelected(ui_settings.BotWorkspaceTab)),
@@ -10510,7 +10686,15 @@ pub fn settings_wave3_custom_tools_safety_test() {
     base
     |> step(
       ui.Settings(
-        ui_settings.BotEditToggled("b-chat", "p1", "smart", Some([]), []),
+        ui_settings.BotEditToggled(
+          "b-chat",
+          "p1",
+          "smart",
+          Some([]),
+          [],
+          bot.SkillsSelected,
+          [],
+        ),
       ),
     )
     |> step(ui.Settings(ui_settings.BotToolsLoaded(catalog)))
@@ -10530,6 +10714,8 @@ pub fn settings_wave3_custom_tools_safety_test() {
           "p1",
           "smart",
           Some(["web_fetch", "retired_tool"]),
+          [],
+          bot.SkillsSelected,
           [],
         ),
       ),
@@ -10657,7 +10843,17 @@ pub fn settings_wave3_visible_labels_for_all_inputs_test() {
     base
     |> step(ui.Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
     |> step(
-      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", Some([]), [])),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          "b1",
+          "p1",
+          "smart",
+          Some([]),
+          [],
+          bot.SkillsSelected,
+          [],
+        ),
+      ),
     )
     |> step(ui.Settings(ui_settings.BotToolsFetchFailed))
     |> view_string
@@ -10976,7 +11172,15 @@ pub fn settings_wave3_copy_clarity_use_context_window_and_workspace_gc_test() {
     base
     |> step(
       ui.Settings(
-        ui_settings.BotEditToggled("b-iso", "p1", "qwen-32b", None, []),
+        ui_settings.BotEditToggled(
+          "b-iso",
+          "p1",
+          "qwen-32b",
+          None,
+          [],
+          bot.SkillsSelected,
+          [],
+        ),
       ),
     )
     |> step(ui.Settings(ui_settings.BotContextWindowApplied(131_072)))
@@ -11100,7 +11304,17 @@ pub fn settings_wave4_combobox_aria_and_live_regions_test() {
     |> step(ui.BotsLoaded([bot_row("b1", "Writer", "", None)]))
     |> step(ui.SettingsToggled)
     |> step(
-      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          "b1",
+          "p1",
+          "smart",
+          None,
+          [],
+          bot.SkillsSelected,
+          [],
+        ),
+      ),
     )
     |> step(
       ui.Settings(
@@ -11276,6 +11490,8 @@ pub fn settings_wave5_mono_meta_chips_badge_and_required_test() {
       ..bot_row("b-px", "Proxied bot", "", None),
       workspace_net: bot.NetProxy,
       workspace_domains: ["api.github.com"],
+      skill_mode: bot.SkillsSelected,
+      skill_ids: [],
     )
   let windowed_bot =
     bot.Bot(
@@ -11348,7 +11564,17 @@ pub fn settings_wave5_mono_meta_chips_badge_and_required_test() {
   let edit_bot_html =
     model_base
     |> step(
-      ui.Settings(ui_settings.BotEditToggled("b-cw", "p1", "smart", None, [])),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          "b-cw",
+          "p1",
+          "smart",
+          None,
+          [],
+          bot.SkillsSelected,
+          [],
+        ),
+      ),
     )
     |> view_string
   required_field(edit_bot_html, "bot-name-b-cw") |> should.be_true
@@ -11500,14 +11726,34 @@ pub fn settings_wave6_bot_edit_discard_replay_test() {
     |> step(ui.BotsLoaded([bot_row("b1", "Helper", "", None)]))
     |> step(ui.SettingsToggled)
     |> step(
-      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          "b1",
+          "p1",
+          "smart",
+          None,
+          [],
+          bot.SkillsSelected,
+          [],
+        ),
+      ),
     )
     |> step(ui.Settings(ui_settings.DialogTouched))
 
   let armed =
     step(
       base,
-      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          "b1",
+          "p1",
+          "smart",
+          None,
+          [],
+          bot.SkillsSelected,
+          [],
+        ),
+      ),
     )
   armed.settings.bot_edit |> should.equal(Some("b1"))
   let replayed = step(armed, ui.Settings(ui_settings.DiscardConfirmed))
@@ -11534,10 +11780,30 @@ pub fn settings_wave6_bot_edit_discard_replay_test() {
         )
         |> step(ui.SettingsToggled)
         |> step(
-          ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+          ui.Settings(
+            ui_settings.BotEditToggled(
+              "b1",
+              "p1",
+              "smart",
+              None,
+              [],
+              bot.SkillsSelected,
+              [],
+            ),
+          ),
         )
         |> step(ui.Settings(ui_settings.DialogTouched)),
-      ui.Settings(ui_settings.BotEditToggled("b2", "p2", "fast", None, [])),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          "b2",
+          "p2",
+          "fast",
+          None,
+          [],
+          bot.SkillsSelected,
+          [],
+        ),
+      ),
     )
   armed2.settings.bot_edit |> should.equal(Some("b2"))
   armed2.settings.discard_pending |> should.be_none
@@ -11684,6 +11950,7 @@ pub fn provider_references_ask_matches_delete_guard_test() {
         toolset: thread_registry.plain_entries(
           tools.default_names(test_config()),
         ),
+        skills: [],
         workspace_root: None,
         workspaces: None,
         roster: None,
@@ -11728,6 +11995,8 @@ pub fn provider_references_ask_matches_delete_guard_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
   provider_registry.references(providers, store_mock.fixture_provider_id)
@@ -11807,7 +12076,17 @@ pub fn settings_wave7_workspace_tab_badge_test() {
     |> step(ui.BotsLoaded([bot_row("b1", "Helper", "", None)]))
     |> step(ui.SettingsToggled)
     |> step(
-      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          "b1",
+          "p1",
+          "smart",
+          None,
+          [],
+          bot.SkillsSelected,
+          [],
+        ),
+      ),
     )
     |> step(ui.Settings(ui_settings.BotWorkspaceNetPicked(bot.NetHost)))
     |> view_string
@@ -11881,7 +12160,17 @@ pub fn settings_wave7_provider_dialog_summary_test() {
     |> step(ui.BotsLoaded([bot_row("b1", "Helper", "", None)]))
     |> step(ui.SettingsToggled)
     |> step(
-      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          "b1",
+          "p1",
+          "smart",
+          None,
+          [],
+          bot.SkillsSelected,
+          [],
+        ),
+      ),
     )
     |> view_string
   should_contain(
@@ -11899,7 +12188,17 @@ pub fn settings_wave7_dialog_tab_data_attribute_test() {
     |> step(ui.BotsLoaded([bot_row("b1", "Helper", "", None)]))
     |> step(ui.SettingsToggled)
     |> step(
-      ui.Settings(ui_settings.BotEditToggled("b1", "p1", "smart", None, [])),
+      ui.Settings(
+        ui_settings.BotEditToggled(
+          "b1",
+          "p1",
+          "smart",
+          None,
+          [],
+          bot.SkillsSelected,
+          [],
+        ),
+      ),
     )
   view_string(open_edit)
   |> should_contain("data-tab=\"general\"")
@@ -12438,6 +12737,7 @@ pub fn settings_plugins_errors_refresh_bot_catalog_and_hostile_text_test() {
       process.new_subject(),
       process.new_subject(),
       process.new_subject(),
+      process.new_subject(),
       1000,
     )
   after_toggle.bot_tools |> should.equal(ui_settings.ToolCatalogIdle)
@@ -12664,6 +12964,7 @@ pub fn settings_mcp_tab_renders_crud_dialogs_and_hostile_text_test() {
       ui_settings.McpToggled("github", False, Ok(github)),
       test_admin_principal(),
       store_mock.seam(store_mock.start()),
+      process.new_subject(),
       process.new_subject(),
       process.new_subject(),
       process.new_subject(),
@@ -12916,6 +13217,7 @@ pub fn settings_mcp_http_form_parsing_and_validation_test() {
       process.new_subject(),
       process.new_subject(),
       process.new_subject(),
+      process.new_subject(),
       1000,
     )
   after_add.mcp_open |> should.equal(False)
@@ -12974,6 +13276,7 @@ pub fn settings_mcp_http_form_parsing_and_validation_test() {
       ui_settings.McpUpdated("remote_http", Ok(remote_http)),
       test_admin_principal(),
       store_mock.seam(store_mock.start()),
+      process.new_subject(),
       process.new_subject(),
       process.new_subject(),
       process.new_subject(),
@@ -13249,6 +13552,7 @@ pub fn settings_mcp_oauth_ui_flows_and_no_secret_leak_test() {
       process.new_subject(),
       process.new_subject(),
       process.new_subject(),
+      process.new_subject(),
       1000,
     )
   after_req.pending_op
@@ -13268,6 +13572,7 @@ pub fn settings_mcp_oauth_ui_flows_and_no_secret_leak_test() {
       ),
       test_admin_principal(),
       store_mock.seam(store_mock.start()),
+      process.new_subject(),
       process.new_subject(),
       process.new_subject(),
       process.new_subject(),
@@ -13295,6 +13600,7 @@ pub fn settings_mcp_oauth_ui_flows_and_no_secret_leak_test() {
       plugins: process.new_subject(),
       mcp: process.new_subject(),
       projects: process.new_subject(),
+      skills: process.new_subject(),
       models_timeout_ms: 60_000,
       thread: None,
       settings_tab: Some(ui_settings.McpTab),
@@ -13319,6 +13625,7 @@ pub fn settings_mcp_oauth_ui_flows_and_no_secret_leak_test() {
       plugins: process.new_subject(),
       mcp: process.new_subject(),
       projects: process.new_subject(),
+      skills: process.new_subject(),
       models_timeout_ms: 60_000,
       thread: None,
       settings_tab: Some(ui_settings.McpTab),
@@ -13412,10 +13719,18 @@ pub fn settings_bot_mcp_server_toggles_test() {
     list_model
     |> step(
       ui.Settings(
-        ui_settings.BotEditToggled("b1", "p1", "smart", None, [
-          "github",
-          "removed-srv",
-        ]),
+        ui_settings.BotEditToggled(
+          "b1",
+          "p1",
+          "smart",
+          None,
+          [
+            "github",
+            "removed-srv",
+          ],
+          bot.SkillsSelected,
+          [],
+        ),
       ),
     )
   let html = view_string(model)
@@ -13471,7 +13786,15 @@ pub fn settings_bot_mcp_server_toggles_test() {
     |> step(ui.McpLoaded(1, [github]))
     |> step(
       ui.Settings(
-        ui_settings.BotEditToggled("b2", "p1", "smart", Some([]), ["github"]),
+        ui_settings.BotEditToggled(
+          "b2",
+          "p1",
+          "smart",
+          Some([]),
+          ["github"],
+          bot.SkillsSelected,
+          [],
+        ),
       ),
     )
     |> view_string
@@ -13492,7 +13815,15 @@ pub fn settings_bot_mcp_server_toggles_test() {
     |> step(ui.SettingsToggled)
     |> step(
       ui.Settings(
-        ui_settings.BotEditToggled("b1", "p1", "smart", None, ["github"]),
+        ui_settings.BotEditToggled(
+          "b1",
+          "p1",
+          "smart",
+          None,
+          ["github"],
+          bot.SkillsSelected,
+          [],
+        ),
       ),
     )
     |> view_string
@@ -13508,7 +13839,15 @@ pub fn settings_bot_mcp_server_toggles_test() {
     |> step(ui.McpFailed(1, "MCP registry is unavailable"))
     |> step(
       ui.Settings(
-        ui_settings.BotEditToggled("b1", "p1", "smart", None, ["github"]),
+        ui_settings.BotEditToggled(
+          "b1",
+          "p1",
+          "smart",
+          None,
+          ["github"],
+          bot.SkillsSelected,
+          [],
+        ),
       ),
     )
     |> view_string
@@ -13603,6 +13942,7 @@ fn new_model_with_role(role: auth.Role, username: String) -> ui.Model {
       plugins: process.new_subject(),
       mcp: process.new_subject(),
       projects: process.new_subject(),
+      skills: process.new_subject(),
       models_timeout_ms: 60_000,
       thread: None,
       settings_tab: None,
@@ -13896,6 +14236,7 @@ pub fn settings_shell_remediation_headers_scroll_mobile_nav_and_tokens_test() {
       model.provider_list,
       model.bot_list,
       model.project_list,
+      model.skill_list,
       model.plugin_list,
       model.mcp_list,
       model.account_list,
@@ -13903,6 +14244,7 @@ pub fn settings_shell_remediation_headers_scroll_mobile_nav_and_tokens_test() {
       model.providers_seen,
       model.bots_seen,
       model.projects_seen,
+      model.skills_seen,
       model.plugins_seen,
       model.mcp_seen,
       model.accounts_seen,
@@ -15997,6 +16339,7 @@ pub fn projects_settings_tab_crud_and_hostile_text_test() {
       process.new_subject(),
       process.new_subject(),
       process.new_subject(),
+      process.new_subject(),
       1000,
     )
   after_create.projects_open |> should.equal(False)
@@ -16042,6 +16385,7 @@ pub fn projects_settings_tab_crud_and_hostile_text_test() {
       ui_settings.ProjectDeletedOk("launch-q3", "Launch Q3"),
       test_admin_principal(),
       store_mock.seam(store_mock.start()),
+      process.new_subject(),
       process.new_subject(),
       process.new_subject(),
       process.new_subject(),
@@ -16093,6 +16437,8 @@ pub fn projects_sidebar_filter_badges_and_compose_picker_test() {
       workspace_mode: bot.WorkspaceThread,
       workspace_net: bot.NetNone,
       workspace_domains: [],
+      skill_mode: bot.SkillsSelected,
+      skill_ids: [],
       created_at: 1_700_000_000,
       updated_at: 1_700_000_000,
     )

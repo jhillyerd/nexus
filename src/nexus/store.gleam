@@ -43,11 +43,13 @@ import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/string
 import glopenai/chat.{type ChatMessage}
 import nexus/auth
 import nexus/bot
 import nexus/node
 import nexus/project
+import nexus/skill
 import nexus/thread
 import nexus/thread/transcript.{type Transcript}
 import nexus/tools.{type ToolsetEntry, ToolsetEntry}
@@ -163,6 +165,10 @@ pub type StoredSummary {
     /// NULL-for-default: plain threads carry the default set, bot
     /// threads the bot-resolved list.
     toolset: List(ToolsetEntry),
+    /// Frozen per-thread skill bindings persisted at creation
+    /// (`docs/plans/skills.md`, Phase 1): maps each frozen name placed into
+    /// `thread.system_prompt` to its `source` and optional DB `skill_id`.
+    skills: List(skill.ThreadSkill),
     /// The RESOLVED workspace root frozen at creation (environments
     /// plan Phase 1): `Some` only on env-carrying threads — hydration
     /// rebuilds the environment handle from it, so a later
@@ -300,6 +306,19 @@ pub type StoredBot =
 /// (`docs/plans/projects.md`, Phase 1).
 pub type StoredProject =
   project.Project
+
+/// A stored Postgres-backed skill row (`docs/plans/skills.md`, Phase 1).
+pub type StoredSkill =
+  skill.StoredSkill
+
+/// Referencing bot count for one static (non-DB) skill in `bot_static_skill`.
+pub type StaticSkillBotCount {
+  StaticSkillBotCount(
+    source: skill.SkillSourceKind,
+    name: String,
+    bot_count: Int,
+  )
+}
 
 /// A stored node row — the whole node entity plus its token HASH (no
 /// plaintext secret at rest; plaintext never reaches the store). Shared
@@ -720,6 +739,26 @@ pub type Store {
     /// Revoke (delete) one API key belonging to a specific account. Returns
     /// `Ok(True)` if deleted, `Ok(False)` if missing or owned by another user.
     delete_api_key_for_account: fn(String, String) -> Result(Bool, StoreError),
+    // ---- skill rows (`docs/plans/skills.md`, Phase 1) ----
+    /// Every Postgres-backed skill row, ordered by name then id.
+    list_skills: fn() -> Result(List(StoredSkill), StoreError),
+    /// One Postgres-backed skill row by id (`Error` for unknown ids).
+    get_skill: fn(String) -> Result(StoredSkill, StoreError),
+    /// Persist a new Postgres-backed skill row.
+    insert_skill: fn(StoredSkill) -> Result(Nil, StoreError),
+    /// Full-metadata update of a Postgres-backed skill row. Returns
+    /// `Ok(True)` if updated, `Ok(False)` if missing.
+    update_skill: fn(StoredSkill) -> Result(Bool, StoreError),
+    /// Hard-delete one Postgres-backed skill row (cascades `bot_skill`,
+    /// nulls `thread_skill.skill_id`). Returns `Ok(True)` if deleted,
+    /// `Ok(False)` if missing.
+    delete_skill: fn(String) -> Result(Bool, StoreError),
+    /// Referencing bot counts for static (non-DB) skills in `bot_static_skill`.
+    list_static_skill_bot_counts: fn() ->
+      Result(List(StaticSkillBotCount), StoreError),
+    /// All frozen skill bindings for one thread, ordered by frozen name.
+    list_thread_skills: fn(String) ->
+      Result(List(skill.ThreadSkill), StoreError),
   )
 }
 
@@ -1037,6 +1076,107 @@ pub fn decode_toolset(text: String) -> Result(List(ToolsetEntry), String) {
     Ok(entries) -> Ok(entries)
     Error(_) -> Error("stored toolset manifest is not valid JSON")
   }
+}
+
+// ---------------------------------------------------------------------------
+// Skill transport codecs (`docs/plans/skills.md`, Phase 1)
+// ---------------------------------------------------------------------------
+
+/// Encode frozen `ThreadSkill` bindings as the JSON array `insert_thread`
+/// expects ($26): `[{"name":"...","source":"db"|"builtin"|"disk","skill_id":"sk1"|null}]`.
+pub fn encode_thread_skills(skills: List(skill.ThreadSkill)) -> json.Json {
+  skills
+  |> list.map(fn(s) {
+    let #(source, skill_id) = skill.binding_to_columns(s.binding)
+    json.object([
+      #("name", json.string(s.name)),
+      #("source", json.string(source)),
+      #("skill_id", json.nullable(skill_id, json.string)),
+    ])
+  })
+  |> json.preprocessed_array
+}
+
+/// Decode a stored `thread_skill` aggregate json text (`get_thread` /
+/// `list_summaries`) into `ThreadSkill` entries.
+pub fn decode_thread_skills(
+  text: String,
+) -> Result(List(skill.ThreadSkill), String) {
+  let decoder =
+    decode.list({
+      use name <- decode.field("name", decode.string)
+      use source <- decode.field("source", decode.string)
+      use skill_id <- decode.optional_field(
+        "skill_id",
+        None,
+        decode.optional(decode.string),
+      )
+      decode.success(#(name, source, skill_id))
+    })
+  case json.parse(text, decoder) {
+    Error(_) -> Error("stored thread_skill list is not valid JSON")
+    Ok(rows) ->
+      list.try_map(rows, fn(row) {
+        let #(name, source, skill_id) = row
+        skill.thread_skill_from_columns(name, source, skill_id)
+      })
+  }
+}
+
+/// Partition canonical bot `skill_ids` into `(db_skill_ids, static_skills_json)`
+/// for `insert_bot` / `update_bot`.
+pub fn partition_bot_skills(
+  skill_ids: List(String),
+) -> #(List(String), json.Json) {
+  let #(db_ids, static_entries) =
+    list.fold(skill_ids, #([], []), fn(acc, raw) {
+      let #(dbs, statics) = acc
+      case skill.parse_ref(raw) {
+        Ok(skill.DbRef(id)) -> #([id, ..dbs], statics)
+        Ok(skill.StaticRef(source, name)) -> #(dbs, [#(source, name), ..statics])
+        Error(_) -> acc
+      }
+    })
+  let static_json =
+    static_entries
+    |> list.reverse
+    |> list.map(fn(entry) {
+      let #(source, name) = entry
+      json.object([
+        #("source", json.string(skill.source_kind_to_string(source))),
+        #("name", json.string(name)),
+      ])
+    })
+    |> json.preprocessed_array
+  #(list.reverse(db_ids), static_json)
+}
+
+/// Decode `bot_static_skill` JSON aggregate and combine with `bot_skill` DB IDs
+/// into a canonical sorted `bot.skill_ids` list.
+pub fn merge_bot_skills(
+  db_skill_ids: List(String),
+  static_skills_json: String,
+) -> List(String) {
+  let decoder =
+    decode.list({
+      use source <- decode.field("source", decode.string)
+      use name <- decode.field("name", decode.string)
+      decode.success(#(source, name))
+    })
+  let static_refs = case json.parse(static_skills_json, decoder) {
+    Error(_) -> []
+    Ok(rows) ->
+      list.filter_map(rows, fn(row) {
+        let #(src_str, name) = row
+        case skill.source_kind_from_string(src_str) {
+          Ok(src) -> Ok(skill.format_ref(skill.StaticRef(src, name)))
+          Error(_) -> Error(Nil)
+        }
+      })
+  }
+  list.append(db_skill_ids, static_refs)
+  |> list.unique
+  |> list.sort(string.compare)
 }
 
 fn int_max(a: Int, b: Int) -> Int {

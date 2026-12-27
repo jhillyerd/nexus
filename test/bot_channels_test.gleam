@@ -92,6 +92,7 @@ fn test_config() -> Config {
     session_ttl_days: 30,
     secure_cookies: False,
     public_url: None,
+    skill_max_bytes: 65_536,
   )
 }
 
@@ -197,6 +198,8 @@ fn create_bot(booted: Booted, name: String) -> bot.Bot {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
     )
   created
@@ -225,6 +228,8 @@ fn create_parent_thread(booted: Booted, bot_id: String) -> String {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
       thread.Toolset(
         names: [],
@@ -236,6 +241,7 @@ fn create_parent_thread(booted: Booted, bot_id: String) -> String {
           _delivery,
           _environment,
           _call_context,
+          _skills,
           _on_event,
         ) {
           thread.StreamDone(
@@ -278,7 +284,16 @@ fn create_parent_thread(booted: Booted, bot_id: String) -> String {
 /// gated_runner pattern in thread_test.gleam — a spawned worker cannot
 /// receive on a subject owned by the calling process).
 fn gated_runner(gate_request: Subject(Subject(Nil))) -> thread.TurnRunner {
-  fn(_endpoint, tr, _cancel, _delivery, _environment, _call_context, _on_event) {
+  fn(
+    _endpoint,
+    tr,
+    _cancel,
+    _delivery,
+    _environment,
+    _call_context,
+    _skills,
+    _on_event,
+  ) {
     let gate = process.new_subject()
     process.send(gate_request, gate)
     let _ = process.receive(gate, 30_000)
@@ -843,6 +858,8 @@ pub fn archive_no_cancel_of_parent_turn_test() {
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
       thread.Toolset(
         names: [],

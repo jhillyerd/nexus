@@ -49,6 +49,8 @@ import nexus/llm/provider_registry
 import nexus/node
 import nexus/project.{type Project}
 import nexus/project_registry
+import nexus/skill.{type SkillView}
+import nexus/skill_registry
 import nexus/store
 import nexus/support/rescue
 import nexus/support/timing
@@ -97,6 +99,8 @@ pub type Flags {
     /// The project registry: Settings → Projects CRUD, sidebar filter,
     /// compose-new project picker, and thread/header project badges.
     projects: Subject(project_registry.Msg),
+    /// The skill registry: Settings → Skills CRUD and bot skill picker.
+    skills: Subject(skill_registry.Msg),
     models_timeout_ms: Int,
     thread: Option(String),
     /// Optional initial Settings tab requested via `/?settings=<tab>` (e.g.
@@ -286,6 +290,8 @@ pub type Model {
     mcp: Subject(mcp_registry.Msg),
     /// The project registry subject (see Flags).
     projects: Subject(project_registry.Msg),
+    /// The skill registry subject (see Flags).
+    skills: Subject(skill_registry.Msg),
     /// The shared live-model budget (`thread_create.models_timeout`):
     /// every list_models call this connection makes — the picker
     /// reload, the Settings Test control, the bot-form comboboxes.
@@ -310,6 +316,8 @@ pub type Model {
     /// All non-deleted projects (Settings → Projects, sidebar project
     /// filter, compose-new project picker, and project badge display names).
     project_list: List(Project),
+    /// All skills (DB + built-in read-only) for Settings → Skills and bot picker.
+    skill_list: List(SkillView),
     /// All compiled-in plugins as masked metadata (Settings → Plugins).
     plugin_list: List(PluginInfo),
     /// All configured MCP servers as masked metadata (Settings → MCP).
@@ -386,6 +394,10 @@ pub type Model {
     projects_seen: ui_settings.LoadSeen,
     /// Monotonic generation stamped onto `projects_effect` replies.
     projects_gen: Int,
+    /// The skill list's load lifecycle (Settings → Skills).
+    skills_seen: ui_settings.LoadSeen,
+    /// Monotonic generation stamped onto `skills_effect` replies.
+    skills_gen: Int,
     /// The plugin list's load lifecycle (Settings → Plugins).
     plugins_seen: ui_settings.LoadSeen,
     /// Monotonic generation stamped onto `plugins_effect` replies so out-of-order
@@ -676,6 +688,9 @@ pub type Msg {
   // ---- Projects (docs/plans/completed/projects.md, Phase 4) ----
   ProjectsLoaded(gen: Int, projects: List(Project))
   ProjectsFailed(gen: Int, reason: String)
+  // ---- Skills (`docs/plans/skills.md`, Phase 1) ----
+  SkillsLoaded(gen: Int, skills: List(SkillView))
+  SkillsFailed(gen: Int, reason: String)
   /// Sidebar project filter changed (`All`, `No project`, or specific slug).
   ProjectFilterChanged(ProjectFilter)
   /// Compose-new project picker changed.
@@ -1004,6 +1019,7 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       plugins: flags.plugins,
       mcp: flags.mcp,
       projects: flags.projects,
+      skills: flags.skills,
       store: flags.store,
       models_timeout_ms: flags.models_timeout_ms,
       pair_base: flags.pair_base,
@@ -1011,6 +1027,7 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       provider_list: [],
       bot_list: [],
       project_list: [],
+      skill_list: [],
       plugin_list: [],
       mcp_list: [],
       account_list: [],
@@ -1029,6 +1046,8 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       bots_seen: ui_settings.Loading,
       projects_seen: ui_settings.Loading,
       projects_gen: 0,
+      skills_seen: ui_settings.Loading,
+      skills_gen: 0,
       plugins_seen: ui_settings.Loading,
       plugins_gen: 0,
       mcp_seen: ui_settings.Loading,
@@ -1146,6 +1165,8 @@ fn is_readonly_allowed_msg(msg: Msg) -> Bool {
     | BotsFailed(_)
     | ProjectsLoaded(_, _)
     | ProjectsFailed(_, _)
+    | SkillsLoaded(_, _)
+    | SkillsFailed(_, _)
     | ProjectFilterChanged(_)
     | PluginsLoaded(_, _)
     | PluginsFailed(_, _)
@@ -1270,6 +1291,7 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           providers_effect(model),
           bots_effect(model),
           projects_effect(model),
+          skills_effect(model),
           plugins_effect(model),
           mcp_effect(model),
           threads_effect(model),
@@ -1278,6 +1300,7 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           providers_effect(model),
           bots_effect(model),
           projects_effect(model),
+          skills_effect(model),
           plugins_effect(model),
           mcp_effect(model),
           threads_effect(model),
@@ -1568,6 +1591,50 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         }
       }
 
+    // ---- Skills (`docs/plans/skills.md`, Phase 1) ----
+    SkillsLoaded(gen, skills) ->
+      case gen == model.skills_gen {
+        False -> #(model, effect.none())
+        True -> {
+          let settings_error =
+            clear_surface_error(
+              model.settings_error,
+              ui_settings.load_skills_error_prefix,
+            )
+          #(
+            Model(
+              ..model,
+              skill_list: skills,
+              settings_error: settings_error,
+              skills_seen: ui_settings.Loaded,
+            ),
+            effect.none(),
+          )
+        }
+      }
+
+    SkillsFailed(gen, reason) ->
+      case gen == model.skills_gen {
+        False -> #(model, effect.none())
+        True -> {
+          let text = ui_settings.load_skills_error_prefix <> " " <> reason
+          case model.view {
+            SettingsView -> #(
+              Model(
+                ..model,
+                skills_seen: ui_settings.LoadFailed,
+                settings_error: Some(text),
+              ),
+              effect.none(),
+            )
+            ChatView -> #(
+              Model(..model, skills_seen: ui_settings.LoadFailed),
+              effect.none(),
+            )
+          }
+        }
+      }
+
     ProjectFilterChanged(filter) -> {
       let create_project = case model.selected, model.create_project_touched {
         None, False -> default_create_project(filter, model.project_list)
@@ -1791,6 +1858,7 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               ..model,
               view: SettingsView,
               projects_gen: model.projects_gen + 1,
+              skills_gen: model.skills_gen + 1,
               plugins_gen: model.plugins_gen + 1,
               mcp_gen: model.mcp_gen + 1,
               accounts_gen: model.accounts_gen + 1,
@@ -1814,6 +1882,7 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                 providers_effect(next),
                 bots_effect(next),
                 projects_effect(next),
+                skills_effect(next),
                 plugins_effect(next),
                 mcp_effect(next),
                 accounts_effect(next),
@@ -1939,6 +2008,22 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       #(next, projects_effect(next))
     }
 
+    Settings(ui_settings.LoadRetrySkills) -> {
+      let settings_error =
+        clear_surface_error(
+          model.settings_error,
+          ui_settings.load_skills_error_prefix,
+        )
+      let next =
+        Model(
+          ..model,
+          skills_seen: ui_settings.Retrying,
+          skills_gen: model.skills_gen + 1,
+          settings_error: settings_error,
+        )
+      #(next, skills_effect(next))
+    }
+
     Settings(ui_settings.LoadRetryPlugins) -> {
       let settings_error =
         clear_surface_error(
@@ -2015,6 +2100,7 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         option.is_some(model.settings.last_error)
         || option.is_some(model.settings.bot_last_error)
         || option.is_some(model.settings.project_last_error)
+        || option.is_some(model.settings.skill_last_error)
         || option.is_some(model.settings.plugin_last_error)
         || option.is_some(model.settings.mcp_last_error)
       let #(settings, inner_eff, signals) =
@@ -2028,12 +2114,14 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           model.plugins,
           model.mcp,
           model.projects,
+          model.skills,
           model.models_timeout_ms,
         )
       let next_has_error =
         option.is_some(settings.last_error)
         || option.is_some(settings.bot_last_error)
         || option.is_some(settings.project_last_error)
+        || option.is_some(settings.skill_last_error)
         || option.is_some(settings.plugin_last_error)
         || option.is_some(settings.mcp_last_error)
       let base_settings_error = case prev_had_error && !next_has_error {
@@ -2088,6 +2176,18 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                     ),
                   )
                 #(next, [projects_effect(next), ..effs])
+              }
+              ui_settings.SkillsChanged -> {
+                let next =
+                  Model(
+                    ..model,
+                    skills_gen: model.skills_gen + 1,
+                    settings_error: clear_surface_error(
+                      model.settings_error,
+                      ui_settings.load_skills_error_prefix,
+                    ),
+                  )
+                #(next, [skills_effect(next), ..effs])
               }
               ui_settings.ProjectDeleted(slug) -> {
                 let next =
@@ -4328,6 +4428,23 @@ fn projects_effect(model: Model) -> Effect(Msg) {
   })
 }
 
+/// All skills (DB + built-in read-only) for Settings → Skills and bot picker.
+fn skills_effect(model: Model) -> Effect(Msg) {
+  let skills = model.skills
+  let gen = model.skills_gen
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      case rescue.rescue(fn() { skill_registry.list_skills(skills) }) {
+        Ok(Ok(all)) -> dispatch(SkillsLoaded(gen, all))
+        Ok(Error(error)) ->
+          dispatch(SkillsFailed(gen, skill_registry.describe(error)))
+        Error(_) -> dispatch(SkillsFailed(gen, "skill registry is unavailable"))
+      }
+    })
+    Nil
+  })
+}
+
 /// All compiled-in plugins as masked metadata (Settings → Plugins).
 fn plugins_effect(model: Model) -> Effect(Msg) {
   let plugins = model.plugins
@@ -5328,6 +5445,7 @@ pub fn view(model: Model) -> Element(Msg) {
               model.provider_list,
               model.bot_list,
               model.project_list,
+              model.skill_list,
               model.plugin_list,
               model.mcp_list,
               model.account_list,
@@ -5335,6 +5453,7 @@ pub fn view(model: Model) -> Element(Msg) {
               model.providers_seen,
               model.bots_seen,
               model.projects_seen,
+              model.skills_seen,
               model.plugins_seen,
               model.mcp_seen,
               model.accounts_seen,
@@ -6197,6 +6316,10 @@ fn details_section(model: Model) -> Element(Msg) {
               kv_row("Created", time_stamp(Some(summary.created_at))),
               kv_row("Tools", toolset_chips_view(summary.toolset)),
             ],
+            case summary.skills {
+              [] -> []
+              skills -> [kv_row("Skills", toolset_chips_view(skills))]
+            },
             case summary.tags {
               [] -> []
               tags -> [

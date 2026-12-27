@@ -33,6 +33,8 @@ fn row(id: String, name: String) -> store.StoredBot {
     workspace_mode: bot.WorkspaceThread,
     workspace_net: bot.NetNone,
     workspace_domains: [],
+    skill_mode: bot.SkillsSelected,
+    skill_ids: [],
   )
 }
 
@@ -57,6 +59,7 @@ fn summary(id: String, bot_id: option.Option(String)) -> store.StoredSummary {
     ),
     last_active_at: 1_700_000_000,
     toolset: [],
+    skills: [],
     workspace_root: None,
     workspaces: None,
     roster: None,

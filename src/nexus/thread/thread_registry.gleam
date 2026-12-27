@@ -57,6 +57,7 @@ import nexus/config.{type Config}
 import nexus/llm/openai
 import nexus/project
 import nexus/project_registry
+import nexus/skill
 import nexus/store.{type Store, type StoredSummary}
 import nexus/support/log
 import nexus/support/rescue
@@ -147,6 +148,10 @@ pub type NewThread {
     /// Workspace proxy domain allowlist snapshot stored at creation (used as
     /// fallback if the bot is deleted; live turns resolve current bot config).
     workspace_domains: List(String),
+    /// Skill selection mode copied from the creating bot (`selected` or `all`).
+    skill_mode: bot.SkillMode,
+    /// Canonical skill reference IDs copied from the creating bot.
+    skill_ids: List(String),
   )
 }
 
@@ -451,6 +456,10 @@ type Record {
     workspaces: Option(store.ThreadWorkspaces),
     workspace_net: bot.WorkspaceNet,
     workspace_domains: List(String),
+    /// Frozen per-thread skill bindings (`thread_skill`), retained so live
+    /// plugin/MCP refreshes preserve the `skills_toolset` wrapper and
+    /// summaries expose the frozen skill names.
+    skills: List(skill.ThreadSkill),
   )
 }
 
@@ -475,6 +484,9 @@ type State {
     /// Optional in-memory `web_fetch` document cache seam wired at boot
     /// (isolated OneForOne actor; `None` when disabled or in tests).
     web_fetch_cache: Option(web_fetch_cache.Seam),
+    /// Boot-loaded read-only static `SkillSource`s (e.g. `builtin:nexus` from
+    /// `priv/docs/`), used for thread creation resolution and `SkillLoader`.
+    static_sources: List(skill.SkillSource),
     /// The default toolset's resolved names — the key under which the
     /// boot-built bundle is cached below (as plain entries), and what
     /// plain creates resolve through the cache (the default snapshot
@@ -610,6 +622,36 @@ pub fn start(
   foreign: Dict(String, tools.ForeignServer),
   web_fetch_cache: Option(web_fetch_cache.Seam),
 ) -> actor.StartResult(Subject(Msg)) {
+  start_with_skills(
+    cfg,
+    factory,
+    name,
+    persistence,
+    resolve_provider,
+    bots_name,
+    projects_name,
+    providers,
+    foreign,
+    web_fetch_cache,
+    [],
+  )
+}
+
+/// Like `start`, also wiring boot-loaded read-only static `SkillSource`s
+/// (such as `skill_builtin.builtin_source()` for `priv/docs/`).
+pub fn start_with_skills(
+  cfg: Config,
+  factory: Factory,
+  name: process.Name(Msg),
+  persistence: Store,
+  resolve_provider: ResolveProvider,
+  bots_name: process.Name(bot_registry.Msg),
+  projects_name: Option(process.Name(project_registry.Msg)),
+  providers: tools.ProviderTable,
+  foreign: Dict(String, tools.ForeignServer),
+  web_fetch_cache: Option(web_fetch_cache.Seam),
+  static_sources: List(skill.SkillSource),
+) -> actor.StartResult(Subject(Msg)) {
   // The tool registry is built once, here, from the global config — before
   // any thread exists — so every request any thread of the default toolset
   // ever sends carries the identical (byte-stable) tool schema. The SAME
@@ -648,6 +690,7 @@ pub fn start(
     providers,
     foreign,
     web_fetch_cache,
+    static_sources,
   )
 }
 
@@ -685,6 +728,7 @@ pub fn start_with_toolset(
     providers,
     foreign,
     None,
+    [],
   )
 }
 
@@ -716,6 +760,7 @@ pub fn start_with_toolset_and_projects(
     providers,
     foreign,
     None,
+    [],
   )
 }
 
@@ -732,6 +777,7 @@ fn do_start(
   providers: tools.ProviderTable,
   foreign: Dict(String, tools.ForeignServer),
   web_fetch_cache: Option(web_fetch_cache.Seam),
+  static_sources: List(skill.SkillSource),
 ) -> actor.StartResult(Subject(Msg)) {
   let builder =
     actor.new_with_initialiser(5000, fn(self) {
@@ -754,6 +800,7 @@ fn do_start(
             providers: providers,
             foreign: foreign,
             web_fetch_cache: web_fetch_cache,
+            static_sources: static_sources,
             default_names: default_toolset.names,
             toolsets: dict.from_list([
               #(plain_entries(default_toolset.names), default_toolset),
@@ -829,6 +876,7 @@ fn stored_summary_with_id(id: String) -> StoredSummary {
       created_at: 0,
     ),
     toolset: [],
+    skills: [],
     workspace_root: None,
     workspaces: None,
     workspace_net: bot.NetNone,
@@ -923,37 +971,59 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           // (plugin-api plan Phase 2) turns names → manifest entries,
           // asking mounted MCP servers LIVE — then the entries resolve
           // through the bundle cache.
-          case
-            freeze_entries(
-              state,
-              effective_toolset(state, requested),
-              requested.mcp_servers,
-            )
-          {
+          case resolve_requested_skills(state, requested) {
             Error(reason) -> {
-              process.send(reply, Error(UnknownToolset(reason)))
+              process.send(reply, Error(StartFailed(reason)))
               actor.continue(state)
             }
-            Ok(entries) ->
-              case resolve_entries(state, entries) {
+            Ok(#(skill_bindings, skill_tier1)) ->
+              case
+                freeze_entries(
+                  state,
+                  effective_toolset_with_skills(
+                    state,
+                    requested,
+                    !list.is_empty(skill_bindings),
+                  ),
+                  requested.mcp_servers,
+                )
+              {
                 Error(reason) -> {
                   process.send(reply, Error(UnknownToolset(reason)))
                   actor.continue(state)
                 }
-                Ok(#(state, toolset)) ->
-                  handle_create(state, requested, toolset, entries, reply)
+                Ok(entries) ->
+                  case resolve_entries(state, entries) {
+                    Error(reason) -> {
+                      process.send(reply, Error(UnknownToolset(reason)))
+                      actor.continue(state)
+                    }
+                    Ok(#(state, toolset)) ->
+                      handle_create(
+                        state,
+                        requested,
+                        toolset,
+                        entries,
+                        skill_bindings,
+                        skill_tier1,
+                        reply,
+                      )
+                  }
               }
           }
       }
 
     CreateWithToolset(requested, toolset, reply) ->
-      // Injected bundle, no cache consult — the entries persisted are
-      // its plain names (a test bundle carries no foreign schemas).
+      // Injected bundle = "use THIS one" verbatim: skip skill resolution on
+      // this test seam so no thread_skill rows or <available_skills> block
+      // can advertise a `read_skill` tool that the injected bundle omits.
       handle_create(
         state,
         requested,
         toolset,
         plain_entries(toolset.names),
+        [],
+        [],
         reply,
       )
 
@@ -1006,6 +1076,59 @@ fn effective_toolset(state: State, requested: NewThread) -> List(String) {
   case requested.toolset {
     None -> tools.bot_default_names(state.cfg)
     Some(names) -> names
+  }
+}
+
+/// Include `read_skill` automatically in the frozen toolset whenever a thread
+/// resolves >= 1 skills (`docs/plans/skills.md` §1, §3), while leaving
+/// 0-skill threads byte-identical.
+fn effective_toolset_with_skills(
+  state: State,
+  requested: NewThread,
+  has_skills: Bool,
+) -> List(String) {
+  let base = effective_toolset(state, requested)
+  case has_skills && !list.contains(base, "read_skill") {
+    True -> list.append(base, ["read_skill"])
+    False -> base
+  }
+}
+
+/// Resolve a creating bot's `skill_mode` / `skill_ids` against `state.store`
+/// and `state.static_sources`. Zero-skill bots (`SkillsSelected` + `[]`)
+/// return `Ok(#([], []))` without hitting the store.
+fn resolve_requested_skills(
+  state: State,
+  requested: NewThread,
+) -> Result(#(List(skill.ThreadSkill), List(#(String, String))), String) {
+  case requested.skill_mode, requested.skill_ids {
+    bot.SkillsSelected, [] -> Ok(#([], []))
+    mode, refs ->
+      case state.store.list_skills() {
+        Error(err) -> Error("skill store unavailable: " <> err)
+        Ok(db_skills) ->
+          case
+            skill.resolve_for_thread(
+              mode == bot.SkillsAll,
+              refs,
+              db_skills,
+              state.static_sources,
+            )
+          {
+            Error(reason) -> Error(reason)
+            Ok(#(bindings, tier1, missing_refs)) -> {
+              case missing_refs {
+                [] -> Nil
+                _ ->
+                  log.warn("registry", "stale skill refs dropped at create", [
+                    log.str("bot_id", requested.bot_id),
+                    log.str("missing", string.join(missing_refs, ",")),
+                  ])
+              }
+              Ok(#(bindings, tier1))
+            }
+          }
+      }
   }
 }
 
@@ -1238,9 +1361,19 @@ fn handle_create(
   requested: NewThread,
   toolset: thread.Toolset,
   entries: List(tools.ToolsetEntry),
+  skill_bindings: List(skill.ThreadSkill),
+  skill_tier1: List(#(String, String)),
   reply: Subject(Result(thread.ThreadSummary, CreateError)),
 ) -> actor.Next(State, Msg) {
-  let #(state, started) = start_new_thread(state, requested, toolset, entries)
+  let #(state, started) =
+    start_new_thread(
+      state,
+      requested,
+      toolset,
+      entries,
+      skill_bindings,
+      skill_tier1,
+    )
   case started {
     // The create reply IS the summary (#73): the same shape a following
     // List would report (message_count 1 = the system prompt, activity =
@@ -1260,6 +1393,8 @@ fn start_new_thread(
   requested: NewThread,
   toolset: thread.Toolset,
   entries: List(tools.ToolsetEntry),
+  skill_bindings: List(skill.ThreadSkill),
+  skill_tier1: List(#(String, String)),
 ) -> #(State, Result(Record, CreateError)) {
   case string.trim(requested.bot_id) {
     // Every thread is born from a bot (the NewThread contract): a blank
@@ -1268,7 +1403,15 @@ fn start_new_thread(
     // backstop for the paths that skip that arm — the injected-bundle
     // test seam and DM find-or-create.
     "" -> #(state, Error(BotRequired))
-    _ -> start_new_thread_bot(state, requested, toolset, entries)
+    _ ->
+      start_new_thread_bot(
+        state,
+        requested,
+        toolset,
+        entries,
+        skill_bindings,
+        skill_tier1,
+      )
   }
 }
 
@@ -1278,6 +1421,8 @@ fn start_new_thread_bot(
   requested: NewThread,
   toolset: thread.Toolset,
   entries: List(tools.ToolsetEntry),
+  skill_bindings: List(skill.ThreadSkill),
+  skill_tier1: List(#(String, String)),
 ) -> #(State, Result(Record, CreateError)) {
   case string.trim(requested.model) {
     "" -> #(state, Error(EmptyModel))
@@ -1302,6 +1447,7 @@ fn start_new_thread_bot(
             option.unwrap(requested.system_prompt, state.cfg.system_prompt)
           let prompt =
             project.append_brief(base_prompt, requested.project_brief)
+            |> skill.append_available_skills(skill_tier1)
           // Freeze the thread's context-window budget at creation: the bot's
           // explicit budget wins, falling back to NEXUS_DEFAULT_CONTEXT_WINDOW.
           let context_window =
@@ -1415,6 +1561,7 @@ fn start_new_thread_bot(
                 requested,
                 toolset,
                 entries,
+                skill_bindings,
                 endpoint,
                 alias,
                 counter,
@@ -1437,6 +1584,7 @@ fn finish_start_new_thread(
   requested: NewThread,
   toolset: thread.Toolset,
   entries: List(tools.ToolsetEntry),
+  skill_bindings: List(skill.ThreadSkill),
   endpoint: openai.Endpoint,
   alias: String,
   counter: Int,
@@ -1515,6 +1663,7 @@ fn finish_start_new_thread(
         // so no config change, bot edit, or server drift can
         // re-aim this envelope.
         toolset: entries,
+        skills: skill_bindings,
         // Environments plan Phase 1: the frozen root (None =
         // no env tools).
         workspace_root: workspace_root,
@@ -1683,6 +1832,20 @@ fn finish_start_new_thread(
         meta.project_slug,
       ),
     )
+  let spec = case skill_bindings {
+    [] -> spec
+    _ ->
+      thread.ThreadSpec(
+        ..spec,
+        toolset: skills_toolset(
+          state.store,
+          state.static_sources,
+          state.cfg.skill_max_bytes,
+          spec.toolset,
+          skill_bindings,
+        ),
+      )
+  }
   // The channel-persistence refusal (bot-channels plan, #123;
   // CodeRabbit PR review on #137) + project-persistence refusal (projects plan,
   // Phase 2): a channel or project thread whose insert failed (e.g. concurrent
@@ -1728,6 +1891,7 @@ fn finish_start_new_thread(
           workspaces: workspaces,
           workspace_net: requested.workspace_net,
           workspace_domains: requested.workspace_domains,
+          skills: skill_bindings,
         )
       #(
         State(
@@ -1789,6 +1953,7 @@ fn record_summary(record: Record) -> thread.ThreadSummary {
     project_slug: record.meta.project_slug,
     read_only: record.meta.read_only,
     toolset: record.spec.toolset.names,
+    skills: list.map(record.skills, fn(s) { s.name }),
     message_count: transcript.length(record.spec.transcript),
     streaming: False,
     created_at: record.meta.created_at,
@@ -3161,6 +3326,17 @@ fn lazy_start(state: State, summary: StoredSummary) -> Resolved {
               summary.meta.bot_id,
               summary.meta.project_slug,
             )
+          let toolset = case summary.skills {
+            [] -> toolset
+            bindings ->
+              skills_toolset(
+                state.store,
+                state.static_sources,
+                state.cfg.skill_max_bytes,
+                toolset,
+                bindings,
+              )
+          }
           case rebuild_transcript(state, summary.id) {
             Error(error) -> {
               log_store_error("lazy_start " <> summary.id, error)
@@ -3224,6 +3400,7 @@ fn lazy_start(state: State, summary: StoredSummary) -> Resolved {
                       workspaces: summary.workspaces,
                       workspace_net: summary.workspace_net,
                       workspace_domains: summary.workspace_domains,
+                      skills: summary.skills,
                     )
                   Started(
                     State(
@@ -3561,6 +3738,7 @@ fn summarise(
     project_slug: record.meta.project_slug,
     read_only: record.meta.read_only,
     toolset: record.spec.toolset.names,
+    skills: list.map(record.skills, fn(s) { s.name }),
     message_count: status.message_count,
     streaming: status.streaming,
     created_at: record.meta.created_at,
@@ -3592,6 +3770,7 @@ fn meta_summary(record: Record) -> thread.ThreadSummary {
     project_slug: record.meta.project_slug,
     read_only: record.meta.read_only,
     toolset: record.spec.toolset.names,
+    skills: list.map(record.skills, fn(s) { s.name }),
     message_count: transcript.messages(record.spec.transcript) |> list.length,
     streaming: False,
     created_at: record.meta.created_at,
@@ -3616,6 +3795,7 @@ fn stored_summary_as(summary: StoredSummary) -> thread.ThreadSummary {
     project_slug: summary.meta.project_slug,
     read_only: summary.meta.read_only,
     toolset: list.map(summary.toolset, fn(entry) { entry.name }),
+    skills: list.map(summary.skills, fn(s) { s.name }),
     message_count: summary.message_count,
     streaming: False,
     created_at: summary.meta.created_at,
@@ -4202,42 +4382,64 @@ fn create_dm(
       workspace_mode: bot.workspace_mode,
       workspace_net: bot.workspace_net,
       workspace_domains: bot.workspace_domains,
+      skill_mode: bot.skill_mode,
+      skill_ids: bot.skill_ids,
     )
-  case
-    freeze_entries(
-      state,
-      effective_toolset(state, requested),
-      requested.mcp_servers,
-    )
-  {
+  case resolve_requested_skills(state, requested) {
     Error(reason) -> #(
       state,
-      Error("target bot toolset unavailable: " <> reason),
+      Error("target bot skills unavailable: " <> reason),
     )
-    Ok(entries) ->
-      case resolve_entries(state, entries) {
+    Ok(#(skill_bindings, skill_tier1)) ->
+      case
+        freeze_entries(
+          state,
+          effective_toolset_with_skills(
+            state,
+            requested,
+            !list.is_empty(skill_bindings),
+          ),
+          requested.mcp_servers,
+        )
+      {
         Error(reason) -> #(
           state,
           Error("target bot toolset unavailable: " <> reason),
         )
-        Ok(#(state, toolset)) ->
-          case start_new_thread(state, requested, toolset, entries) {
-            #(state, Ok(record)) -> {
-              let state =
-                State(
-                  ..state,
-                  dm: dict.insert(
-                    state.dm,
-                    #(request.from_thread_id, bot.id),
-                    record.id,
-                  ),
-                )
-              #(state, Ok(record))
-            }
-            #(state, Error(_)) -> #(
+        Ok(entries) ->
+          case resolve_entries(state, entries) {
+            Error(reason) -> #(
               state,
-              Error("target bot's thread could not be started"),
+              Error("target bot toolset unavailable: " <> reason),
             )
+            Ok(#(state, toolset)) ->
+              case
+                start_new_thread(
+                  state,
+                  requested,
+                  toolset,
+                  entries,
+                  skill_bindings,
+                  skill_tier1,
+                )
+              {
+                #(state, Ok(record)) -> {
+                  let state =
+                    State(
+                      ..state,
+                      dm: dict.insert(
+                        state.dm,
+                        #(request.from_thread_id, bot.id),
+                        record.id,
+                      ),
+                    )
+                  #(state, Ok(record))
+                }
+                #(state, Error(_)) -> #(
+                  state,
+                  Error("target bot's thread could not be started"),
+                )
+              }
           }
       }
   }
@@ -4416,6 +4618,7 @@ fn env_toolset(
       delivery,
       _environment,
       call_context,
+      skills,
       on_event,
     ) {
       let #(live_net, live_domains) =
@@ -4441,6 +4644,7 @@ fn env_toolset(
           remote: Some(router),
         )),
         call_context,
+        skills,
         on_event,
       )
     },
@@ -4550,6 +4754,7 @@ fn delivery_toolset(
       _delivery,
       environment,
       call_context,
+      skills,
       on_event,
     ) {
       let ctx =
@@ -4561,7 +4766,16 @@ fn delivery_toolset(
           sender_name: sender_name,
           list_bots: list_bots,
         )
-      base(endpoint, tr, cancel, Some(ctx), environment, call_context, on_event)
+      base(
+        endpoint,
+        tr,
+        cancel,
+        Some(ctx),
+        environment,
+        call_context,
+        skills,
+        on_event,
+      )
     },
   )
 }
@@ -4589,6 +4803,7 @@ fn call_context_toolset(
       delivery,
       environment,
       incoming: tool_provider.CallContext,
+      skills,
       on_event,
     ) {
       let ctx = case incoming.thread_id {
@@ -4602,7 +4817,52 @@ fn call_context_toolset(
             bot_id: bot_id,
           )
       }
-      base(endpoint, tr, cancel, delivery, environment, ctx, on_event)
+      base(endpoint, tr, cancel, delivery, environment, ctx, skills, on_event)
+    },
+  )
+}
+
+/// Wrap a toolset bundle's turn fn with THIS thread's frozen `SkillLoader`
+/// (`docs/plans/skills.md`, Phase 1). Closes over `store.get_skill`,
+/// `static_sources`, `max_bytes`, and the thread's frozen `bindings` — NEVER
+/// `state: State` (same closure-DAG rule as `delivery_toolset`).
+fn skills_toolset(
+  persistence: Store,
+  static_sources: List(skill.SkillSource),
+  max_bytes: Int,
+  toolset: thread.Toolset,
+  bindings: List(skill.ThreadSkill),
+) -> thread.Toolset {
+  let base = toolset.runner
+  let loader =
+    skill.build_loader(
+      bindings,
+      persistence.get_skill,
+      static_sources,
+      max_bytes,
+    )
+  thread.Toolset(
+    ..toolset,
+    runner: fn(
+      endpoint,
+      tr,
+      cancel,
+      delivery,
+      environment,
+      call_context,
+      _skills,
+      on_event,
+    ) {
+      base(
+        endpoint,
+        tr,
+        cancel,
+        delivery,
+        environment,
+        call_context,
+        Some(loader),
+        on_event,
+      )
     },
   )
 }
@@ -4982,6 +5242,17 @@ fn refresh_live_threads(
                 record.meta.bot_id,
                 record.meta.project_slug,
               )
+            let wrapped = case record.skills {
+              [] -> wrapped
+              bindings ->
+                skills_toolset(
+                  acc.store,
+                  acc.static_sources,
+                  acc.cfg.skill_max_bytes,
+                  wrapped,
+                  bindings,
+                )
+            }
             let updated_spec =
               thread.ThreadSpec(..record.spec, toolset: wrapped)
             let updated_record = Record(..record, spec: updated_spec)

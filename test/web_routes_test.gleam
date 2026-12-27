@@ -30,6 +30,8 @@ import nexus/llm/openai
 import nexus/llm/provider_registry
 import nexus/node
 import nexus/project_registry
+import nexus/skill_builtin
+import nexus/skill_registry
 import nexus/store
 import nexus/support/log
 import nexus/support/timing
@@ -104,6 +106,7 @@ fn test_config() -> Config {
     session_ttl_days: 30,
     secure_cookies: False,
     public_url: None,
+    skill_max_bytes: 65_536,
   )
 }
 
@@ -114,6 +117,7 @@ fn happy_runner(
   _delivery,
   _environment,
   _call_context,
+  _skills,
   on_event: fn(loop.LoopEvent) -> Nil,
 ) -> thread.TurnOutcome {
   on_event(loop.StreamEvent(openai.TokenDelta("hi")))
@@ -225,16 +229,18 @@ fn start_server_rig(
   extra(providers)
   // The REAL bot registry over the same mock store (bots plan P1):
   // plain start — no crypto, no fetcher to fake.
+  let static_skills = [skill_builtin.builtin_source()]
   let assert Ok(_bots) =
-    bot_registry.start(
+    bot_registry.start_with_skills(
       persistence,
       bots_name,
       fn(names) { tools.by_names(cfg, names) |> result.replace(names) },
       fn(servers) { Ok(servers) },
+      bot_registry.store_validate_skills(persistence, static_skills),
       fn() { bot_registry.ToolCatalog([]) },
     )
   let assert Ok(started) =
-    thread_registry.start(
+    thread_registry.start_with_skills(
       cfg,
       factory_supervisor.get_by_name(factory_name),
       registry_name,
@@ -251,6 +257,7 @@ fn start_server_rig(
       dict.new(),
       dict.new(),
       None,
+      static_skills,
     )
   // Port 0: the kernel picks a free port and mist's after_start hands
   // it back; a bind failure now fails the test loudly at this line
@@ -258,6 +265,14 @@ fn start_server_rig(
   let projects_name = process.new_name("nexus_routes_projects")
   let assert Ok(_) =
     project_registry.start(persistence, projects_name, fn(_, _) { Ok([]) })
+  let skills_name = process.new_name("nexus_routes_skills")
+  let assert Ok(_) =
+    skill_registry.start(
+      persistence,
+      skills_name,
+      [skill_builtin.builtin_source()],
+      65_536,
+    )
   let bound = process.new_subject()
   let assert Ok(_) =
     mist.new(web.handler(
@@ -268,6 +283,7 @@ fn start_server_rig(
       process.new_name("nexus_routes_plugins"),
       process.new_name("nexus_routes_mcp"),
       projects_name,
+      skills_name,
       store: persistence,
     ))
     |> mist.bind("127.0.0.1")
@@ -381,6 +397,8 @@ fn create(
         workspace_mode: bot.WorkspaceThread,
         workspace_net: bot.NetNone,
         workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
       ),
       toolset(happy_runner),
     )
@@ -2527,6 +2545,8 @@ fn start_oauth_server_rig(
   let projects_name = process.new_name("nexus_oauth_routes_projects")
   let assert Ok(_) =
     project_registry.start(persistence, projects_name, fn(_, _) { Ok([]) })
+  let skills_name = process.new_name("nexus_oauth_routes_skills")
+  let assert Ok(_) = skill_registry.start(persistence, skills_name, [], 65_536)
   let oauth_state = mcp_oauth_state.start_default()
   let bound = process.new_subject()
   let assert Ok(_) =
@@ -2538,6 +2558,7 @@ fn start_oauth_server_rig(
       plugins_name,
       mcp_name,
       projects_name,
+      skills_name,
       store: persistence,
       oauth_http_client: oauth_http,
       oauth_state: oauth_state,
@@ -2953,4 +2974,102 @@ pub fn mcp_oauth_callback_rejects_replaced_server_url_test() {
   let assert mcp_registry.HttpInfo(oauth: Some(oauth_info), ..) =
     after.transport
   oauth_info.connected |> should.be_false
+}
+
+pub fn skills_http_routes_and_bot_skill_fields_test() {
+  let #(_registry, port) = start_server()
+
+  // 1. GET /skills lists built-in `nexus` skill (read_only = true).
+  let #(list_status, list_body) = send_authorized(req(port, Get, "/skills", ""))
+  list_status |> should.equal(200)
+  string.contains(list_body, "\"id\":\"builtin:nexus\"") |> should.be_true
+  string.contains(list_body, "\"read_only\":true") |> should.be_true
+
+  // 2. GET /skills?name=nexus filters by slug.
+  let #(filter_status, filter_body) =
+    send_authorized(req(port, Get, "/skills?name=nexus", ""))
+  filter_status |> should.equal(200)
+  string.contains(filter_body, "\"name\":\"nexus\"") |> should.be_true
+
+  // 3. GET /skills/builtin:nexus returns the single skill with body.
+  let #(get_status, get_body) =
+    send_authorized(req(port, Get, "/skills/builtin:nexus", ""))
+  get_status |> should.equal(200)
+  string.contains(get_body, "Nexus Self-Knowledge Index") |> should.be_true
+
+  // 4. POST /skills with reserved name "nexus" -> 409.
+  let #(reserved_status, reserved_body) =
+    send_authorized(req(
+      port,
+      Post,
+      "/skills",
+      "{\"name\":\"nexus\",\"description\":\"shadow\",\"body\":\"nope\"}",
+    ))
+  reserved_status |> should.equal(409)
+  string.contains(reserved_body, "reserved by a built-in skill")
+  |> should.be_true
+
+  // 5. PATCH / DELETE on built-in skill -> 405.
+  let #(patch_ro_status, _) =
+    send_authorized(req(
+      port,
+      Patch,
+      "/skills/builtin:nexus",
+      "{\"description\":\"hack\"}",
+    ))
+  patch_ro_status |> should.equal(405)
+  let #(del_ro_status, _) =
+    send_authorized(req(port, Delete, "/skills/builtin:nexus", ""))
+  del_ro_status |> should.equal(405)
+
+  // 6. POST /skills creates DB skill sk1 -> 201.
+  let #(create_status, create_body) =
+    send_authorized(req(
+      port,
+      Post,
+      "/skills",
+      "{\"name\":\"deploy-app\",\"description\":\"Deploy guide\",\"body\":\"# Deploy\"}",
+    ))
+  create_status |> should.equal(201)
+  string.contains(create_body, "\"id\":\"sk1\"") |> should.be_true
+  string.contains(create_body, "\"read_only\":false") |> should.be_true
+
+  // 7. POST /bots with skill_mode + skill_ids -> 201, GET /bots returns them.
+  let #(bot_status, bot_body) =
+    send_authorized(req(
+      port,
+      Post,
+      "/bots",
+      "{\"name\":\"Deployer\",\"provider\":\"p-test\",\"model\":\"alias-1\",\"skill_mode\":\"selected\",\"skill_ids\":[\"sk1\",\"builtin:nexus\"]}",
+    ))
+  bot_status |> should.equal(201)
+  string.contains(bot_body, "\"skill_mode\":\"selected\"") |> should.be_true
+  string.contains(bot_body, "\"builtin:nexus\"") |> should.be_true
+  string.contains(bot_body, "\"sk1\"") |> should.be_true
+
+  // 8. POST /bots chat-only with skills -> 400.
+  let #(chat_only_status, chat_only_body) =
+    send_authorized(req(
+      port,
+      Post,
+      "/bots",
+      "{\"name\":\"ChatOnly\",\"provider\":\"p-test\",\"model\":\"alias-1\",\"tools\":[],\"skill_mode\":\"all\"}",
+    ))
+  chat_only_status |> should.equal(400)
+  string.contains(chat_only_body, "chat-only bots cannot enable skills")
+  |> should.be_true
+
+  // 9. PATCH /skills/sk1 updates body -> 200; DELETE /skills/sk1 -> 204.
+  let #(patch_status, patch_body) =
+    send_authorized(req(
+      port,
+      Patch,
+      "/skills/sk1",
+      "{\"body\":\"# Updated deploy\"}",
+    ))
+  patch_status |> should.equal(200)
+  string.contains(patch_body, "# Updated deploy") |> should.be_true
+
+  let #(del_status, _) = send_authorized(req(port, Delete, "/skills/sk1", ""))
+  del_status |> should.equal(204)
 }

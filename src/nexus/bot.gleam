@@ -61,6 +61,31 @@ pub type WorkspaceNet {
   NetHost
 }
 
+/// How a bot selects skills for new threads (`docs/plans/skills.md`, Phase 1):
+/// - `SkillsSelected`: default; uses the bot's explicit `skill_ids` (empty =
+///   no skills).
+/// - `SkillsAll`: live template that snapshots all currently defined DB and
+///   static skills at thread creation.
+pub type SkillMode {
+  SkillsSelected
+  SkillsAll
+}
+
+pub fn skill_mode_to_string(mode: SkillMode) -> String {
+  case mode {
+    SkillsSelected -> "selected"
+    SkillsAll -> "all"
+  }
+}
+
+pub fn skill_mode_from_string(raw: String) -> Result(SkillMode, Nil) {
+  case string.trim(raw) |> string.lowercase {
+    "selected" -> Ok(SkillsSelected)
+    "all" -> Ok(SkillsAll)
+    _ -> Error(Nil)
+  }
+}
+
 pub fn workspace_net_to_string(net: WorkspaceNet) -> String {
   case net {
     NetNone -> "none"
@@ -136,6 +161,11 @@ pub type Bot {
     /// public internet via SSRF-checked proxy), frozen onto new threads at
     /// creation.
     workspace_domains: List(String),
+    /// Skill selection mode for new threads (`selected` or `all`).
+    skill_mode: SkillMode,
+    /// Canonical skill reference IDs (`sk<N>`, `builtin:<name>`, `disk:<name>`)
+    /// assigned when `skill_mode == SkillsSelected`.
+    skill_ids: List(String),
     /// Epoch seconds.
     created_at: Int,
     /// Epoch seconds; bumped on update.
@@ -175,6 +205,10 @@ pub type BotParams {
     workspace_net: WorkspaceNet,
     /// Optional domain allowlist for `NetProxy` (validated & normalized).
     workspace_domains: List(String),
+    /// Skill selection mode (`selected` or `all`).
+    skill_mode: SkillMode,
+    /// Canonical skill reference IDs (`sk<N>`, `builtin:<name>`, `disk:<name>`).
+    skill_ids: List(String),
   )
 }
 
@@ -222,6 +256,10 @@ pub type BotUpdate {
     workspace_net: Option(WorkspaceNet),
     /// Present replaces the proxy domain allowlist; absent keeps.
     workspace_domains: Option(List(String)),
+    /// Present replaces the skill selection mode; absent keeps.
+    skill_mode: Option(SkillMode),
+    /// Present replaces the explicit skill reference list; absent keeps.
+    skill_ids: Option(List(String)),
   )
 }
 
@@ -248,6 +286,10 @@ pub type BotError {
   InvalidContextWindow
   /// One or more submitted proxy domain allowlist entries were malformed.
   InvalidWorkspaceDomains(reason: String)
+  /// A submitted skill_ids list was structurally malformed (all-blank).
+  InvalidSkills
+  /// A chat-only bot (`tools == Some([])`) attempted to enable skills.
+  ChatOnlyWithSkills
 }
 
 /// Fixed human-readable error text.
@@ -273,6 +315,9 @@ pub fn describe(error: BotError) -> String {
       <> int.to_string(max_context_window)
       <> " tokens when set"
     InvalidWorkspaceDomains(reason) -> reason
+    InvalidSkills ->
+      "bot skills must contain at least one non-blank skill ID when set"
+    ChatOnlyWithSkills -> "chat-only bots cannot enable skills"
   }
 }
 
@@ -360,6 +405,38 @@ pub fn normalize_mcp_servers(
   }
 }
 
+/// Normalize a submitted skill reference list: each entry trimmed, blanks
+/// dropped, deduplicated, and sorted. An input that held entries but
+/// normalizes to nothing (`[""]`) is a structural refusal; `[]` is valid.
+pub fn normalize_skill_ids(
+  ids: List(String),
+) -> Result(List(String), BotError) {
+  let cleaned =
+    ids
+    |> list.map(string.trim)
+    |> list.filter(fn(id) { id != "" })
+    |> list.unique
+    |> list.sort(string.compare)
+  case cleaned, ids {
+    [], [_, ..] -> Error(InvalidSkills)
+    _, _ -> Ok(cleaned)
+  }
+}
+
+/// Refuse enabling skills (`skill_mode == SkillsAll` or non-empty `skill_ids`)
+/// on a chat-only bot (`tools == Some([])`).
+pub fn validate_skills_for_tools(
+  tools: Option(List(String)),
+  skill_mode: SkillMode,
+  skill_ids: List(String),
+) -> Result(Nil, BotError) {
+  case tools, skill_mode, skill_ids {
+    Some([]), SkillsAll, _ -> Error(ChatOnlyWithSkills)
+    Some([]), SkillsSelected, [_, ..] -> Error(ChatOnlyWithSkills)
+    _, _, _ -> Ok(Nil)
+  }
+}
+
 /// Validate an optional context window budget: `None` passes through;
 /// `Some(n)` must lie in `min_context_window..max_context_window`.
 pub fn validate_context_window(
@@ -406,6 +483,8 @@ pub fn to_row(
     workspace_mode: params.workspace_mode,
     workspace_net: params.workspace_net,
     workspace_domains: params.workspace_domains,
+    skill_mode: params.skill_mode,
+    skill_ids: params.skill_ids,
     created_at: now,
     updated_at: now,
   )
@@ -431,6 +510,8 @@ pub fn params_from_row(row: Bot) -> BotParams {
     workspace_mode: row.workspace_mode,
     workspace_net: row.workspace_net,
     workspace_domains: row.workspace_domains,
+    skill_mode: row.skill_mode,
+    skill_ids: row.skill_ids,
   )
 }
 
@@ -485,6 +566,14 @@ pub fn apply_update(row: Bot, update: BotUpdate, now: Int) -> Bot {
       Some(domains) -> domains
       None -> row.workspace_domains
     },
+    skill_mode: case update.skill_mode {
+      Some(mode) -> mode
+      None -> row.skill_mode
+    },
+    skill_ids: case update.skill_ids {
+      Some(ids) -> ids
+      None -> row.skill_ids
+    },
     updated_at: now,
   )
 }
@@ -517,4 +606,6 @@ pub fn empty_update(update: BotUpdate) -> Bool {
   && option.is_none(update.workspace_mode)
   && option.is_none(update.workspace_net)
   && option.is_none(update.workspace_domains)
+  && option.is_none(update.skill_mode)
+  && option.is_none(update.skill_ids)
 }

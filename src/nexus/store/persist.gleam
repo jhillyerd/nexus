@@ -37,6 +37,7 @@ import nexus/bot
 import nexus/config.{type Config}
 import nexus/node
 import nexus/project
+import nexus/skill
 import nexus/store
 import nexus/store/sql
 import nexus/support/log
@@ -307,6 +308,19 @@ pub type Msg {
     id: String,
     account_id: String,
     reply: Subject(Result(Bool, String)),
+  )
+  // ---- skill rows (`docs/plans/skills.md`, Phase 1) ----
+  ListSkills(reply: Subject(Result(List(store.StoredSkill), String)))
+  GetSkill(id: String, reply: Subject(Result(store.StoredSkill, String)))
+  InsertSkill(skill: store.StoredSkill, reply: Subject(Result(Nil, String)))
+  UpdateSkill(skill: store.StoredSkill, reply: Subject(Result(Bool, String)))
+  DeleteSkill(id: String, reply: Subject(Result(Bool, String)))
+  ListStaticSkillBotCounts(
+    reply: Subject(Result(List(store.StaticSkillBotCount), String)),
+  )
+  ListThreadSkills(
+    thread_id: String,
+    reply: Subject(Result(List(skill.ThreadSkill), String)),
   )
 }
 
@@ -788,6 +802,33 @@ pub fn seam(store_actor: Subject(Msg)) -> store.Store {
         DeleteApiKeyForAccount(id, account_id, reply)
       })
     },
+    list_skills: fn() { actor.call(store_actor, call_timeout_ms, ListSkills) },
+    get_skill: fn(id) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) { GetSkill(id, reply) })
+    },
+    insert_skill: fn(s) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        InsertSkill(s, reply)
+      })
+    },
+    update_skill: fn(s) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        UpdateSkill(s, reply)
+      })
+    },
+    delete_skill: fn(id) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        DeleteSkill(id, reply)
+      })
+    },
+    list_static_skill_bot_counts: fn() {
+      actor.call(store_actor, call_timeout_ms, ListStaticSkillBotCounts)
+    },
+    list_thread_skills: fn(thread_id) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        ListThreadSkills(thread_id, reply)
+      })
+    },
   )
 }
 
@@ -838,9 +879,13 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
               // parsed from the row's aggregate json BEFORE the summary
               // is built — a corrupt manifest is an error the caller
               // refuses loudly, never a silent narrowing.
-              case store.decode_toolset(row.toolset) {
-                Error(e) -> Error(e)
-                Ok(entries) ->
+              case
+                store.decode_toolset(row.toolset),
+                store.decode_thread_skills(row.skills)
+              {
+                Error(e), _ -> Error(e)
+                _, Error(e) -> Error(e)
+                Ok(entries), Ok(skills) ->
                   Ok(store.StoredThread(
                     summary: store.StoredSummary(
                       id: row.id,
@@ -861,6 +906,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
                         created_at: row.created_s,
                       ),
                       toolset: entries,
+                      skills: skills,
                       workspace_root: row.workspace_root,
                       workspaces: thread_workspaces_from_row(
                         row.workspace_id,
@@ -1024,6 +1070,8 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           // Project membership (docs/plans/projects.md, Phase 2, $25):
           // '' sentinel inserts NULL.
           option.unwrap(summary.meta.project_slug, ""),
+          // Frozen skill bindings (`docs/plans/skills.md`, Phase 1, $26).
+          store.encode_thread_skills(summary.skills),
         )
         |> result.map_error(query_error)
         |> result.try(fn(returned) {
@@ -1341,6 +1389,9 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
               row.workspace_mode,
               row.workspace_net,
               row.workspace_domains,
+              row.skill_mode,
+              row.skill_ids,
+              row.static_skills,
               row.created_s,
               row.updated_s,
             )
@@ -1374,6 +1425,9 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
                 row.workspace_mode,
                 row.workspace_net,
                 row.workspace_domains,
+                row.skill_mode,
+                row.skill_ids,
+                row.static_skills,
                 row.created_s,
                 row.updated_s,
               ))
@@ -1385,6 +1439,8 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
     }
 
     InsertBot(bot, reply) -> {
+      let #(db_skill_ids, static_skills_json) =
+        store.partition_bot_skills(bot.skill_ids)
       let result =
         sql.insert_bot(
           state.db,
@@ -1413,6 +1469,10 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           bot.workspace_domains,
           // Enabled MCP servers ($15).
           bot.mcp_servers,
+          // Skills ($16..$18, Phase 1).
+          bot.skill_mode_to_string(bot.skill_mode),
+          db_skill_ids,
+          static_skills_json,
         )
         |> result.map(fn(_) { Nil })
         |> result.map_error(query_error)
@@ -1421,6 +1481,8 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
     }
 
     UpdateBot(bot, reply) -> {
+      let #(db_skill_ids, static_skills_json) =
+        store.partition_bot_skills(bot.skill_ids)
       // Like update_provider: an empty match is a silent no-op by
       // design — the registry pre-checks existence in state.
       let result =
@@ -1445,6 +1507,10 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           bot.workspace_domains,
           // Enabled MCP servers ($14).
           bot.mcp_servers,
+          // Skills ($15..$17, Phase 1).
+          bot.skill_mode_to_string(bot.skill_mode),
+          db_skill_ids,
+          static_skills_json,
         )
         |> result.map(fn(_) { Nil })
         |> result.map_error(query_error)
@@ -2207,6 +2273,118 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
       actor.continue(state)
     }
 
+    // ---- skill rows (`docs/plans/skills.md`, Phase 1) ----
+    ListSkills(reply) -> {
+      let result =
+        sql.list_skills(state.db)
+        |> result.map(fn(returned) {
+          list.map(returned.rows, fn(row) {
+            skill.StoredSkill(
+              id: row.id,
+              name: row.name,
+              description: row.description,
+              body: row.body,
+              bot_count: row.bot_count,
+              created_at: row.created_s,
+              updated_at: row.updated_s,
+            )
+          })
+        })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    GetSkill(id, reply) -> {
+      let result = case sql.get_skill(state.db, id) {
+        Error(error) -> Error(query_error(error))
+        Ok(pog.Returned(_, rows)) ->
+          case rows {
+            [row] ->
+              Ok(skill.StoredSkill(
+                id: row.id,
+                name: row.name,
+                description: row.description,
+                body: row.body,
+                bot_count: row.bot_count,
+                created_at: row.created_s,
+                updated_at: row.updated_s,
+              ))
+            _ -> Error("no stored skill " <> id)
+          }
+      }
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    InsertSkill(s, reply) -> {
+      let result =
+        sql.insert_skill(
+          state.db,
+          s.id,
+          s.name,
+          s.description,
+          s.body,
+          int.to_float(s.created_at),
+        )
+        |> result.map(fn(_) { Nil })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    UpdateSkill(s, reply) -> {
+      let result =
+        sql.update_skill(state.db, s.id, s.name, s.description, s.body)
+        |> result.map(fn(returned) { !list.is_empty(returned.rows) })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    DeleteSkill(id, reply) -> {
+      let result =
+        sql.delete_skill(state.db, id)
+        |> result.map(fn(returned) { !list.is_empty(returned.rows) })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    ListStaticSkillBotCounts(reply) -> {
+      let result =
+        sql.list_static_skill_bot_counts(state.db)
+        |> result.map(fn(returned) {
+          list.filter_map(returned.rows, fn(row) {
+            case skill.source_kind_from_string(row.source) {
+              Ok(source) ->
+                Ok(store.StaticSkillBotCount(
+                  source: source,
+                  name: row.name,
+                  bot_count: row.bot_count,
+                ))
+              Error(Nil) -> Error(Nil)
+            }
+          })
+        })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    ListThreadSkills(thread_id, reply) -> {
+      let result =
+        sql.list_thread_skills(state.db, thread_id)
+        |> result.map_error(query_error)
+        |> result.try(fn(returned) {
+          list.try_map(returned.rows, fn(row) {
+            skill.thread_skill_from_columns(row.name, row.source, row.skill_id)
+          })
+        })
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
     ListDeletedWorkspaces(reply) -> {
       let result = case sql.list_deleted_workspaces(state.db) {
         Ok(returned) ->
@@ -2758,9 +2936,13 @@ fn query_error(error: pog.QueryError) -> String {
 fn stored_summary_from_row(
   row: sql.ListSummariesRow,
 ) -> Result(store.StoredSummary, String) {
-  case store.decode_toolset(row.toolset) {
-    Error(e) -> Error(e)
-    Ok(entries) ->
+  case
+    store.decode_toolset(row.toolset),
+    store.decode_thread_skills(row.skills)
+  {
+    Error(e), _ -> Error(e)
+    _, Error(e) -> Error(e)
+    Ok(entries), Ok(skills) ->
       Ok(store.StoredSummary(
         id: row.id,
         provider_id: row.provider_id,
@@ -2786,6 +2968,7 @@ fn stored_summary_from_row(
         // dormant thread rehydrates its runner bundle from these
         // entries.
         toolset: entries,
+        skills: skills,
         workspace_root: row.workspace_root,
         workspaces: thread_workspaces_from_row(
           row.workspace_id,
@@ -2822,6 +3005,9 @@ fn bot_from_row(
   workspace_mode: String,
   workspace_net: String,
   workspace_domains: List(String),
+  skill_mode: String,
+  skill_ids: List(String),
+  static_skills: String,
   created_s: Int,
   updated_s: Int,
 ) -> store.StoredBot {
@@ -2842,9 +3028,18 @@ fn bot_from_row(
     workspace_mode: workspace_mode_from_db(workspace_mode),
     workspace_net: workspace_net_from_db(workspace_net),
     workspace_domains: workspace_domains,
+    skill_mode: skill_mode_from_db(skill_mode),
+    skill_ids: store.merge_bot_skills(skill_ids, static_skills),
     created_at: created_s,
     updated_at: updated_s,
   )
+}
+
+fn skill_mode_from_db(raw: String) -> bot.SkillMode {
+  case bot.skill_mode_from_string(raw) {
+    Ok(mode) -> mode
+    Error(Nil) -> bot.SkillsSelected
+  }
 }
 
 fn workspace_mode_from_db(raw: String) -> bot.WorkspaceMode {
