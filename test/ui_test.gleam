@@ -27,6 +27,7 @@ import nexus/llm/provider_registry
 import nexus/node
 import nexus/project
 import nexus/project_registry
+import nexus/skill_registry
 import nexus/store
 import nexus/support/log
 import nexus/support/timing
@@ -83,6 +84,22 @@ fn stub_projects() -> process.Subject(project_registry.Msg) {
         project_registry.List(reply) -> process.send(reply, Ok([]))
         project_registry.Get(_, reply) ->
           process.send(reply, Error(project_registry.Unknown))
+        _ -> Nil
+      }
+      actor.continue(state)
+    })
+    |> actor.start
+  started.data
+}
+
+fn stub_skills() -> process.Subject(skill_registry.Msg) {
+  let assert Ok(started) =
+    actor.new(Nil)
+    |> actor.on_message(fn(state, msg) {
+      case msg {
+        skill_registry.List(reply) -> process.send(reply, Ok([]))
+        skill_registry.Get(_, reply) ->
+          process.send(reply, Error(skill_registry.Unknown))
         _ -> Nil
       }
       actor.continue(state)
@@ -3490,7 +3507,7 @@ pub fn meta_updated_refreshes_sidebar_test() {
         plugins: stub_plugins(),
         mcp: stub_mcp(),
         projects: stub_projects(),
-        skills: process.new_subject(),
+        skills: stub_skills(),
         models_timeout_ms: 60_000,
         thread: None,
         settings_tab: None,
@@ -3653,7 +3670,7 @@ pub fn send_moves_previous_day_row_into_today_immediately_test() {
         plugins: stub_plugins(),
         mcp: stub_mcp(),
         projects: stub_projects(),
-        skills: process.new_subject(),
+        skills: stub_skills(),
         models_timeout_ms: 60_000,
         thread: Some("s-old"),
         settings_tab: None,
@@ -3763,7 +3780,7 @@ pub fn connect_with_configured_provider_never_notes_no_provider_test() {
         plugins: stub_plugins(),
         mcp: stub_mcp(),
         projects: stub_projects(),
-        skills: process.new_subject(),
+        skills: stub_skills(),
         models_timeout_ms: 60_000,
         thread: None,
         settings_tab: None,
@@ -3950,7 +3967,7 @@ pub fn thread_switch_drops_left_thread_stream_test() {
         plugins: stub_plugins(),
         mcp: stub_mcp(),
         projects: stub_projects(),
-        skills: process.new_subject(),
+        skills: stub_skills(),
         models_timeout_ms: 60_000,
         thread: Some(a.id),
         settings_tab: None,
@@ -4052,7 +4069,7 @@ pub fn meta_updated_from_other_thread_refreshes_sidebar_test() {
         plugins: stub_plugins(),
         mcp: stub_mcp(),
         projects: stub_projects(),
-        skills: process.new_subject(),
+        skills: stub_skills(),
         models_timeout_ms: 60_000,
         thread: Some(a.id),
         settings_tab: None,
@@ -4907,7 +4924,7 @@ pub fn bot_picker_submit_roundtrip_test() {
         plugins: stub_plugins(),
         mcp: stub_mcp(),
         projects: stub_projects(),
-        skills: process.new_subject(),
+        skills: stub_skills(),
         models_timeout_ms: 60_000,
         thread: None,
         settings_tab: None,
@@ -5927,7 +5944,7 @@ fn boot_create_runtime(
         plugins: stub_plugins(),
         mcp: stub_mcp(),
         projects: stub_projects(),
-        skills: process.new_subject(),
+        skills: stub_skills(),
         models_timeout_ms: 60_000,
         thread: None,
         settings_tab: None,

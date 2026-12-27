@@ -88,8 +88,8 @@ manifest as (
        json_to_recordset($12::json)
          as e(seq int, name text, description text, schema_json text)
 ),
--- Skills Phase 1 (`docs/plans/skills.md`): frozen per-thread skill bindings,
--- persisted atomically with the thread row and toolset manifest. Entries:
+-- Frozen per-thread skill bindings, persisted atomically with the thread row
+-- and toolset manifest. Entries:
 -- [{"name":"...","source":"db"|"builtin"|"disk","skill_id":"sk1"|null}]
 skills as (
   insert into thread_skill (thread_id, name, source, skill_id)

@@ -424,16 +424,19 @@ pub fn normalize_skill_ids(
 }
 
 /// Refuse enabling skills (`skill_mode == SkillsAll` or non-empty `skill_ids`)
-/// on a chat-only bot (`tools == Some([])`).
+/// on a chat-only bot (`tools == Some([])` and `mcp_servers == []`).
+/// MCP-only bots (`tools == Some([])` with enabled `mcp_servers`) are NOT
+/// chat-only and may enable skills.
 pub fn validate_skills_for_tools(
   tools: Option(List(String)),
+  mcp_servers: List(String),
   skill_mode: SkillMode,
   skill_ids: List(String),
 ) -> Result(Nil, BotError) {
-  case tools, skill_mode, skill_ids {
-    Some([]), SkillsAll, _ -> Error(ChatOnlyWithSkills)
-    Some([]), SkillsSelected, [_, ..] -> Error(ChatOnlyWithSkills)
-    _, _, _ -> Ok(Nil)
+  case tools, mcp_servers, skill_mode, skill_ids {
+    Some([]), [], SkillsAll, _ -> Error(ChatOnlyWithSkills)
+    Some([]), [], SkillsSelected, [_, ..] -> Error(ChatOnlyWithSkills)
+    _, _, _, _ -> Ok(Nil)
   }
 }
 

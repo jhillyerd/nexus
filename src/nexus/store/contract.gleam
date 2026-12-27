@@ -2976,6 +2976,12 @@ fn case_skills_and_atomic_thread_skills(s: Store) -> Result(Nil, String) {
       "sk1",
     ])
   use _ <- result.try(expect_ok("update b1 skills", s.update_bot(b1_updated)))
+  // Re-updating b1 while retaining existing skill assignments must succeed
+  // without a PK conflict on (bot_id, skill_id) or (bot_id, source, name).
+  use _ <- result.try(expect_ok(
+    "re-update b1 retaining skills",
+    s.update_bot(bot.Bot(..b1_updated, description: "Retained skills")),
+  ))
   use b1_after <- result.try(expect_ok("get b1 after update", s.get_bot("b1")))
   use _ <- result.try(expect_eq(
     "b1 skill_mode",

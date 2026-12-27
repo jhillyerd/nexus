@@ -615,7 +615,12 @@ fn create_row(
   )
   use skill_ids <- result.try(validate_skills(state, params.skill_ids))
   use Nil <- result.try(
-    bot.validate_skills_for_tools(tools, params.skill_mode, skill_ids)
+    bot.validate_skills_for_tools(
+      tools,
+      mcp_servers,
+      params.skill_mode,
+      skill_ids,
+    )
     |> result.map_error(fn(err) { InvalidSkills(bot.describe(err)) }),
   )
   let params =
@@ -686,7 +691,13 @@ fn update_row(
       use ids <- result.try(validate_skills(state, ids))
       Ok(bot.BotUpdate(..patch, skill_ids: Some(ids)))
     }
-    None -> Ok(patch)
+    None -> {
+      // Re-validate the existing row's skill_ids so a mode-only PATCH after
+      // a DB skill deletion fails cleanly with InvalidSkills (400) instead
+      // of hitting a Postgres FK error (502).
+      use ids <- result.try(validate_skills(state, row.skill_ids))
+      Ok(bot.BotUpdate(..patch, skill_ids: Some(ids)))
+    }
   })
   // `apply_update` implements the identity fields' blank-keep rule, so
   // the merged row already carries the EFFECTIVE name/model — validation
@@ -695,6 +706,7 @@ fn update_row(
   use Nil <- result.try(
     bot.validate_skills_for_tools(
       merged.tools,
+      merged.mcp_servers,
       merged.skill_mode,
       merged.skill_ids,
     )

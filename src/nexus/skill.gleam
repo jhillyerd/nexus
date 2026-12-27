@@ -323,7 +323,7 @@ fn collapse_controls_and_ws(raw: String) -> String {
   |> string.to_utf_codepoints
   |> list.map(fn(cp) {
     let n = string.utf_codepoint_to_int(cp)
-    case n < 32 || n == 127 {
+    case is_control_or_unicode_ws(n) {
       True -> " "
       False -> string.from_utf_codepoints([cp])
     }
@@ -331,6 +331,20 @@ fn collapse_controls_and_ws(raw: String) -> String {
   |> string.concat
   |> collapse_spaces
   |> string.trim
+}
+
+fn is_control_or_unicode_ws(n: Int) -> Bool {
+  n < 32
+  || n == 127
+  || n == 0x85
+  || n == 0xA0
+  || n == 0x1680
+  || { n >= 0x2000 && n <= 0x200A }
+  || n == 0x2028
+  || n == 0x2029
+  || n == 0x202F
+  || n == 0x205F
+  || n == 0x3000
 }
 
 fn collapse_spaces(s: String) -> String {

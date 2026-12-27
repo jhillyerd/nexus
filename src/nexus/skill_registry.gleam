@@ -186,20 +186,22 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
             dict.insert(acc, #(entry.source, entry.name), entry.bot_count)
           })
         let db_views = list.map(db_rows, skill.stored_to_view)
-        let static_views =
+        use static_views <- result.try(
           state.static_sources
-          |> list.flat_map(fn(src) {
-            list.map(src.list(), fn(sum) {
-              let body = case src.read(sum.name, None, state.max_bytes) {
-                Ok(SkillBody(b, files)) ->
-                  skill.format_body_with_files(b, files, state.max_bytes)
-                Ok(SkillFileContent(c)) -> c
-                Error(_) -> ""
-              }
+          |> list.try_map(fn(src) {
+            list.try_map(src.list(), fn(sum) {
+              use body <- result.try(
+                case src.read(sum.name, None, state.max_bytes) {
+                  Ok(SkillBody(b, files)) ->
+                    Ok(skill.format_body_with_files(b, files, state.max_bytes))
+                  Ok(SkillFileContent(c)) -> Ok(c)
+                  Error(err) -> Error(StoreFailed(err))
+                },
+              )
               let id = skill.format_ref(skill.StaticRef(sum.source, sum.name))
               let bot_count =
                 result.unwrap(dict.get(count_map, #(sum.source, sum.name)), 0)
-              SkillView(
+              Ok(SkillView(
                 id: id,
                 source: sum.source,
                 read_only: True,
@@ -209,9 +211,11 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
                 bot_count: bot_count,
                 created_at: None,
                 updated_at: None,
-              )
+              ))
             })
           })
+          |> result.map(list.flatten),
+        )
         let all =
           list.append(db_views, static_views)
           |> list.sort(fn(a, b) {
@@ -390,23 +394,23 @@ fn get_static_skill(
   case matching {
     Error(Nil) -> Error(Unknown)
     Ok(#(src, sum)) -> {
-      let body = case src.read(sum.name, None, state.max_bytes) {
+      use body <- result.try(case src.read(sum.name, None, state.max_bytes) {
         Ok(SkillBody(b, files)) ->
-          skill.format_body_with_files(b, files, state.max_bytes)
-        Ok(SkillFileContent(c)) -> c
-        Error(_) -> ""
-      }
-      let bot_count = case state.store.list_static_skill_bot_counts() {
-        Ok(counts) ->
-          case
-            list.find(counts, fn(c) {
-              c.source == src_kind && c.name == static_name
-            })
-          {
-            Ok(c) -> c.bot_count
-            Error(Nil) -> 0
-          }
-        Error(_) -> 0
+          Ok(skill.format_body_with_files(b, files, state.max_bytes))
+        Ok(SkillFileContent(c)) -> Ok(c)
+        Error(err) -> Error(StoreFailed(err))
+      })
+      use counts <- result.try(
+        state.store.list_static_skill_bot_counts()
+        |> result.map_error(StoreFailed),
+      )
+      let bot_count = case
+        list.find(counts, fn(c) {
+          c.source == src_kind && c.name == static_name
+        })
+      {
+        Ok(c) -> c.bot_count
+        Error(Nil) -> 0
       }
       let id = case src_kind {
         Builtin -> "builtin:" <> sum.name

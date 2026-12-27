@@ -3940,17 +3940,25 @@ fn validate_bot_skills_fk(
   skill_ids: List(String),
   skills: Dict(String, store.StoredSkill),
 ) -> Result(Nil, String) {
-  list.try_each(skill_ids, fn(ref_str) {
-    case skill.parse_ref(ref_str) {
-      Ok(skill.DbRef(id)) ->
-        case dict.has_key(skills, id) {
-          True -> Ok(Nil)
-          False -> Error("unknown skill " <> id)
+  let seen =
+    list.fold(skill_ids, dict.new(), fn(acc, ref_str) {
+      dict.insert(acc, ref_str, True)
+    })
+  case dict.size(seen) == list.length(skill_ids) {
+    False -> Error("duplicate bot skill reference")
+    True ->
+      list.try_each(skill_ids, fn(ref_str) {
+        case skill.parse_ref(ref_str) {
+          Ok(skill.DbRef(id)) ->
+            case dict.has_key(skills, id) {
+              True -> Ok(Nil)
+              False -> Error("unknown skill " <> id)
+            }
+          Ok(skill.StaticRef(_, _)) -> Ok(Nil)
+          Error(reason) -> Error(reason)
         }
-      Ok(skill.StaticRef(_, _)) -> Ok(Nil)
-      Error(reason) -> Error(reason)
-    }
-  })
+      })
+  }
 }
 
 fn validate_thread_skills_fk(

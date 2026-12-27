@@ -3046,6 +3046,11 @@ pub fn skills_http_routes_and_bot_skill_fields_test() {
   string.contains(bot_body, "\"skill_mode\":\"selected\"") |> should.be_true
   string.contains(bot_body, "\"builtin:nexus\"") |> should.be_true
   string.contains(bot_body, "\"sk1\"") |> should.be_true
+  let #(bots_status, bots_body) = send_authorized(req(port, Get, "/bots", ""))
+  bots_status |> should.equal(200)
+  string.contains(bots_body, "\"skill_mode\":\"selected\"") |> should.be_true
+  string.contains(bots_body, "\"builtin:nexus\"") |> should.be_true
+  string.contains(bots_body, "\"sk1\"") |> should.be_true
 
   // 8. POST /bots chat-only with skills -> 400.
   let #(chat_only_status, chat_only_body) =

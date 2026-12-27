@@ -2239,6 +2239,13 @@ fn update_authorized(
               // validation errors preserve typed inputs and highlight the
               // offending field.
               let tools = form_toolset(state, tools_text)
+              let #(effective_skill_mode, effective_skill_ids) = case
+                tools,
+                state.bot_mcp_picked
+              {
+                Some([]), [] -> #(bot.SkillsSelected, [])
+                _, _ -> #(state.bot_skill_mode, state.bot_skills_picked)
+              }
               arm_pending(
                 State(
                   ..state,
@@ -2260,8 +2267,8 @@ fn update_authorized(
                   workspace_mode,
                   workspace_net,
                   workspace_domains,
-                  state.bot_skill_mode,
-                  state.bot_skills_picked,
+                  effective_skill_mode,
+                  effective_skill_ids,
                 ),
               )
             }
@@ -2402,6 +2409,13 @@ fn update_authorized(
                   // untouched form resubmits the stored state verbatim (bots plan
                   // P2). Keep the editor open until `BotEdited` lands.
                   let tools = form_toolset(state, tools_text)
+                  let #(effective_skill_mode, effective_skill_ids) = case
+                    tools,
+                    state.bot_mcp_picked
+                  {
+                    Some([]), [] -> #(bot.SkillsSelected, [])
+                    _, _ -> #(state.bot_skill_mode, state.bot_skills_picked)
+                  }
                   arm_pending(
                     State(
                       ..state,
@@ -2429,8 +2443,8 @@ fn update_authorized(
                       workspace_mode,
                       workspace_net,
                       workspace_domains,
-                      state.bot_skill_mode,
-                      state.bot_skills_picked,
+                      effective_skill_mode,
+                      effective_skill_ids,
                     ),
                   )
                 }
@@ -15569,7 +15583,10 @@ fn bot_skills_picker(
   id_prefix: String,
   err: Option(String),
 ) -> Element(Msg) {
-  let is_chat_only = state.bot_tools_custom && state.bot_tools_picked == []
+  let is_chat_only =
+    state.bot_tools_custom
+    && state.bot_tools_picked == []
+    && state.bot_mcp_picked == []
   html.fieldset([attr.class("tool-picker skill-picker")], [
     html.legend([], [html.text("Skills")]),
     case is_chat_only {

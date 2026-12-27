@@ -3138,8 +3138,8 @@ manifest as (
        json_to_recordset($12::json)
          as e(seq int, name text, description text, schema_json text)
 ),
--- Skills Phase 1 (`docs/plans/skills.md`): frozen per-thread skill bindings,
--- persisted atomically with the thread row and toolset manifest. Entries:
+-- Frozen per-thread skill bindings, persisted atomically with the thread row
+-- and toolset manifest. Entries:
 -- [{\"name\":\"...\",\"source\":\"db\"|\"builtin\"|\"disk\",\"skill_id\":\"sk1\"|null}]
 skills as (
   insert into thread_skill (thread_id, name, source, skill_id)
@@ -5305,21 +5305,28 @@ with updated as (
 del_db as (
   delete from bot_skill
   where bot_id in (select id from updated)
+    and not (skill_id = any($16::text[]))
 ),
 del_static as (
   delete from bot_static_skill
   where bot_id in (select id from updated)
+    and (source, name) not in (
+      select s.source, s.name
+      from json_to_recordset($17::json) as s(source text, name text)
+    )
 ),
 ins_db as (
   insert into bot_skill (bot_id, skill_id)
   select updated.id, s.skill_id
   from updated, unnest($16::text[]) as s(skill_id)
+  on conflict (bot_id, skill_id) do nothing
 ),
 ins_static as (
   insert into bot_static_skill (bot_id, source, name)
   select updated.id, s.source, s.name
   from updated,
        json_to_recordset($17::json) as s(source text, name text)
+  on conflict (bot_id, source, name) do nothing
 )
 select id from updated
 "
