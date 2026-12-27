@@ -10,7 +10,7 @@ A nexus **project** is a shared collaboration space and data-partitioning bounda
 
 ## Lifecycle & Rules
 
-- **Slug:** immutable lowercase identifier (`^[a-z0-9][a-z0-9_-]*$`). Display `name` and `brief` are editable, affecting new threads.
+- **Slug:** immutable lowercase identifier (`^[a-z0-9][a-z0-9_-]*$`, 1–64 characters; reserved names `all`, `none`, `new`, `default`, `system`, `tmp`, `threads`, `bots`, and `projects` are rejected). Display `name` and `brief` are editable, affecting new threads.
 - **Archiving:** reversible soft-hide from project pickers; existing threads remain readable.
 - **Deleting:** permanently marks the project deleted and reserves its slug so old references are never silently reused.
 - **Assignment:** pick a project when composing a new thread, or filter the sidebar by project.

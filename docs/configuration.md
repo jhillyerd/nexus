@@ -17,9 +17,9 @@ used.
   `squirrel` read `DATABASE_URL`.
 - **First-run `/setup` admin bootstrap:** A fresh database starts with zero
   accounts. Opening `/` in a browser redirects (`303`) to `/setup` to create
-  the initial `admin` user. `NEXUS_UI_TOKEN` is an optional static `admin`
-  bearer token for headless HTTP API automation only — it never replaces
-  browser login.
+  the initial administrator account. `NEXUS_UI_TOKEN` is an optional static
+  `admin` bearer token for headless automation; it is also accepted on
+  protected browser routes but does not create a browser session.
 - **`NEXUS_WORKSPACE_SANDBOX` defaults to `none`:** Setting
   `NEXUS_WORKSPACE_ROOT` enables local `bash`, `read_file`, `write_file`, and
   `list_dir`, but `bash` runs **unsandboxed** until `NEXUS_WORKSPACE_SANDBOX`

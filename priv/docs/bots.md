@@ -16,8 +16,8 @@ Every thread in nexus is created from a **bot** template configured in **Setting
 - **System prompt** — optional; blank uses `NEXUS_SYSTEM_PROMPT` (or the built-in default).
 - **Toolset (`tools`)**:
   - **Default (`null`)**: every config-usable compiled-in tool (`web_fetch`, `codemode` when enabled, workspace tools when `NEXUS_WORKSPACE_ROOT` is set) plus `bot_message` and `list_bots`. Plugin and MCP tools never enter the default toolset.
-  - **Explicit list**: any subset of compiled-in tools, enabled plugins, and enabled MCP servers.
-  - **Chat-only (`[]`)**: omits `tools` and `tool_choice` from LLM requests.
+  - **Explicit list**: compiled-in tools and tools exposed by enabled plugins; enable MCP servers separately with `mcp_servers`, which freezes all tools they expose.
+  - **Chat-only (`[]`)**: when no MCP servers are enabled, omits `tools` and `tool_choice` from LLM requests.
 - **Context window (`context_window`)** — optional token budget (falls back to `NEXUS_DEFAULT_CONTEXT_WINDOW`).
 - **Inbound DMs (`allow_inbound`)** — whether other bots can message this bot via `bot_message`.
 - **Workspace settings** — `workspace_mode` (`thread` or `bot`), `workspace_net` (`none`, `proxy`, or `host`), and `workspace_domains`.
@@ -34,5 +34,5 @@ To keep KV prefix caches byte-stable across turns, creating a thread freezes its
 ## Thread Organization
 
 - Threads support **pinning**, **tags**, **archiving/restoring**, **projects**, and shareable `/threads/<id>` URLs.
-- Utility titles and tags (`NEXUS_UTILITY_ENABLED=true`) run once per ordinary thread after a turn commits, branching off the cached prefix.
+- Utility titles and tags (`NEXUS_UTILITY_ENABLED=true`) run after a turn commits on ordinary threads, branching off the cached prefix (a `PASS` response defers once and retries on a later commit).
 - Archived threads refuse new sends and manual compaction until restored.

@@ -13,7 +13,7 @@ When `NEXUS_WORKSPACE_ROOT` is set, four tools join the default bot toolset:
 
 Every workspace tool accepts a free-string `target` parameter: `"workspace"` routes to the local managed directory; any other name routes to a paired remote `nexus-tui` node.
 
-When `NEXUS_WORKSPACE_ROOT` is unset, requesting workspace tools on a bot or thread fails with `400`.
+When `NEXUS_WORKSPACE_ROOT` is unset, saving a bot or creating a thread that requests workspace tools fails with `400`; existing threads with frozen workspace roots continue using their persisted directories.
 
 ## Directory Modes (`workspace_mode`)
 

@@ -1,6 +1,6 @@
 # Remote Nodes (`nexus-tui`)
 
-`nexus-tui` (separate repo: `github.com/jhillyerd/nexus-tui`) is a terminal client that dials outbound to nexus over `/node/ws`.
+`nexus-tui` (separate repo: `github.com/jhillyerd/nexus-tui`) is a terminal client that dials outbound to nexus over `/node/ws`. The route authenticates with the per-node token from the `node` table (`?node=<name>&token=<token>` or `Authorization: Bearer <token>` with `?node=<name>`), not `NEXUS_UI_TOKEN`.
 
 ## Roles
 
@@ -22,7 +22,7 @@
 
 ## Target Routing & Roster
 
-- When an `env` node connects or disconnects, nexus appends a muted `[system] attached targets: ...` status line to the thread transcript (never mutating the system prompt or tool schemas, keeping KV caches intact).
+- On a fresh `env` attach or a disconnect-triggered detach, nexus appends a muted `[system] attached targets: ...` status line to the thread transcript (reconnect replacement does not; the system prompt and tool schemas are never mutated, keeping KV caches intact).
 - Pass `target="<node_name>"` to `bash`, `read_file`, `write_file`, or `list_dir` to execute on that remote host (`target="workspace"` runs locally).
 - Calling an unknown or disconnected target returns a normal tool error listing the currently attached targets.
 - Unattended node credentials are swept at server boot after `NEXUS_NODE_IDLE_DAYS` days (default `7`; `0` disables).

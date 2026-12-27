@@ -8,8 +8,9 @@ import gleeunit/should
 import simplifile
 
 /// Extract relative markdown link targets from `[label](target)` spans.
-/// Skips `http://`, `https://`, `mailto:`, and pure `#anchor` links, and
-/// strips any trailing `#fragment` from local file targets.
+/// Skips `http://`, `https://`, `mailto:`, and pure `#anchor` links, strips
+/// optional link titles (`(path "title")`), optional `<...>` angle brackets,
+/// and any trailing `#fragment` from local file targets.
 fn extract_relative_links(markdown: String) -> List(String) {
   markdown
   |> string.split("](")
@@ -18,15 +19,23 @@ fn extract_relative_links(markdown: String) -> List(String) {
     case string.split_once(rest, ")") {
       Error(Nil) -> Error(Nil)
       Ok(#(raw, _)) -> {
-        let target =
-          raw
-          |> string.trim
-          |> fn(s) {
-            case string.split_once(s, "#") {
-              Ok(#(before, _)) -> before
-              Error(Nil) -> s
-            }
-          }
+        let dest = case string.split_once(string.trim(raw), " ") {
+          Ok(#(first, _)) -> first
+          Error(Nil) -> string.trim(raw)
+        }
+        let unbracketed = case
+          string.starts_with(dest, "<") && string.ends_with(dest, ">")
+        {
+          True ->
+            dest
+            |> string.drop_start(1)
+            |> string.drop_end(1)
+          False -> dest
+        }
+        let target = case string.split_once(unbracketed, "#") {
+          Ok(#(before, _)) -> before
+          Error(Nil) -> unbracketed
+        }
         case
           target == ""
           || string.starts_with(target, "http://")

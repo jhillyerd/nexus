@@ -10,10 +10,10 @@ workspace environment for `bash`, `read_file`, `write_file`, and
 
 ## Prerequisites
 
-- **For `role=env` (remote workspace target):** the server must have
-  `NEXUS_WORKSPACE_ROOT` set and the target thread must have workspace tools
-  enabled (`bash`, `read_file`, `write_file`, `list_dir`); otherwise `/node/ws`
-  returns `403`.
+- **For `role=env` (remote workspace target):** the target thread must have
+  workspace tools enabled (`bash`, `read_file`, `write_file`, `list_dir`);
+  otherwise `/node/ws` returns `403`. Set `NEXUS_WORKSPACE_ROOT` when those
+  tools also need local execution.
 - **For `role=viewer` (stream + send only):** works on any thread, even without
   workspace tools.
 - **Behind a reverse proxy:** ensure WebSocket upgrades are forwarded for

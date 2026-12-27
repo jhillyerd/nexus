@@ -6,7 +6,7 @@ Server configuration is driven by environment variables validated at boot. For t
 
 - **`NEXUS_ENCRYPTION_KEY`** *(required)* — base64 of exactly 32 random bytes (`openssl rand -base64 32`). Encrypts provider API keys, plugin secrets, and MCP OAuth tokens at rest. Back it up: losing it makes encrypted rows unreadable.
 - **`NEXUS_HTTP_BIND`** (`127.0.0.1`) / **`NEXUS_HTTP_PORT`** (`8080`) — HTTP listen address. Health check: `GET /healthz` → `200 {"ok":true}`.
-- **`NEXUS_PUBLIC_URL`** — public origin (`https://nexus.example.com`, no trailing slash) behind a reverse proxy. Required for WebSocket/CSRF `Origin` checks and MCP OAuth 2.1.
+- **`NEXUS_PUBLIC_URL`** — optional public origin (`https://nexus.example.com`, no trailing slash) accepted by WebSocket/CSRF `Origin` checks behind a reverse proxy (when unset, an `Origin` matching `Host` is accepted); required for MCP OAuth 2.1.
 - **`NEXUS_SECURE_COOKIES`** (`false`) — forces `Secure` and `__Host-` session cookies (also auto-enabled when `X-Forwarded-Proto: https` is forwarded).
 
 ## Postgres (`DATABASE_URL` vs `NEXUS_PG_*`)
@@ -19,12 +19,12 @@ Persistence is mandatory; boot fails fast if Postgres is unreachable.
 
 ## Authentication & Roles
 
-- **First run:** a fresh database has zero accounts. Visiting `/` redirects (`303`) to `/setup` to create the initial `admin` user.
-- **Roles:** `admin` (full access including Providers, Bots, Plugins, MCP, Users), `member` (threads and `/nodes`), `readonly` (read-only UI and GET routes).
+- **First run:** a fresh database has zero accounts. Visiting `/` redirects (`303`) to `/setup` to create the initial administrator account.
+- **Roles:** `admin` (full access including Providers, Bots, Plugins, MCP, Users), `member` (threads and `/nodes`), `readonly` (permitted read-only UI and API routes; e.g. `GET /nodes` requires `member`).
 - **Credentials:**
   - Browser `HttpOnly` cookie sessions (`/setup`, `/login`, `POST /logout`; lifetime `NEXUS_SESSION_TTL_DAYS`, default `30`).
   - Per-account scoped API keys (`Authorization: Bearer nxk_...`) minted in **Settings → Account**.
-  - Optional static `NEXUS_UI_TOKEN` (`admin` bearer token for headless API automation only; never replaces browser login).
+  - Optional static `NEXUS_UI_TOKEN` (`admin` bearer token for headless automation; also accepted on protected browser routes but does not create a browser session).
 
 ## High-Impact Runtime Flags
 

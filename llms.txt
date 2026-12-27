@@ -19,7 +19,7 @@
 
 ## Runtime Self-Knowledge (Bundled in `priv/docs/`)
 
-Curated, concise operator and user guides packaged inside the OTP release for Nexus's built-in `nexus` skill (`read_skill("nexus")` and `read_skill("nexus", "<topic>.md")`):
+Curated, concise operator and user guides packaged inside the OTP release for Nexus's planned built-in `nexus` skill (see [docs/plans/skills.md](docs/plans/skills.md) §5a):
 
 - [Self-Knowledge Topic Index](priv/docs/INDEX.md): Compact topic index for bots, channels, projects, workspaces, remote nodes, plugins/MCP, compaction, and configuration.
 
@@ -34,6 +34,6 @@ Curated, concise operator and user guides packaged inside the OTP release for Ne
 
 - **`NEXUS_ENCRYPTION_KEY` is required** and must be base64 of exactly 32 random bytes (`openssl rand -base64 32`). Losing it makes encrypted provider API keys, plugin secrets, and MCP OAuth tokens unreadable.
 - **`DATABASE_URL` vs `NEXUS_PG_*`:** The `nexus` server reads only `NEXUS_PG_*` (defaults match `docker-compose.yml`: `127.0.0.1:5433`, db/user `nexus`). `nexus/store/migrate` prefers `DATABASE_URL` and falls back to `NEXUS_PG_*`; `nexus/dev_seed` and `squirrel` read `DATABASE_URL`.
-- **First-run `/setup` bootstrap:** A fresh database has zero accounts. Browser visits to `/` redirect (`303`) to `/setup` to create the initial `admin` user. `NEXUS_UI_TOKEN` is an optional static `admin` bearer token for headless API automation only; it never replaces browser login.
+- **First-run `/setup` bootstrap:** A fresh database has zero accounts. Browser visits to `/` redirect (`303`) to `/setup` to create the initial administrator account. `NEXUS_UI_TOKEN` is an optional static `admin` bearer token for headless automation; it is also accepted on protected browser routes but does not create a browser session.
 - **Workspace sandbox default is `none`:** When `NEXUS_WORKSPACE_ROOT` is set, `NEXUS_WORKSPACE_SANDBOX` defaults to `none` (unsandboxed `bash`). Use `bwrap` (recommended on Linux) or `nono` (requires `NEXUS_WORKSPACE_STATE_DIR`) for OS confinement.
 - **Health check:** `curl -fsS http://127.0.0.1:8080/healthz` returns `200 {"ok":true}`.

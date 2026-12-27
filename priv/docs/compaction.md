@@ -5,8 +5,8 @@ Compaction summarizes older messages in a long thread into a compact checkpoint 
 ## How It Works
 
 - Nexus tracks token usage per thread against its frozen `context_window` (set on the bot or via `NEXUS_DEFAULT_CONTEXT_WINDOW`).
-- **KV-cache piggybacking:** compaction runs right after a turn commits (after `NEXUS_COMPACTION_DELAY_MS`, default `1500` ms) while the prompt prefix is still warm in the LLM's KV cache.
-- **Cut point & tail:** keeps the most recent `NEXUS_COMPACTION_KEEP_TAIL_PCT`% (default `20`%, clamped `2000..16000` tokens; `4000` tokens when `context_window` is unset) verbatim, summarizes everything before the cut point, and inserts an inline checkpoint divider in the UI.
+- **KV-cache piggybacking (best effort):** compaction starts after `NEXUS_COMPACTION_DELAY_MS` (default `1500` ms) using the same prompt prefix; provider cache residency, eviction, TTL, and granularity determine whether it is reused, so verify hits with `cached_tokens` or provider metrics.
+- **Cut point & tail:** targets the most recent `NEXUS_COMPACTION_KEEP_TAIL_PCT`% (`0` keeps no tail; positive values default to `20`% with a base target clamped to `2000..16000` tokens, or `4000` when `context_window` is unset) verbatim, and may retain a larger tail after a usage overshoot so the summarization request fits; it summarizes everything before the cut point and inserts an inline checkpoint divider in the UI.
 - **Summary budget:** `NEXUS_COMPACTION_MAX_TOKENS` (default `4096`, further capped to `max(512, context_window / 4)`).
 
 ## Three Ways Compaction Triggers

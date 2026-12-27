@@ -4,7 +4,7 @@ Bots can delegate work to other bots over dedicated child DM threads called **ch
 
 ## Tools
 
-- **`list_bots`** — lists bots currently eligible to receive messages (`allow_inbound = true`) along with their descriptions.
+- **`list_bots`** — lists all bots along with their descriptions and `allow_inbound` status.
 - **`bot_message`** — sends a message to a target bot by name or ID and returns its reply as a tool result in the caller's turn.
 
 Both tools are included in the default bot toolset (unless the bot specifies an explicit toolset without them or is chat-only).

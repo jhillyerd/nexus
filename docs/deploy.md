@@ -44,18 +44,20 @@ docker compose --env-file deploy.env -f docker-compose.deploy.yml up -d --build
 # Confirm nexus-migrate exited 0 and nexus + nexus-db are running:
 docker compose --env-file deploy.env -f docker-compose.deploy.yml ps
 
-# Liveness check (expected: {"ok":true}):
-curl -fsS "http://127.0.0.1:${NEXUS_DEPLOY_HOST_PORT:-8080}/healthz"
+# Liveness check against the published host:port (expected: {"ok":true}):
+ADDR=$(docker compose --env-file deploy.env -f docker-compose.deploy.yml port nexus 8080)
+curl -fsS "http://${ADDR}/healthz"
 
 # Follow server logs if needed:
 docker compose --env-file deploy.env -f docker-compose.deploy.yml logs -f nexus
 ```
 
-Open `http://127.0.0.1:8080/` — a fresh database has zero accounts and
-redirects (`303`) to `/setup` to create the initial `admin` account. For
-headless API automation, add `NEXUS_UI_TOKEN` to `deploy.env` and pass it
-into `docker-compose.deploy.yml`, or mint a per-account `nxk_...` API key in
-**Settings → Account**.
+Open `http://127.0.0.1:8080/` (or the `NEXUS_DEPLOY_HOST_PORT` you set in
+`deploy.env`, printed by `docker compose ... port nexus 8080`) — a fresh
+database has zero accounts and redirects (`303`) to `/setup` to create the
+initial administrator account. For headless API automation, add
+`NEXUS_UI_TOKEN` to `deploy.env` and pass it into `docker-compose.deploy.yml`,
+or mint a per-account `nxk_...` API key in **Settings → Account**.
 
 ## Upgrading
 

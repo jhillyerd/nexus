@@ -25,7 +25,7 @@ credentials.
    reachable before clicking **Connect**:
 
    ```sh
-   curl -fsS "$NEXUS_PUBLIC_URL/oauth/client.json" | jq .
+   curl -fsS "$NEXUS_PUBLIC_URL/oauth/client.json"
    ```
 3. **Ensure `NEXUS_ENCRYPTION_KEY` is set** (required by Nexus). OAuth access
    tokens, refresh tokens, and optional client secrets are encrypted at rest
