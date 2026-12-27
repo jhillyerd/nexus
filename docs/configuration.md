@@ -5,6 +5,31 @@ cross-field constraints are validated at boot (failing fast), while
 external runtime dependencies such as sandbox binaries are checked when
 used.
 
+## Common footguns
+
+- **`NEXUS_ENCRYPTION_KEY` is required** and must be base64 of **exactly 32
+  random bytes** (`openssl rand -base64 32`). It encrypts provider API keys,
+  plugin secrets, and MCP OAuth tokens at rest — losing or rotating it without
+  migrating rows makes stored secrets unreadable.
+- **`DATABASE_URL` vs `NEXUS_PG_*`:** The `nexus` server reads **only**
+  `NEXUS_PG_*` (it ignores `DATABASE_URL`). `nexus/store/migrate` prefers
+  `DATABASE_URL` and falls back to `NEXUS_PG_*`; `nexus/dev_seed` and
+  `squirrel` read `DATABASE_URL`.
+- **First-run `/setup` admin bootstrap:** A fresh database starts with zero
+  accounts. Opening `/` in a browser redirects (`303`) to `/setup` to create
+  the initial `admin` user. `NEXUS_UI_TOKEN` is an optional static `admin`
+  bearer token for headless HTTP API automation only — it never replaces
+  browser login.
+- **`NEXUS_WORKSPACE_SANDBOX` defaults to `none`:** Setting
+  `NEXUS_WORKSPACE_ROOT` enables local `bash`, `read_file`, `write_file`, and
+  `list_dir`, but `bash` runs **unsandboxed** until `NEXUS_WORKSPACE_SANDBOX`
+  is set to `bwrap` (recommended on Linux) or `nono` (also requires
+  `NEXUS_WORKSPACE_STATE_DIR`).
+- **Removed legacy plugin/MCP env vars fail boot:** `NEXUS_PLUGINS`,
+  `NEXUS_SEARXNG_BASE_URL`, `NEXUS_SEARXNG_TOKEN`, and
+  `NEXUS_MCP_SERVERS_JSON` are rejected at startup; configure plugins and MCP
+  servers in **Settings → Plugins** and **Settings → MCP**.
+
 ## Core & HTTP
 
 | Variable | Default | Meaning |
@@ -90,7 +115,7 @@ DATABASE_URL=postgres://nexus@127.0.0.1:5433/nexus
 
 ## Plugins & MCP
 
-Compiled-in plugins (such as `searxng` and `example`) and stdio or Streamable
+Compiled-in plugins (such as `searxng`, `exa`, and `example`) and stdio or Streamable
 HTTP MCP servers are configured and enabled live in **Settings → Plugins** and
 **Settings → MCP** (persisted in Postgres with AES-256-GCM encrypted secrets,
 environment variables, HTTP headers, and OAuth tokens). Plugin and MCP tools
