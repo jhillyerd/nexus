@@ -2722,6 +2722,7 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   gap: .3rem; margin: 0; font-size: var(--nexus-text-sm); }
 #app #account-panel input, #app #account-panel select, #app #users-panel input, #app #users-panel select { margin: 0; }
 #app #account-pw-submit, #app #api-key-create-submit { align-self: flex-start; margin-top: .15rem;
+  font-size: var(--nexus-text-sm); padding: .3rem .75rem;
   background: var(--pico-primary-background); border-color: var(--pico-primary-border);
   color: var(--pico-primary-inverse); font-weight: 600; }
 #app #account-pw-submit:hover:not(:disabled), #app #api-key-create-submit:hover:not(:disabled) {
