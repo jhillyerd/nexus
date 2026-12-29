@@ -51,7 +51,8 @@ import nexus/project.{
 }
 import nexus/project_registry
 import nexus/skill.{
-  type SkillParams, type SkillUpdate, type SkillView, SkillParams, SkillUpdate,
+  type SkillFileInput, type SkillFileView, type SkillParams, type SkillUpdate,
+  type SkillView, SkillFileInput, SkillParams, SkillUpdate,
 }
 import nexus/skill_registry
 import nexus/store
@@ -279,6 +280,8 @@ pub type PendingOp {
   AddingSkill
   EditingSkill(id: String)
   DeletingSkill(id: String)
+  SavingSkillFile(skill_id: String, path: String)
+  DeletingSkillFile(skill_id: String, path: String)
   ConfiguringPlugin(name: String)
   TogglingPlugin(name: String)
   AddingMcp
@@ -593,7 +596,7 @@ pub type State {
     project_add_slug_draft: String,
     /// True once the user edits the slug field manually (stops name-driven auto-suggest).
     project_add_slug_touched: Bool,
-    // ---- Skills (`docs/plans/skills.md`, Phase 1) ----
+    // ---- Skills (`docs/plans/skills.md`, Phase 1 & 2) ----
     skills_open: Bool,
     skill_edit: Option(String),
     skill_confirm: Option(String),
@@ -601,6 +604,14 @@ pub type State {
     skill_invalid_field: Option(SkillField),
     add_skill_form_gen: Int,
     edit_skill_gen: Int,
+    skill_files: List(SkillFileView),
+    skill_files_loading: Bool,
+    skill_file_editor_open: Bool,
+    skill_file_edit_existing: Bool,
+    skill_file_path_draft: String,
+    skill_file_content_draft: String,
+    skill_file_executable_draft: Bool,
+    skill_file_error: Option(String),
   )
 }
 
@@ -1004,6 +1015,28 @@ pub type Msg {
   SkillDeleteConfirmed(id: String, name: String)
   SkillDeletedOk(id: String, name: String)
   SkillDeleteFailed(id: String, error: skill_registry.RegistryError)
+  // ---- Skill bundled files (`docs/plans/skills.md`, Phase 2) ----
+  SkillFilesLoaded(
+    skill_id: String,
+    result: Result(List(SkillFileView), skill_registry.RegistryError),
+  )
+  SkillFileNewClicked
+  SkillFileEditClicked(path: String)
+  SkillFileEditorCancelled
+  SkillFilePathChanged(String)
+  SkillFileContentChanged(String)
+  SkillFileExecutableChanged(Bool)
+  SkillFileSaveClicked(skill_id: String)
+  SkillFileSaved(
+    skill_id: String,
+    result: Result(SkillFileView, skill_registry.RegistryError),
+  )
+  SkillFileDeleteClicked(skill_id: String, path: String)
+  SkillFileDeleted(
+    skill_id: String,
+    path: String,
+    result: Result(Nil, skill_registry.RegistryError),
+  )
 }
 
 /// What the sub-component asks the parent (chat) model to do. Signals
@@ -1154,6 +1187,14 @@ pub fn init_for(role: auth.Role) -> State {
     skill_invalid_field: None,
     add_skill_form_gen: 0,
     edit_skill_gen: 0,
+    skill_files: [],
+    skill_files_loading: False,
+    skill_file_editor_open: False,
+    skill_file_edit_existing: False,
+    skill_file_path_draft: "",
+    skill_file_content_draft: "",
+    skill_file_executable_draft: False,
+    skill_file_error: None,
   )
 }
 
@@ -1181,6 +1222,14 @@ pub fn clear_status(state: State) -> State {
     skill_invalid_field: None,
     add_skill_form_gen: 0,
     edit_skill_gen: 0,
+    skill_files: [],
+    skill_files_loading: False,
+    skill_file_editor_open: False,
+    skill_file_edit_existing: False,
+    skill_file_path_draft: "",
+    skill_file_content_draft: "",
+    skill_file_executable_draft: False,
+    skill_file_error: None,
   )
 }
 
@@ -1349,6 +1398,14 @@ fn stand_down_forms(state: State) -> State {
       state.edit_skill_gen,
       option.is_some(state.skill_edit),
     ),
+    skill_files: [],
+    skill_files_loading: False,
+    skill_file_editor_open: False,
+    skill_file_edit_existing: False,
+    skill_file_path_draft: "",
+    skill_file_content_draft: "",
+    skill_file_executable_draft: False,
+    skill_file_error: None,
   )
 }
 
@@ -3020,7 +3077,11 @@ fn update_authorized(
               effect.none(),
               [OpFailed("project operation failed: " <> reason)],
             )
-            AddingSkill | EditingSkill(_) | DeletingSkill(_) -> #(
+            AddingSkill
+            | EditingSkill(_)
+            | DeletingSkill(_)
+            | SavingSkillFile(_, _)
+            | DeletingSkillFile(_, _) -> #(
               State(
                 ..state,
                 pending_op: None,
@@ -5540,8 +5601,11 @@ fn update_authorized(
               ..base,
               skill_edit: Some(id),
               edit_skill_gen: base.edit_skill_gen + 1,
+              skill_files: [],
+              skill_files_loading: True,
+              skill_file_error: None,
             ),
-            effect.none(),
+            list_skill_files_effect(skills, id),
             [SkillsChanged],
           )
         }
@@ -5675,6 +5739,237 @@ fn update_authorized(
         ),
         effect.none(),
         [OpFailed("skill operation failed: " <> reason)],
+      )
+    }
+
+    SkillFilesLoaded(skill_id, Ok(files)) ->
+      case state.skill_edit == Some(skill_id) {
+        True -> #(
+          State(
+            ..state,
+            skill_files: files,
+            skill_files_loading: False,
+            skill_file_error: None,
+          ),
+          effect.none(),
+          [],
+        )
+        False -> #(state, effect.none(), [])
+      }
+
+    SkillFilesLoaded(skill_id, Error(err)) ->
+      case state.skill_edit == Some(skill_id) {
+        True -> #(
+          State(
+            ..state,
+            skill_files_loading: False,
+            skill_file_error: Some(skill_registry.describe(err)),
+          ),
+          effect.none(),
+          [],
+        )
+        False -> #(state, effect.none(), [])
+      }
+
+    SkillFileNewClicked -> #(
+      State(
+        ..state,
+        skill_file_editor_open: True,
+        skill_file_edit_existing: False,
+        skill_file_path_draft: "",
+        skill_file_content_draft: "",
+        skill_file_executable_draft: False,
+        skill_file_error: None,
+      ),
+      effect.none(),
+      [],
+    )
+
+    SkillFileEditClicked(path) ->
+      case
+        state.skill_file_editor_open
+        && state.skill_file_edit_existing
+        && state.skill_file_path_draft == path
+      {
+        True -> #(
+          // Collapse without wiping unsaved drafts so a misclick never
+          // discards edits; re-opening the same path restores the draft.
+          State(..state, skill_file_editor_open: False),
+          effect.none(),
+          [],
+        )
+        False ->
+          case
+            state.skill_file_edit_existing
+            && state.skill_file_path_draft == path
+          {
+            True -> #(
+              State(
+                ..state,
+                skill_file_editor_open: True,
+                skill_file_error: None,
+              ),
+              effect.none(),
+              [],
+            )
+            False ->
+              case list.find(state.skill_files, fn(f) { f.path == path }) {
+                Ok(found) -> #(
+                  State(
+                    ..state,
+                    skill_file_editor_open: True,
+                    skill_file_edit_existing: True,
+                    skill_file_path_draft: found.path,
+                    skill_file_content_draft: found.content,
+                    skill_file_executable_draft: found.executable,
+                    skill_file_error: None,
+                  ),
+                  effect.none(),
+                  [],
+                )
+                Error(Nil) -> #(state, effect.none(), [])
+              }
+          }
+      }
+
+    SkillFileEditorCancelled -> #(
+      State(
+        ..state,
+        skill_file_editor_open: False,
+        skill_file_edit_existing: False,
+        skill_file_path_draft: "",
+        skill_file_content_draft: "",
+        skill_file_executable_draft: False,
+        skill_file_error: None,
+      ),
+      effect.none(),
+      [],
+    )
+
+    SkillFilePathChanged(path) -> #(
+      State(..state, skill_file_path_draft: path, skill_file_error: None),
+      effect.none(),
+      [],
+    )
+
+    SkillFileContentChanged(content) -> #(
+      State(..state, skill_file_content_draft: content, skill_file_error: None),
+      effect.none(),
+      [],
+    )
+
+    SkillFileExecutableChanged(exec) -> #(
+      State(..state, skill_file_executable_draft: exec),
+      effect.none(),
+      [],
+    )
+
+    SkillFileSaveClicked(skill_id) ->
+      case state.pending_op {
+        Some(_) -> #(state, effect.none(), [])
+        None -> {
+          let input =
+            SkillFileInput(
+              path: string.trim(state.skill_file_path_draft),
+              content: state.skill_file_content_draft,
+              executable: state.skill_file_executable_draft,
+            )
+          arm_pending(
+            State(..state, skill_file_error: None),
+            SavingSkillFile(skill_id, input.path),
+            upsert_skill_file_effect(skills, skill_id, input),
+          )
+        }
+      }
+
+    SkillFileSaved(skill_id, Ok(saved)) -> {
+      let next_files =
+        [
+          saved,
+          ..list.filter(state.skill_files, fn(f) { f.path != saved.path })
+        ]
+        |> list.sort(fn(a, b) { string.compare(a.path, b.path) })
+      #(
+        State(
+          ..state,
+          pending_op: None,
+          skill_files: case state.skill_edit == Some(skill_id) {
+            True -> next_files
+            False -> state.skill_files
+          },
+          skill_file_editor_open: False,
+          skill_file_edit_existing: False,
+          skill_file_path_draft: "",
+          skill_file_content_draft: "",
+          skill_file_executable_draft: False,
+          skill_file_error: None,
+          status_notice: Some(named_notice("Skill file", saved.path, "saved")),
+        ),
+        effect.none(),
+        [],
+      )
+    }
+
+    SkillFileSaved(_skill_id, Error(err)) -> {
+      let reason = skill_registry.describe(err)
+      #(
+        State(
+          ..state,
+          pending_op: None,
+          skill_file_error: Some(reason),
+          status_notice: None,
+        ),
+        effect.none(),
+        [OpFailed("skill file operation failed: " <> reason)],
+      )
+    }
+
+    SkillFileDeleteClicked(skill_id, path) ->
+      case state.pending_op {
+        Some(_) -> #(state, effect.none(), [])
+        None ->
+          arm_pending(
+            State(..state, skill_file_error: None),
+            DeletingSkillFile(skill_id, path),
+            delete_skill_file_effect(skills, skill_id, path),
+          )
+      }
+
+    SkillFileDeleted(skill_id, path, Ok(Nil)) -> {
+      let next_files = list.filter(state.skill_files, fn(f) { f.path != path })
+      let closing_editor =
+        state.skill_file_editor_open && state.skill_file_path_draft == path
+      #(
+        State(
+          ..state,
+          pending_op: None,
+          skill_files: case state.skill_edit == Some(skill_id) {
+            True -> next_files
+            False -> state.skill_files
+          },
+          skill_file_editor_open: case closing_editor {
+            True -> False
+            False -> state.skill_file_editor_open
+          },
+          skill_file_error: None,
+          status_notice: Some(named_notice("Skill file", path, "deleted")),
+        ),
+        effect.none(),
+        [],
+      )
+    }
+
+    SkillFileDeleted(_skill_id, _path, Error(err)) -> {
+      let reason = skill_registry.describe(err)
+      #(
+        State(
+          ..state,
+          pending_op: None,
+          skill_file_error: Some(reason),
+          status_notice: None,
+        ),
+        effect.none(),
+        [OpFailed("skill file operation failed: " <> reason)],
       )
     }
   }
@@ -15692,7 +15987,7 @@ fn skills_section(
 ) -> Element(Msg) {
   let editing_skill = case state.skill_edit {
     Some(id) ->
-      list.find(skill_list, fn(s) { s.id == id && !s.read_only })
+      list.find(skill_list, fn(s) { s.id == id })
       |> option.from_result
     None -> None
   }
@@ -15705,7 +16000,12 @@ fn skills_section(
     ],
     case state.skills_open, editing_skill {
       True, _ -> [add_skill_form(state)]
-      False, Some(s) -> [skill_edit_form(state, s)]
+      False, Some(s) -> [
+        case s.read_only {
+          True -> skill_readonly_view(state, s)
+          False -> skill_edit_form(state, s)
+        },
+      ]
       False, None -> [
         html.header([attr.class("settings-sec-head")], [
           html.div([], [
@@ -15788,7 +16088,18 @@ fn skill_row(state: State, s: SkillView) -> Element(Msg) {
       ]),
     ]),
     case s.read_only {
-      True -> element.none()
+      True ->
+        html.div([attr.class("row-controls")], [
+          settings_control(
+            "View",
+            "Inspect this built-in skill and its bundled files",
+            "View skill " <> s.name,
+            busy,
+            False,
+            SkillEditToggled(id),
+            [],
+          ),
+        ])
       False ->
         html.div([attr.class("row-controls")], [
           settings_control(
@@ -16153,9 +16464,322 @@ fn skill_edit_form(state: State, s: SkillView) -> Element(Msg) {
           #("body-err", field_error("edit-skill-body-err", body_err)),
         ]),
       ),
+      #("bundled-files", skill_bundled_files_section(state, s)),
       #("form-err", form_error("skill operation failed: ", general_err)),
     ],
   )
+}
+
+fn skill_readonly_view(state: State, s: SkillView) -> Element(Msg) {
+  html.div([attr.id("view-skill-editor"), attr.class("settings-editor")], [
+    html.header([attr.class("settings-editor-head")], [
+      html.div([attr.class("settings-editor-nav")], [
+        html.button(
+          [
+            attr.type_("button"),
+            attr.class("settings-editor-back"),
+            event.on_click(SkillEditToggled(s.id)),
+          ],
+          [html.text("← Back to Skills")],
+        ),
+      ]),
+      html.div([attr.class("settings-editor-title-row")], [
+        html.h2([], [html.text(s.name)]),
+        span_badge("off", "read-only · built-in"),
+      ]),
+      html.p([attr.class("settings-sec-sub")], [html.text(s.description)]),
+    ]),
+    html.div([attr.class("form-field")], [
+      html.label([], [html.text("Instructions (read-only)")]),
+      html.pre([attr.class("skill-file-pre")], [html.text(s.body)]),
+    ]),
+    skill_bundled_files_section(state, s),
+  ])
+}
+
+fn skill_bundled_files_section(state: State, s: SkillView) -> Element(Msg) {
+  let busy = option.is_some(state.pending_op)
+  let saving_file = case state.pending_op {
+    Some(SavingSkillFile(sid, _)) if sid == s.id -> True
+    _ -> False
+  }
+  let adding_new =
+    state.skill_file_editor_open
+    && !state.skill_file_edit_existing
+    && !s.read_only
+  html.div([attr.class("form-field skill-files-section")], [
+    html.div([attr.class("skill-files-head")], [
+      html.label([], [
+        html.text(
+          "Bundled files"
+          <> case state.skill_files_loading {
+            True -> ""
+            False ->
+              " (" <> int.to_string(list.length(state.skill_files)) <> ")"
+          },
+        ),
+      ]),
+      case s.read_only {
+        True -> element.none()
+        False ->
+          html.button(
+            [
+              attr.id("add-skill-file"),
+              attr.type_("button"),
+              attr.class("secondary"),
+              attr.disabled(busy),
+              event.on_click(case adding_new {
+                True -> SkillFileEditorCancelled
+                False -> SkillFileNewClicked
+              }),
+            ],
+            [
+              html.text(case adding_new {
+                True -> "Cancel"
+                False -> "Add file"
+              }),
+            ],
+          )
+      },
+    ]),
+    case state.skill_file_error {
+      Some(err) ->
+        html.p([attr.class("field-error"), attr.role("alert")], [
+          html.text(err),
+        ])
+      None -> element.none()
+    },
+    case adding_new {
+      False -> element.none()
+      True ->
+        html.div(
+          [attr.id("skill-file-editor"), attr.class("skill-file-new-panel")],
+          [
+            html.div([attr.class("form-field")], [
+              html.label([attr.for("skill-file-path")], [
+                html.text("Relative path"),
+              ]),
+              html.input([
+                attr.id("skill-file-path"),
+                attr.type_("text"),
+                attr.value(state.skill_file_path_draft),
+                attr.placeholder("e.g. references/api.md or scripts/check.sh"),
+                event.on_input(SkillFilePathChanged),
+              ]),
+            ]),
+            html.label([], [
+              html.input([
+                attr.id("skill-file-executable"),
+                attr.type_("checkbox"),
+                attr.checked(state.skill_file_executable_draft),
+                event.on_check(SkillFileExecutableChanged),
+              ]),
+              html.text(" Executable script (+x)"),
+            ]),
+            html.div([attr.class("form-field")], [
+              html.label([attr.for("skill-file-content")], [
+                html.text("File content (UTF-8 text)"),
+              ]),
+              html.textarea(
+                [
+                  attr.id("skill-file-content"),
+                  attr.rows(8),
+                  attr.class("mono-input"),
+                  event.on_input(SkillFileContentChanged),
+                ],
+                state.skill_file_content_draft,
+              ),
+            ]),
+            html.div([attr.class("row-controls")], [
+              html.button(
+                [
+                  attr.id("save-skill-file"),
+                  attr.type_("button"),
+                  attr.disabled(busy),
+                  event.on_click(SkillFileSaveClicked(s.id)),
+                  ..busy_attrs(saving_file)
+                ],
+                [
+                  html.text(case saving_file {
+                    True -> "Saving…"
+                    False -> "Save file"
+                  }),
+                ],
+              ),
+              html.button(
+                [
+                  attr.id("cancel-skill-file"),
+                  attr.type_("button"),
+                  attr.class("secondary"),
+                  event.on_click(SkillFileEditorCancelled),
+                ],
+                [html.text("Cancel")],
+              ),
+            ]),
+          ],
+        )
+    },
+    case state.skill_files_loading, state.skill_files {
+      True, _ ->
+        html.p([attr.class("muted")], [html.text("Loading bundled files…")])
+      False, [] ->
+        html.p([attr.class("muted")], [
+          html.text(
+            "No bundled resource files yet (e.g. references/api.md, scripts/check.sh).",
+          ),
+        ])
+      False, files ->
+        html.div(
+          [attr.class("skill-file-list")],
+          list.map(files, fn(f) {
+            let deleting =
+              state.pending_op == Some(DeletingSkillFile(s.id, f.path))
+            let is_open =
+              state.skill_file_editor_open
+              && state.skill_file_edit_existing
+              && state.skill_file_path_draft == f.path
+            html.div(
+              [
+                attr.class(case is_open {
+                  True -> "skill-file-item is-open"
+                  False -> "skill-file-item"
+                }),
+                attr.data("skill-file-path", f.path),
+              ],
+              [
+                html.div([attr.class("skill-file-row")], [
+                  html.button(
+                    [
+                      attr.type_("button"),
+                      attr.class("skill-file-toggle"),
+                      attr.aria("expanded", case is_open {
+                        True -> "true"
+                        False -> "false"
+                      }),
+                      attr.title(case is_open {
+                        True -> "Collapse " <> f.path
+                        False -> "Open " <> f.path
+                      }),
+                      event.on_click(SkillFileEditClicked(f.path)),
+                    ],
+                    [
+                      html.span(
+                        [
+                          attr.class("skill-file-chev"),
+                          attr.aria("hidden", "true"),
+                        ],
+                        [
+                          html.text(case is_open {
+                            True -> "▾"
+                            False -> "▸"
+                          }),
+                        ],
+                      ),
+                      html.span([attr.class("skill-file-path-label")], [
+                        html.text(f.path),
+                      ]),
+                      case f.executable {
+                        True -> span_badge("on", "+x")
+                        False -> element.none()
+                      },
+                    ],
+                  ),
+                  case f.read_only {
+                    True -> element.none()
+                    False ->
+                      html.div([attr.class("skill-file-actions")], [
+                        settings_danger_control(
+                          case deleting {
+                            True -> "Deleting…"
+                            False -> "Delete"
+                          },
+                          "Delete " <> f.path,
+                          "Delete skill file " <> f.path,
+                          busy,
+                          deleting,
+                          SkillFileDeleteClicked(s.id, f.path),
+                        ),
+                      ])
+                  },
+                ]),
+                case is_open {
+                  False -> element.none()
+                  True ->
+                    case f.read_only {
+                      True ->
+                        html.div(
+                          [
+                            attr.id("skill-file-editor"),
+                            attr.class("skill-file-panel"),
+                          ],
+                          [
+                            html.pre([attr.class("skill-file-pre")], [
+                              html.text(f.content),
+                            ]),
+                          ],
+                        )
+                      False ->
+                        html.div(
+                          [
+                            attr.id("skill-file-editor"),
+                            attr.class("skill-file-panel"),
+                          ],
+                          [
+                            html.label([], [
+                              html.input([
+                                attr.id("skill-file-executable"),
+                                attr.type_("checkbox"),
+                                attr.checked(state.skill_file_executable_draft),
+                                event.on_check(SkillFileExecutableChanged),
+                              ]),
+                              html.text(" Executable script (+x)"),
+                            ]),
+                            html.textarea(
+                              [
+                                attr.id("skill-file-content"),
+                                attr.rows(8),
+                                attr.class("mono-input"),
+                                attr.aria("label", "Content of " <> f.path),
+                                event.on_input(SkillFileContentChanged),
+                              ],
+                              state.skill_file_content_draft,
+                            ),
+                            html.div([attr.class("row-controls")], [
+                              html.button(
+                                [
+                                  attr.id("save-skill-file"),
+                                  attr.type_("button"),
+                                  attr.disabled(busy),
+                                  event.on_click(SkillFileSaveClicked(s.id)),
+                                  ..busy_attrs(saving_file)
+                                ],
+                                [
+                                  html.text(case saving_file {
+                                    True -> "Saving…"
+                                    False -> "Save file"
+                                  }),
+                                ],
+                              ),
+                              html.button(
+                                [
+                                  attr.id("cancel-skill-file"),
+                                  attr.type_("button"),
+                                  attr.class("secondary"),
+                                  event.on_click(SkillFileEditorCancelled),
+                                ],
+                                [html.text("Cancel")],
+                              ),
+                            ]),
+                          ],
+                        )
+                    }
+                },
+              ],
+            )
+          }),
+        )
+    },
+  ])
 }
 
 fn skill_add_submitted() -> attr.Attribute(Msg) {
@@ -16191,6 +16815,12 @@ fn skill_error_field(
       Some(SkillBodyField)
     skill_registry.Unknown
     | skill_registry.ReadOnly
+    | skill_registry.InvalidPath
+    | skill_registry.FileTooLarge(_)
+    | skill_registry.TooManyFiles(_)
+    | skill_registry.FilesTotalTooLarge(_)
+    | skill_registry.FileNotFound
+    | skill_registry.InvalidImport(_)
     | skill_registry.StoreFailed(_) -> None
   }
 }
@@ -16253,6 +16883,69 @@ fn delete_skill_effect(
           )
       }
       dispatch(outcome)
+    })
+    Nil
+  })
+}
+
+fn list_skill_files_effect(
+  skills: Subject(skill_registry.Msg),
+  skill_id: String,
+) -> Effect(Msg) {
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      let outcome = case
+        rescue.rescue(fn() { skill_registry.list_files(skills, skill_id) })
+      {
+        Ok(res) -> res
+        Error(_) ->
+          Error(skill_registry.StoreFailed("skill registry is unavailable"))
+      }
+      dispatch(SkillFilesLoaded(skill_id, outcome))
+    })
+    Nil
+  })
+}
+
+fn upsert_skill_file_effect(
+  skills: Subject(skill_registry.Msg),
+  skill_id: String,
+  input: SkillFileInput,
+) -> Effect(Msg) {
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      let outcome = case
+        rescue.rescue(fn() {
+          skill_registry.upsert_file(skills, skill_id, input)
+        })
+      {
+        Ok(res) -> res
+        Error(_) ->
+          Error(skill_registry.StoreFailed("skill registry is unavailable"))
+      }
+      dispatch(SkillFileSaved(skill_id, outcome))
+    })
+    Nil
+  })
+}
+
+fn delete_skill_file_effect(
+  skills: Subject(skill_registry.Msg),
+  skill_id: String,
+  path: String,
+) -> Effect(Msg) {
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      let outcome = case
+        rescue.rescue(fn() {
+          skill_registry.delete_file(skills, skill_id, path)
+        })
+      {
+        Ok(res) -> res
+        Error(_) ->
+          Error(skill_registry.StoreFailed("skill registry is unavailable"))
+      }
+      dispatch(SkillFileDeleted(skill_id, path, outcome))
     })
     Nil
   })

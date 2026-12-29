@@ -24,6 +24,15 @@ pub const max_description_bytes = 1024
 /// Max character length for a skill slug name (`^[a-z0-9]+(-[a-z0-9]+)*$`).
 pub const max_name_length = 64
 
+/// Max character length for a bundled `skill_file.path`.
+pub const max_file_path_length = 256
+
+/// Max number of bundled `skill_file` rows per skill.
+pub const max_files_per_skill = 64
+
+/// Max combined UTF-8 byte size across all `skill_file` rows on one skill (512 KiB).
+pub const max_skill_files_total_bytes = 524_288
+
 /// Separate byte budget for the `Bundled files:` footer appended to
 /// `read_skill(name)` output so a max-size body never drops the file list.
 pub const bundled_files_footer_max_bytes = 4096
@@ -62,6 +71,43 @@ pub type StoredSkill {
     bot_count: Int,
     created_at: Int,
     updated_at: Int,
+  )
+}
+
+/// A Postgres-backed bundled resource file row (`skill_file` table, Phase 2).
+pub type StoredSkillFile {
+  StoredSkillFile(
+    skill_id: String,
+    path: String,
+    content: String,
+    executable: Bool,
+    updated_at: Int,
+  )
+}
+
+/// Input for creating/replacing a bundled resource file (HTTP PUT, import, UI).
+pub type SkillFileInput {
+  SkillFileInput(path: String, content: String, executable: Bool)
+}
+
+/// Unified API/UI view of one bundled resource file (DB or static read-only).
+pub type SkillFileView {
+  SkillFileView(
+    path: String,
+    content: String,
+    executable: Bool,
+    updated_at: Option(Int),
+    read_only: Bool,
+  )
+}
+
+/// Read-only DB lookup bundle closed over by `build_loader` (no registry actor
+/// call during tool execution).
+pub type DbSkillReader {
+  DbSkillReader(
+    get_skill: fn(String) -> Result(StoredSkill, String),
+    list_file_paths: fn(String) -> Result(List(String), String),
+    get_file: fn(String, String) -> Result(StoredSkillFile, String),
   )
 }
 
@@ -237,6 +283,9 @@ pub type SkillError {
   InvalidBody
   BodyTooLarge(max_bytes: Int)
   InvalidPath
+  FileTooLarge(max_bytes: Int)
+  TooManyFiles(max_files: Int)
+  FilesTotalTooLarge(max_bytes: Int)
 }
 
 pub fn describe(error: SkillError) -> String {
@@ -257,8 +306,21 @@ pub fn describe(error: SkillError) -> String {
       <> int.to_string(max_bytes)
       <> " bytes"
     InvalidPath ->
-      "skill file path must be a normalized relative POSIX path without"
-      <> " leading '/', '..', '.', or control characters"
+      "skill file path must be a normalized relative POSIX path (1-"
+      <> int.to_string(max_file_path_length)
+      <> " chars, [A-Za-z0-9._-/], no leading '/', '..', or '.')"
+    FileTooLarge(max_bytes) ->
+      "skill file exceeds maximum size of "
+      <> int.to_string(max_bytes)
+      <> " bytes"
+    TooManyFiles(max_files) ->
+      "skill exceeds maximum of "
+      <> int.to_string(max_files)
+      <> " bundled files"
+    FilesTotalTooLarge(max_bytes) ->
+      "skill bundled files exceed combined maximum size of "
+      <> int.to_string(max_bytes)
+      <> " bytes"
   }
 }
 
@@ -371,23 +433,23 @@ pub fn validate_body(
 }
 
 /// Validate a normalized relative POSIX file path for `read_skill(name, path)`.
-/// Rejects empty paths, leading/trailing slashes, backslashes, NUL/control
-/// chars, empty segments (`//`), `.` and `..` segments.
+/// Rejects empty paths, paths > 256 chars, leading/trailing slashes,
+/// backslashes, control/whitespace/disallowed chars, empty segments (`//`),
+/// `.` and `..` segments.
 pub fn validate_rel_path(raw: String) -> Result(String, SkillError) {
+  let len = string.length(raw)
   case
-    raw == ""
+    len == 0
+    || len > max_file_path_length
     || string.starts_with(raw, "/")
     || string.ends_with(raw, "/")
-    || string.contains(raw, "\\")
-    || has_control_char(raw)
+    || !all_safe_path_chars(raw)
   {
     True -> Error(InvalidPath)
     False -> {
       let segments = string.split(raw, on: "/")
       let bad_segment =
-        list.any(segments, fn(seg) {
-          seg == "" || seg == "." || seg == ".." || string.trim(seg) != seg
-        })
+        list.any(segments, fn(seg) { seg == "" || seg == "." || seg == ".." })
       case bad_segment {
         True -> Error(InvalidPath)
         False -> Ok(raw)
@@ -396,13 +458,270 @@ pub fn validate_rel_path(raw: String) -> Result(String, SkillError) {
   }
 }
 
-fn has_control_char(s: String) -> Bool {
+/// Validate a bundled `skill_file.path` for Postgres storage: `validate_rel_path`
+/// plus rejecting `SKILL.md` (case-insensitive), which is reserved for the main
+/// skill body.
+pub fn validate_skill_file_path(raw: String) -> Result(String, SkillError) {
+  use valid <- result.try(validate_rel_path(raw))
+  case string.lowercase(valid) == "skill.md" {
+    True -> Error(InvalidPath)
+    False -> Ok(valid)
+  }
+}
+
+/// Validate a bundled `skill_file.content` UTF-8 byte cap (preserves whitespace
+/// and trailing newlines for scripts/templates).
+pub fn validate_file_content(
+  raw: String,
+  max_bytes: Int,
+) -> Result(String, SkillError) {
+  case bit_array.byte_size(<<raw:utf8>>) > max_bytes {
+    True -> Error(FileTooLarge(max_bytes))
+    False -> Ok(raw)
+  }
+}
+
+fn all_safe_path_chars(s: String) -> Bool {
   s
   |> string.to_utf_codepoints
-  |> list.any(fn(cp) {
+  |> list.all(fn(cp) {
     let n = string.utf_codepoint_to_int(cp)
-    n < 32 || n == 127
+    // A-Z, a-z, 0-9, '.', '_', '-', '/'
+    { n >= 65 && n <= 90 }
+    || { n >= 97 && n <= 122 }
+    || { n >= 48 && n <= 57 }
+    || n == 46
+    || n == 95
+    || n == 45
+    || n == 47
   })
+}
+
+/// Convert a DB `StoredSkillFile` row into a unified `SkillFileView`.
+pub fn stored_file_to_view(row: StoredSkillFile) -> SkillFileView {
+  SkillFileView(
+    path: row.path,
+    content: row.content,
+    executable: row.executable,
+    updated_at: Some(row.updated_at),
+    read_only: False,
+  )
+}
+
+// ---------------------------------------------------------------------------
+// `agentskills.io` SKILL.md frontmatter parser & formatter (Phase 2)
+// ---------------------------------------------------------------------------
+
+/// Parse an `agentskills.io` `SKILL.md` document (YAML frontmatter delimited
+/// by `---` lines + markdown body) into `SkillParams`.
+///
+/// Extracts `name` and `description` (supporting unquoted, single-quoted,
+/// double-quoted, and YAML folded/literal block scalars `>` / `|`). Unknown
+/// frontmatter fields (`license`, `compatibility`, `metadata`, `allowed-tools`)
+/// are ignored cleanly.
+pub fn parse_skill_md(raw: String) -> Result(SkillParams, String) {
+  let normalized = string.replace(raw, "\r\n", "\n")
+  let lines = string.split(normalized, on: "\n")
+  case lines {
+    [first, ..rest] ->
+      case string.trim_end(first) == "---" {
+        False ->
+          Error("SKILL.md must start with YAML frontmatter delimited by '---'")
+        True ->
+          case split_frontmatter_lines(rest, []) {
+            Error(Nil) ->
+              Error("SKILL.md frontmatter is missing closing '---' delimiter")
+            Ok(#(fm_lines, body_lines)) -> {
+              let fields = parse_frontmatter_fields(fm_lines)
+              use name <- result.try(
+                dict.get(fields, "name")
+                |> result.replace_error(
+                  "SKILL.md frontmatter is missing required 'name' field",
+                ),
+              )
+              use description <- result.try(
+                dict.get(fields, "description")
+                |> result.replace_error(
+                  "SKILL.md frontmatter is missing required 'description' field",
+                ),
+              )
+              let body = string.join(body_lines, "\n") |> string.trim
+              Ok(SkillParams(name: name, description: description, body: body))
+            }
+          }
+      }
+    [] -> Error("SKILL.md is empty")
+  }
+}
+
+fn split_frontmatter_lines(
+  lines: List(String),
+  acc: List(String),
+) -> Result(#(List(String), List(String)), Nil) {
+  case lines {
+    [] -> Error(Nil)
+    [line, ..rest] ->
+      case string.trim_end(line) == "---" {
+        True -> Ok(#(list.reverse(acc), rest))
+        False -> split_frontmatter_lines(rest, [line, ..acc])
+      }
+  }
+}
+
+fn parse_frontmatter_fields(lines: List(String)) -> dict.Dict(String, String) {
+  parse_fm_loop(lines, dict.new())
+}
+
+fn parse_fm_loop(
+  lines: List(String),
+  acc: dict.Dict(String, String),
+) -> dict.Dict(String, String) {
+  case lines {
+    [] -> acc
+    [line, ..rest] -> {
+      let trimmed = string.trim(line)
+      // Skip blank lines, comments, and indented lines (nested YAML maps/lists).
+      case
+        trimmed == ""
+        || string.starts_with(trimmed, "#")
+        || string.starts_with(line, " ")
+        || string.starts_with(line, "\t")
+      {
+        True -> parse_fm_loop(rest, acc)
+        False ->
+          case string.split_once(line, on: ":") {
+            Error(Nil) -> parse_fm_loop(rest, acc)
+            Ok(#(raw_key, raw_val)) -> {
+              let key = string.trim(raw_key)
+              let val_trimmed = string.trim(raw_val)
+              case
+                val_trimmed == ">"
+                || val_trimmed == ">-"
+                || val_trimmed == "|"
+                || val_trimmed == "|-"
+              {
+                True -> {
+                  let #(block_lines, remaining) = take_indented(rest, [])
+                  let joined = case string.starts_with(val_trimmed, "|") {
+                    True -> string.join(block_lines, "\n")
+                    False -> string.join(block_lines, " ")
+                  }
+                  parse_fm_loop(
+                    remaining,
+                    dict.insert(acc, key, string.trim(joined)),
+                  )
+                }
+                False ->
+                  case
+                    val_trimmed != ""
+                    && !string.starts_with(val_trimmed, "\"")
+                    && !string.starts_with(val_trimmed, "'")
+                  {
+                    True -> {
+                      // Fold any indented continuation lines into a plain scalar.
+                      let #(cont_lines, remaining) = take_indented(rest, [])
+                      let non_empty_cont =
+                        list.filter(cont_lines, fn(l) { l != "" })
+                      let combined = case non_empty_cont {
+                        [] -> val_trimmed
+                        more -> val_trimmed <> " " <> string.join(more, " ")
+                      }
+                      parse_fm_loop(remaining, dict.insert(acc, key, combined))
+                    }
+                    False ->
+                      parse_fm_loop(
+                        rest,
+                        dict.insert(acc, key, unquote_yaml_scalar(val_trimmed)),
+                      )
+                  }
+              }
+            }
+          }
+      }
+    }
+  }
+}
+
+fn take_indented(
+  lines: List(String),
+  acc: List(String),
+) -> #(List(String), List(String)) {
+  case lines {
+    [] -> #(list.reverse(acc), [])
+    [line, ..rest] ->
+      case
+        string.starts_with(line, " ")
+        || string.starts_with(line, "\t")
+        || string.trim(line) == ""
+      {
+        True -> take_indented(rest, [string.trim(line), ..acc])
+        False -> #(list.reverse(acc), lines)
+      }
+  }
+}
+
+fn unquote_yaml_scalar(raw: String) -> String {
+  let len = string.length(raw)
+  case
+    len >= 2 && string.starts_with(raw, "\"") && string.ends_with(raw, "\"")
+  {
+    True ->
+      raw
+      |> string.slice(at_index: 1, length: len - 2)
+      |> unescape_double_quoted
+    False ->
+      case
+        len >= 2 && string.starts_with(raw, "'") && string.ends_with(raw, "'")
+      {
+        True ->
+          raw
+          |> string.slice(at_index: 1, length: len - 2)
+          |> string.replace("''", "'")
+        False -> raw
+      }
+  }
+}
+
+fn unescape_double_quoted(s: String) -> String {
+  unescape_loop(string.to_graphemes(s), [])
+}
+
+fn unescape_loop(chars: List(String), acc: List(String)) -> String {
+  case chars {
+    [] -> acc |> list.reverse |> string.concat
+    ["\\", "n", ..rest] -> unescape_loop(rest, ["\n", ..acc])
+    ["\\", "t", ..rest] -> unescape_loop(rest, ["\t", ..acc])
+    ["\\", "\"", ..rest] -> unescape_loop(rest, ["\"", ..acc])
+    ["\\", "\\", ..rest] -> unescape_loop(rest, ["\\", ..acc])
+    [ch, ..rest] -> unescape_loop(rest, [ch, ..acc])
+  }
+}
+
+/// Format a skill as a standard `agentskills.io` `SKILL.md` document.
+pub fn format_skill_md(
+  name: String,
+  description: String,
+  body: String,
+) -> String {
+  "---\n"
+  <> "name: "
+  <> name
+  <> "\n"
+  <> "description: "
+  <> quote_yaml_scalar(description)
+  <> "\n"
+  <> "---\n\n"
+  <> string.trim_end(body)
+  <> "\n"
+}
+
+fn quote_yaml_scalar(s: String) -> String {
+  let escaped =
+    s
+    |> string.replace("\\", "\\\\")
+    |> string.replace("\"", "\\\"")
+    |> string.replace("\n", "\\n")
+  "\"" <> escaped <> "\""
 }
 
 /// Validate and build a new `StoredSkill` row from create parameters.
@@ -768,7 +1087,7 @@ pub fn resolve_for_thread(
 /// Authorizes `read_skill` strictly to the frozen `bindings` on this thread.
 pub fn build_loader(
   bindings: List(ThreadSkill),
-  get_db_skill: fn(String) -> Result(StoredSkill, String),
+  db_reader: DbSkillReader,
   static_sources: List(SkillSource),
   max_bytes: Int,
 ) -> SkillLoader {
@@ -796,17 +1115,53 @@ pub fn build_loader(
         Error("skill \"" <> trimmed_name <> "\" is no longer available")
       Ok(DbBinding(Some(skill_id))) ->
         case path {
-          Some(rel_path) ->
-            Error(
-              "skill \""
-              <> trimmed_name
-              <> "\" has no file at \""
-              <> rel_path
-              <> "\"",
-            )
+          Some(raw_path) ->
+            case validate_rel_path(raw_path) {
+              Error(err) -> Error(describe(err))
+              Ok(valid_path) ->
+                case db_reader.get_file(skill_id, valid_path) {
+                  Ok(file) -> Ok(truncate_utf8_bytes(file.content, max_bytes))
+                  Error(_) ->
+                    case db_reader.get_skill(skill_id) {
+                      Error(_) ->
+                        Error(
+                          "skill \""
+                          <> trimmed_name
+                          <> "\" is no longer available",
+                        )
+                      Ok(_) ->
+                        case db_reader.list_file_paths(skill_id) {
+                          Ok([_, ..] as paths) ->
+                            Error(
+                              "skill \""
+                              <> trimmed_name
+                              <> "\" has no file at \""
+                              <> valid_path
+                              <> "\". available files: "
+                              <> string.join(
+                                list.sort(paths, string.compare),
+                                ", ",
+                              ),
+                            )
+                          _ ->
+                            Error(
+                              "skill \""
+                              <> trimmed_name
+                              <> "\" has no file at \""
+                              <> valid_path
+                              <> "\"",
+                            )
+                        }
+                    }
+                }
+            }
           None ->
-            case get_db_skill(skill_id) {
-              Ok(row) -> Ok(format_body_with_files(row.body, [], max_bytes))
+            case db_reader.get_skill(skill_id) {
+              Ok(row) -> {
+                let paths =
+                  result.unwrap(db_reader.list_file_paths(skill_id), [])
+                Ok(format_body_with_files(row.body, paths, max_bytes))
+              }
               Error(_) ->
                 Error("skill \"" <> trimmed_name <> "\" is no longer available")
             }

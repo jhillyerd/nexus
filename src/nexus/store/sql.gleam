@@ -1061,6 +1061,43 @@ returning id
   |> pog.execute(db)
 }
 
+/// A row you get from running the `delete_skill_file` query
+/// defined in `./src/nexus/store/sql/delete_skill_file.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type DeleteSkillFileRow {
+  DeleteSkillFileRow(path: String)
+}
+
+/// Delete one bundled resource file for a Postgres-backed skill.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn delete_skill_file(
+  db: pog.Connection,
+  skill_id: String,
+  path: String,
+) -> Result(pog.Returned(DeleteSkillFileRow), pog.QueryError) {
+  let decoder = {
+    use path <- decode.field(0, decode.string)
+    decode.success(DeleteSkillFileRow(path:))
+  }
+
+  "-- Delete one bundled resource file for a Postgres-backed skill.
+delete from skill_file
+where skill_id = $1 and path = $2
+returning path
+"
+  |> pog.query
+  |> pog.parameter(pog.text(skill_id))
+  |> pog.parameter(pog.text(path))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// Hard-delete a thread (cascading its channel subtree and messages).
 /// Run inside a transaction after tombstoning owned workspaces so
 /// ON DELETE SET NULL never overlaps with setting deleted_at.
@@ -2063,6 +2100,64 @@ where skill.id = $1
 "
   |> pog.query
   |> pog.parameter(pog.text(skill_id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `get_skill_file` query
+/// defined in `./src/nexus/store/sql/get_skill_file.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type GetSkillFileRow {
+  GetSkillFileRow(
+    skill_id: String,
+    path: String,
+    content: String,
+    executable: Bool,
+    updated_s: Int,
+  )
+}
+
+/// One bundled resource file for a Postgres-backed skill by (skill_id, path).
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn get_skill_file(
+  db: pog.Connection,
+  skill_id: String,
+  path: String,
+) -> Result(pog.Returned(GetSkillFileRow), pog.QueryError) {
+  let decoder = {
+    use skill_id <- decode.field(0, decode.string)
+    use path <- decode.field(1, decode.string)
+    use content <- decode.field(2, decode.string)
+    use executable <- decode.field(3, decode.bool)
+    use updated_s <- decode.field(4, decode.int)
+    decode.success(GetSkillFileRow(
+      skill_id:,
+      path:,
+      content:,
+      executable:,
+      updated_s:,
+    ))
+  }
+
+  "-- One bundled resource file for a Postgres-backed skill by (skill_id, path).
+select
+  skill_id,
+  path,
+  content,
+  executable,
+  extract(epoch from updated_at)::int8 as updated_s
+from skill_file
+where skill_id = $1 and path = $2
+"
+  |> pog.query
+  |> pog.parameter(pog.text(skill_id))
+  |> pog.parameter(pog.text(path))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -4043,6 +4138,99 @@ order by id
   |> pog.execute(db)
 }
 
+/// A row you get from running the `list_skill_file_paths` query
+/// defined in `./src/nexus/store/sql/list_skill_file_paths.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type ListSkillFilePathsRow {
+  ListSkillFilePathsRow(path: String)
+}
+
+/// Bundled resource file paths for one Postgres-backed skill, ordered by path.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn list_skill_file_paths(
+  db: pog.Connection,
+  skill_id: String,
+) -> Result(pog.Returned(ListSkillFilePathsRow), pog.QueryError) {
+  let decoder = {
+    use path <- decode.field(0, decode.string)
+    decode.success(ListSkillFilePathsRow(path:))
+  }
+
+  "-- Bundled resource file paths for one Postgres-backed skill, ordered by path.
+select path
+from skill_file
+where skill_id = $1
+order by path asc
+"
+  |> pog.query
+  |> pog.parameter(pog.text(skill_id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `list_skill_files` query
+/// defined in `./src/nexus/store/sql/list_skill_files.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type ListSkillFilesRow {
+  ListSkillFilesRow(
+    skill_id: String,
+    path: String,
+    content: String,
+    executable: Bool,
+    updated_s: Int,
+  )
+}
+
+/// All bundled resource files for one Postgres-backed skill, ordered by path.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn list_skill_files(
+  db: pog.Connection,
+  skill_id: String,
+) -> Result(pog.Returned(ListSkillFilesRow), pog.QueryError) {
+  let decoder = {
+    use skill_id <- decode.field(0, decode.string)
+    use path <- decode.field(1, decode.string)
+    use content <- decode.field(2, decode.string)
+    use executable <- decode.field(3, decode.bool)
+    use updated_s <- decode.field(4, decode.int)
+    decode.success(ListSkillFilesRow(
+      skill_id:,
+      path:,
+      content:,
+      executable:,
+      updated_s:,
+    ))
+  }
+
+  "-- All bundled resource files for one Postgres-backed skill, ordered by path.
+select
+  skill_id,
+  path,
+  content,
+  executable,
+  extract(epoch from updated_at)::int8 as updated_s
+from skill_file
+where skill_id = $1
+order by path asc
+"
+  |> pog.query
+  |> pog.parameter(pog.text(skill_id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `list_skills` query
 /// defined in `./src/nexus/store/sql/list_skills.sql`.
 ///
@@ -5718,6 +5906,39 @@ on conflict (name) do update set
   |> pog.parameter(pog.bytea(arg_4))
   |> pog.parameter(pog.int(arg_5))
   |> pog.parameter(pog.float(arg_6))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Insert or replace one bundled resource file for a Postgres-backed skill.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn upsert_skill_file(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: String,
+  arg_3: String,
+  arg_4: Bool,
+  arg_5: Float,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Insert or replace one bundled resource file for a Postgres-backed skill.
+insert into skill_file (skill_id, path, content, executable, updated_at)
+values ($1, $2, $3, $4, to_timestamp($5))
+on conflict (skill_id, path) do update set
+  content    = excluded.content,
+  executable = excluded.executable,
+  updated_at = excluded.updated_at
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.text(arg_3))
+  |> pog.parameter(pog.bool(arg_4))
+  |> pog.parameter(pog.float(arg_5))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }

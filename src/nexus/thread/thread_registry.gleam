@@ -4837,7 +4837,11 @@ fn skills_toolset(
   let loader =
     skill.build_loader(
       bindings,
-      persistence.get_skill,
+      skill.DbSkillReader(
+        get_skill: persistence.get_skill,
+        list_file_paths: persistence.list_skill_file_paths,
+        get_file: persistence.get_skill_file,
+      ),
       static_sources,
       max_bytes,
     )

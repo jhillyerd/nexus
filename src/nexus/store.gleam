@@ -311,6 +311,9 @@ pub type StoredProject =
 pub type StoredSkill =
   skill.StoredSkill
 
+pub type StoredSkillFile =
+  skill.StoredSkillFile
+
 /// Referencing bot count for one static (non-DB) skill in `bot_static_skill`.
 pub type StaticSkillBotCount {
   StaticSkillBotCount(
@@ -759,6 +762,18 @@ pub type Store {
     /// All frozen skill bindings for one thread, ordered by frozen name.
     list_thread_skills: fn(String) ->
       Result(List(skill.ThreadSkill), StoreError),
+    // ---- skill_file rows (`docs/plans/skills.md`, Phase 2) ----
+    /// All bundled resource files for one Postgres-backed skill, ordered by path.
+    list_skill_files: fn(String) -> Result(List(StoredSkillFile), StoreError),
+    /// Bundled resource file paths for one Postgres-backed skill, ordered by path.
+    list_skill_file_paths: fn(String) -> Result(List(String), StoreError),
+    /// One bundled resource file by `(skill_id, path)` (`Error` if missing).
+    get_skill_file: fn(String, String) -> Result(StoredSkillFile, StoreError),
+    /// Insert or replace one bundled resource file for a Postgres-backed skill.
+    upsert_skill_file: fn(StoredSkillFile) -> Result(Nil, StoreError),
+    /// Delete one bundled resource file by `(skill_id, path)`. Returns
+    /// `Ok(True)` if deleted, `Ok(False)` if missing.
+    delete_skill_file: fn(String, String) -> Result(Bool, StoreError),
   )
 }
 
