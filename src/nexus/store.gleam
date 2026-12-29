@@ -749,6 +749,10 @@ pub type Store {
     get_skill: fn(String) -> Result(StoredSkill, StoreError),
     /// Persist a new Postgres-backed skill row.
     insert_skill: fn(StoredSkill) -> Result(Nil, StoreError),
+    /// Atomically persist a new Postgres-backed skill row and all its bundled
+    /// resource files in one statement (used by `skill_registry.import_skill`).
+    insert_skill_with_files: fn(StoredSkill, List(StoredSkillFile)) ->
+      Result(Nil, StoreError),
     /// Full-metadata update of a Postgres-backed skill row. Returns
     /// `Ok(True)` if updated, `Ok(False)` if missing.
     update_skill: fn(StoredSkill) -> Result(Bool, StoreError),

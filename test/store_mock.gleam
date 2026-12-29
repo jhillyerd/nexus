@@ -333,6 +333,11 @@ pub type MockMsg {
   ListSkills(reply: Subject(Result(List(store.StoredSkill), String)))
   GetSkill(id: String, reply: Subject(Result(store.StoredSkill, String)))
   InsertSkill(skill: store.StoredSkill, reply: Subject(Result(Nil, String)))
+  InsertSkillWithFiles(
+    skill: store.StoredSkill,
+    files: List(store.StoredSkillFile),
+    reply: Subject(Result(Nil, String)),
+  )
   UpdateSkill(skill: store.StoredSkill, reply: Subject(Result(Bool, String)))
   DeleteSkill(id: String, reply: Subject(Result(Bool, String)))
   ListStaticSkillBotCounts(
@@ -753,6 +758,9 @@ pub fn seam(mock: Subject(MockMsg)) -> Store {
     list_skills: fn() { call(mock, 5000, ListSkills) },
     get_skill: fn(id) { call(mock, 5000, fn(r) { GetSkill(id, r) }) },
     insert_skill: fn(s) { call(mock, 5000, fn(r) { InsertSkill(s, r) }) },
+    insert_skill_with_files: fn(s, files) {
+      call(mock, 5000, fn(r) { InsertSkillWithFiles(s, files, r) })
+    },
     update_skill: fn(s) { call(mock, 5000, fn(r) { UpdateSkill(s, r) }) },
     delete_skill: fn(id) { call(mock, 5000, fn(r) { DeleteSkill(id, r) }) },
     list_static_skill_bot_counts: fn() {
@@ -3503,6 +3511,61 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
           actor.continue(state)
         }
       }
+
+    InsertSkillWithFiles(s, files, reply) -> {
+      let dup_path =
+        list.length(files)
+        != list.length(list.unique(list.map(files, fn(f) { f.path })))
+      case
+        dict.has_key(state.skills, s.id),
+        list.any(dict.values(state.skills), fn(existing) {
+          existing.name == s.name
+        }),
+        s.name == string.lowercase(s.name),
+        dup_path
+      {
+        True, _, _, _ -> {
+          process.send(reply, Error("skill " <> s.id <> " exists"))
+          actor.continue(state)
+        }
+        False, True, _, _ -> {
+          process.send(reply, Error("skill name " <> s.name <> " exists"))
+          actor.continue(state)
+        }
+        False, False, False, _ -> {
+          process.send(reply, Error("skill.name check violation"))
+          actor.continue(state)
+        }
+        False, False, True, True -> {
+          process.send(reply, Error("duplicate skill_file path in batch"))
+          actor.continue(state)
+        }
+        False, False, True, False -> {
+          let row =
+            skill.StoredSkill(..s, bot_count: 0, updated_at: s.created_at)
+          let next_files =
+            list.fold(files, state.skill_files, fn(acc, f) {
+              dict.insert(
+                acc,
+                #(s.id, f.path),
+                skill.StoredSkillFile(
+                  ..f,
+                  skill_id: s.id,
+                  updated_at: s.created_at,
+                ),
+              )
+            })
+          process.send(reply, Ok(Nil))
+          actor.continue(
+            State(
+              ..state,
+              skills: dict.insert(state.skills, s.id, row),
+              skill_files: next_files,
+            ),
+          )
+        }
+      }
+    }
 
     InsertSkill(s, reply) ->
       case

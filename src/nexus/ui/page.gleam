@@ -2995,7 +2995,7 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 #app .skill-file-actions { display: inline-flex; align-items: center; gap: .35rem; flex-shrink: 0; }
 #app .skill-file-panel { border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent); padding: .7rem; display: flex; flex-direction: column; gap: .6rem; background: color-mix(in srgb, currentColor 3%, transparent); }
 #app .skill-file-new-panel { border: 1px solid color-mix(in srgb, currentColor 15%, transparent); border-radius: 10px; padding: .75rem; display: flex; flex-direction: column; gap: .6rem; background: color-mix(in srgb, currentColor 3%, transparent); }
-#app .skill-file-pre { margin: 0; padding: .75rem; max-height: 26rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--nexus-text-xs); line-height: 1.5; border: 1px solid color-mix(in srgb, currentColor 14%, transparent); border-radius: 8px; background: var(--pico-code-background-color); color: var(--pico-color); }
+#app .skill-file-pre { margin: 0; padding: .75rem; max-height: 26rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--nexus-text-meta); line-height: 1.5; border: 1px solid color-mix(in srgb, currentColor 14%, transparent); border-radius: 8px; background: var(--pico-code-background-color); color: var(--pico-color); }
 #app .workspace-fieldset { display: flex; flex-direction: column; gap: .6rem; margin: 0;
   padding: .65rem .75rem .75rem; border-radius: 10px;
   border: 1px solid color-mix(in srgb, currentColor 15%, transparent); }

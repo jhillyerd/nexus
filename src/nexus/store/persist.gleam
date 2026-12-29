@@ -27,6 +27,7 @@
 import gleam/dict.{type Dict}
 import gleam/erlang/process.{type Subject}
 import gleam/int
+import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/otp/actor
@@ -313,6 +314,11 @@ pub type Msg {
   ListSkills(reply: Subject(Result(List(store.StoredSkill), String)))
   GetSkill(id: String, reply: Subject(Result(store.StoredSkill, String)))
   InsertSkill(skill: store.StoredSkill, reply: Subject(Result(Nil, String)))
+  InsertSkillWithFiles(
+    skill: store.StoredSkill,
+    files: List(store.StoredSkillFile),
+    reply: Subject(Result(Nil, String)),
+  )
   UpdateSkill(skill: store.StoredSkill, reply: Subject(Result(Bool, String)))
   DeleteSkill(id: String, reply: Subject(Result(Bool, String)))
   ListStaticSkillBotCounts(
@@ -832,6 +838,11 @@ pub fn seam(store_actor: Subject(Msg)) -> store.Store {
     insert_skill: fn(s) {
       actor.call(store_actor, call_timeout_ms, fn(reply) {
         InsertSkill(s, reply)
+      })
+    },
+    insert_skill_with_files: fn(s, files) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        InsertSkillWithFiles(s, files, reply)
       })
     },
     update_skill: fn(s) {
@@ -2374,6 +2385,31 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           s.description,
           s.body,
           int.to_float(s.created_at),
+        )
+        |> result.map(fn(_) { Nil })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    InsertSkillWithFiles(s, files, reply) -> {
+      let files_json =
+        json.array(files, fn(f) {
+          json.object([
+            #("path", json.string(f.path)),
+            #("content", json.string(f.content)),
+            #("executable", json.bool(f.executable)),
+          ])
+        })
+      let result =
+        sql.insert_skill_with_files(
+          state.db,
+          s.id,
+          s.name,
+          s.description,
+          s.body,
+          int.to_float(s.created_at),
+          files_json,
         )
         |> result.map(fn(_) { Nil })
         |> result.map_error(query_error)

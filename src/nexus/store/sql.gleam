@@ -3058,6 +3058,62 @@ values ($1, $2, $3, $4, to_timestamp($5), to_timestamp($5))
   |> pog.execute(db)
 }
 
+/// A row you get from running the `insert_skill_with_files` query
+/// defined in `./src/nexus/store/sql/insert_skill_with_files.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type InsertSkillWithFilesRow {
+  InsertSkillWithFilesRow(id: String)
+}
+
+/// Atomically insert a Postgres-backed skill row and all its bundled resource
+/// files in one statement (used by `skill_registry.import_skill`).
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn insert_skill_with_files(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: String,
+  arg_3: String,
+  arg_4: String,
+  arg_5: Float,
+  arg_6: Json,
+) -> Result(pog.Returned(InsertSkillWithFilesRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    decode.success(InsertSkillWithFilesRow(id:))
+  }
+
+  "-- Atomically insert a Postgres-backed skill row and all its bundled resource
+-- files in one statement (used by `skill_registry.import_skill`).
+with new_skill as (
+  insert into skill (id, name, description, body, created_at, updated_at)
+  values ($1, $2, $3, $4, to_timestamp($5), to_timestamp($5))
+  returning id
+),
+new_files as (
+  insert into skill_file (skill_id, path, content, executable, updated_at)
+  select new_skill.id, f.path, f.content, f.executable, to_timestamp($5)
+  from new_skill,
+       json_to_recordset($6::json) as f(path text, content text, executable boolean)
+)
+select id from new_skill
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.text(arg_3))
+  |> pog.parameter(pog.text(arg_4))
+  |> pog.parameter(pog.float(arg_5))
+  |> pog.parameter(pog.text(json.to_string(arg_6)))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `insert_thread` query
 /// defined in `./src/nexus/store/sql/insert_thread.sql`.
 ///

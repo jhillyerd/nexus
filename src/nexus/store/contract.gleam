@@ -3122,6 +3122,55 @@ fn case_skills_and_atomic_thread_skills(s: Store) -> Result(Nil, String) {
       "scripts/deploy.sh",
     ]),
   )
+  use all_files <- result.try(expect_ok(
+    "list_skill_files non-empty round-trip",
+    s.list_skill_files("sk1"),
+  ))
+  use _ <- result.try(
+    expect_eq("list_skill_files full rows", all_files, [sf2, sf1]),
+  )
+  // Atomic insert_skill_with_files commits skill + files together, and rolls
+  // back completely on duplicate file path.
+  let sk_bulk =
+    skill.StoredSkill(
+      id: "sk-bulk",
+      name: "bulk-skill",
+      description: "Bulk import test",
+      body: "# Bulk",
+      bot_count: 0,
+      created_at: test_epoch + 30,
+      updated_at: test_epoch + 30,
+    )
+  let sf_bulk =
+    skill.StoredSkillFile(
+      skill_id: "sk-bulk",
+      path: "references/a.md",
+      content: "alpha\n",
+      executable: False,
+      updated_at: test_epoch + 30,
+    )
+  use _ <- result.try(expect_ok(
+    "insert_skill_with_files atomic",
+    s.insert_skill_with_files(sk_bulk, [sf_bulk]),
+  ))
+  use bulk_files <- result.try(expect_ok(
+    "list_skill_files sk-bulk",
+    s.list_skill_files("sk-bulk"),
+  ))
+  use _ <- result.try(
+    expect_eq("sk-bulk files persisted", bulk_files, [sf_bulk]),
+  )
+  use _ <- result.try(expect_err(
+    "insert_skill_with_files rolls back on duplicate file path",
+    s.insert_skill_with_files(
+      skill.StoredSkill(..sk_bulk, id: "sk-bulk-bad", name: "bulk-bad"),
+      [sf_bulk, sf_bulk],
+    ),
+  ))
+  use _ <- result.try(expect_err(
+    "rolled-back sk-bulk-bad does not exist",
+    s.get_skill("sk-bulk-bad"),
+  ))
   use got_sf1 <- result.try(expect_ok(
     "get_skill_file sf1",
     s.get_skill_file("sk1", "scripts/deploy.sh"),

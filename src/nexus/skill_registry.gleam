@@ -725,41 +725,25 @@ fn import_skill_bundle(
               {
                 True, _ -> #(Error(ReservedName), state)
                 False, True -> #(Error(DuplicateName), state)
-                False, False ->
-                  case state.store.insert_skill(row) {
+                False, False -> {
+                  let file_rows =
+                    list.map(validated_files, fn(f) {
+                      skill.StoredSkillFile(
+                        skill_id: id,
+                        path: f.path,
+                        content: f.content,
+                        executable: f.executable,
+                        updated_at: now,
+                      )
+                    })
+                  case state.store.insert_skill_with_files(row, file_rows) {
                     Error(err) -> #(Error(StoreFailed(err)), state)
-                    Ok(Nil) -> {
-                      let file_res =
-                        list.try_each(validated_files, fn(f) {
-                          state.store.upsert_skill_file(skill.StoredSkillFile(
-                            skill_id: id,
-                            path: f.path,
-                            content: f.content,
-                            executable: f.executable,
-                            updated_at: now,
-                          ))
-                        })
-                      case file_res {
-                        Ok(Nil) -> #(
-                          Ok(skill.stored_to_view(row)),
-                          State(..state, counter: counter),
-                        )
-                        Error(err) -> {
-                          // Roll back the newly inserted skill row so partial
-                          // imports never leave half-populated skills behind.
-                          case state.store.delete_skill(id) {
-                            Ok(_) -> #(Error(StoreFailed(err)), state)
-                            Error(rb_err) -> #(
-                              Error(StoreFailed(
-                                err <> "; rollback failed: " <> rb_err,
-                              )),
-                              state,
-                            )
-                          }
-                        }
-                      }
-                    }
+                    Ok(Nil) -> #(
+                      Ok(skill.stored_to_view(row)),
+                      State(..state, counter: counter),
+                    )
                   }
+                }
               }
           }
         }

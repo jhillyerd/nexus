@@ -1018,6 +1018,7 @@ pub type Msg {
   // ---- Skill bundled files (`docs/plans/skills.md`, Phase 2) ----
   SkillFilesLoaded(
     skill_id: String,
+    gen: Int,
     result: Result(List(SkillFileView), skill_registry.RegistryError),
   )
   SkillFileNewClicked
@@ -5596,16 +5597,17 @@ fn update_authorized(
           })
         False -> {
           let base = stand_down_forms(state)
+          let next_gen = base.edit_skill_gen + 1
           #(
             State(
               ..base,
               skill_edit: Some(id),
-              edit_skill_gen: base.edit_skill_gen + 1,
+              edit_skill_gen: next_gen,
               skill_files: [],
               skill_files_loading: True,
               skill_file_error: None,
             ),
-            list_skill_files_effect(skills, id),
+            list_skill_files_effect(skills, id, next_gen),
             [SkillsChanged],
           )
         }
@@ -5742,8 +5744,8 @@ fn update_authorized(
       )
     }
 
-    SkillFilesLoaded(skill_id, Ok(files)) ->
-      case state.skill_edit == Some(skill_id) {
+    SkillFilesLoaded(skill_id, gen, Ok(files)) ->
+      case state.skill_edit == Some(skill_id) && state.edit_skill_gen == gen {
         True -> #(
           State(
             ..state,
@@ -5757,8 +5759,8 @@ fn update_authorized(
         False -> #(state, effect.none(), [])
       }
 
-    SkillFilesLoaded(skill_id, Error(err)) ->
-      case state.skill_edit == Some(skill_id) {
+    SkillFilesLoaded(skill_id, gen, Error(err)) ->
+      case state.skill_edit == Some(skill_id) && state.edit_skill_gen == gen {
         True -> #(
           State(
             ..state,
@@ -5847,19 +5849,29 @@ fn update_authorized(
     )
 
     SkillFilePathChanged(path) -> #(
-      State(..state, skill_file_path_draft: path, skill_file_error: None),
+      State(
+        ..state,
+        dialog_dirty: True,
+        skill_file_path_draft: path,
+        skill_file_error: None,
+      ),
       effect.none(),
       [],
     )
 
     SkillFileContentChanged(content) -> #(
-      State(..state, skill_file_content_draft: content, skill_file_error: None),
+      State(
+        ..state,
+        dialog_dirty: True,
+        skill_file_content_draft: content,
+        skill_file_error: None,
+      ),
       effect.none(),
       [],
     )
 
     SkillFileExecutableChanged(exec) -> #(
-      State(..state, skill_file_executable_draft: exec),
+      State(..state, dialog_dirty: True, skill_file_executable_draft: exec),
       effect.none(),
       [],
     )
@@ -16891,6 +16903,7 @@ fn delete_skill_effect(
 fn list_skill_files_effect(
   skills: Subject(skill_registry.Msg),
   skill_id: String,
+  gen: Int,
 ) -> Effect(Msg) {
   effect.from(fn(dispatch) {
     process.spawn_unlinked(fn() {
@@ -16901,7 +16914,7 @@ fn list_skill_files_effect(
         Error(_) ->
           Error(skill_registry.StoreFailed("skill registry is unavailable"))
       }
-      dispatch(SkillFilesLoaded(skill_id, outcome))
+      dispatch(SkillFilesLoaded(skill_id, gen, outcome))
     })
     Nil
   })

@@ -55,6 +55,20 @@ pub fn load_skill_dir(
   max_bytes: Int,
 ) -> Result(#(String, List(SkillFileInput)), String) {
   let skill_md_path = filepath.join(dir, "SKILL.md")
+  use Nil <- result.try(case simplifile.link_info(skill_md_path) {
+    Error(err) ->
+      Error(
+        "could not stat "
+        <> skill_md_path
+        <> ": "
+        <> simplifile.describe_error(err),
+      )
+    Ok(info) ->
+      case simplifile.file_info_type(info) {
+        simplifile.File -> Ok(Nil)
+        _ -> Error("SKILL.md must be a regular file (symlinks are not allowed)")
+      }
+  })
   use skill_md <- result.try(
     simplifile.read(skill_md_path)
     |> result.map_error(fn(err) {
@@ -66,6 +80,13 @@ pub fn load_skill_dir(
   )
   use rel_paths <- result.try(collect_rel_files(dir, "", 8))
   let sorted_paths = list.sort(rel_paths, string.compare)
+  use Nil <- result.try(
+    case list.length(sorted_paths) > skill.max_files_per_skill {
+      True ->
+        Error(skill.describe(skill.TooManyFiles(skill.max_files_per_skill)))
+      False -> Ok(Nil)
+    },
+  )
   use files <- result.try(
     list.try_map(sorted_paths, fn(rel) {
       use valid_path <- result.try(
@@ -150,7 +171,14 @@ pub fn write_skill_dir(
           <> ": "
           <> simplifile.describe_error(err)
         })
-      False -> Ok(Nil)
+      False ->
+        simplifile.set_permissions_octal(full_path, 0o644)
+        |> result.map_error(fn(err) {
+          "could not chmod 0644 "
+          <> f.path
+          <> ": "
+          <> simplifile.describe_error(err)
+        })
     }
   })
 }

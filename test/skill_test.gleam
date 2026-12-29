@@ -907,10 +907,16 @@ pub fn parse_and_format_skill_md_round_trip_test() {
   let assert Ok(cont) = skill.parse_skill_md(plain_cont)
   cont.description |> should.equal("Use this skill when you need to deploy")
 
-  // Missing frontmatter or required fields rejected loudly
+  // Missing frontmatter, required fields, or unterminated quotes rejected loudly
   should.be_error(skill.parse_skill_md("# No frontmatter"))
   should.be_error(skill.parse_skill_md("---\nname: only-name\n---\nBody"))
   should.be_error(skill.parse_skill_md("---\ndescription: no-name\n---\nBody"))
+  should.be_error(skill.parse_skill_md(
+    "---\nname: bad-quote\ndescription: \"unterminated\n---\nBody",
+  ))
+  should.be_error(skill.parse_skill_md(
+    "---\nname: bad-quote\ndescription: 'unterminated\n---\nBody",
+  ))
 }
 
 pub fn read_skill_db_bundled_files_and_footer_test() {

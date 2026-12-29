@@ -532,7 +532,7 @@ pub fn parse_skill_md(raw: String) -> Result(SkillParams, String) {
             Error(Nil) ->
               Error("SKILL.md frontmatter is missing closing '---' delimiter")
             Ok(#(fm_lines, body_lines)) -> {
-              let fields = parse_frontmatter_fields(fm_lines)
+              use fields <- result.try(parse_frontmatter_fields(fm_lines))
               use name <- result.try(
                 dict.get(fields, "name")
                 |> result.replace_error(
@@ -568,16 +568,18 @@ fn split_frontmatter_lines(
   }
 }
 
-fn parse_frontmatter_fields(lines: List(String)) -> dict.Dict(String, String) {
+fn parse_frontmatter_fields(
+  lines: List(String),
+) -> Result(dict.Dict(String, String), String) {
   parse_fm_loop(lines, dict.new())
 }
 
 fn parse_fm_loop(
   lines: List(String),
   acc: dict.Dict(String, String),
-) -> dict.Dict(String, String) {
+) -> Result(dict.Dict(String, String), String) {
   case lines {
-    [] -> acc
+    [] -> Ok(acc)
     [line, ..rest] -> {
       let trimmed = string.trim(line)
       // Skip blank lines, comments, and indented lines (nested YAML maps/lists).
@@ -629,10 +631,17 @@ fn parse_fm_loop(
                       parse_fm_loop(remaining, dict.insert(acc, key, combined))
                     }
                     False ->
-                      parse_fm_loop(
-                        rest,
-                        dict.insert(acc, key, unquote_yaml_scalar(val_trimmed)),
-                      )
+                      case unquote_yaml_scalar(val_trimmed) {
+                        Ok(val) ->
+                          parse_fm_loop(rest, dict.insert(acc, key, val))
+                        Error(reason) ->
+                          Error(
+                            "SKILL.md frontmatter field '"
+                            <> key
+                            <> "': "
+                            <> reason,
+                          )
+                      }
                   }
               }
             }
@@ -660,24 +669,30 @@ fn take_indented(
   }
 }
 
-fn unquote_yaml_scalar(raw: String) -> String {
+fn unquote_yaml_scalar(raw: String) -> Result(String, String) {
   let len = string.length(raw)
-  case
-    len >= 2 && string.starts_with(raw, "\"") && string.ends_with(raw, "\"")
-  {
+  case string.starts_with(raw, "\"") {
     True ->
-      raw
-      |> string.slice(at_index: 1, length: len - 2)
-      |> unescape_double_quoted
-    False ->
-      case
-        len >= 2 && string.starts_with(raw, "'") && string.ends_with(raw, "'")
-      {
+      case len >= 2 && string.ends_with(raw, "\"") {
         True ->
           raw
           |> string.slice(at_index: 1, length: len - 2)
-          |> string.replace("''", "'")
-        False -> raw
+          |> unescape_double_quoted
+          |> Ok
+        False -> Error("unterminated double-quoted string")
+      }
+    False ->
+      case string.starts_with(raw, "'") {
+        True ->
+          case len >= 2 && string.ends_with(raw, "'") {
+            True ->
+              raw
+              |> string.slice(at_index: 1, length: len - 2)
+              |> string.replace("''", "'")
+              |> Ok
+            False -> Error("unterminated single-quoted string")
+          }
+        False -> Ok(raw)
       }
   }
 }
@@ -1121,47 +1136,73 @@ pub fn build_loader(
               Ok(valid_path) ->
                 case db_reader.get_file(skill_id, valid_path) {
                   Ok(file) -> Ok(truncate_utf8_bytes(file.content, max_bytes))
-                  Error(_) ->
-                    case db_reader.get_skill(skill_id) {
-                      Error(_) ->
+                  Error(file_err) ->
+                    case string.starts_with(file_err, "no stored skill file ") {
+                      False ->
                         Error(
                           "skill \""
                           <> trimmed_name
-                          <> "\" is no longer available",
+                          <> "\" could not read file \""
+                          <> valid_path
+                          <> "\": "
+                          <> file_err,
                         )
-                      Ok(_) ->
-                        case db_reader.list_file_paths(skill_id) {
-                          Ok([_, ..] as paths) ->
+                      True ->
+                        case db_reader.get_skill(skill_id) {
+                          Error(_) ->
                             Error(
                               "skill \""
                               <> trimmed_name
-                              <> "\" has no file at \""
-                              <> valid_path
-                              <> "\". available files: "
-                              <> string.join(
-                                list.sort(paths, string.compare),
-                                ", ",
-                              ),
+                              <> "\" is no longer available",
                             )
-                          _ ->
-                            Error(
-                              "skill \""
-                              <> trimmed_name
-                              <> "\" has no file at \""
-                              <> valid_path
-                              <> "\"",
-                            )
+                          Ok(_) ->
+                            case db_reader.list_file_paths(skill_id) {
+                              Ok([_, ..] as paths) ->
+                                Error(
+                                  "skill \""
+                                  <> trimmed_name
+                                  <> "\" has no file at \""
+                                  <> valid_path
+                                  <> "\". available files: "
+                                  <> string.join(
+                                    list.sort(paths, string.compare),
+                                    ", ",
+                                  ),
+                                )
+                              Ok([]) ->
+                                Error(
+                                  "skill \""
+                                  <> trimmed_name
+                                  <> "\" has no file at \""
+                                  <> valid_path
+                                  <> "\"",
+                                )
+                              Error(list_err) ->
+                                Error(
+                                  "skill \""
+                                  <> trimmed_name
+                                  <> "\" could not list bundled files: "
+                                  <> list_err,
+                                )
+                            }
                         }
                     }
                 }
             }
           None ->
             case db_reader.get_skill(skill_id) {
-              Ok(row) -> {
-                let paths =
-                  result.unwrap(db_reader.list_file_paths(skill_id), [])
-                Ok(format_body_with_files(row.body, paths, max_bytes))
-              }
+              Ok(row) ->
+                case db_reader.list_file_paths(skill_id) {
+                  Ok(paths) ->
+                    Ok(format_body_with_files(row.body, paths, max_bytes))
+                  Error(list_err) ->
+                    Error(
+                      "skill \""
+                      <> trimmed_name
+                      <> "\" could not list bundled files: "
+                      <> list_err,
+                    )
+                }
               Error(_) ->
                 Error("skill \"" <> trimmed_name <> "\" is no longer available")
             }
