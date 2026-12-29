@@ -15201,7 +15201,7 @@ pub fn settings_recritique_p0_p1_f1_to_f6_f9_f10_test() {
   // F6/F10: primary submit styling & Sign out separation.
   should_contain(
     sheet,
-    "#app #account-pw-submit, #app #api-key-create-submit { align-self: flex-start; margin-top: .15rem;\n  background: var(--pico-primary-background); border-color: var(--pico-primary-border);\n  color: var(--pico-primary-inverse); font-weight: 600; }",
+    "#app #account-pw-submit, #app #api-key-create-submit { align-self: flex-start; margin-top: .15rem;\n  font-size: var(--nexus-text-sm); padding: .3rem .75rem;\n  background: var(--pico-primary-background); border-color: var(--pico-primary-border);\n  color: var(--pico-primary-inverse); font-weight: 600; }",
   )
   should_contain(
     sheet,
