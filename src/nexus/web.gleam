@@ -17,7 +17,7 @@ import gleam/bytes_tree
 import gleam/crypto
 import gleam/dynamic/decode
 import gleam/erlang/process
-import gleam/http.{type Method, Delete, Get, Patch, Post}
+import gleam/http.{type Method, Delete, Get, Patch, Post, Put}
 import gleam/http/request.{type Request}
 import gleam/http/response.{type Response}
 import gleam/int
@@ -221,6 +221,18 @@ pub fn handler_with_oauth_options(
         protected_api(cfg, store, req, NeedRead, fn(_) {
           get_skill_response(skills, id)
         })
+      Get, ["skills", id, "files"] ->
+        protected_api(cfg, store, req, NeedRead, fn(_) {
+          list_skill_files_response(skills, id)
+        })
+      Get, ["skills", id, "files", first, ..rest] ->
+        protected_api(cfg, store, req, NeedRead, fn(_) {
+          get_skill_file_response(skills, id, string.join([first, ..rest], "/"))
+        })
+      Get, ["skills", id, "export"] ->
+        protected_api(cfg, store, req, NeedRead, fn(_) {
+          export_skill_response(skills, id)
+        })
 
       // Member-level authenticated routes (admin, member).
       Post, ["threads"] ->
@@ -289,6 +301,10 @@ pub fn handler_with_oauth_options(
         protected_api(cfg, store, req, NeedAdmin, fn(_) {
           create_skill_response(req, skills)
         })
+      Post, ["skills", "import"] ->
+        protected_api(cfg, store, req, NeedAdmin, fn(_) {
+          import_skill_response(req, skills)
+        })
       Patch, ["skills", id] ->
         protected_api(cfg, store, req, NeedAdmin, fn(_) {
           patch_skill_response(req, skills, id)
@@ -296,6 +312,23 @@ pub fn handler_with_oauth_options(
       Delete, ["skills", id] ->
         protected_api(cfg, store, req, NeedAdmin, fn(_) {
           delete_skill_response(skills, id)
+        })
+      Put, ["skills", id, "files", first, ..rest] ->
+        protected_api(cfg, store, req, NeedAdmin, fn(_) {
+          put_skill_file_response(
+            req,
+            skills,
+            id,
+            string.join([first, ..rest], "/"),
+          )
+        })
+      Delete, ["skills", id, "files", first, ..rest] ->
+        protected_api(cfg, store, req, NeedAdmin, fn(_) {
+          delete_skill_file_response(
+            skills,
+            id,
+            string.join([first, ..rest], "/"),
+          )
         })
 
       // Node WebSocket and pairing exchange: own credential auth (public here).
@@ -1571,6 +1604,172 @@ fn delete_skill_response(
   }
 }
 
+fn list_skill_files_response(
+  skills: process.Subject(skill_registry.Msg),
+  id: String,
+) -> Response(mist.ResponseData) {
+  case skill_registry.list_files(skills, id) {
+    Ok(files) -> json_response(200, skill_files_json(files))
+    Error(error) -> skill_error_response(error)
+  }
+}
+
+fn get_skill_file_response(
+  skills: process.Subject(skill_registry.Msg),
+  id: String,
+  path: String,
+) -> Response(mist.ResponseData) {
+  case skill_registry.get_file(skills, id, path) {
+    Ok(file) -> json_response(200, skill_file_json(file))
+    Error(error) -> skill_error_response(error)
+  }
+}
+
+fn put_skill_file_response(
+  req: Request(mist.Connection),
+  skills: process.Subject(skill_registry.Msg),
+  id: String,
+  path: String,
+) -> Response(mist.ResponseData) {
+  case read_skill_file_put(req, path) {
+    Error(_) -> json_response(400, err_json("unreadable body"))
+    Ok(input) ->
+      case skill_registry.upsert_file(skills, id, input) {
+        Ok(saved) -> json_response(200, skill_file_json(saved))
+        Error(error) -> skill_error_response(error)
+      }
+  }
+}
+
+fn delete_skill_file_response(
+  skills: process.Subject(skill_registry.Msg),
+  id: String,
+  path: String,
+) -> Response(mist.ResponseData) {
+  case skill_registry.delete_file(skills, id, path) {
+    Ok(Nil) ->
+      response.new(204) |> response.set_body(mist.Bytes(bytes_tree.new()))
+    Error(error) -> skill_error_response(error)
+  }
+}
+
+fn import_skill_response(
+  req: Request(mist.Connection),
+  skills: process.Subject(skill_registry.Msg),
+) -> Response(mist.ResponseData) {
+  case read_skill_import(req) {
+    Error(_) -> json_response(400, err_json("unreadable body"))
+    Ok(#(skill_md, files)) ->
+      case skill_registry.import_skill(skills, skill_md, files) {
+        Ok(created) -> json_response(201, skill_json(created))
+        Error(error) -> skill_error_response(error)
+      }
+  }
+}
+
+fn export_skill_response(
+  skills: process.Subject(skill_registry.Msg),
+  id: String,
+) -> Response(mist.ResponseData) {
+  case skill_registry.export_skill(skills, id) {
+    Ok(#(skill_md, files)) ->
+      json_response(
+        200,
+        json.object([
+          #("skill_md", json.string(skill_md)),
+          #("files", json.array(files, skill_file_json)),
+        ]),
+      )
+    Error(error) -> skill_error_response(error)
+  }
+}
+
+fn read_skill_file_put(
+  req: Request(mist.Connection),
+  path: String,
+) -> Result(skill.SkillFileInput, Nil) {
+  case mist.read_body(req, max_body_limit: 1_000_000) {
+    Error(_) -> Error(Nil)
+    Ok(read) ->
+      case bit_array.to_string(read.body) {
+        Error(_) -> Error(Nil)
+        Ok(body) -> {
+          let decoder = {
+            use content <- decode.field("content", decode.string)
+            use executable <- decode.optional_field(
+              "executable",
+              False,
+              decode.bool,
+            )
+            decode.success(skill.SkillFileInput(
+              path: path,
+              content: content,
+              executable: executable,
+            ))
+          }
+          json.parse(body, using: decoder)
+          |> result.map_error(fn(_) { Nil })
+        }
+      }
+  }
+}
+
+fn read_skill_import(
+  req: Request(mist.Connection),
+) -> Result(#(String, List(skill.SkillFileInput)), Nil) {
+  case mist.read_body(req, max_body_limit: 2_097_152) {
+    Error(_) -> Error(Nil)
+    Ok(read) ->
+      case bit_array.to_string(read.body) {
+        Error(_) -> Error(Nil)
+        Ok(body) -> {
+          let file_decoder = {
+            use path <- decode.field("path", decode.string)
+            use content <- decode.field("content", decode.string)
+            use executable <- decode.optional_field(
+              "executable",
+              False,
+              decode.bool,
+            )
+            decode.success(skill.SkillFileInput(
+              path: path,
+              content: content,
+              executable: executable,
+            ))
+          }
+          let decoder = {
+            use skill_md <- decode.field("skill_md", decode.string)
+            use files <- decode.optional_field(
+              "files",
+              [],
+              decode.list(file_decoder),
+            )
+            decode.success(#(skill_md, files))
+          }
+          json.parse(body, using: decoder)
+          |> result.map_error(fn(_) { Nil })
+        }
+      }
+  }
+}
+
+pub fn skill_files_json(files: List(skill.SkillFileView)) -> Json {
+  json.object([#("files", json.array(files, skill_file_json))])
+}
+
+pub fn skill_file_json(f: skill.SkillFileView) -> Json {
+  json.object([
+    #("path", json.string(f.path)),
+    #("content", json.string(f.content)),
+    #("executable", json.bool(f.executable)),
+    #("read_only", json.bool(f.read_only)),
+    #("updated_at", case f.updated_at {
+      Some(ts) -> json.int(ts)
+      None -> json.null()
+    }),
+  ])
+}
+
 fn read_skill_create(
   req: Request(mist.Connection),
 ) -> Result(skill.SkillParams, Nil) {
@@ -1639,12 +1838,17 @@ pub fn skill_error_fields(
   error: skill_registry.RegistryError,
 ) -> #(Int, String) {
   let status = case error {
-    skill_registry.Unknown -> 404
+    skill_registry.Unknown | skill_registry.FileNotFound -> 404
     skill_registry.InvalidName
     | skill_registry.InvalidDescription
     | skill_registry.DescriptionTooLong
     | skill_registry.InvalidBody
-    | skill_registry.BodyTooLarge(_) -> 400
+    | skill_registry.BodyTooLarge(_)
+    | skill_registry.InvalidPath
+    | skill_registry.FileTooLarge(_)
+    | skill_registry.TooManyFiles(_)
+    | skill_registry.FilesTotalTooLarge(_)
+    | skill_registry.InvalidImport(_) -> 400
     skill_registry.DuplicateName | skill_registry.ReservedName -> 409
     skill_registry.ReadOnly -> 405
     skill_registry.StoreFailed(_) -> 502

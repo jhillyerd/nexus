@@ -3088,10 +3088,150 @@ fn case_skills_and_atomic_thread_skills(s: Store) -> Result(Nil, String) {
   ))
   use _ <- result.try(expect_eq("sk1 renamed", got1_renamed.name, "deploy-v2"))
 
-  // Delete skill sk1: ON DELETE CASCADE detaches bot_skill, ON DELETE SET NULL
-  // preserves thread_skill row with skill_id = None.
+  // Skill files (Phase 2): upsert, list, list paths, get, replace, delete,
+  // FK enforcement, and ON DELETE CASCADE on skill deletion.
+  let sf1 =
+    skill.StoredSkillFile(
+      skill_id: "sk1",
+      path: "scripts/deploy.sh",
+      content: "#!/bin/sh\necho deploy\n",
+      executable: True,
+      updated_at: test_epoch + 20,
+    )
+  let sf2 =
+    skill.StoredSkillFile(
+      skill_id: "sk1",
+      path: "references/api.md",
+      content: "# API\nGET /health\n",
+      executable: False,
+      updated_at: test_epoch + 21,
+    )
+  use _ <- result.try(expect_ok("upsert sf1", s.upsert_skill_file(sf1)))
+  use _ <- result.try(expect_ok("upsert sf2", s.upsert_skill_file(sf2)))
+  use _ <- result.try(expect_err(
+    "upsert skill_file for unknown skill refused by FK",
+    s.upsert_skill_file(skill.StoredSkillFile(..sf1, skill_id: "sk999")),
+  ))
+  use paths <- result.try(expect_ok(
+    "list_skill_file_paths sorted",
+    s.list_skill_file_paths("sk1"),
+  ))
+  use _ <- result.try(
+    expect_eq("skill_file paths ascending", paths, [
+      "references/api.md",
+      "scripts/deploy.sh",
+    ]),
+  )
+  use all_files <- result.try(expect_ok(
+    "list_skill_files non-empty round-trip",
+    s.list_skill_files("sk1"),
+  ))
+  use _ <- result.try(
+    expect_eq("list_skill_files full rows", all_files, [sf2, sf1]),
+  )
+  // Atomic insert_skill_with_files commits skill + files together, and rolls
+  // back completely on duplicate file path.
+  let sk_bulk =
+    skill.StoredSkill(
+      id: "sk-bulk",
+      name: "bulk-skill",
+      description: "Bulk import test",
+      body: "# Bulk",
+      bot_count: 0,
+      created_at: test_epoch + 30,
+      updated_at: test_epoch + 30,
+    )
+  let sf_bulk =
+    skill.StoredSkillFile(
+      skill_id: "sk-bulk",
+      path: "references/a.md",
+      content: "alpha\n",
+      executable: False,
+      updated_at: test_epoch + 30,
+    )
+  use _ <- result.try(expect_ok(
+    "insert_skill_with_files atomic",
+    s.insert_skill_with_files(sk_bulk, [sf_bulk]),
+  ))
+  use bulk_files <- result.try(expect_ok(
+    "list_skill_files sk-bulk",
+    s.list_skill_files("sk-bulk"),
+  ))
+  use _ <- result.try(
+    expect_eq("sk-bulk files persisted", bulk_files, [sf_bulk]),
+  )
+  use _ <- result.try(expect_err(
+    "insert_skill_with_files rolls back on duplicate file path",
+    s.insert_skill_with_files(
+      skill.StoredSkill(..sk_bulk, id: "sk-bulk-bad", name: "bulk-bad"),
+      [sf_bulk, sf_bulk],
+    ),
+  ))
+  use _ <- result.try(expect_err(
+    "rolled-back sk-bulk-bad does not exist",
+    s.get_skill("sk-bulk-bad"),
+  ))
+  use got_sf1 <- result.try(expect_ok(
+    "get_skill_file sf1",
+    s.get_skill_file("sk1", "scripts/deploy.sh"),
+  ))
+  use _ <- result.try(expect_eq("sf1 content", got_sf1.content, sf1.content))
+  use _ <- result.try(expect_eq("sf1 executable", got_sf1.executable, True))
+
+  // Upsert replaces existing file cleanly.
+  let sf1_v2 =
+    skill.StoredSkillFile(
+      ..sf1,
+      content: "#!/bin/sh\necho deploy v2\n",
+      executable: False,
+      updated_at: test_epoch + 22,
+    )
+  use _ <- result.try(expect_ok("upsert sf1 v2", s.upsert_skill_file(sf1_v2)))
+  use got_sf1_v2 <- result.try(expect_ok(
+    "get_skill_file sf1 v2",
+    s.get_skill_file("sk1", "scripts/deploy.sh"),
+  ))
+  use _ <- result.try(expect_eq(
+    "sf1 v2 content",
+    got_sf1_v2.content,
+    sf1_v2.content,
+  ))
+  use _ <- result.try(expect_eq(
+    "sf1 v2 executable updated",
+    got_sf1_v2.executable,
+    False,
+  ))
+  use del_sf2 <- result.try(expect_ok(
+    "delete_skill_file sf2",
+    s.delete_skill_file("sk1", "references/api.md"),
+  ))
+  use _ <- result.try(expect_eq(
+    "delete_skill_file returned True",
+    del_sf2,
+    True,
+  ))
+  use del_sf2_again <- result.try(expect_ok(
+    "delete_skill_file missing returns False",
+    s.delete_skill_file("sk1", "references/api.md"),
+  ))
+  use _ <- result.try(expect_eq(
+    "delete_skill_file missing is False",
+    del_sf2_again,
+    False,
+  ))
+
+  // Delete skill sk1: ON DELETE CASCADE detaches bot_skill & removes
+  // skill_file rows, ON DELETE SET NULL preserves thread_skill row with
+  // skill_id = None.
   use deleted_ok <- result.try(expect_ok("delete sk1", s.delete_skill("sk1")))
   use _ <- result.try(expect_eq("delete_skill returned True", deleted_ok, True))
+  use files_post_del <- result.try(expect_ok(
+    "skill_file rows cascaded on skill delete",
+    s.list_skill_files("sk1"),
+  ))
+  use _ <- result.try(
+    expect_eq("sk1 has 0 skill_file rows after delete", files_post_del, []),
+  )
   use b1_post_del <- result.try(expect_ok(
     "get b1 after sk1 delete",
     s.get_bot("b1"),

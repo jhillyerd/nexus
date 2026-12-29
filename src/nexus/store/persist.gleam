@@ -27,6 +27,7 @@
 import gleam/dict.{type Dict}
 import gleam/erlang/process.{type Subject}
 import gleam/int
+import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/otp/actor
@@ -313,6 +314,11 @@ pub type Msg {
   ListSkills(reply: Subject(Result(List(store.StoredSkill), String)))
   GetSkill(id: String, reply: Subject(Result(store.StoredSkill, String)))
   InsertSkill(skill: store.StoredSkill, reply: Subject(Result(Nil, String)))
+  InsertSkillWithFiles(
+    skill: store.StoredSkill,
+    files: List(store.StoredSkillFile),
+    reply: Subject(Result(Nil, String)),
+  )
   UpdateSkill(skill: store.StoredSkill, reply: Subject(Result(Bool, String)))
   DeleteSkill(id: String, reply: Subject(Result(Bool, String)))
   ListStaticSkillBotCounts(
@@ -321,6 +327,29 @@ pub type Msg {
   ListThreadSkills(
     thread_id: String,
     reply: Subject(Result(List(skill.ThreadSkill), String)),
+  )
+  // ---- skill_file rows (`docs/plans/skills.md`, Phase 2) ----
+  ListSkillFiles(
+    skill_id: String,
+    reply: Subject(Result(List(store.StoredSkillFile), String)),
+  )
+  ListSkillFilePaths(
+    skill_id: String,
+    reply: Subject(Result(List(String), String)),
+  )
+  GetSkillFile(
+    skill_id: String,
+    path: String,
+    reply: Subject(Result(store.StoredSkillFile, String)),
+  )
+  UpsertSkillFile(
+    file: store.StoredSkillFile,
+    reply: Subject(Result(Nil, String)),
+  )
+  DeleteSkillFile(
+    skill_id: String,
+    path: String,
+    reply: Subject(Result(Bool, String)),
   )
 }
 
@@ -811,6 +840,11 @@ pub fn seam(store_actor: Subject(Msg)) -> store.Store {
         InsertSkill(s, reply)
       })
     },
+    insert_skill_with_files: fn(s, files) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        InsertSkillWithFiles(s, files, reply)
+      })
+    },
     update_skill: fn(s) {
       actor.call(store_actor, call_timeout_ms, fn(reply) {
         UpdateSkill(s, reply)
@@ -827,6 +861,31 @@ pub fn seam(store_actor: Subject(Msg)) -> store.Store {
     list_thread_skills: fn(thread_id) {
       actor.call(store_actor, call_timeout_ms, fn(reply) {
         ListThreadSkills(thread_id, reply)
+      })
+    },
+    list_skill_files: fn(skill_id) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        ListSkillFiles(skill_id, reply)
+      })
+    },
+    list_skill_file_paths: fn(skill_id) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        ListSkillFilePaths(skill_id, reply)
+      })
+    },
+    get_skill_file: fn(skill_id, path) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        GetSkillFile(skill_id, path, reply)
+      })
+    },
+    upsert_skill_file: fn(file) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        UpsertSkillFile(file, reply)
+      })
+    },
+    delete_skill_file: fn(skill_id, path) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        DeleteSkillFile(skill_id, path, reply)
       })
     },
   )
@@ -2333,6 +2392,31 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
       actor.continue(state)
     }
 
+    InsertSkillWithFiles(s, files, reply) -> {
+      let files_json =
+        json.array(files, fn(f) {
+          json.object([
+            #("path", json.string(f.path)),
+            #("content", json.string(f.content)),
+            #("executable", json.bool(f.executable)),
+          ])
+        })
+      let result =
+        sql.insert_skill_with_files(
+          state.db,
+          s.id,
+          s.name,
+          s.description,
+          s.body,
+          int.to_float(s.created_at),
+          files_json,
+        )
+        |> result.map(fn(_) { Nil })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
     UpdateSkill(s, reply) -> {
       let result =
         sql.update_skill(state.db, s.id, s.name, s.description, s.body)
@@ -2381,6 +2465,82 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
             skill.thread_skill_from_columns(row.name, row.source, row.skill_id)
           })
         })
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    // ---- skill_file rows (`docs/plans/skills.md`, Phase 2) ----
+    ListSkillFiles(skill_id, reply) -> {
+      let result =
+        sql.list_skill_files(state.db, skill_id)
+        |> result.map(fn(returned) {
+          list.map(returned.rows, fn(row) {
+            skill.StoredSkillFile(
+              skill_id: row.skill_id,
+              path: row.path,
+              content: row.content,
+              executable: row.executable,
+              updated_at: row.updated_s,
+            )
+          })
+        })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    ListSkillFilePaths(skill_id, reply) -> {
+      let result =
+        sql.list_skill_file_paths(state.db, skill_id)
+        |> result.map(fn(returned) {
+          list.map(returned.rows, fn(row) { row.path })
+        })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    GetSkillFile(skill_id, path, reply) -> {
+      let result = case sql.get_skill_file(state.db, skill_id, path) {
+        Error(error) -> Error(query_error(error))
+        Ok(pog.Returned(_, rows)) ->
+          case rows {
+            [row] ->
+              Ok(skill.StoredSkillFile(
+                skill_id: row.skill_id,
+                path: row.path,
+                content: row.content,
+                executable: row.executable,
+                updated_at: row.updated_s,
+              ))
+            _ -> Error("no stored skill file " <> skill_id <> ":" <> path)
+          }
+      }
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    UpsertSkillFile(file, reply) -> {
+      let result =
+        sql.upsert_skill_file(
+          state.db,
+          file.skill_id,
+          file.path,
+          file.content,
+          file.executable,
+          int.to_float(file.updated_at),
+        )
+        |> result.map(fn(_) { Nil })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    DeleteSkillFile(skill_id, path, reply) -> {
+      let result =
+        sql.delete_skill_file(state.db, skill_id, path)
+        |> result.map(fn(returned) { !list.is_empty(returned.rows) })
+        |> result.map_error(query_error)
       process.send(reply, result)
       actor.continue(state)
     }

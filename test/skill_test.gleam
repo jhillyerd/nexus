@@ -17,6 +17,7 @@ import nexus/llm/openai
 import nexus/llm/provider
 import nexus/skill
 import nexus/skill_builtin
+import nexus/skill_cli
 import nexus/skill_registry
 import nexus/support/log
 import nexus/thread
@@ -28,6 +29,7 @@ import nexus/tools
 import nexus/tools/tool_provider
 import nexus/ui
 import nexus/ui/settings as ui_settings
+import nexus/web
 import simplifile
 import store_mock
 
@@ -417,7 +419,11 @@ pub fn read_skill_tool_happy_unknown_renamed_and_deleted_test() {
   let loader =
     skill.build_loader(
       bindings,
-      seam.get_skill,
+      skill.DbSkillReader(
+        get_skill: seam.get_skill,
+        list_file_paths: seam.list_skill_file_paths,
+        get_file: seam.get_skill_file,
+      ),
       [skill_builtin.builtin_source()],
       65_536,
     )
@@ -829,4 +835,357 @@ fn make_range(from: Int, to: Int, acc: List(Int)) -> List(Int) {
     True -> list.reverse(acc)
     False -> make_range(from + 1, to, [from, ..acc])
   }
+}
+
+// ---------------------------------------------------------------------------
+// 7. Phase 2: bundled resource files (`skill_file`), SKILL.md import/export
+// ---------------------------------------------------------------------------
+
+pub fn skill_file_path_and_content_validation_test() {
+  skill.validate_skill_file_path("references/api.md")
+  |> should.equal(Ok("references/api.md"))
+  skill.validate_skill_file_path("scripts/check_v2.sh")
+  |> should.equal(Ok("scripts/check_v2.sh"))
+  skill.validate_skill_file_path("SKILL.md")
+  |> should.equal(Error(skill.InvalidPath))
+  skill.validate_skill_file_path("skill.md")
+  |> should.equal(Error(skill.InvalidPath))
+  skill.validate_skill_file_path("../secret.txt")
+  |> should.equal(Error(skill.InvalidPath))
+  skill.validate_skill_file_path("/etc/passwd")
+  |> should.equal(Error(skill.InvalidPath))
+  skill.validate_skill_file_path("refs/has space.md")
+  |> should.equal(Error(skill.InvalidPath))
+  skill.validate_skill_file_path(string.repeat("a", 257))
+  |> should.equal(Error(skill.InvalidPath))
+
+  skill.validate_file_content("hello\n", 10)
+  |> should.equal(Ok("hello\n"))
+  skill.validate_file_content("01234567890", 10)
+  |> should.equal(Error(skill.FileTooLarge(10)))
+}
+
+pub fn parse_and_format_skill_md_round_trip_test() {
+  let raw =
+    "---\n"
+    <> "name: code-review\n"
+    <> "description: >\n"
+    <> "  Review pull requests for\n"
+    <> "  correctness and safety.\n"
+    <> "license: MIT\n"
+    <> "metadata:\n"
+    <> "  author: nexus\n"
+    <> "---\n\n"
+    <> "# Code Review\nCheck invariants first.\n"
+  let assert Ok(parsed) = skill.parse_skill_md(raw)
+  parsed.name |> should.equal("code-review")
+  parsed.description
+  |> should.equal("Review pull requests for correctness and safety.")
+  parsed.body |> should.equal("# Code Review\nCheck invariants first.")
+
+  let formatted =
+    skill.format_skill_md(parsed.name, parsed.description, parsed.body)
+  let assert Ok(round_tripped) = skill.parse_skill_md(formatted)
+  round_tripped |> should.equal(parsed)
+
+  // Quoted description with special chars
+  let quoted =
+    "---\nname: q-skill\ndescription: \"Handle: \\\"quotes\\\" & colons\"\n---\nBody\n"
+  let assert Ok(q) = skill.parse_skill_md(quoted)
+  q.description |> should.equal("Handle: \"quotes\" & colons")
+
+  // Indented `---` inside a block scalar must NOT close frontmatter prematurely
+  let with_indented_dashes =
+    "---\nname: block-skill\ndescription: |\n  First line\n  ---\n  Second line\n---\nActual body\n"
+  let assert Ok(blk) = skill.parse_skill_md(with_indented_dashes)
+  blk.description |> should.equal("First line\n---\nSecond line")
+  blk.body |> should.equal("Actual body")
+
+  // Multi-line plain scalar continuation folds into the description
+  let plain_cont =
+    "---\nname: cont-skill\ndescription: Use this skill when\n  you need to deploy\n---\nBody\n"
+  let assert Ok(cont) = skill.parse_skill_md(plain_cont)
+  cont.description |> should.equal("Use this skill when you need to deploy")
+
+  // Missing frontmatter, required fields, or unterminated quotes rejected loudly
+  should.be_error(skill.parse_skill_md("# No frontmatter"))
+  should.be_error(skill.parse_skill_md("---\nname: only-name\n---\nBody"))
+  should.be_error(skill.parse_skill_md("---\ndescription: no-name\n---\nBody"))
+  should.be_error(skill.parse_skill_md(
+    "---\nname: bad-quote\ndescription: \"unterminated\n---\nBody",
+  ))
+  should.be_error(skill.parse_skill_md(
+    "---\nname: bad-quote\ndescription: 'unterminated\n---\nBody",
+  ))
+}
+
+pub fn read_skill_db_bundled_files_and_footer_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  let assert Ok(Nil) =
+    seam.insert_skill(skill.StoredSkill(
+      id: "sk1",
+      name: "deploy-app",
+      description: "Deploy guide",
+      body: "# Deploy\nRead references first.",
+      bot_count: 0,
+      created_at: 100,
+      updated_at: 100,
+    ))
+  let assert Ok(Nil) =
+    seam.upsert_skill_file(skill.StoredSkillFile(
+      skill_id: "sk1",
+      path: "references/checklist.md",
+      content: "- Run tests\n- Tag release\n",
+      executable: False,
+      updated_at: 101,
+    ))
+  let assert Ok(Nil) =
+    seam.upsert_skill_file(skill.StoredSkillFile(
+      skill_id: "sk1",
+      path: "scripts/verify.sh",
+      content: "#!/bin/sh\necho ok\n",
+      executable: True,
+      updated_at: 102,
+    ))
+
+  let loader =
+    skill.build_loader(
+      [
+        skill.ThreadSkill(
+          name: "deploy-app",
+          binding: skill.DbBinding(Some("sk1")),
+        ),
+      ],
+      skill.DbSkillReader(
+        get_skill: seam.get_skill,
+        list_file_paths: seam.list_skill_file_paths,
+        get_file: seam.get_skill_file,
+      ),
+      [],
+      65_536,
+    )
+  let assert Ok(specs) = tools.by_names(test_cfg(), ["read_skill"])
+  let ctx =
+    tools.ToolCtx(
+      cancel: process.new_subject(),
+      delivery: None,
+      environment: None,
+      call_context: tool_provider.empty_call_context(),
+      skills: Some(loader),
+    )
+
+  // Tier 2 activation includes Bundled files footer sorted ascending
+  let assert Ok(body_out) =
+    tools.execute(specs, ctx, "read_skill", "{\"name\":\"deploy-app\"}")
+  should.be_true(string.contains(body_out, "# Deploy"))
+  should.be_true(string.contains(
+    body_out,
+    "Bundled files:\n- references/checklist.md\n- scripts/verify.sh",
+  ))
+
+  // Tier 3 resource file read
+  tools.execute(
+    specs,
+    ctx,
+    "read_skill",
+    "{\"name\":\"deploy-app\",\"path\":\"references/checklist.md\"}",
+  )
+  |> should.equal(Ok("- Run tests\n- Tag release\n"))
+
+  // Missing path lists available files
+  let assert Error(miss_err) =
+    tools.execute(
+      specs,
+      ctx,
+      "read_skill",
+      "{\"name\":\"deploy-app\",\"path\":\"references/nope.md\"}",
+    )
+  should.be_true(string.contains(
+    miss_err,
+    "available files: references/checklist.md, scripts/verify.sh",
+  ))
+
+  // Traversal path rejected
+  let assert Error(trav_err) =
+    tools.execute(
+      specs,
+      ctx,
+      "read_skill",
+      "{\"name\":\"deploy-app\",\"path\":\"../etc/passwd\"}",
+    )
+  should.be_true(string.contains(trav_err, "relative POSIX path"))
+
+  // Deleted DB skill degrades cleanly on path read too
+  let assert Ok(True) = seam.delete_skill("sk1")
+  tools.execute(
+    specs,
+    ctx,
+    "read_skill",
+    "{\"name\":\"deploy-app\",\"path\":\"references/checklist.md\"}",
+  )
+  |> should.equal(Error("skill \"deploy-app\" is no longer available"))
+}
+
+pub fn skill_registry_file_crud_import_export_and_limits_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  let reg_name = process.new_name("skill_reg_phase2")
+  let assert Ok(started) =
+    skill_registry.start(seam, reg_name, [skill_builtin.builtin_source()], 256)
+  let reg = started.data
+
+  // Import a multi-file skill via SKILL.md + files
+  let skill_md =
+    "---\nname: db-ops\ndescription: Database operations playbook\n---\n\n# DB Ops\nUse migrations.\n"
+  let assert Ok(imported) =
+    skill_registry.import_skill(reg, skill_md, [
+      skill.SkillFileInput(
+        path: "references/pg.md",
+        content: "Postgres notes\n",
+        executable: False,
+      ),
+      skill.SkillFileInput(
+        path: "scripts/check.sh",
+        content: "#!/bin/sh\necho hi\n",
+        executable: True,
+      ),
+    ])
+  imported.id |> should.equal("sk1")
+  imported.name |> should.equal("db-ops")
+
+  // List & Get files
+  let assert Ok(files) = skill_registry.list_files(reg, "sk1")
+  list.map(files, fn(f) { #(f.path, f.executable) })
+  |> should.equal([#("references/pg.md", False), #("scripts/check.sh", True)])
+
+  let assert Ok(pg_file) =
+    skill_registry.get_file(reg, "sk1", "references/pg.md")
+  pg_file.content |> should.equal("Postgres notes\n")
+
+  // Upsert file enforces per-file max_bytes (256 in this test)
+  skill_registry.upsert_file(
+    reg,
+    "sk1",
+    skill.SkillFileInput(
+      path: "references/big.md",
+      content: string.repeat("x", 300),
+      executable: False,
+    ),
+  )
+  |> should.equal(Error(skill_registry.FileTooLarge(256)))
+
+  // Static built-in skill files are listable/readable, but PUT/DELETE -> ReadOnly (405)
+  let assert Ok(builtin_files) = skill_registry.list_files(reg, "builtin:nexus")
+  should.be_true(list.any(builtin_files, fn(f) { f.path == "bots.md" }))
+  skill_registry.upsert_file(
+    reg,
+    "builtin:nexus",
+    skill.SkillFileInput(path: "x.md", content: "no", executable: False),
+  )
+  |> should.equal(Error(skill_registry.ReadOnly))
+  skill_registry.delete_file(reg, "builtin:nexus", "bots.md")
+  |> should.equal(Error(skill_registry.ReadOnly))
+
+  // Export DB skill round-trips cleanly
+  let assert Ok(#(exported_md, exported_files)) =
+    skill_registry.export_skill(reg, "sk1")
+  let assert Ok(reparsed) = skill.parse_skill_md(exported_md)
+  reparsed.name |> should.equal("db-ops")
+  list.length(exported_files) |> should.equal(2)
+
+  // Delete file & verify FileNotFound on second delete
+  skill_registry.delete_file(reg, "sk1", "references/pg.md")
+  |> should.equal(Ok(Nil))
+  skill_registry.delete_file(reg, "sk1", "references/pg.md")
+  |> should.equal(Error(skill_registry.FileNotFound))
+
+  // HTTP error status mapping
+  web.skill_error_fields(skill_registry.FileNotFound).0 |> should.equal(404)
+  web.skill_error_fields(skill_registry.InvalidPath).0 |> should.equal(400)
+  web.skill_error_fields(skill_registry.FileTooLarge(64)).0 |> should.equal(400)
+  web.skill_error_fields(skill_registry.InvalidImport("bad")).0
+  |> should.equal(400)
+}
+
+pub fn skill_cli_load_and_write_dir_round_trip_test() {
+  let tmp = "/tmp/nexus_skill_cli_test_" <> int.to_string(int.random(1_000_000))
+  let _ = simplifile.delete(tmp)
+  let skill_md =
+    skill.format_skill_md(
+      "cli-skill",
+      "Exported via CLI",
+      "# CLI Skill\nSteps here.",
+    )
+  let files = [
+    skill.SkillFileView(
+      path: "references/guide.md",
+      content: "# Guide\n",
+      executable: False,
+      updated_at: Some(100),
+      read_only: False,
+    ),
+    skill.SkillFileView(
+      path: "scripts/run.sh",
+      content: "#!/bin/sh\necho ok\n",
+      executable: True,
+      updated_at: Some(100),
+      read_only: False,
+    ),
+  ]
+
+  let assert Ok(Nil) = skill_cli.write_skill_dir(tmp, skill_md, files)
+  // Drop a hidden file to ensure load_skill_dir ignores dotfiles
+  let assert Ok(Nil) = simplifile.write(tmp <> "/.DS_Store", "ignore")
+
+  let assert Ok(#(loaded_md, loaded_files)) =
+    skill_cli.load_skill_dir(tmp, skill.default_max_bytes)
+  loaded_md |> should.equal(skill_md)
+  loaded_files
+  |> should.equal([
+    skill.SkillFileInput(
+      path: "references/guide.md",
+      content: "# Guide\n",
+      executable: False,
+    ),
+    skill.SkillFileInput(
+      path: "scripts/run.sh",
+      content: "#!/bin/sh\necho ok\n",
+      executable: True,
+    ),
+  ])
+
+  let _ = simplifile.delete(tmp)
+
+  // HTTP JSON payload encode/decode round-trip (matches web.gleam wire format)
+  let encoded = skill_cli.encode_import_body(skill_md, loaded_files)
+  should.be_true(string.contains(encoded, "\"skill_md\""))
+  should.be_true(string.contains(encoded, "scripts/run.sh"))
+
+  let export_json =
+    "{\"skill_md\":"
+    <> "\""
+    <> string.replace(skill_md, "\n", "\\n") |> string.replace("\"", "\\\"")
+    <> "\",\"files\":[{\"path\":\"scripts/run.sh\",\"content\":\"#!/bin/sh\\necho ok\\n\",\"executable\":true,\"read_only\":false,\"updated_at\":100}]}"
+  let assert Ok(#(dec_md, dec_files)) =
+    skill_cli.decode_export_body(export_json)
+  dec_md |> should.equal(skill_md)
+  dec_files
+  |> should.equal([
+    skill.SkillFileView(
+      path: "scripts/run.sh",
+      content: "#!/bin/sh\necho ok\n",
+      executable: True,
+      updated_at: Some(100),
+      read_only: False,
+    ),
+  ])
+
+  let list_json =
+    "{\"skills\":[{\"id\":\"sk4\",\"name\":\"cli-skill\"},{\"id\":\"builtin:nexus\",\"name\":\"nexus\"}]}"
+  skill_cli.decode_skill_id_from_list(list_json, "cli-skill")
+  |> should.equal(Ok("sk4"))
+  skill_cli.decode_skill_id_from_list(list_json, "missing")
+  |> should.equal(Error("unknown skill: missing"))
+  Nil
 }
