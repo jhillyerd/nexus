@@ -3247,8 +3247,91 @@ fn case_skills_and_atomic_thread_skills(s: Store) -> Result(Nil, String) {
     "list_thread_skills after sk1 delete",
     s.list_thread_skills("t-skills"),
   ))
-  expect_eq("thread_skill nulled deleted sk1", ts_post_del, [
-    skill.ThreadSkill(name: "deploy-app", binding: skill.DbBinding(None)),
-    skill.ThreadSkill(name: "nexus", binding: skill.BuiltinBinding("nexus")),
-  ])
+  use _ <- result.try(
+    expect_eq("thread_skill nulled deleted sk1", ts_post_del, [
+      skill.ThreadSkill(name: "deploy-app", binding: skill.DbBinding(None)),
+      skill.ThreadSkill(name: "nexus", binding: skill.BuiltinBinding("nexus")),
+    ]),
+  )
+
+  // Phase 3: ensure_skill_workspace + atomic tombstoning on thread delete.
+  let now = test_epoch
+  let skill_root = "/var/lib/nexus/workspaces"
+  use _ <- result.try(expect_err(
+    "ensure_skill_workspace refuses unknown thread",
+    s.ensure_skill_workspace("no-such-thread", skill_root, "skills/none", now),
+  ))
+  use sws1 <- result.try(expect_ok(
+    "ensure_skill_workspace t-skills 1",
+    s.ensure_skill_workspace("t-skills", skill_root, "skills/t-skills", now),
+  ))
+  use _ <- result.try(expect_eq(
+    "ensure_skill_workspace ref",
+    sws1,
+    store.SkillWorkspaceRef(
+      id: "ws-skill-t-skills",
+      root: skill_root,
+      rel_path: "skills/t-skills",
+    ),
+  ))
+  use sws2 <- result.try(expect_ok(
+    "ensure_skill_workspace t-skills idempotent",
+    s.ensure_skill_workspace(
+      "t-skills",
+      "/other/root",
+      "skills/t-skills",
+      now + 10,
+    ),
+  ))
+  use _ <- result.try(expect_eq(
+    "ensure_skill_workspace returns original live row",
+    sws2,
+    sws1,
+  ))
+  // Duplicate live SkillWorkspace for the same thread is refused
+  // (`workspace_skill_live`).
+  use _ <- result.try(expect_err(
+    "duplicate live skill workspace refused",
+    s.insert_workspace(store.StoredWorkspace(
+      id: "ws-skill-t-skills-dup",
+      kind: store.SkillWorkspace,
+      root: skill_root,
+      rel_path: "skills/t-skills-dup",
+      thread_id: Some("t-skills"),
+      bot_id: None,
+      project_slug: None,
+      created_at: now,
+      last_used_at: None,
+      deleted_at: None,
+    )),
+  ))
+
+  use del_t_skills <- result.try(expect_ok(
+    "delete_thread t-skills tombstones skill workspace",
+    s.delete_thread("t-skills"),
+  ))
+  use _ <- result.try(expect_err(
+    "deleted t-skills no longer exists",
+    s.get_thread("t-skills"),
+  ))
+  use _ <- result.try(
+    expect_eq(
+      "delete_thread t-skills tombstoned ws-skill-t-skills",
+      list.map(del_t_skills, fn(w) { w.id }),
+      ["ws-skill-t-skills"],
+    ),
+  )
+  use deleted_ws <- result.try(expect_ok(
+    "list_deleted_workspaces includes ws-skill-t-skills",
+    s.list_deleted_workspaces(),
+  ))
+  use _ <- result.try(expect_eq(
+    "ws-skill-t-skills is pending GC",
+    list.any(deleted_ws, fn(w) { w.id == "ws-skill-t-skills" }),
+    True,
+  ))
+  expect_ok(
+    "delete_workspace cleans tombstoned ws-skill-t-skills",
+    s.delete_workspace("ws-skill-t-skills"),
+  )
 }

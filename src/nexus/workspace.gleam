@@ -116,6 +116,14 @@ pub type WorkspaceNet {
   NetHost
 }
 
+/// Lazy read-only skill staging seam (`docs/plans/skills.md`, Phase 3):
+/// invoked on local `bash` execution to materialize any bound DB `skill_file`
+/// rows into `<workspace_root>/skills/<thread_id>/<skill_name>/...`.
+/// Returns `Ok(None)` when no bound skill has bundled files, `Ok(Some(dir))`
+/// with the absolute staged directory path to mount read-only, or `Error(msg)`.
+pub type SkillStager =
+  fn() -> Result(Option(String), String)
+
 pub type Environment {
   Environment(
     workspace_root: String,
@@ -138,6 +146,9 @@ pub type Environment {
     workspace_domains: List(String),
     roster: List(String),
     remote: Option(RemoteRouter),
+    /// Lazy read-only skill staging closure (`docs/plans/skills.md`, Phase 3).
+    /// `None` when the thread has no bound skills or no local workspace.
+    stage_skills: Option(SkillStager),
   )
 }
 
@@ -846,13 +857,59 @@ pub fn build_spawn_plan_with_network(
   network network: NetworkSpec,
   command command: String,
 ) -> Result(SpawnPlan, String) {
+  build_spawn_plan_with_skills(
+    sandbox: sandbox,
+    host: host,
+    workspace_dir: ws_dir,
+    tmp_dir: tmp_dir,
+    skills_dir: None,
+    network: network,
+    command: command,
+  )
+}
+
+/// Build the exact command, arguments, scrubbed environment, and kill mode
+/// for one local workspace `bash` invocation with explicit `skills_dir`
+/// (`docs/plans/skills.md`, Phase 3) and `NetworkSpec`.
+pub fn build_spawn_plan_with_skills(
+  sandbox sandbox: SandboxConfig,
+  host host: HostProbe,
+  workspace_dir ws_dir: String,
+  tmp_dir tmp_dir: Option(String),
+  skills_dir skills_dir: Option(String),
+  network network: NetworkSpec,
+  command command: String,
+) -> Result(SpawnPlan, String) {
   case sandbox.backend {
     SandboxNone ->
-      build_unsandboxed_plan(host, ws_dir, tmp_dir, network, command)
+      build_unsandboxed_plan(
+        host,
+        ws_dir,
+        tmp_dir,
+        skills_dir,
+        network,
+        command,
+      )
     SandboxBwrap ->
-      build_bwrap_plan(sandbox, host, ws_dir, tmp_dir, network, command)
+      build_bwrap_plan(
+        sandbox,
+        host,
+        ws_dir,
+        tmp_dir,
+        skills_dir,
+        network,
+        command,
+      )
     SandboxNono ->
-      build_nono_plan(sandbox, host, ws_dir, tmp_dir, network, command)
+      build_nono_plan(
+        sandbox,
+        host,
+        ws_dir,
+        tmp_dir,
+        skills_dir,
+        network,
+        command,
+      )
   }
 }
 
@@ -871,6 +928,7 @@ fn build_unsandboxed_plan(
   host: HostProbe,
   ws_dir: String,
   tmp_dir: Option(String),
+  skills_dir: Option(String),
   network: NetworkSpec,
   command: String,
 ) -> Result(SpawnPlan, String) {
@@ -893,12 +951,17 @@ fn build_unsandboxed_plan(
     Some(dir) -> [#("TMPDIR", dir)]
     None -> []
   }
+  let skills_entry = case skills_dir {
+    Some(dir) -> [#("NEXUS_SKILLS_DIR", dir)]
+    None -> []
+  }
   Ok(SpawnPlan(
     exe: exe,
     argv: argv,
     allow_env: list.flatten([
       [#("HOME", ws_dir), #("PATH", host.inherited_path)],
       tmp_entry,
+      skills_entry,
       net_env,
     ]),
     passthrough_env: default_passthrough_env,
@@ -911,6 +974,7 @@ fn build_bwrap_plan(
   host: HostProbe,
   ws_dir: String,
   tmp_dir: Option(String),
+  skills_dir: Option(String),
   network: NetworkSpec,
   command: String,
 ) -> Result(SpawnPlan, String) {
@@ -1121,6 +1185,12 @@ fn build_bwrap_plan(
     Some(dir) -> ["--bind", dir, "/tmp"]
     None -> ["--tmpfs", "/tmp"]
   }
+  let #(skills_bind, skills_env) = case skills_dir {
+    Some(dir) -> #(["--ro-bind", dir, "/skills"], [
+      #("NEXUS_SKILLS_DIR", "/skills"),
+    ])
+    None -> #([], [])
+  }
   let bwrap_argv =
     list.flatten([
       ["--tmpfs", "/"],
@@ -1131,6 +1201,7 @@ fn build_bwrap_plan(
       net_binds,
       ["--bind", ws_dir, "/workspace", "--chdir", "/workspace"],
       tmp_bind,
+      skills_bind,
       net_flags,
       ["--unshare-pid", "--die-with-parent", "--", inner_exe],
       inner_argv,
@@ -1165,6 +1236,7 @@ fn build_bwrap_plan(
     allow_env: list.flatten([
       [#("HOME", "/workspace"), #("TMPDIR", "/tmp"), #("PATH", inner_path)],
       ssl_env,
+      skills_env,
       net_env,
     ]),
     passthrough_env: default_passthrough_env,
@@ -1188,6 +1260,7 @@ fn build_nono_plan(
   host: HostProbe,
   ws_dir: String,
   tmp_dir: Option(String),
+  skills_dir: Option(String),
   network: NetworkSpec,
   command: String,
 ) -> Result(SpawnPlan, String) {
@@ -1247,11 +1320,16 @@ fn build_nono_plan(
     Some(dir) -> "export TMPDIR=" <> shell_single_quote(dir) <> "; "
     None -> "unset TMPDIR; "
   }
+  let skills_export = case skills_dir {
+    Some(dir) -> "export NEXUS_SKILLS_DIR=" <> shell_single_quote(dir) <> "; "
+    None -> ""
+  }
   let prelude_prefix =
     "export HOME="
     <> shell_single_quote(ws_dir)
     <> "; unset XDG_STATE_HOME XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME; "
     <> tmp_export
+    <> skills_export
   let #(inner_exe, inner_argv, kill_mode) =
     build_bash_inner(inner_bash, inner_setsid, prelude_prefix, command)
   // Apply `prlimit` INSIDE `nono` (after `--`) so `RLIMIT_AS` caps the user
@@ -1279,6 +1357,10 @@ fn build_nono_plan(
   }
   let tmp_grant = case tmp_dir {
     Some(dir) -> ["--allow", dir]
+    None -> []
+  }
+  let skills_grant = case skills_dir {
+    Some(dir) -> ["--read", dir]
     None -> []
   }
   let nix_grant = case host.is_dir("/nix/store") {
@@ -1311,6 +1393,7 @@ fn build_nono_plan(
         ws_dir,
       ],
       tmp_grant,
+      skills_grant,
       nix_grant,
       tc_grant,
       ["--"],
@@ -1634,6 +1717,10 @@ fn bash_workspace(
   use env <- result.try(route(environment, args.target))
   use _ <- result.try(ensure_workspace(env))
   use tmp <- result.try(ensure_tmp_dir(env))
+  use skills_dir <- result.try(case env.stage_skills {
+    None -> Ok(None)
+    Some(stager) -> stager()
+  })
   use _ <- result.try(case sandbox.backend, sandbox.state_dir {
     SandboxNono, Some(state_dir) -> ensure_nono_state(state_dir)
     SandboxNono, None ->
@@ -1654,11 +1741,12 @@ fn bash_workspace(
   }
   let host = live_host_probe(cgroup_dir)
   case
-    build_spawn_plan_with_network(
+    build_spawn_plan_with_skills(
       sandbox: sandbox,
       host: host,
       workspace_dir: workspace_dir(env),
       tmp_dir: tmp,
+      skills_dir: skills_dir,
       network: network,
       command: args.command,
     )

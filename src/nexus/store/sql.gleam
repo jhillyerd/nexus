@@ -2162,6 +2162,48 @@ where skill_id = $1 and path = $2
   |> pog.execute(db)
 }
 
+/// A row you get from running the `get_skill_workspace` query
+/// defined in `./src/nexus/store/sql/get_skill_workspace.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type GetSkillWorkspaceRow {
+  GetSkillWorkspaceRow(id: String, root: String, rel_path: String)
+}
+
+/// Fetch the single live read-only skill staging workspace row for a thread.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn get_skill_workspace(
+  db: pog.Connection,
+  thread_id: String,
+) -> Result(pog.Returned(GetSkillWorkspaceRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    use root <- decode.field(1, decode.string)
+    use rel_path <- decode.field(2, decode.string)
+    decode.success(GetSkillWorkspaceRow(id:, root:, rel_path:))
+  }
+
+  "-- Fetch the single live read-only skill staging workspace row for a thread.
+select
+  id,
+  root,
+  rel_path
+from workspace
+where kind = 'skill'
+  and thread_id = $1
+  and deleted_at is null
+"
+  |> pog.query
+  |> pog.parameter(pog.text(thread_id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `get_thread` query
 /// defined in `./src/nexus/store/sql/get_thread.sql`.
 ///
@@ -3110,6 +3152,48 @@ select id from new_skill
   |> pog.parameter(pog.text(arg_4))
   |> pog.parameter(pog.float(arg_5))
   |> pog.parameter(pog.text(json.to_string(arg_6)))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Idempotently insert the single live read-only skill staging workspace row
+/// for a thread. Unscoped `on conflict do nothing` suppresses conflicts across
+/// `workspace_pkey`, `workspace_path`, and `workspace_skill_live`; the caller
+/// immediately re-selects the live row via `get_skill_workspace.sql` in a fresh
+/// READ COMMITTED statement so concurrent first env calls share the winner's
+/// row race-free and fail closed if tombstoned or if the thread does not exist
+/// (FK violation surfaces as an error).
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn insert_skill_workspace(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: String,
+  arg_3: String,
+  arg_4: String,
+  arg_5: Float,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Idempotently insert the single live read-only skill staging workspace row
+-- for a thread. Unscoped `on conflict do nothing` suppresses conflicts across
+-- `workspace_pkey`, `workspace_path`, and `workspace_skill_live`; the caller
+-- immediately re-selects the live row via `get_skill_workspace.sql` in a fresh
+-- READ COMMITTED statement so concurrent first env calls share the winner's
+-- row race-free and fail closed if tombstoned or if the thread does not exist
+-- (FK violation surfaces as an error).
+insert into workspace (id, kind, root, rel_path, thread_id, bot_id, created_at)
+values ($1, 'skill', $2, $3, $4, null, to_timestamp($5))
+on conflict do nothing
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.text(arg_3))
+  |> pog.parameter(pog.text(arg_4))
+  |> pog.parameter(pog.float(arg_5))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -5122,11 +5206,11 @@ pub type TombstoneWorkspacesForThreadsRow {
   TombstoneWorkspacesForThreadsRow(id: String, root: String, rel_path: String)
 }
 
-/// Tombstone every owned workspace ('thread', 'tmp') belonging to the given
-/// thread ids, plus any orphaned ('bot', bot_id IS NULL) workspace whose only
-/// remaining referencing threads are in the same set. Clears thread_id = NULL
-/// on owned rows so a subsequent DELETE FROM thread triggers no overlapping
-/// ON DELETE SET NULL update on those rows.
+/// Tombstone every owned workspace ('thread', 'tmp', 'skill') belonging to the
+/// given thread ids, plus any orphaned ('bot', bot_id IS NULL) workspace whose
+/// only remaining referencing threads are in the same set. Clears
+/// thread_id = NULL on owned rows so a subsequent DELETE FROM thread triggers
+/// no overlapping ON DELETE SET NULL update on those rows.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -5142,18 +5226,18 @@ pub fn tombstone_workspaces_for_threads(
     decode.success(TombstoneWorkspacesForThreadsRow(id:, root:, rel_path:))
   }
 
-  "-- Tombstone every owned workspace ('thread', 'tmp') belonging to the given
--- thread ids, plus any orphaned ('bot', bot_id IS NULL) workspace whose only
--- remaining referencing threads are in the same set. Clears thread_id = NULL
--- on owned rows so a subsequent DELETE FROM thread triggers no overlapping
--- ON DELETE SET NULL update on those rows.
+  "-- Tombstone every owned workspace ('thread', 'tmp', 'skill') belonging to the
+-- given thread ids, plus any orphaned ('bot', bot_id IS NULL) workspace whose
+-- only remaining referencing threads are in the same set. Clears
+-- thread_id = NULL on owned rows so a subsequent DELETE FROM thread triggers
+-- no overlapping ON DELETE SET NULL update on those rows.
 update workspace w
 set deleted_at = now(),
-    thread_id = case when w.kind in ('thread', 'tmp') then null else w.thread_id end
+    thread_id = case when w.kind in ('thread', 'tmp', 'skill') then null else w.thread_id end
 where w.deleted_at is null
   and (
     (
-      w.kind in ('thread', 'tmp')
+      w.kind in ('thread', 'tmp', 'skill')
       and (
         w.thread_id = any($1::text[])
         or w.id in (

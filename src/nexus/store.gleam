@@ -55,12 +55,14 @@ import nexus/thread/transcript.{type Transcript}
 import nexus/tools.{type ToolsetEntry, ToolsetEntry}
 
 /// Managed workspace kind (`workspace.kind`, workspace-sandbox plan Phase 1;
-/// extended with `ProjectWorkspace` in `docs/plans/projects.md`, Phase 1).
+/// extended with `ProjectWorkspace` in `docs/plans/projects.md`, Phase 1, and
+/// `SkillWorkspace` in `docs/plans/skills.md`, Phase 3).
 pub type WorkspaceKind {
   ThreadWorkspace
   BotWorkspace
   ProjectWorkspace
   TmpWorkspace
+  SkillWorkspace
 }
 
 /// Encode a `WorkspaceKind` to its SQL `workspace.kind` value.
@@ -70,6 +72,7 @@ pub fn workspace_kind_to_string(kind: WorkspaceKind) -> String {
     BotWorkspace -> "bot"
     ProjectWorkspace -> "project"
     TmpWorkspace -> "tmp"
+    SkillWorkspace -> "skill"
   }
 }
 
@@ -80,6 +83,7 @@ pub fn workspace_kind_from_string(raw: String) -> Result(WorkspaceKind, Nil) {
     "bot" -> Ok(BotWorkspace)
     "project" -> Ok(ProjectWorkspace)
     "tmp" -> Ok(TmpWorkspace)
+    "skill" -> Ok(SkillWorkspace)
     _ -> Error(Nil)
   }
 }
@@ -117,6 +121,12 @@ pub type BotWorkspaceRef {
 /// (`docs/plans/projects.md`, Phase 1).
 pub type ProjectWorkspaceRef {
   ProjectWorkspaceRef(id: String, root: String, rel_path: String)
+}
+
+/// Resolved live workspace row returned by `ensure_skill_workspace`
+/// (`docs/plans/skills.md`, Phase 3).
+pub type SkillWorkspaceRef {
+  SkillWorkspaceRef(id: String, root: String, rel_path: String)
 }
 
 /// Outcome of a persistence-first project soft-delete transaction
@@ -553,6 +563,12 @@ pub type Store {
     /// created_at)`. Idempotent under concurrent thread creates.
     ensure_project_workspace: fn(String, String, String, Int) ->
       Result(ProjectWorkspaceRef, StoreError),
+    /// Find or create the single live read-only skill staging workspace row
+    /// for a thread (`docs/plans/skills.md`, Phase 3): `(thread_id, root,
+    /// rel_path, created_at)`. Idempotent under concurrent first env calls;
+    /// fails closed if the thread is missing or the row is tombstoned.
+    ensure_skill_workspace: fn(String, String, String, Int) ->
+      Result(SkillWorkspaceRef, StoreError),
     // ---- project rows (docs/plans/projects.md, Phase 1) ----
     /// Every non-deleted project, ordered by `lower(name), slug`.
     list_projects: fn() -> Result(List(StoredProject), StoreError),

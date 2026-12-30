@@ -1,15 +1,15 @@
--- Tombstone every owned workspace ('thread', 'tmp') belonging to the given
--- thread ids, plus any orphaned ('bot', bot_id IS NULL) workspace whose only
--- remaining referencing threads are in the same set. Clears thread_id = NULL
--- on owned rows so a subsequent DELETE FROM thread triggers no overlapping
--- ON DELETE SET NULL update on those rows.
+-- Tombstone every owned workspace ('thread', 'tmp', 'skill') belonging to the
+-- given thread ids, plus any orphaned ('bot', bot_id IS NULL) workspace whose
+-- only remaining referencing threads are in the same set. Clears
+-- thread_id = NULL on owned rows so a subsequent DELETE FROM thread triggers
+-- no overlapping ON DELETE SET NULL update on those rows.
 update workspace w
 set deleted_at = now(),
-    thread_id = case when w.kind in ('thread', 'tmp') then null else w.thread_id end
+    thread_id = case when w.kind in ('thread', 'tmp', 'skill') then null else w.thread_id end
 where w.deleted_at is null
   and (
     (
-      w.kind in ('thread', 'tmp')
+      w.kind in ('thread', 'tmp', 'skill')
       and (
         w.thread_id = any($1::text[])
         or w.id in (

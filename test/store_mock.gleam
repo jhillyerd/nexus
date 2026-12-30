@@ -156,6 +156,13 @@ pub type MockMsg {
     created_at: Int,
     reply: Subject(Result(store.ProjectWorkspaceRef, String)),
   )
+  EnsureSkillWorkspace(
+    thread_id: String,
+    root: String,
+    rel_path: String,
+    created_at: Int,
+    reply: Subject(Result(store.SkillWorkspaceRef, String)),
+  )
   ListProjects(reply: Subject(Result(List(store.StoredProject), String)))
   GetProject(
     slug: String,
@@ -605,6 +612,11 @@ pub fn seam(mock: Subject(MockMsg)) -> Store {
     ensure_project_workspace: fn(project_slug, root, rel_path, created_at) {
       call(mock, 5000, fn(r) {
         EnsureProjectWorkspace(project_slug, root, rel_path, created_at, r)
+      })
+    },
+    ensure_skill_workspace: fn(thread_id, root, rel_path, created_at) {
+      call(mock, 5000, fn(r) {
+        EnsureSkillWorkspace(thread_id, root, rel_path, created_at, r)
       })
     },
     list_projects: fn() { call(mock, 5000, ListProjects) },
@@ -1885,6 +1897,63 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
                 Error(
                   "project workspace missing after insert for " <> project_slug,
                 ),
+              )
+              actor.continue(State(..state, workspaces: workspaces))
+            }
+          }
+        }
+      }
+    }
+
+    EnsureSkillWorkspace(thread_id, root, rel_path, created_at, reply) -> {
+      case dict.has_key(state.threads, thread_id) {
+        False -> {
+          process.send(reply, Error("unknown thread " <> thread_id))
+          actor.continue(state)
+        }
+        True -> {
+          let id = "ws-skill-" <> thread_id
+          let ws =
+            store.StoredWorkspace(
+              id: id,
+              kind: store.SkillWorkspace,
+              root: root,
+              rel_path: rel_path,
+              thread_id: Some(thread_id),
+              bot_id: None,
+              project_slug: None,
+              created_at: created_at,
+              last_used_at: None,
+              deleted_at: None,
+            )
+          let workspaces = case insert_workspace_checked(state.workspaces, ws) {
+            Ok(updated) -> updated
+            Error(_) -> state.workspaces
+          }
+          let live =
+            workspaces
+            |> dict.values
+            |> list.find(fn(row) {
+              row.kind == store.SkillWorkspace
+              && row.thread_id == Some(thread_id)
+              && row.deleted_at == None
+            })
+          case live {
+            Ok(row) -> {
+              process.send(
+                reply,
+                Ok(store.SkillWorkspaceRef(
+                  id: row.id,
+                  root: row.root,
+                  rel_path: row.rel_path,
+                )),
+              )
+              actor.continue(State(..state, workspaces: workspaces))
+            }
+            Error(_) -> {
+              process.send(
+                reply,
+                Error("skill workspace missing after insert for " <> thread_id),
               )
               actor.continue(State(..state, workspaces: workspaces))
             }
@@ -3961,12 +4030,24 @@ fn insert_workspace_checked(
           })
         _, _, _ -> False
       }
-      case path_taken, bot_live_taken, project_live_taken {
-        True, _, _ ->
+      let skill_live_taken = case ws.kind, ws.deleted_at, ws.thread_id {
+        store.SkillWorkspace, None, Some(tid) ->
+          workspaces
+          |> dict.values
+          |> list.any(fn(existing) {
+            existing.kind == store.SkillWorkspace
+            && existing.deleted_at == None
+            && existing.thread_id == Some(tid)
+          })
+        _, _, _ -> False
+      }
+      case path_taken, bot_live_taken, project_live_taken, skill_live_taken {
+        True, _, _, _ ->
           Error("duplicate workspace_path " <> ws.root <> "/" <> ws.rel_path)
-        False, True, _ -> Error("duplicate workspace_bot_live")
-        False, False, True -> Error("duplicate workspace_project_live")
-        False, False, False -> Ok(dict.insert(workspaces, ws.id, ws))
+        False, True, _, _ -> Error("duplicate workspace_bot_live")
+        False, False, True, _ -> Error("duplicate workspace_project_live")
+        False, False, False, True -> Error("duplicate workspace_skill_live")
+        False, False, False, False -> Ok(dict.insert(workspaces, ws.id, ws))
       }
     }
   }
@@ -4014,7 +4095,10 @@ fn tombstone_for_threads(
       let #(map, list_acc) = acc
       let should_tombstone = case ws.deleted_at, ws.kind {
         Some(_), _ -> False
-        None, store.ThreadWorkspace | None, store.TmpWorkspace -> {
+        None, store.ThreadWorkspace
+        | None, store.TmpWorkspace
+        | None, store.SkillWorkspace
+        -> {
           let owned_by_thread = case ws.thread_id {
             Some(tid) -> list.contains(doomed_ids, tid)
             None -> False
@@ -4039,7 +4123,8 @@ fn tombstone_for_threads(
         False -> #(dict.insert(map, wid, ws), list_acc)
         True -> {
           let next_thread_id = case ws.kind {
-            store.ThreadWorkspace | store.TmpWorkspace -> None
+            store.ThreadWorkspace | store.TmpWorkspace | store.SkillWorkspace ->
+              None
             store.BotWorkspace | store.ProjectWorkspace -> ws.thread_id
           }
           let marked =

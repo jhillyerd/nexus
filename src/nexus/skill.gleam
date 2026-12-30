@@ -898,6 +898,18 @@ pub fn format_body_with_files(
   bundled_files: List(String),
   max_body_bytes: Int,
 ) -> String {
+  format_body_with_files_and_hint(body, bundled_files, max_body_bytes, None)
+}
+
+/// Like `format_body_with_files`, appending a read-only workspace mount hint
+/// (`docs/plans/skills.md`, Phase 3) when `bundled_files` is non-empty and
+/// `mounted_hint` is `Some(line)`.
+pub fn format_body_with_files_and_hint(
+  body: String,
+  bundled_files: List(String),
+  max_body_bytes: Int,
+  mounted_hint: Option(String),
+) -> String {
   let capped_body = truncate_utf8_bytes(body, max_body_bytes)
   case bundled_files {
     [] -> capped_body
@@ -905,9 +917,13 @@ pub fn format_body_with_files(
       let sorted = list.sort(files, string.compare)
       let footer =
         format_bundled_files_footer(sorted, bundled_files_footer_max_bytes)
-      case footer {
+      let with_footer = case footer {
         "" -> capped_body
         f -> capped_body <> "\n\n" <> f
+      }
+      case mounted_hint {
+        None -> with_footer
+        Some(hint) -> with_footer <> "\n" <> hint
       }
     }
   }
@@ -1106,6 +1122,38 @@ pub fn build_loader(
   static_sources: List(SkillSource),
   max_bytes: Int,
 ) -> SkillLoader {
+  build_loader_with_staging(
+    bindings,
+    db_reader,
+    static_sources,
+    max_bytes,
+    None,
+  )
+}
+
+/// Where staged DB `skill_file` rows are exposed read-only inside local `bash`
+/// (`docs/plans/skills.md`, Phase 3).
+pub type ScriptsMount {
+  /// Bubblewrap bind-mounts the staged directory at `/skills` and exports
+  /// `NEXUS_SKILLS_DIR=/skills`.
+  BwrapMounted
+  /// `nono` and unsandboxed backends expose the staged directory via an env
+  /// var / path prefix (e.g. `"$NEXUS_SKILLS_DIR"`).
+  PathPrefix(String)
+}
+
+/// Like `build_loader`, with an optional `scripts_mount` describing where
+/// staged DB `skill_file` rows are mounted read-only in local `bash`
+/// (`Some(BwrapMounted)` for `bwrap`, `Some(PathPrefix("$NEXUS_SKILLS_DIR"))`
+/// for `nono` / `none`, `None` for workspace-less threads). Only DB skills
+/// with bundled files include the hint.
+pub fn build_loader_with_staging(
+  bindings: List(ThreadSkill),
+  db_reader: DbSkillReader,
+  static_sources: List(SkillSource),
+  max_bytes: Int,
+  scripts_mount: Option(ScriptsMount),
+) -> SkillLoader {
   let sorted = list.sort(bindings, fn(a, b) { string.compare(a.name, b.name) })
   let names = list.map(sorted, fn(b) { b.name })
   let by_name =
@@ -1193,8 +1241,33 @@ pub fn build_loader(
             case db_reader.get_skill(skill_id) {
               Ok(row) ->
                 case db_reader.list_file_paths(skill_id) {
-                  Ok(paths) ->
-                    Ok(format_body_with_files(row.body, paths, max_bytes))
+                  Ok(paths) -> {
+                    let hint = case scripts_mount {
+                      None -> None
+                      Some(BwrapMounted) ->
+                        Some(
+                          "Scripts and bundled files are available read-only under /skills/"
+                          <> trimmed_name
+                          <> "/ (also $NEXUS_SKILLS_DIR/"
+                          <> trimmed_name
+                          <> "/).",
+                        )
+                      Some(PathPrefix(prefix)) ->
+                        Some(
+                          "Scripts and bundled files are available read-only under "
+                          <> prefix
+                          <> "/"
+                          <> trimmed_name
+                          <> "/.",
+                        )
+                    }
+                    Ok(format_body_with_files_and_hint(
+                      row.body,
+                      paths,
+                      max_bytes,
+                      hint,
+                    ))
+                  }
                   Error(list_err) ->
                     Error(
                       "skill \""
