@@ -49,6 +49,7 @@ import nexus/llm/provider_registry
 import nexus/node
 import nexus/project.{type Project}
 import nexus/project_registry
+import nexus/schedule_registry
 import nexus/skill.{type SkillView}
 import nexus/skill_registry
 import nexus/store
@@ -63,6 +64,7 @@ import nexus/tools/mcp_registry.{type McpServerInfo}
 import nexus/tools/plugin_registry.{type PluginInfo}
 import nexus/ui/markdown
 import nexus/ui/settings as ui_settings
+import nexus/ui/settings_schedules
 import nexus/workspace
 
 /// Everything the component needs to talk to the rest of the app. The
@@ -101,6 +103,11 @@ pub type Flags {
     projects: Subject(project_registry.Msg),
     /// The skill registry: Settings → Skills CRUD and bot skill picker.
     skills: Subject(skill_registry.Msg),
+    /// Optional schedule registry: Settings → Schedules CRUD & run history.
+    schedules: Option(Subject(schedule_registry.Msg)),
+    /// Default IANA timezone (browser `Intl.DateTimeFormat` when available,
+    /// else `NEXUS_SCHEDULE_DEFAULT_TIMEZONE`).
+    default_timezone: String,
     models_timeout_ms: Int,
     thread: Option(String),
     /// Optional initial Settings tab requested via `/?settings=<tab>` (e.g.
@@ -292,6 +299,10 @@ pub type Model {
     projects: Subject(project_registry.Msg),
     /// The skill registry subject (see Flags).
     skills: Subject(skill_registry.Msg),
+    /// Optional schedule registry subject (see Flags).
+    schedules: Option(Subject(schedule_registry.Msg)),
+    /// Default IANA timezone for new schedules (see Flags).
+    default_timezone: String,
     /// The shared live-model budget (`thread_create.models_timeout`):
     /// every list_models call this connection makes — the picker
     /// reload, the Settings Test control, the bot-form comboboxes.
@@ -343,6 +354,8 @@ pub type Model {
     create_project_touched: Bool,
     /// Active sidebar project filter (`All`, `No project`, or a specific slug).
     project_filter: ProjectFilter,
+    /// Active sidebar source filter (`All`, `Manual`, or `Scheduled`).
+    source_filter: SourceFilter,
     /// The draft held aside while its bot-sourced create is in flight
     /// (compose-new send): `SendRequested` with no selection stashes the
     /// trimmed text here and starts the create worker; `Created` sends
@@ -693,6 +706,7 @@ pub type Msg {
   SkillsFailed(gen: Int, reason: String)
   /// Sidebar project filter changed (`All`, `No project`, or specific slug).
   ProjectFilterChanged(ProjectFilter)
+  SourceFilterChanged(SourceFilter)
   /// Compose-new project picker changed.
   CreateProjectChanged(Option(String))
   // ---- Plugins (docs/plans/completed/plugin-config.md, Phase 3) ----
@@ -1020,6 +1034,8 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       mcp: flags.mcp,
       projects: flags.projects,
       skills: flags.skills,
+      schedules: flags.schedules,
+      default_timezone: flags.default_timezone,
       store: flags.store,
       models_timeout_ms: flags.models_timeout_ms,
       pair_base: flags.pair_base,
@@ -1036,6 +1052,7 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       create_project: None,
       create_project_touched: False,
       project_filter: FilterAllProjects,
+      source_filter: FilterAllSources,
       pending_send: None,
       create_pending: False,
       view: initial_view,
@@ -1123,7 +1140,16 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       turn_notice: None,
       read_only_reason: None,
     )
-  #(model, events_effect())
+  let boot_schedule_eff = case
+    initial_view,
+    auth.can_admin(flags.principal.role)
+  {
+    SettingsView, True ->
+      settings_schedules.load_effect(flags.schedules)
+      |> effect.map(fn(m) { Settings(ui_settings.SchedulesMsg(m)) })
+    _, _ -> effect.none()
+  }
+  #(model, effect.batch([events_effect(), boot_schedule_eff]))
 }
 
 /// Create the long-lived thread-event subscription. The fresh subject is
@@ -1168,6 +1194,7 @@ fn is_readonly_allowed_msg(msg: Msg) -> Bool {
     | SkillsLoaded(_, _)
     | SkillsFailed(_, _)
     | ProjectFilterChanged(_)
+    | SourceFilterChanged(_)
     | PluginsLoaded(_, _)
     | PluginsFailed(_, _)
     | McpLoaded(_, _)
@@ -1646,6 +1673,11 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       )
     }
 
+    SourceFilterChanged(filter) -> #(
+      Model(..model, source_filter: filter),
+      effect.none(),
+    )
+
     CreateProjectChanged(slug) ->
       case slug {
         None -> #(
@@ -1887,6 +1919,8 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                 mcp_effect(next),
                 accounts_effect(next),
                 api_keys_effect(next),
+                settings_schedules.load_effect(next.schedules)
+                  |> effect.map(fn(m) { Settings(ui_settings.SchedulesMsg(m)) }),
               ])
             False -> api_keys_effect(next)
           }
@@ -1930,6 +1964,8 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             mcp_effect(next),
             accounts_effect(next),
             api_keys_effect(next),
+            settings_schedules.load_effect(next.schedules)
+              |> effect.map(fn(m) { Settings(ui_settings.SchedulesMsg(m)) }),
           ])
         False -> api_keys_effect(next)
       })
@@ -2092,7 +2128,47 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       #(next, api_keys_effect(next))
     }
 
+    Settings(ui_settings.SchedulesMsg(sub_msg)) ->
+      case auth.can_admin(model.principal.role) {
+        False -> #(model, effect.none())
+        True -> {
+          let #(next_sch, sch_eff, open_tid) =
+            settings_schedules.update(
+              model.settings.schedules,
+              sub_msg,
+              model.schedules,
+              model.store,
+              model.bot_list,
+              model.default_timezone,
+            )
+          let next_settings =
+            ui_settings.State(..model.settings, schedules: next_sch)
+          let mapped_eff =
+            effect.map(sch_eff, fn(m) { Settings(ui_settings.SchedulesMsg(m)) })
+          case open_tid {
+            None -> #(Model(..model, settings: next_settings), mapped_eff)
+            Some(tid) -> {
+              let closed =
+                Model(
+                  ..model,
+                  view: ChatView,
+                  settings: ui_settings.clear_status(next_settings),
+                )
+              let #(selected_model, select_eff) = update(closed, Select(tid))
+              #(selected_model, effect.batch([mapped_eff, select_eff]))
+            }
+          }
+        }
+      }
+
     Settings(msg) -> {
+      let extra_schedule_eff = case msg, auth.can_admin(model.principal.role) {
+        ui_settings.TabSelected(ui_settings.SchedulesTab), True -> [
+          settings_schedules.load_effect(model.schedules)
+          |> effect.map(fn(m) { Settings(ui_settings.SchedulesMsg(m)) }),
+        ]
+        _, _ -> []
+      }
       // The lifted Settings sub-component: delegate, then fold its
       // signals (list reload / bot cleanup / Settings-view alert) into this
       // model. The sub-effect rides along mapped back into `Settings`.
@@ -2301,7 +2377,13 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             }
           },
         )
-      #(model, effect.batch([effect.map(inner_eff, Settings), ..signal_effs]))
+      #(
+        model,
+        effect.batch(list.append(
+          [effect.map(inner_eff, Settings), ..extra_schedule_eff],
+          signal_effs,
+        )),
+      )
     }
 
     ThreadsLoaded(summaries) -> apply_threads_loaded(model, summaries)
@@ -6483,6 +6565,7 @@ fn sidebar(model: Model) -> Element(Msg) {
         ]),
       ]),
       project_filter_row(model),
+      source_filter_row(model),
       tag_filter_row(model),
       html.div(
         [attr.id("thread-list"), attr.class("thread-list")],
@@ -6712,6 +6795,7 @@ fn thread_rows(model: Model) -> List(Element(Msg)) {
   let visible =
     list.filter(model.threads, fn(summary) {
       matches_project_filter(summary, model.project_filter)
+      && matches_source_filter(summary, model.source_filter)
       && matches_filter(summary, model.tag_filter)
     })
   case list.any(visible, fn(summary) { !summary.archived }) {
@@ -6765,6 +6849,7 @@ fn archived_rows(model: Model) -> Element(Msg) {
         list.filter(model.threads, fn(summary) {
           summary.archived
           && matches_project_filter(summary, model.project_filter)
+          && matches_source_filter(summary, model.source_filter)
           && matches_filter(summary, model.tag_filter)
         })
       case archived {
@@ -6792,6 +6877,7 @@ fn empty_state_text(model: Model) -> String {
   case
     string.trim(model.tag_filter) == ""
     && model.project_filter == FilterAllProjects
+    && model.source_filter == FilterAllSources
   {
     True ->
       case model.show_archived {
@@ -6948,7 +7034,7 @@ fn thread_row(model: Model, summary: thread.ThreadSummary) -> Element(Msg) {
     ]
     None -> [compact_time_stamp(summary.last_active_at)]
   }
-  let sub_children = case summary.project_slug {
+  let sub_with_project = case summary.project_slug {
     Some(slug) ->
       list.append(sub_base, [
         html.span(
@@ -6957,6 +7043,19 @@ fn thread_row(model: Model, summary: thread.ThreadSummary) -> Element(Msg) {
         ),
       ])
     None -> sub_base
+  }
+  let sub_children = case summary.schedule_id {
+    Some(_) ->
+      list.append(sub_with_project, [
+        html.span(
+          [
+            attr.class("project-badge schedule-badge"),
+            attr.title("Scheduled run"),
+          ],
+          [html.text("Scheduled")],
+        ),
+      ])
+    None -> sub_with_project
   }
   let delete_prompt = case confirm_is_open, model.confirm_delete_channels {
     True, Some(1) ->
@@ -7865,6 +7964,18 @@ fn system_turn(text: String, at: Option(Int)) -> Element(Msg) {
   ])
 }
 
+/// A scheduled-run user prompt (`docs/plans/scheduled-tasks.md`, §1.5): renders
+/// with a quiet `Scheduled` badge rather than a collapsed bot-DM turn so users
+/// can distinguish automated prompts from manual human messages on persistent
+/// threads. Strictly hostile-text safe (plain Lustre text node).
+fn scheduled_turn(text: String, at: Option(Int)) -> Element(Msg) {
+  html.div([attr.class("turn user scheduled")], [
+    html.span([attr.class("badge schedule-badge")], [html.text("Scheduled")]),
+    html.span([], [html.text(" " <> text)]),
+    time_stamp(at),
+  ])
+}
+
 /// A bot-delivered user line (bots P3b author, issue #122 display): it
 /// used to render as the user's own bubble — confusing (a bot's words
 /// reading as yours) and it stranded the sender's markdown as raw text.
@@ -7977,6 +8088,7 @@ fn render_line(
     // The roster row's reserved author: a status line, not a bubble and
     // not a bot chip (environments plan Phase 1).
     UserLine(text, Some("system"), at) -> system_turn(text, at)
+    UserLine(text, Some("schedule"), at) -> scheduled_turn(text, at)
     UserLine(text, Some(author), at) -> bot_turn(md_cache, text, author, at)
     AssistantLine(text, at) -> assistant_turn(md_cache, text, at)
     ReasoningLine(text) -> reasoning_block(text, False)
@@ -8717,6 +8829,80 @@ pub fn matches_project_filter(
     FilterAllProjects -> True
     FilterNoProject -> option.is_none(summary.project_slug)
     FilterProject(slug) -> summary.project_slug == Some(slug)
+  }
+}
+
+/// Sidebar source filter (`docs/plans/scheduled-tasks.md`, Phase 3).
+pub type SourceFilter {
+  FilterAllSources
+  FilterManualOnly
+  FilterScheduledOnly
+}
+
+pub fn matches_source_filter(
+  summary: thread.ThreadSummary,
+  filter: SourceFilter,
+) -> Bool {
+  case filter {
+    FilterAllSources -> True
+    FilterManualOnly -> option.is_none(summary.schedule_id)
+    FilterScheduledOnly -> option.is_some(summary.schedule_id)
+  }
+}
+
+fn source_filter_change() -> attr.Attribute(Msg) {
+  let decoder =
+    decode.at(["target", "value"], decode.string)
+    |> decode.map(fn(val) {
+      case string.trim(val) {
+        "manual" -> SourceFilterChanged(FilterManualOnly)
+        "scheduled" -> SourceFilterChanged(FilterScheduledOnly)
+        _ -> SourceFilterChanged(FilterAllSources)
+      }
+    })
+  event.on("change", decoder)
+  |> server_component.include(["target.value"])
+}
+
+fn source_filter_row(model: Model) -> Element(Msg) {
+  let has_scheduled =
+    list.any(model.threads, fn(s) { option.is_some(s.schedule_id) })
+    || model.source_filter != FilterAllSources
+  case has_scheduled {
+    False -> element.none()
+    True ->
+      html.div([attr.class("filter-row source-filter-row")], [
+        html.select(
+          [
+            attr.id("source-filter"),
+            attr.aria("label", "Filter threads by source"),
+            source_filter_change(),
+          ],
+          [
+            html.option(
+              [
+                attr.value("all"),
+                attr.selected(model.source_filter == FilterAllSources),
+              ],
+              "All threads",
+            ),
+            html.option(
+              [
+                attr.value("manual"),
+                attr.selected(model.source_filter == FilterManualOnly),
+              ],
+              "Manual only",
+            ),
+            html.option(
+              [
+                attr.value("scheduled"),
+                attr.selected(model.source_filter == FilterScheduledOnly),
+              ],
+              "Scheduled only",
+            ),
+          ],
+        ),
+      ])
   }
 }
 

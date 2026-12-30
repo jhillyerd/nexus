@@ -36,6 +36,7 @@ import nexus/auth
 import nexus/bot_registry
 import nexus/llm/provider_registry
 import nexus/project_registry
+import nexus/schedule_registry
 import nexus/skill_registry
 import nexus/store
 import nexus/support/timing
@@ -106,6 +107,8 @@ pub fn websocket(
   mcp: Subject(mcp_registry.Msg),
   projects: Subject(project_registry.Msg),
   skills: Subject(skill_registry.Msg),
+  schedules: Option(Subject(schedule_registry.Msg)),
+  default_timezone: String,
   models_timeout_ms: Int,
   store: store.Store,
   pair_base: String,
@@ -124,6 +127,8 @@ pub fn websocket(
           mcp,
           projects,
           skills,
+          schedules,
+          default_timezone,
           models_timeout_ms,
           store,
           pair_base,
@@ -154,6 +159,8 @@ fn runtime_flags(
   mcp: Subject(mcp_registry.Msg),
   projects: Subject(project_registry.Msg),
   skills: Subject(skill_registry.Msg),
+  schedules: Option(Subject(schedule_registry.Msg)),
+  default_timezone: String,
   models_timeout_ms: Int,
   store: store.Store,
   pair_base: String,
@@ -167,6 +174,8 @@ fn runtime_flags(
     mcp: mcp,
     projects: projects,
     skills: skills,
+    schedules: schedules,
+    default_timezone: option.unwrap(query_param(req, "tz"), default_timezone),
     models_timeout_ms: models_timeout_ms,
     thread: query_param(req, "thread"),
     settings_tab: query_param(req, "settings")

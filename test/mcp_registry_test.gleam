@@ -722,6 +722,7 @@ pub fn thread_hydration_filters_disabled_mcp_server_test() {
         parent_thread_id: None,
         project_slug: None,
         project_brief: None,
+        schedule_id: None,
         title: "",
         context_window: None,
         workspace_mode: bot.WorkspaceThread,

@@ -88,6 +88,10 @@ fn test_config() -> config.Config {
     secure_cookies: False,
     public_url: None,
     skill_max_bytes: 65_536,
+    schedule_max_concurrent: 2,
+    schedule_failure_limit: 5,
+    schedule_once_grace_seconds: 3600,
+    schedule_default_timezone: "UTC",
   )
 }
 

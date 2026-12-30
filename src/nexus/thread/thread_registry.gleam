@@ -130,6 +130,9 @@ pub type NewThread {
     /// thread's `system_prompt` column; editing the project brief later never
     /// mutates existing threads (KV-cache contract).
     project_brief: Option(String),
+    /// Provenance pointer to the schedule that created this thread
+    /// (`docs/plans/scheduled-tasks.md`). `None` on human/DM threads.
+    schedule_id: Option(String),
     /// The starting title: "" opens the auto path (a plain thread's
     /// first message titles it); a channel is named DIRECTLY — the
     /// target bot's name, set at insert (bot-channels plan: a channel's
@@ -873,6 +876,7 @@ fn stored_summary_with_id(id: String) -> StoredSummary {
       bot_id: None,
       parent_thread_id: None,
       project_slug: None,
+      schedule_id: None,
       read_only: False,
       created_at: 0,
     ),
@@ -1642,6 +1646,7 @@ fn finish_start_new_thread(
       // Optional project membership frozen at creation (projects plan):
       // display/routing metadata only — never a request byte.
       project_slug: requested.project_slug,
+      schedule_id: requested.schedule_id,
       read_only: False,
       created_at: created_at,
     )
@@ -1730,6 +1735,7 @@ fn finish_start_new_thread(
         bot_id: None,
         parent_thread_id: None,
         project_slug: None,
+        schedule_id: None,
       )
   }
   // The delivery wrapper (bots P3c, #97): identity is per-THREAD,
@@ -1769,6 +1775,10 @@ fn finish_start_new_thread(
         // does not know the parent link and the registry's meta
         // is scrubbed to match).
         Some(_), True -> requested.parent_thread_id
+        _, _ -> None
+      },
+      schedule_id: case requested.schedule_id, persisted {
+        Some(_), True -> requested.schedule_id
         _, _ -> None
       },
       archived: False,
@@ -1959,6 +1969,7 @@ fn record_summary(record: Record) -> thread.ThreadSummary {
     archived: record.meta.archived,
     bot_id: record.meta.bot_id,
     project_slug: record.meta.project_slug,
+    schedule_id: record.meta.schedule_id,
     read_only: record.meta.read_only,
     toolset: record.spec.toolset.names,
     skills: list.map(record.skills, fn(s) { s.name }),
@@ -3384,6 +3395,7 @@ fn lazy_start(state: State, summary: StoredSummary) -> Resolved {
                   // archive cascade's no-stale-Send rule holds without
                   // any notify on the new actor.
                   parent_thread_id: summary.meta.parent_thread_id,
+                  schedule_id: summary.meta.schedule_id,
                   archived: summary.meta.archived,
                   context_window: summary.context_window,
                   last_context_tokens: last_context_tokens,
@@ -3751,6 +3763,7 @@ fn summarise(
     archived: record.meta.archived,
     bot_id: record.meta.bot_id,
     project_slug: record.meta.project_slug,
+    schedule_id: record.meta.schedule_id,
     read_only: record.meta.read_only,
     toolset: record.spec.toolset.names,
     skills: list.map(record.skills, fn(s) { s.name }),
@@ -3783,6 +3796,7 @@ fn meta_summary(record: Record) -> thread.ThreadSummary {
     archived: record.meta.archived,
     bot_id: record.meta.bot_id,
     project_slug: record.meta.project_slug,
+    schedule_id: record.meta.schedule_id,
     read_only: record.meta.read_only,
     toolset: record.spec.toolset.names,
     skills: list.map(record.skills, fn(s) { s.name }),
@@ -3808,6 +3822,7 @@ fn stored_summary_as(summary: StoredSummary) -> thread.ThreadSummary {
     archived: summary.meta.archived,
     bot_id: summary.meta.bot_id,
     project_slug: summary.meta.project_slug,
+    schedule_id: summary.meta.schedule_id,
     read_only: summary.meta.read_only,
     toolset: list.map(summary.toolset, fn(entry) { entry.name }),
     skills: list.map(summary.skills, fn(s) { s.name }),
@@ -4388,6 +4403,7 @@ fn create_dm(
       parent_thread_id: Some(request.from_thread_id),
       project_slug: inherited_project_slug,
       project_brief: inherited_project_brief,
+      schedule_id: None,
       // The deterministic channel title (bot-channels plan): the target
       // bot's name, set at insert — a channel's purpose is known at
       // creation, so no title economy (heuristic or model) ever runs on

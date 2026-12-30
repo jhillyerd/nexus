@@ -33,12 +33,14 @@ import nexus/bot_registry
 import nexus/config
 import nexus/llm/provider_registry
 import nexus/project_registry
+import nexus/schedule_registry
 import nexus/skill_builtin
 import nexus/skill_registry
 import nexus/store/persist
 import nexus/support/log
 import nexus/support/rescue
 import nexus/support/timing
+import nexus/thread/thread_create
 import nexus/thread/thread_registry
 import nexus/tools
 import nexus/tools/mcp_oauth
@@ -127,6 +129,7 @@ pub fn main() -> Nil {
       let project_registry_name = process.new_name("nexus_project_registry")
       let factory_name = process.new_name("nexus_factory")
       let registry_name = process.new_name("nexus_registry")
+      let schedule_registry_name = process.new_name("nexus_schedule_registry")
       // The provider seam handed to the thread registry: every thread
       // freezes the endpoint this resolves at create/hydration time
       // (multi-provider plan §8). Mapping lives here so neither registry
@@ -377,6 +380,118 @@ pub fn main() -> Nil {
           }),
         )
         |> supervisor.add(
+          // Scheduled tasks registry (`docs/plans/scheduled-tasks.md`, Phase 2):
+          // placed after `thread_registry` and before `mist`. Cross-registry
+          // hooks resolve named subjects inside `rescue.rescue`.
+          supervision.supervisor(fn() {
+            let store_seam = persist.seam(process.named_subject(store_name))
+            schedule_registry.start(
+              cfg,
+              store_seam,
+              schedule_registry_name,
+              schedule_registry.Hooks(
+                tz_resolver: schedule_registry.store_tz_resolver(store_seam),
+                now_s: timing.wall_now_s,
+                validate_bot: fn(bot_id) {
+                  case
+                    rescue.rescue(fn() {
+                      bot_registry.get_bot(
+                        process.named_subject(bot_registry_name),
+                        bot_id,
+                      )
+                    })
+                  {
+                    Ok(Ok(_)) -> Ok(Nil)
+                    Ok(Error(err)) -> Error(bot_registry.describe(err))
+                    Error(_) -> Error("bot registry unavailable")
+                  }
+                },
+                validate_project: fn(slug) {
+                  case
+                    rescue.rescue(fn() {
+                      project_registry.get_project(
+                        process.named_subject(project_registry_name),
+                        slug,
+                      )
+                    })
+                  {
+                    Ok(Ok(_)) -> Ok(Nil)
+                    Ok(Error(err)) -> Error(project_registry.describe(err))
+                    Error(_) -> Error("project registry unavailable")
+                  }
+                },
+                create_thread: fn(sch, title) {
+                  case
+                    rescue.rescue(fn() {
+                      thread_create.create_scheduled_thread(
+                        process.named_subject(bot_registry_name),
+                        process.named_subject(provider_registry_name),
+                        process.named_subject(project_registry_name),
+                        process.named_subject(registry_name),
+                        sch.bot_id,
+                        sch.project_slug,
+                        sch.id,
+                        title,
+                      )
+                    })
+                  {
+                    Error(_) -> Error("thread creation crashed")
+                    Ok(Error(problem)) -> Error(thread_create.describe(problem))
+                    Ok(Ok(summary)) ->
+                      case
+                        rescue.rescue(fn() {
+                          thread_registry.get(
+                            process.named_subject(registry_name),
+                            summary.id,
+                          )
+                        })
+                      {
+                        Ok(Ok(sub)) -> Ok(#(summary.id, sub))
+                        _ ->
+                          Error(
+                            "created thread " <> summary.id <> " unavailable",
+                          )
+                      }
+                  }
+                },
+                get_thread: fn(thread_id) {
+                  case
+                    rescue.rescue(fn() {
+                      let reg = process.named_subject(registry_name)
+                      case thread_registry.summary_of(reg, thread_id) {
+                        Error(_) -> Ok(None)
+                        Ok(summary) ->
+                          case thread_registry.get(reg, thread_id) {
+                            Ok(sub) -> Ok(Some(#(sub, summary.archived)))
+                            Error(_) -> Ok(None)
+                          }
+                      }
+                    })
+                  {
+                    Ok(res) -> res
+                    Error(_) -> Error("thread registry unavailable")
+                  }
+                },
+                archive_thread: fn(thread_id) {
+                  case
+                    rescue.rescue(fn() {
+                      thread_registry.set_archived(
+                        process.named_subject(registry_name),
+                        thread_id,
+                        True,
+                      )
+                    })
+                  {
+                    Ok(True) -> Ok(Nil)
+                    Ok(False) -> Error("thread not found: " <> thread_id)
+                    Error(_) -> Error("thread registry unavailable")
+                  }
+                },
+              ),
+            )
+          }),
+        )
+        |> supervisor.add(
           // Bounded TTL pending-auth state store for MCP OAuth 2.1 browser
           // flows (docs/plans/mcp-oauth.md §3): supervised by name so Mist
           // restarts neither leak an old actor nor drop in-flight states.
@@ -391,7 +506,7 @@ pub fn main() -> Nil {
           // reconnects into a fresh runtime — instead of restarting this
           // OneForAll tree (and every thread actor with it).
           supervision.supervisor(fn() {
-            mist.new(web.handler_with_oauth_options(
+            mist.new(web.handler_with_options(
               cfg,
               registry_name,
               provider_registry_name,
@@ -400,6 +515,7 @@ pub fn main() -> Nil {
               mcp_registry_name,
               project_registry_name,
               skill_registry_name,
+              schedules_name: Some(schedule_registry_name),
               store: persist.seam(process.named_subject(store_name)),
               oauth_http_client: mcp_oauth.default_http_client(),
               oauth_state: process.named_subject(mcp_oauth_state_name),

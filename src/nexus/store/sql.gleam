@@ -412,6 +412,67 @@ where id = $2
   |> pog.execute(db)
 }
 
+/// A row you get from running the `bump_schedule_failures_after_restart` query
+/// defined in `./src/nexus/store/sql/bump_schedule_failures_after_restart.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type BumpScheduleFailuresAfterRestartRow {
+  BumpScheduleFailuresAfterRestartRow(id: String)
+}
+
+/// Boot reconciliation step 1b: increment consecutive_failures for a schedule
+/// whose running attempt(s) were interrupted by restart, auto-pausing if it hits
+/// the configured failure limit.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn bump_schedule_failures_after_restart(
+  db: pog.Connection,
+  id: String,
+  arg_2: Int,
+  arg_3: Int,
+  arg_4: Int,
+) -> Result(pog.Returned(BumpScheduleFailuresAfterRestartRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    decode.success(BumpScheduleFailuresAfterRestartRow(id:))
+  }
+
+  "-- Boot reconciliation step 1b: increment consecutive_failures for a schedule
+-- whose running attempt(s) were interrupted by restart, auto-pausing if it hits
+-- the configured failure limit.
+update schedule
+set
+  consecutive_failures = consecutive_failures + $2::int,
+  enabled = case
+    when enabled and consecutive_failures + $2::int >= $3::int then false
+    else enabled
+  end,
+  disabled_reason = case
+    when enabled and consecutive_failures + $2::int >= $3::int then
+      'paused after ' || $3::text || ' consecutive failures'
+    else disabled_reason
+  end,
+  next_run_at = case
+    when enabled and consecutive_failures + $2::int >= $3::int then null
+    else next_run_at
+  end,
+  updated_at = to_timestamp($4::bigint)
+where id = $1
+returning id
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.parameter(pog.int(arg_2))
+  |> pog.parameter(pog.int(arg_3))
+  |> pog.parameter(pog.int(arg_4))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `count_accounts` query
 /// defined in `./src/nexus/store/sql/count_accounts.sql`.
 ///
@@ -1024,6 +1085,41 @@ delete from provider where id = $1
   |> pog.execute(db)
 }
 
+/// A row you get from running the `delete_schedule` query
+/// defined in `./src/nexus/store/sql/delete_schedule.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type DeleteScheduleRow {
+  DeleteScheduleRow(id: String)
+}
+
+/// Delete a schedule row (cascades to schedule_run; SET NULLs thread.schedule_id).
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn delete_schedule(
+  db: pog.Connection,
+  id: String,
+) -> Result(pog.Returned(DeleteScheduleRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    decode.success(DeleteScheduleRow(id:))
+  }
+
+  "-- Delete a schedule row (cascades to schedule_run; SET NULLs thread.schedule_id).
+delete from schedule
+where id = $1
+returning id
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `delete_skill` query
 /// defined in `./src/nexus/store/sql/delete_skill.sql`.
 ///
@@ -1295,6 +1391,37 @@ where parent_thread_id = $1
   |> pog.query
   |> pog.parameter(pog.text(parent_thread_id))
   |> pog.parameter(pog.text(bot_id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Mark a schedule_run finished with its terminal status and optional error.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn finish_schedule_run(
+  db: pog.Connection,
+  id: String,
+  arg_2: String,
+  arg_3: Int,
+  arg_4: String,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Mark a schedule_run finished with its terminal status and optional error.
+update schedule_run
+set
+  status = $2,
+  finished_at = to_timestamp($3::bigint),
+  error = nullif($4, '')
+where id = $1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.int(arg_3))
+  |> pog.parameter(pog.text(arg_4))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -2040,6 +2167,118 @@ where id = $1
   |> pog.execute(db)
 }
 
+/// A row you get from running the `get_schedule` query
+/// defined in `./src/nexus/store/sql/get_schedule.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type GetScheduleRow {
+  GetScheduleRow(
+    id: String,
+    name: String,
+    bot_id: String,
+    project_slug: Option(String),
+    prompt: String,
+    trigger_kind: String,
+    cron_expr: Option(String),
+    run_at_s: Int,
+    timezone: String,
+    thread_mode: String,
+    persistent_thread_id: Option(String),
+    auto_archive_after_runs: Option(Int),
+    enabled: Bool,
+    disabled_reason: Option(String),
+    consecutive_failures: Int,
+    next_run_s: Int,
+    last_run_s: Int,
+    created_s: Int,
+    updated_s: Int,
+  )
+}
+
+/// One schedule by id.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn get_schedule(
+  db: pog.Connection,
+  id: String,
+) -> Result(pog.Returned(GetScheduleRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    use name <- decode.field(1, decode.string)
+    use bot_id <- decode.field(2, decode.string)
+    use project_slug <- decode.field(3, decode.optional(decode.string))
+    use prompt <- decode.field(4, decode.string)
+    use trigger_kind <- decode.field(5, decode.string)
+    use cron_expr <- decode.field(6, decode.optional(decode.string))
+    use run_at_s <- decode.field(7, decode.int)
+    use timezone <- decode.field(8, decode.string)
+    use thread_mode <- decode.field(9, decode.string)
+    use persistent_thread_id <- decode.field(10, decode.optional(decode.string))
+    use auto_archive_after_runs <- decode.field(11, decode.optional(decode.int))
+    use enabled <- decode.field(12, decode.bool)
+    use disabled_reason <- decode.field(13, decode.optional(decode.string))
+    use consecutive_failures <- decode.field(14, decode.int)
+    use next_run_s <- decode.field(15, decode.int)
+    use last_run_s <- decode.field(16, decode.int)
+    use created_s <- decode.field(17, decode.int)
+    use updated_s <- decode.field(18, decode.int)
+    decode.success(GetScheduleRow(
+      id:,
+      name:,
+      bot_id:,
+      project_slug:,
+      prompt:,
+      trigger_kind:,
+      cron_expr:,
+      run_at_s:,
+      timezone:,
+      thread_mode:,
+      persistent_thread_id:,
+      auto_archive_after_runs:,
+      enabled:,
+      disabled_reason:,
+      consecutive_failures:,
+      next_run_s:,
+      last_run_s:,
+      created_s:,
+      updated_s:,
+    ))
+  }
+
+  "-- One schedule by id.
+select
+  id,
+  name,
+  bot_id,
+  project_slug,
+  prompt,
+  trigger_kind,
+  cron_expr,
+  coalesce(extract(epoch from run_at)::int8, 0) as run_at_s,
+  timezone,
+  thread_mode,
+  persistent_thread_id,
+  auto_archive_after_runs,
+  enabled,
+  disabled_reason,
+  consecutive_failures,
+  coalesce(extract(epoch from next_run_at)::int8, 0) as next_run_s,
+  coalesce(extract(epoch from last_run_at)::int8, 0) as last_run_s,
+  extract(epoch from created_at)::int8 as created_s,
+  extract(epoch from updated_at)::int8 as updated_s
+from schedule
+where id = $1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `get_skill` query
 /// defined in `./src/nexus/store/sql/get_skill.sql`.
 ///
@@ -2235,6 +2474,7 @@ pub type GetThreadRow {
     workspace_domains: List(String),
     parent_thread_id: Option(String),
     project_slug: Option(String),
+    schedule_id: Option(String),
     read_only: Bool,
     context_window: Option(Int),
     last_context_tokens: Option(Int),
@@ -2285,12 +2525,13 @@ pub fn get_thread(
     use workspace_domains <- decode.field(20, decode.list(decode.string))
     use parent_thread_id <- decode.field(21, decode.optional(decode.string))
     use project_slug <- decode.field(22, decode.optional(decode.string))
-    use read_only <- decode.field(23, decode.bool)
-    use context_window <- decode.field(24, decode.optional(decode.int))
-    use last_context_tokens <- decode.field(25, decode.optional(decode.int))
-    use created_s <- decode.field(26, decode.int)
-    use last_active_s <- decode.field(27, decode.int)
-    use message_count <- decode.field(28, decode.int)
+    use schedule_id <- decode.field(23, decode.optional(decode.string))
+    use read_only <- decode.field(24, decode.bool)
+    use context_window <- decode.field(25, decode.optional(decode.int))
+    use last_context_tokens <- decode.field(26, decode.optional(decode.int))
+    use created_s <- decode.field(27, decode.int)
+    use last_active_s <- decode.field(28, decode.int)
+    use message_count <- decode.field(29, decode.int)
     decode.success(GetThreadRow(
       id:,
       provider_id:,
@@ -2315,6 +2556,7 @@ pub fn get_thread(
       workspace_domains:,
       parent_thread_id:,
       project_slug:,
+      schedule_id:,
       read_only:,
       context_window:,
       last_context_tokens:,
@@ -2367,6 +2609,7 @@ select
   thread.workspace_domains,
   thread.parent_thread_id,
   thread.project_slug,
+  thread.schedule_id,
   thread.read_only,
   thread.context_window,
   thread.last_context_tokens,
@@ -3071,6 +3314,186 @@ values ($1, $2, $3, nullif($4, ''::bytea), $5, $6, $7, to_timestamp($8), to_time
   |> pog.execute(db)
 }
 
+/// A row you get from running the `insert_schedule` query
+/// defined in `./src/nexus/store/sql/insert_schedule.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type InsertScheduleRow {
+  InsertScheduleRow(id: String)
+}
+
+/// Insert a schedule row. When project_slug ($4) is non-empty, lock the live
+/// project row FOR SHARE to serialize against concurrent project soft-delete
+/// (FOR UPDATE). Returns 0 rows if the referenced project is missing or deleted.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn insert_schedule(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: String,
+  arg_3: String,
+  arg_4: String,
+  arg_5: String,
+  arg_6: String,
+  arg_7: String,
+  arg_8: Int,
+  arg_9: String,
+  arg_10: String,
+  arg_11: String,
+  arg_12: Int,
+  arg_13: Bool,
+  arg_14: String,
+  arg_15: Int,
+  arg_16: Int,
+  arg_17: Int,
+  arg_18: Int,
+  arg_19: Int,
+) -> Result(pog.Returned(InsertScheduleRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    decode.success(InsertScheduleRow(id:))
+  }
+
+  "-- Insert a schedule row. When project_slug ($4) is non-empty, lock the live
+-- project row FOR SHARE to serialize against concurrent project soft-delete
+-- (FOR UPDATE). Returns 0 rows if the referenced project is missing or deleted.
+with live_project as (
+  select slug
+  from project
+  where slug = nullif($4, '')
+    and deleted_at is null
+  for share
+)
+insert into schedule (
+  id,
+  name,
+  bot_id,
+  project_slug,
+  prompt,
+  trigger_kind,
+  cron_expr,
+  run_at,
+  timezone,
+  thread_mode,
+  persistent_thread_id,
+  auto_archive_after_runs,
+  enabled,
+  disabled_reason,
+  consecutive_failures,
+  next_run_at,
+  last_run_at,
+  created_at,
+  updated_at
+)
+select
+  $1,
+  $2,
+  $3,
+  nullif($4, ''),
+  $5,
+  $6,
+  nullif($7, ''),
+  to_timestamp(nullif($8::bigint, 0)),
+  $9,
+  $10,
+  nullif($11, ''),
+  nullif($12::int, 0),
+  $13,
+  nullif($14, ''),
+  $15,
+  to_timestamp(nullif($16::bigint, 0)),
+  to_timestamp(nullif($17::bigint, 0)),
+  to_timestamp($18::bigint),
+  to_timestamp($19::bigint)
+where $4 = ''
+   or exists (select 1 from live_project)
+returning id
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.text(arg_3))
+  |> pog.parameter(pog.text(arg_4))
+  |> pog.parameter(pog.text(arg_5))
+  |> pog.parameter(pog.text(arg_6))
+  |> pog.parameter(pog.text(arg_7))
+  |> pog.parameter(pog.int(arg_8))
+  |> pog.parameter(pog.text(arg_9))
+  |> pog.parameter(pog.text(arg_10))
+  |> pog.parameter(pog.text(arg_11))
+  |> pog.parameter(pog.int(arg_12))
+  |> pog.parameter(pog.bool(arg_13))
+  |> pog.parameter(pog.text(arg_14))
+  |> pog.parameter(pog.int(arg_15))
+  |> pog.parameter(pog.int(arg_16))
+  |> pog.parameter(pog.int(arg_17))
+  |> pog.parameter(pog.int(arg_18))
+  |> pog.parameter(pog.int(arg_19))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Insert a schedule_run audit row.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn insert_schedule_run(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: String,
+  arg_3: String,
+  arg_4: String,
+  arg_5: String,
+  arg_6: Int,
+  arg_7: Int,
+  arg_8: Int,
+  arg_9: String,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Insert a schedule_run audit row.
+insert into schedule_run (
+  id,
+  schedule_id,
+  thread_id,
+  trigger,
+  status,
+  scheduled_at,
+  started_at,
+  finished_at,
+  error
+)
+values (
+  $1,
+  $2,
+  nullif($3, ''),
+  $4,
+  $5,
+  to_timestamp($6::bigint),
+  to_timestamp($7::bigint),
+  to_timestamp(nullif($8::bigint, 0)),
+  nullif($9, '')
+)
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.text(arg_3))
+  |> pog.parameter(pog.text(arg_4))
+  |> pog.parameter(pog.text(arg_5))
+  |> pog.parameter(pog.int(arg_6))
+  |> pog.parameter(pog.int(arg_7))
+  |> pog.parameter(pog.int(arg_8))
+  |> pog.parameter(pog.text(arg_9))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// Insert a new Postgres-backed skill row.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
@@ -3277,6 +3700,7 @@ pub fn insert_thread(
   arg_24: List(String),
   arg_25: String,
   arg_26: Json,
+  arg_27: String,
 ) -> Result(pog.Returned(InsertThreadRow), pog.QueryError) {
   let decoder = {
     use id <- decode.field(0, decode.string)
@@ -3328,8 +3752,8 @@ with live_project as (
   for share
 ),
 new_thread as (
-  insert into thread (id, provider_id, title, title_source, model, system_prompt, pinned, tags, tags_manual, created_at, last_active_at, message_count, bot_id, workspace_root, parent_thread_id, workspace_id, tmp_workspace_id, context_window, last_context_tokens, workspace_net, workspace_domains, project_slug)
-  select $1, $2, $3, $4, $5, $6, $7, $8, '{}', to_timestamp($9), to_timestamp($9), $10, nullif($11, ''), nullif($13, ''), nullif($16, ''), nullif($17, ''), nullif($18, ''), nullif($21::int, 0), nullif($22::int, -1), $23, $24::text[], nullif($25, '')
+  insert into thread (id, provider_id, title, title_source, model, system_prompt, pinned, tags, tags_manual, created_at, last_active_at, message_count, bot_id, workspace_root, parent_thread_id, workspace_id, tmp_workspace_id, context_window, last_context_tokens, workspace_net, workspace_domains, project_slug, schedule_id)
+  select $1, $2, $3, $4, $5, $6, $7, $8, '{}', to_timestamp($9), to_timestamp($9), $10, nullif($11, ''), nullif($13, ''), nullif($16, ''), nullif($17, ''), nullif($18, ''), nullif($21::int, 0), nullif($22::int, -1), $23, $24::text[], nullif($25, ''), nullif($27, '')
   where $25 = ''
      or exists (select 1 from live_project)
   returning id
@@ -3429,6 +3853,7 @@ select id from new_thread
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_24))
   |> pog.parameter(pog.text(arg_25))
   |> pog.parameter(pog.text(json.to_string(arg_26)))
+  |> pog.parameter(pog.text(arg_27))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -4278,6 +4703,301 @@ order by id
   |> pog.execute(db)
 }
 
+/// A row you get from running the `list_schedule_names_for_bot` query
+/// defined in `./src/nexus/store/sql/list_schedule_names_for_bot.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type ListScheduleNamesForBotRow {
+  ListScheduleNamesForBotRow(name: String)
+}
+
+/// Names of all schedules (enabled or disabled) referencing a bot.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn list_schedule_names_for_bot(
+  db: pog.Connection,
+  bot_id: String,
+) -> Result(pog.Returned(ListScheduleNamesForBotRow), pog.QueryError) {
+  let decoder = {
+    use name <- decode.field(0, decode.string)
+    decode.success(ListScheduleNamesForBotRow(name:))
+  }
+
+  "-- Names of all schedules (enabled or disabled) referencing a bot.
+select name
+from schedule
+where bot_id = $1
+order by lower(name), id
+"
+  |> pog.query
+  |> pog.parameter(pog.text(bot_id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `list_schedule_names_for_project` query
+/// defined in `./src/nexus/store/sql/list_schedule_names_for_project.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type ListScheduleNamesForProjectRow {
+  ListScheduleNamesForProjectRow(name: String)
+}
+
+/// Names of all schedules (enabled or disabled) referencing a project.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn list_schedule_names_for_project(
+  db: pog.Connection,
+  project_slug: String,
+) -> Result(pog.Returned(ListScheduleNamesForProjectRow), pog.QueryError) {
+  let decoder = {
+    use name <- decode.field(0, decode.string)
+    decode.success(ListScheduleNamesForProjectRow(name:))
+  }
+
+  "-- Names of all schedules (enabled or disabled) referencing a project.
+select name
+from schedule
+where project_slug = $1
+order by lower(name), id
+"
+  |> pog.query
+  |> pog.parameter(pog.text(project_slug))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `list_schedule_runs` query
+/// defined in `./src/nexus/store/sql/list_schedule_runs.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type ListScheduleRunsRow {
+  ListScheduleRunsRow(
+    id: String,
+    schedule_id: String,
+    thread_id: Option(String),
+    trigger: String,
+    status: String,
+    scheduled_s: Int,
+    started_s: Int,
+    finished_s: Int,
+    error: Option(String),
+  )
+}
+
+/// Recent runs for a schedule, newest first.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn list_schedule_runs(
+  db: pog.Connection,
+  schedule_id: String,
+  arg_2: Int,
+) -> Result(pog.Returned(ListScheduleRunsRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    use schedule_id <- decode.field(1, decode.string)
+    use thread_id <- decode.field(2, decode.optional(decode.string))
+    use trigger <- decode.field(3, decode.string)
+    use status <- decode.field(4, decode.string)
+    use scheduled_s <- decode.field(5, decode.int)
+    use started_s <- decode.field(6, decode.int)
+    use finished_s <- decode.field(7, decode.int)
+    use error <- decode.field(8, decode.optional(decode.string))
+    decode.success(ListScheduleRunsRow(
+      id:,
+      schedule_id:,
+      thread_id:,
+      trigger:,
+      status:,
+      scheduled_s:,
+      started_s:,
+      finished_s:,
+      error:,
+    ))
+  }
+
+  "-- Recent runs for a schedule, newest first.
+select
+  id,
+  schedule_id,
+  thread_id,
+  trigger,
+  status,
+  extract(epoch from scheduled_at)::int8 as scheduled_s,
+  extract(epoch from started_at)::int8 as started_s,
+  coalesce(extract(epoch from finished_at)::int8, 0) as finished_s,
+  error
+from schedule_run
+where schedule_id = $1
+order by started_at desc, id desc
+limit $2
+"
+  |> pog.query
+  |> pog.parameter(pog.text(schedule_id))
+  |> pog.parameter(pog.int(arg_2))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `list_schedule_threads_for_archive` query
+/// defined in `./src/nexus/store/sql/list_schedule_threads_for_archive.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type ListScheduleThreadsForArchiveRow {
+  ListScheduleThreadsForArchiveRow(id: String)
+}
+
+/// Non-archived threads created by a schedule, newest first (for auto-archive retention).
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn list_schedule_threads_for_archive(
+  db: pog.Connection,
+  schedule_id: String,
+) -> Result(pog.Returned(ListScheduleThreadsForArchiveRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    decode.success(ListScheduleThreadsForArchiveRow(id:))
+  }
+
+  "-- Non-archived threads created by a schedule, newest first (for auto-archive retention).
+select id
+from thread
+where schedule_id = $1
+  and archived_at is null
+order by created_at desc, id desc
+"
+  |> pog.query
+  |> pog.parameter(pog.text(schedule_id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `list_schedules` query
+/// defined in `./src/nexus/store/sql/list_schedules.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type ListSchedulesRow {
+  ListSchedulesRow(
+    id: String,
+    name: String,
+    bot_id: String,
+    project_slug: Option(String),
+    prompt: String,
+    trigger_kind: String,
+    cron_expr: Option(String),
+    run_at_s: Int,
+    timezone: String,
+    thread_mode: String,
+    persistent_thread_id: Option(String),
+    auto_archive_after_runs: Option(Int),
+    enabled: Bool,
+    disabled_reason: Option(String),
+    consecutive_failures: Int,
+    next_run_s: Int,
+    last_run_s: Int,
+    created_s: Int,
+    updated_s: Int,
+  )
+}
+
+/// All schedules ordered by case-insensitive display name then id.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn list_schedules(
+  db: pog.Connection,
+) -> Result(pog.Returned(ListSchedulesRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    use name <- decode.field(1, decode.string)
+    use bot_id <- decode.field(2, decode.string)
+    use project_slug <- decode.field(3, decode.optional(decode.string))
+    use prompt <- decode.field(4, decode.string)
+    use trigger_kind <- decode.field(5, decode.string)
+    use cron_expr <- decode.field(6, decode.optional(decode.string))
+    use run_at_s <- decode.field(7, decode.int)
+    use timezone <- decode.field(8, decode.string)
+    use thread_mode <- decode.field(9, decode.string)
+    use persistent_thread_id <- decode.field(10, decode.optional(decode.string))
+    use auto_archive_after_runs <- decode.field(11, decode.optional(decode.int))
+    use enabled <- decode.field(12, decode.bool)
+    use disabled_reason <- decode.field(13, decode.optional(decode.string))
+    use consecutive_failures <- decode.field(14, decode.int)
+    use next_run_s <- decode.field(15, decode.int)
+    use last_run_s <- decode.field(16, decode.int)
+    use created_s <- decode.field(17, decode.int)
+    use updated_s <- decode.field(18, decode.int)
+    decode.success(ListSchedulesRow(
+      id:,
+      name:,
+      bot_id:,
+      project_slug:,
+      prompt:,
+      trigger_kind:,
+      cron_expr:,
+      run_at_s:,
+      timezone:,
+      thread_mode:,
+      persistent_thread_id:,
+      auto_archive_after_runs:,
+      enabled:,
+      disabled_reason:,
+      consecutive_failures:,
+      next_run_s:,
+      last_run_s:,
+      created_s:,
+      updated_s:,
+    ))
+  }
+
+  "-- All schedules ordered by case-insensitive display name then id.
+select
+  id,
+  name,
+  bot_id,
+  project_slug,
+  prompt,
+  trigger_kind,
+  cron_expr,
+  coalesce(extract(epoch from run_at)::int8, 0) as run_at_s,
+  timezone,
+  thread_mode,
+  persistent_thread_id,
+  auto_archive_after_runs,
+  enabled,
+  disabled_reason,
+  consecutive_failures,
+  coalesce(extract(epoch from next_run_at)::int8, 0) as next_run_s,
+  coalesce(extract(epoch from last_run_at)::int8, 0) as last_run_s,
+  extract(epoch from created_at)::int8 as created_s,
+  extract(epoch from updated_at)::int8 as updated_s
+from schedule
+order by lower(name), id
+"
+  |> pog.query
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `list_skill_file_paths` query
 /// defined in `./src/nexus/store/sql/list_skill_file_paths.sql`.
 ///
@@ -4504,6 +5224,7 @@ pub type ListSummariesRow {
     workspace_domains: List(String),
     parent_thread_id: Option(String),
     project_slug: Option(String),
+    schedule_id: Option(String),
     read_only: Bool,
     context_window: Option(Int),
     last_context_tokens: Option(Int),
@@ -4550,12 +5271,13 @@ pub fn list_summaries(
     use workspace_domains <- decode.field(19, decode.list(decode.string))
     use parent_thread_id <- decode.field(20, decode.optional(decode.string))
     use project_slug <- decode.field(21, decode.optional(decode.string))
-    use read_only <- decode.field(22, decode.bool)
-    use context_window <- decode.field(23, decode.optional(decode.int))
-    use last_context_tokens <- decode.field(24, decode.optional(decode.int))
-    use created_s <- decode.field(25, decode.int)
-    use last_active_s <- decode.field(26, decode.int)
-    use message_count <- decode.field(27, decode.int)
+    use schedule_id <- decode.field(22, decode.optional(decode.string))
+    use read_only <- decode.field(23, decode.bool)
+    use context_window <- decode.field(24, decode.optional(decode.int))
+    use last_context_tokens <- decode.field(25, decode.optional(decode.int))
+    use created_s <- decode.field(26, decode.int)
+    use last_active_s <- decode.field(27, decode.int)
+    use message_count <- decode.field(28, decode.int)
     decode.success(ListSummariesRow(
       id:,
       provider_id:,
@@ -4579,6 +5301,7 @@ pub fn list_summaries(
       workspace_domains:,
       parent_thread_id:,
       project_slug:,
+      schedule_id:,
       read_only:,
       context_window:,
       last_context_tokens:,
@@ -4628,6 +5351,7 @@ select
   thread.workspace_domains,
   thread.parent_thread_id,
   thread.project_slug,
+  thread.schedule_id,
   thread.read_only,
   thread.context_window,
   thread.last_context_tokens,
@@ -4681,6 +5405,39 @@ order by name asc
 "
   |> pog.query
   |> pog.parameter(pog.text(thread_id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `list_timezone_names` query
+/// defined in `./src/nexus/store/sql/list_timezone_names.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type ListTimezoneNamesRow {
+  ListTimezoneNamesRow(name: Option(String))
+}
+
+/// Valid IANA timezone names known to Postgres (cached by schedule_registry at boot).
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn list_timezone_names(
+  db: pog.Connection,
+) -> Result(pog.Returned(ListTimezoneNamesRow), pog.QueryError) {
+  let decoder = {
+    use name <- decode.field(0, decode.optional(decode.string))
+    decode.success(ListTimezoneNamesRow(name:))
+  }
+
+  "-- Valid IANA timezone names known to Postgres (cached by schedule_registry at boot).
+select name
+from pg_timezone_names
+order by name
+"
+  |> pog.query
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -4866,6 +5623,45 @@ order by m.seq
   |> pog.execute(db)
 }
 
+/// A row you get from running the `lock_live_project` query
+/// defined in `./src/nexus/store/sql/lock_live_project.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type LockLiveProjectRow {
+  LockLiveProjectRow(slug: String)
+}
+
+/// Lock a live (non-deleted) project row FOR UPDATE inside a delete transaction,
+/// serializing against concurrent schedule/thread inserts (FOR SHARE).
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn lock_live_project(
+  db: pog.Connection,
+  slug: String,
+) -> Result(pog.Returned(LockLiveProjectRow), pog.QueryError) {
+  let decoder = {
+    use slug <- decode.field(0, decode.string)
+    decode.success(LockLiveProjectRow(slug:))
+  }
+
+  "-- Lock a live (non-deleted) project row FOR UPDATE inside a delete transaction,
+-- serializing against concurrent schedule/thread inserts (FOR SHARE).
+select slug
+from project
+where slug = $1
+  and deleted_at is null
+for update
+"
+  |> pog.query
+  |> pog.parameter(pog.text(slug))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `prune_never_used` query
 /// defined in `./src/nexus/store/sql/prune_never_used.sql`.
 ///
@@ -4899,6 +5695,46 @@ returning id
 "
   |> pog.query
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_1))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `reconcile_stale_schedule_runs` query
+/// defined in `./src/nexus/store/sql/reconcile_stale_schedule_runs.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type ReconcileStaleScheduleRunsRow {
+  ReconcileStaleScheduleRunsRow(id: String, schedule_id: String)
+}
+
+/// Boot reconciliation step 1: mark every stale 'running' row as failed.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn reconcile_stale_schedule_runs(
+  db: pog.Connection,
+  arg_1: Int,
+) -> Result(pog.Returned(ReconcileStaleScheduleRunsRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    use schedule_id <- decode.field(1, decode.string)
+    decode.success(ReconcileStaleScheduleRunsRow(id:, schedule_id:))
+  }
+
+  "-- Boot reconciliation step 1: mark every stale 'running' row as failed.
+update schedule_run
+set
+  status = 'failed',
+  finished_at = to_timestamp($1::bigint),
+  error = 'interrupted by server restart'
+where status = 'running'
+returning id, schedule_id
+"
+  |> pog.query
+  |> pog.parameter(pog.int(arg_1))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -4938,6 +5774,7 @@ from thread
 where (message_count <= 1 or (workspace_root is not null and message_count <= 2))
   and title_source = 'auto'
   and pinned = false
+  and schedule_id is null
   and last_active_at < now() - interval '15 minutes'
   and not exists (
     select 1 from thread c where c.parent_thread_id = thread.id
@@ -5367,6 +6204,157 @@ where id = $1
   |> pog.execute(db)
 }
 
+/// A row you get from running the `tz_local_parts` query
+/// defined in `./src/nexus/store/sql/tz_local_parts.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type TzLocalPartsRow {
+  TzLocalPartsRow(
+    year: Int,
+    month: Int,
+    day: Int,
+    hour: Int,
+    minute: Int,
+    dow: Int,
+  )
+}
+
+/// Decompose a UTC epoch second into wall-clock local date/time parts in an IANA timezone.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn tz_local_parts(
+  db: pog.Connection,
+  arg_1: Int,
+  arg_2: String,
+) -> Result(pog.Returned(TzLocalPartsRow), pog.QueryError) {
+  let decoder = {
+    use year <- decode.field(0, decode.int)
+    use month <- decode.field(1, decode.int)
+    use day <- decode.field(2, decode.int)
+    use hour <- decode.field(3, decode.int)
+    use minute <- decode.field(4, decode.int)
+    use dow <- decode.field(5, decode.int)
+    decode.success(TzLocalPartsRow(year:, month:, day:, hour:, minute:, dow:))
+  }
+
+  "-- Decompose a UTC epoch second into wall-clock local date/time parts in an IANA timezone.
+select
+  extract(year from local_ts)::int4 as year,
+  extract(month from local_ts)::int4 as month,
+  extract(day from local_ts)::int4 as day,
+  extract(hour from local_ts)::int4 as hour,
+  extract(minute from local_ts)::int4 as minute,
+  extract(dow from local_ts)::int4 as dow
+from (
+  select (to_timestamp($1::bigint) at time zone $2) as local_ts
+) t
+"
+  |> pog.query
+  |> pog.parameter(pog.int(arg_1))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `tz_resolve_local` query
+/// defined in `./src/nexus/store/sql/tz_resolve_local.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type TzResolveLocalRow {
+  TzResolveLocalRow(
+    exists_locally: Bool,
+    first_epoch_s: Int,
+    second_epoch_s: Int,
+  )
+}
+
+/// Resolve a wall-clock local (year, month, day, hour, minute) in an IANA
+/// timezone into its UTC epoch second(s), detecting spring-forward gaps
+/// (exists_locally = false) and fall-back folds (second_epoch_s > 0).
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn tz_resolve_local(
+  db: pog.Connection,
+  arg_1: Int,
+  arg_2: Int,
+  arg_3: Int,
+  arg_4: Int,
+  arg_5: Int,
+  arg_6: String,
+) -> Result(pog.Returned(TzResolveLocalRow), pog.QueryError) {
+  let decoder = {
+    use exists_locally <- decode.field(0, decode.bool)
+    use first_epoch_s <- decode.field(1, decode.int)
+    use second_epoch_s <- decode.field(2, decode.int)
+    decode.success(TzResolveLocalRow(
+      exists_locally:,
+      first_epoch_s:,
+      second_epoch_s:,
+    ))
+  }
+
+  "-- Resolve a wall-clock local (year, month, day, hour, minute) in an IANA
+-- timezone into its UTC epoch second(s), detecting spring-forward gaps
+-- (exists_locally = false) and fall-back folds (second_epoch_s > 0).
+with target as (
+  select make_timestamp($1::int, $2::int, $3::int, $4::int, $5::int, 0) as ts
+),
+base as (
+  select
+    ts,
+    (ts at time zone $6) as e1
+  from target
+),
+roundtrip as (
+  select
+    ts,
+    e1,
+    ((e1 at time zone $6) = ts) as exists_locally
+  from base
+),
+alt as (
+  select
+    e2
+  from roundtrip,
+       unnest(array[-7200, -5400, -3600, -1800, 1800, 3600, 5400, 7200]) as delta(sec),
+       lateral (select e1 + make_interval(secs => delta.sec) as e2) c
+  where exists_locally
+    and (e2 at time zone $6) = ts
+  limit 1
+)
+select
+  r.exists_locally,
+  case
+    when not r.exists_locally then 0::int8
+    when a.e2 is not null then extract(epoch from least(r.e1, a.e2))::int8
+    else extract(epoch from r.e1)::int8
+  end as first_epoch_s,
+  case
+    when not r.exists_locally or a.e2 is null then 0::int8
+    else extract(epoch from greatest(r.e1, a.e2))::int8
+  end as second_epoch_s
+from roundtrip r
+left join alt a on true
+"
+  |> pog.query
+  |> pog.parameter(pog.int(arg_1))
+  |> pog.parameter(pog.int(arg_2))
+  |> pog.parameter(pog.int(arg_3))
+  |> pog.parameter(pog.int(arg_4))
+  |> pog.parameter(pog.int(arg_5))
+  |> pog.parameter(pog.text(arg_6))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// Unarchive ONE thread and its channel subtree (bot-channels plan,
 /// #123) — the symmetric twin of archive.sql: restoring a parent restores
 /// everything that cascade-archived with it (unambiguous today because
@@ -5775,6 +6763,231 @@ where id = $1
   |> pog.parameter(pog.bytea(arg_5))
   |> pog.parameter(pog.int(arg_6))
   |> pog.parameter(pog.bool(arg_7))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `update_schedule` query
+/// defined in `./src/nexus/store/sql/update_schedule.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type UpdateScheduleRow {
+  UpdateScheduleRow(id: String)
+}
+
+/// Update a schedule row. When project_slug ($4) is non-empty, lock the live
+/// project row FOR SHARE to serialize against concurrent project soft-delete.
+/// Returns 0 rows if the schedule is missing or the project is missing/deleted.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn update_schedule(
+  db: pog.Connection,
+  id: String,
+  arg_2: String,
+  arg_3: String,
+  arg_4: String,
+  arg_5: String,
+  arg_6: String,
+  arg_7: String,
+  arg_8: Int,
+  arg_9: String,
+  arg_10: String,
+  arg_11: String,
+  arg_12: Int,
+  arg_13: Bool,
+  arg_14: String,
+  arg_15: Int,
+  arg_16: Int,
+  arg_17: Int,
+  arg_18: Int,
+) -> Result(pog.Returned(UpdateScheduleRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    decode.success(UpdateScheduleRow(id:))
+  }
+
+  "-- Update a schedule row. When project_slug ($4) is non-empty, lock the live
+-- project row FOR SHARE to serialize against concurrent project soft-delete.
+-- Returns 0 rows if the schedule is missing or the project is missing/deleted.
+with live_project as (
+  select slug
+  from project
+  where slug = nullif($4, '')
+    and deleted_at is null
+  for share
+)
+update schedule
+set
+  name = $2,
+  bot_id = $3,
+  project_slug = nullif($4, ''),
+  prompt = $5,
+  trigger_kind = $6,
+  cron_expr = nullif($7, ''),
+  run_at = to_timestamp(nullif($8::bigint, 0)),
+  timezone = $9,
+  thread_mode = $10,
+  persistent_thread_id = nullif($11, ''),
+  auto_archive_after_runs = nullif($12::int, 0),
+  enabled = $13,
+  disabled_reason = nullif($14, ''),
+  consecutive_failures = $15,
+  next_run_at = to_timestamp(nullif($16::bigint, 0)),
+  last_run_at = to_timestamp(nullif($17::bigint, 0)),
+  updated_at = to_timestamp($18::bigint)
+where id = $1
+  and ($4 = '' or exists (select 1 from live_project))
+returning id
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.text(arg_3))
+  |> pog.parameter(pog.text(arg_4))
+  |> pog.parameter(pog.text(arg_5))
+  |> pog.parameter(pog.text(arg_6))
+  |> pog.parameter(pog.text(arg_7))
+  |> pog.parameter(pog.int(arg_8))
+  |> pog.parameter(pog.text(arg_9))
+  |> pog.parameter(pog.text(arg_10))
+  |> pog.parameter(pog.text(arg_11))
+  |> pog.parameter(pog.int(arg_12))
+  |> pog.parameter(pog.bool(arg_13))
+  |> pog.parameter(pog.text(arg_14))
+  |> pog.parameter(pog.int(arg_15))
+  |> pog.parameter(pog.int(arg_16))
+  |> pog.parameter(pog.int(arg_17))
+  |> pog.parameter(pog.int(arg_18))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Update schedule failure counter, last_run_at, and optional auto-pause state after run completion.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn update_schedule_after_run(
+  db: pog.Connection,
+  id: String,
+  arg_2: Int,
+  arg_3: Int,
+  arg_4: Bool,
+  arg_5: String,
+  arg_6: Int,
+  arg_7: Int,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Update schedule failure counter, last_run_at, and optional auto-pause state after run completion.
+update schedule
+set
+  consecutive_failures = $2,
+  last_run_at = coalesce(to_timestamp(nullif($3::bigint, 0)), last_run_at),
+  enabled = $4,
+  disabled_reason = nullif($5, ''),
+  next_run_at = to_timestamp(nullif($6::bigint, 0)),
+  updated_at = to_timestamp($7::bigint)
+where id = $1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.parameter(pog.int(arg_2))
+  |> pog.parameter(pog.int(arg_3))
+  |> pog.parameter(pog.bool(arg_4))
+  |> pog.parameter(pog.text(arg_5))
+  |> pog.parameter(pog.int(arg_6))
+  |> pog.parameter(pog.int(arg_7))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Update schedule timing/enabled state after a tick advance, skip, or missed one-shot.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn update_schedule_after_tick(
+  db: pog.Connection,
+  id: String,
+  arg_2: Int,
+  arg_3: Bool,
+  arg_4: String,
+  arg_5: Int,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Update schedule timing/enabled state after a tick advance, skip, or missed one-shot.
+update schedule
+set
+  next_run_at = to_timestamp(nullif($2::bigint, 0)),
+  enabled = $3,
+  disabled_reason = nullif($4, ''),
+  updated_at = to_timestamp($5::bigint)
+where id = $1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.parameter(pog.int(arg_2))
+  |> pog.parameter(pog.bool(arg_3))
+  |> pog.parameter(pog.text(arg_4))
+  |> pog.parameter(pog.int(arg_5))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Rebind a persistent schedule's thread pointer.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn update_schedule_persistent_thread(
+  db: pog.Connection,
+  id: String,
+  arg_2: String,
+  arg_3: Int,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Rebind a persistent schedule's thread pointer.
+update schedule
+set
+  persistent_thread_id = nullif($2, ''),
+  updated_at = to_timestamp($3::bigint)
+where id = $1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.int(arg_3))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Attach a created/resolved thread_id to an active schedule_run row.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn update_schedule_run_thread(
+  db: pog.Connection,
+  id: String,
+  thread_id: String,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Attach a created/resolved thread_id to an active schedule_run row.
+update schedule_run
+set thread_id = $2
+where id = $1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.parameter(pog.text(thread_id))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }

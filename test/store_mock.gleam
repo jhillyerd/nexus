@@ -20,6 +20,7 @@ import nexus/auth
 import nexus/bot
 import nexus/node
 import nexus/project
+import nexus/schedule
 import nexus/skill
 import nexus/store.{
   type Store, type StoredBot, type StoredProvider, type StoredSummary,
@@ -184,7 +185,7 @@ pub type MockMsg {
   DeleteProject(
     slug: String,
     now: Int,
-    reply: Subject(Result(option.Option(store.DeletedProject), String)),
+    reply: Subject(Result(store.DeleteProjectResult, String)),
   )
   // ---- provider rows (docs/plans/multi-provider.md §5.3) ----
   ListProviders(reply: Subject(Result(List(StoredProvider), String)))
@@ -377,6 +378,86 @@ pub type MockMsg {
     path: String,
     reply: Subject(Result(Bool, String)),
   )
+  // ---- schedule & schedule_run rows (`docs/plans/scheduled-tasks.md`) ----
+  ListSchedules(reply: Subject(Result(List(store.StoredSchedule), String)))
+  GetSchedule(
+    id: String,
+    reply: Subject(Result(option.Option(store.StoredSchedule), String)),
+  )
+  InsertSchedule(
+    schedule: store.StoredSchedule,
+    reply: Subject(Result(Bool, String)),
+  )
+  UpdateSchedule(
+    schedule: store.StoredSchedule,
+    reply: Subject(Result(Bool, String)),
+  )
+  DeleteSchedule(id: String, reply: Subject(Result(Bool, String)))
+  ListScheduleNamesForBot(
+    bot_id: String,
+    reply: Subject(Result(List(String), String)),
+  )
+  ListScheduleNamesForProject(
+    project_slug: String,
+    reply: Subject(Result(List(String), String)),
+  )
+  ListScheduleRuns(
+    schedule_id: String,
+    limit: Int,
+    reply: Subject(Result(List(store.StoredScheduleRun), String)),
+  )
+  ClaimScheduleRun(
+    tick_update: option.Option(store.ScheduleTickUpdate),
+    run: store.StoredScheduleRun,
+    reply: Subject(Result(Nil, String)),
+  )
+  UpdateScheduleRunThread(
+    run_id: String,
+    thread_id: String,
+    reply: Subject(Result(Nil, String)),
+  )
+  FinishScheduleRun(
+    run_id: String,
+    status: schedule.RunStatus,
+    finished_at: Int,
+    error: option.Option(String),
+    schedule_update: option.Option(store.ScheduleRunOutcomeUpdate),
+    reply: Subject(Result(Nil, String)),
+  )
+  UpdateSchedulePersistentThread(
+    schedule_id: String,
+    thread_id: option.Option(String),
+    updated_at: Int,
+    reply: Subject(Result(Nil, String)),
+  )
+  UpdateScheduleAfterTick(
+    tick_update: store.ScheduleTickUpdate,
+    reply: Subject(Result(Nil, String)),
+  )
+  ReconcileStaleScheduleRuns(
+    now: Int,
+    failure_limit: Int,
+    reply: Subject(Result(Int, String)),
+  )
+  ListScheduleThreadsForArchive(
+    schedule_id: String,
+    reply: Subject(Result(List(String), String)),
+  )
+  ListTimezoneNames(reply: Subject(Result(List(String), String)))
+  TzLocalParts(
+    epoch_s: Int,
+    tz: String,
+    reply: Subject(Result(schedule.LocalDateTime, String)),
+  )
+  TzResolveLocal(
+    year: Int,
+    month: Int,
+    day: Int,
+    hour: Int,
+    minute: Int,
+    tz: String,
+    reply: Subject(Result(schedule.LocalResolution, String)),
+  )
   // ---- test-only introspection ----
   Events(reply: Subject(List(Event)))
   Rows(reply: Subject(List(#(String, List(store.MessageRow)))))
@@ -440,6 +521,8 @@ type State {
     api_keys: Dict(String, store.StoredApiKey),
     skills: Dict(String, store.StoredSkill),
     skill_files: Dict(#(String, String), store.StoredSkillFile),
+    schedules: Dict(String, store.StoredSchedule),
+    schedule_runs: Dict(String, store.StoredScheduleRun),
     events: List(Event),
   )
 }
@@ -547,6 +630,8 @@ pub fn start() -> Subject(MockMsg) {
           api_keys: dict.new(),
           skills: dict.new(),
           skill_files: dict.new(),
+          schedules: dict.new(),
+          schedule_runs: dict.new(),
           events: [],
         ),
       )
@@ -795,6 +880,69 @@ pub fn seam(mock: Subject(MockMsg)) -> Store {
     },
     delete_skill_file: fn(skill_id, path) {
       call(mock, 5000, fn(r) { DeleteSkillFile(skill_id, path, r) })
+    },
+    list_schedules: fn() { call(mock, 5000, ListSchedules) },
+    get_schedule: fn(id) { call(mock, 5000, fn(r) { GetSchedule(id, r) }) },
+    insert_schedule: fn(sch) {
+      call(mock, 5000, fn(r) { InsertSchedule(sch, r) })
+    },
+    update_schedule: fn(sch) {
+      call(mock, 5000, fn(r) { UpdateSchedule(sch, r) })
+    },
+    delete_schedule: fn(id) {
+      call(mock, 5000, fn(r) { DeleteSchedule(id, r) })
+    },
+    list_schedule_names_for_bot: fn(bot_id) {
+      call(mock, 5000, fn(r) { ListScheduleNamesForBot(bot_id, r) })
+    },
+    list_schedule_names_for_project: fn(project_slug) {
+      call(mock, 5000, fn(r) { ListScheduleNamesForProject(project_slug, r) })
+    },
+    list_schedule_runs: fn(schedule_id, limit) {
+      call(mock, 5000, fn(r) { ListScheduleRuns(schedule_id, limit, r) })
+    },
+    claim_schedule_run: fn(tick_update, run) {
+      call(mock, 5000, fn(r) { ClaimScheduleRun(tick_update, run, r) })
+    },
+    update_schedule_run_thread: fn(run_id, thread_id) {
+      call(mock, 5000, fn(r) { UpdateScheduleRunThread(run_id, thread_id, r) })
+    },
+    finish_schedule_run: fn(run_id, status, finished_at, error, schedule_update) {
+      call(mock, 5000, fn(r) {
+        FinishScheduleRun(
+          run_id,
+          status,
+          finished_at,
+          error,
+          schedule_update,
+          r,
+        )
+      })
+    },
+    update_schedule_persistent_thread: fn(schedule_id, thread_id, updated_at) {
+      call(mock, 5000, fn(r) {
+        UpdateSchedulePersistentThread(schedule_id, thread_id, updated_at, r)
+      })
+    },
+    update_schedule_after_tick: fn(tick_update) {
+      call(mock, 5000, fn(r) { UpdateScheduleAfterTick(tick_update, r) })
+    },
+    reconcile_stale_schedule_runs: fn(now, failure_limit) {
+      call(mock, 5000, fn(r) {
+        ReconcileStaleScheduleRuns(now, failure_limit, r)
+      })
+    },
+    list_schedule_threads_for_archive: fn(schedule_id) {
+      call(mock, 5000, fn(r) { ListScheduleThreadsForArchive(schedule_id, r) })
+    },
+    list_timezone_names: fn() { call(mock, 5000, ListTimezoneNames) },
+    tz_local_parts: fn(epoch_s, tz) {
+      call(mock, 5000, fn(r) { TzLocalParts(epoch_s, tz, r) })
+    },
+    tz_resolve_local: fn(year, month, day, hour, minute, tz) {
+      call(mock, 5000, fn(r) {
+        TzResolveLocal(year, month, day, hour, minute, tz, r)
+      })
     },
   )
 }
@@ -2070,99 +2218,126 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
     DeleteProject(slug, now, reply) -> {
       case dict.get(state.projects, slug) {
         Error(_) -> {
-          process.send(reply, Ok(None))
+          process.send(reply, Ok(store.ProjectNotFound))
           actor.continue(state)
         }
         Ok(_) -> {
-          // Archive + lock every thread belonging to this project (and any
-          // channel subtree beneath them), detaching their workspace_id
-          // (mirrors `archive_project_threads.sql`).
-          let root_ids =
-            state.threads
+          let ref_names =
+            state.schedules
             |> dict.values
-            |> list.filter_map(fn(stored) {
-              case stored.summary.meta.project_slug == Some(slug) {
-                True -> Ok(stored.summary.id)
-                False -> Error(Nil)
-              }
-            })
-          let affected_ids =
-            root_ids
-            |> list.flat_map(fn(tid) { channel_subtree(state.threads, tid) })
-            |> list.unique
-            |> list.sort(string.compare)
-          let next_threads =
-            list.fold(affected_ids, state.threads, fn(threads, sid) {
-              case dict.get(threads, sid) {
-                Ok(stored) ->
-                  dict.insert(
-                    threads,
-                    sid,
-                    Stored(
-                      ..stored,
-                      summary: store.StoredSummary(
-                        ..stored.summary,
-                        meta: thread.ThreadMeta(
-                          ..stored.summary.meta,
-                          archived: True,
-                          pinned: False,
-                          read_only: True,
-                        ),
-                        workspaces: None,
-                      ),
-                    ),
-                  )
-                Error(_) -> threads
-              }
-            })
-          // Tombstone any live project workspace row for this slug.
-          let #(next_workspaces, tombstoned) =
-            dict.fold(state.workspaces, #(dict.new(), []), fn(acc, wid, ws) {
-              let #(map, list_acc) = acc
+            |> list.filter(fn(s) { s.project_slug == Some(slug) })
+            |> list.sort(fn(a, b) {
               case
-                ws.kind == store.ProjectWorkspace
-                && ws.project_slug == Some(slug)
-                && ws.deleted_at == None
+                string.compare(
+                  string.lowercase(a.name),
+                  string.lowercase(b.name),
+                )
               {
-                True -> {
-                  let marked =
-                    store.StoredWorkspace(
-                      ..ws,
-                      deleted_at: Some(now),
-                      project_slug: None,
-                    )
-                  #(dict.insert(map, wid, marked), [
-                    store.TombstonedWorkspace(
-                      id: ws.id,
-                      root: ws.root,
-                      rel_path: ws.rel_path,
-                    ),
-                    ..list_acc
-                  ])
-                }
-                False -> #(dict.insert(map, wid, ws), list_acc)
+                order.Eq -> string.compare(a.id, b.id)
+                other -> other
               }
             })
-          let sorted_tomb =
-            list.sort(tombstoned, fn(a, b) { string.compare(a.id, b.id) })
-          process.send(
-            reply,
-            Ok(
-              Some(store.DeletedProject(
-                archived_thread_ids: affected_ids,
-                tombstoned_workspaces: sorted_tomb,
-              )),
-            ),
-          )
-          actor.continue(
-            State(
-              ..state,
-              threads: next_threads,
-              projects: dict.delete(state.projects, slug),
-              deleted_project_slugs: [slug, ..state.deleted_project_slugs],
-              workspaces: next_workspaces,
-            ),
-          )
+            |> list.map(fn(s) { s.name })
+          case ref_names {
+            [_, ..] -> {
+              process.send(
+                reply,
+                Ok(store.ProjectReferencedBySchedules(ref_names)),
+              )
+              actor.continue(state)
+            }
+            [] -> {
+              // Archive + lock every thread belonging to this project (and any
+              // channel subtree beneath them), detaching their workspace_id
+              // (mirrors `archive_project_threads.sql`).
+              let root_ids =
+                state.threads
+                |> dict.values
+                |> list.filter_map(fn(stored) {
+                  case stored.summary.meta.project_slug == Some(slug) {
+                    True -> Ok(stored.summary.id)
+                    False -> Error(Nil)
+                  }
+                })
+              let affected_ids =
+                root_ids
+                |> list.flat_map(fn(tid) { channel_subtree(state.threads, tid) })
+                |> list.unique
+                |> list.sort(string.compare)
+              let next_threads =
+                list.fold(affected_ids, state.threads, fn(threads, sid) {
+                  case dict.get(threads, sid) {
+                    Ok(stored) ->
+                      dict.insert(
+                        threads,
+                        sid,
+                        Stored(
+                          ..stored,
+                          summary: store.StoredSummary(
+                            ..stored.summary,
+                            meta: thread.ThreadMeta(
+                              ..stored.summary.meta,
+                              archived: True,
+                              pinned: False,
+                              read_only: True,
+                            ),
+                            workspaces: None,
+                          ),
+                        ),
+                      )
+                    Error(_) -> threads
+                  }
+                })
+              // Tombstone any live project workspace row for this slug.
+              let #(next_workspaces, tombstoned) =
+                dict.fold(state.workspaces, #(dict.new(), []), fn(acc, wid, ws) {
+                  let #(map, list_acc) = acc
+                  case
+                    ws.kind == store.ProjectWorkspace
+                    && ws.project_slug == Some(slug)
+                    && ws.deleted_at == None
+                  {
+                    True -> {
+                      let marked =
+                        store.StoredWorkspace(
+                          ..ws,
+                          deleted_at: Some(now),
+                          project_slug: None,
+                        )
+                      #(dict.insert(map, wid, marked), [
+                        store.TombstonedWorkspace(
+                          id: ws.id,
+                          root: ws.root,
+                          rel_path: ws.rel_path,
+                        ),
+                        ..list_acc
+                      ])
+                    }
+                    False -> #(dict.insert(map, wid, ws), list_acc)
+                  }
+                })
+              let sorted_tomb =
+                list.sort(tombstoned, fn(a, b) { string.compare(a.id, b.id) })
+              process.send(
+                reply,
+                Ok(
+                  store.ProjectDeleted(store.DeletedProject(
+                    archived_thread_ids: affected_ids,
+                    tombstoned_workspaces: sorted_tomb,
+                  )),
+                ),
+              )
+              actor.continue(
+                State(
+                  ..state,
+                  threads: next_threads,
+                  projects: dict.delete(state.projects, slug),
+                  deleted_project_slugs: [slug, ..state.deleted_project_slugs],
+                  workspaces: next_workspaces,
+                ),
+              )
+            }
+          }
         }
       }
     }
@@ -3862,6 +4037,459 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
           actor.continue(State(..state, skill_files: next_files))
         }
       }
+    }
+
+    // ---- schedule & schedule_run rows (`docs/plans/scheduled-tasks.md`) ----
+    ListSchedules(reply) -> {
+      let rows =
+        state.schedules
+        |> dict.values
+        |> list.sort(fn(a, b) {
+          case
+            string.compare(string.lowercase(a.name), string.lowercase(b.name))
+          {
+            order.Eq -> string.compare(a.id, b.id)
+            other -> other
+          }
+        })
+      process.send(reply, Ok(rows))
+      actor.continue(state)
+    }
+
+    GetSchedule(id, reply) -> {
+      let found = case dict.get(state.schedules, id) {
+        Ok(sch) -> Some(sch)
+        Error(_) -> None
+      }
+      process.send(reply, Ok(found))
+      actor.continue(state)
+    }
+
+    InsertSchedule(sch, reply) -> {
+      case dict.has_key(state.schedules, sch.id) {
+        True -> {
+          process.send(reply, Error("duplicate schedule id " <> sch.id))
+          actor.continue(state)
+        }
+        False ->
+          case dict.has_key(state.bots, sch.bot_id) {
+            False -> {
+              process.send(reply, Error("unknown bot_id " <> sch.bot_id))
+              actor.continue(state)
+            }
+            True -> {
+              let project_ok = case sch.project_slug {
+                None -> True
+                Some(slug) -> dict.has_key(state.projects, slug)
+              }
+              case project_ok {
+                False -> {
+                  process.send(reply, Ok(False))
+                  actor.continue(state)
+                }
+                True -> {
+                  process.send(reply, Ok(True))
+                  actor.continue(
+                    State(
+                      ..state,
+                      schedules: dict.insert(state.schedules, sch.id, sch),
+                    ),
+                  )
+                }
+              }
+            }
+          }
+      }
+    }
+
+    UpdateSchedule(sch, reply) -> {
+      case dict.has_key(state.schedules, sch.id) {
+        False -> {
+          process.send(reply, Ok(False))
+          actor.continue(state)
+        }
+        True ->
+          case dict.has_key(state.bots, sch.bot_id) {
+            False -> {
+              process.send(reply, Error("unknown bot_id " <> sch.bot_id))
+              actor.continue(state)
+            }
+            True -> {
+              let project_ok = case sch.project_slug {
+                None -> True
+                Some(slug) -> dict.has_key(state.projects, slug)
+              }
+              case project_ok {
+                False -> {
+                  process.send(reply, Ok(False))
+                  actor.continue(state)
+                }
+                True -> {
+                  process.send(reply, Ok(True))
+                  actor.continue(
+                    State(
+                      ..state,
+                      schedules: dict.insert(state.schedules, sch.id, sch),
+                    ),
+                  )
+                }
+              }
+            }
+          }
+      }
+    }
+
+    DeleteSchedule(id, reply) -> {
+      case dict.has_key(state.schedules, id) {
+        False -> {
+          process.send(reply, Ok(False))
+          actor.continue(state)
+        }
+        True -> {
+          let next_runs =
+            dict.filter(state.schedule_runs, fn(_, r) { r.schedule_id != id })
+          let next_threads =
+            dict.map_values(state.threads, fn(_, stored) {
+              case stored.summary.meta.schedule_id == Some(id) {
+                True ->
+                  Stored(
+                    ..stored,
+                    summary: store.StoredSummary(
+                      ..stored.summary,
+                      meta: thread.ThreadMeta(
+                        ..stored.summary.meta,
+                        schedule_id: None,
+                      ),
+                    ),
+                  )
+                False -> stored
+              }
+            })
+          process.send(reply, Ok(True))
+          actor.continue(
+            State(
+              ..state,
+              threads: next_threads,
+              schedules: dict.delete(state.schedules, id),
+              schedule_runs: next_runs,
+            ),
+          )
+        }
+      }
+    }
+
+    ListScheduleNamesForBot(bot_id, reply) -> {
+      let names =
+        state.schedules
+        |> dict.values
+        |> list.filter(fn(s) { s.bot_id == bot_id })
+        |> list.sort(fn(a, b) {
+          case
+            string.compare(string.lowercase(a.name), string.lowercase(b.name))
+          {
+            order.Eq -> string.compare(a.id, b.id)
+            other -> other
+          }
+        })
+        |> list.map(fn(s) { s.name })
+      process.send(reply, Ok(names))
+      actor.continue(state)
+    }
+
+    ListScheduleNamesForProject(project_slug, reply) -> {
+      let names =
+        state.schedules
+        |> dict.values
+        |> list.filter(fn(s) { s.project_slug == Some(project_slug) })
+        |> list.sort(fn(a, b) {
+          case
+            string.compare(string.lowercase(a.name), string.lowercase(b.name))
+          {
+            order.Eq -> string.compare(a.id, b.id)
+            other -> other
+          }
+        })
+        |> list.map(fn(s) { s.name })
+      process.send(reply, Ok(names))
+      actor.continue(state)
+    }
+
+    ListScheduleRuns(schedule_id, limit, reply) -> {
+      let runs =
+        state.schedule_runs
+        |> dict.values
+        |> list.filter(fn(r) { r.schedule_id == schedule_id })
+        |> list.sort(fn(a, b) {
+          case int.compare(b.started_at, a.started_at) {
+            order.Eq -> string.compare(b.id, a.id)
+            other -> other
+          }
+        })
+        |> list.take(limit)
+      process.send(reply, Ok(runs))
+      actor.continue(state)
+    }
+
+    ClaimScheduleRun(tick_update, run, reply) -> {
+      case dict.has_key(state.schedule_runs, run.id) {
+        True -> {
+          process.send(reply, Error("duplicate schedule_run id " <> run.id))
+          actor.continue(state)
+        }
+        False -> {
+          let next_schedules = case tick_update {
+            None -> state.schedules
+            Some(upd) ->
+              case dict.get(state.schedules, upd.schedule_id) {
+                Error(_) -> state.schedules
+                Ok(sch) ->
+                  dict.insert(
+                    state.schedules,
+                    upd.schedule_id,
+                    schedule.Schedule(
+                      ..sch,
+                      next_run_at: upd.next_run_at,
+                      enabled: upd.enabled,
+                      disabled_reason: upd.disabled_reason,
+                      updated_at: upd.updated_at,
+                    ),
+                  )
+              }
+          }
+          process.send(reply, Ok(Nil))
+          actor.continue(
+            State(
+              ..state,
+              schedules: next_schedules,
+              schedule_runs: dict.insert(state.schedule_runs, run.id, run),
+            ),
+          )
+        }
+      }
+    }
+
+    UpdateScheduleRunThread(run_id, thread_id, reply) -> {
+      let next_runs = case dict.get(state.schedule_runs, run_id) {
+        Error(_) -> state.schedule_runs
+        Ok(r) ->
+          dict.insert(
+            state.schedule_runs,
+            run_id,
+            schedule.ScheduleRun(..r, thread_id: Some(thread_id)),
+          )
+      }
+      process.send(reply, Ok(Nil))
+      actor.continue(State(..state, schedule_runs: next_runs))
+    }
+
+    FinishScheduleRun(
+      run_id,
+      status,
+      finished_at,
+      error,
+      schedule_update,
+      reply,
+    ) -> {
+      let next_runs = case dict.get(state.schedule_runs, run_id) {
+        Error(_) -> state.schedule_runs
+        Ok(r) ->
+          dict.insert(
+            state.schedule_runs,
+            run_id,
+            schedule.ScheduleRun(
+              ..r,
+              status: status,
+              finished_at: Some(finished_at),
+              error: error,
+            ),
+          )
+      }
+      let next_schedules = case schedule_update {
+        None -> state.schedules
+        Some(upd) ->
+          case dict.get(state.schedules, upd.schedule_id) {
+            Error(_) -> state.schedules
+            Ok(sch) ->
+              dict.insert(
+                state.schedules,
+                upd.schedule_id,
+                schedule.Schedule(
+                  ..sch,
+                  consecutive_failures: upd.consecutive_failures,
+                  last_run_at: case upd.last_run_at {
+                    Some(ts) -> Some(ts)
+                    None -> sch.last_run_at
+                  },
+                  enabled: upd.enabled,
+                  disabled_reason: upd.disabled_reason,
+                  next_run_at: upd.next_run_at,
+                  updated_at: upd.updated_at,
+                ),
+              )
+          }
+      }
+      process.send(reply, Ok(Nil))
+      actor.continue(
+        State(..state, schedules: next_schedules, schedule_runs: next_runs),
+      )
+    }
+
+    UpdateSchedulePersistentThread(schedule_id, thread_id, updated_at, reply) -> {
+      let next_schedules = case dict.get(state.schedules, schedule_id) {
+        Error(_) -> state.schedules
+        Ok(sch) ->
+          dict.insert(
+            state.schedules,
+            schedule_id,
+            schedule.Schedule(
+              ..sch,
+              persistent_thread_id: thread_id,
+              updated_at: updated_at,
+            ),
+          )
+      }
+      process.send(reply, Ok(Nil))
+      actor.continue(State(..state, schedules: next_schedules))
+    }
+
+    UpdateScheduleAfterTick(upd, reply) -> {
+      let next_schedules = case dict.get(state.schedules, upd.schedule_id) {
+        Error(_) -> state.schedules
+        Ok(sch) ->
+          dict.insert(
+            state.schedules,
+            upd.schedule_id,
+            schedule.Schedule(
+              ..sch,
+              next_run_at: upd.next_run_at,
+              enabled: upd.enabled,
+              disabled_reason: upd.disabled_reason,
+              updated_at: upd.updated_at,
+            ),
+          )
+      }
+      process.send(reply, Ok(Nil))
+      actor.continue(State(..state, schedules: next_schedules))
+    }
+
+    ReconcileStaleScheduleRuns(now, failure_limit, reply) -> {
+      let #(next_runs, counts, total) =
+        dict.fold(
+          state.schedule_runs,
+          #(dict.new(), dict.new(), 0),
+          fn(acc, rid, run) {
+            let #(runs_acc, counts_acc, n) = acc
+            case run.status {
+              schedule.Running -> {
+                let updated =
+                  schedule.ScheduleRun(
+                    ..run,
+                    status: schedule.Failed,
+                    finished_at: Some(now),
+                    error: Some("interrupted by server restart"),
+                  )
+                let prev =
+                  result.unwrap(dict.get(counts_acc, run.schedule_id), 0)
+                #(
+                  dict.insert(runs_acc, rid, updated),
+                  dict.insert(counts_acc, run.schedule_id, prev + 1),
+                  n + 1,
+                )
+              }
+              _ -> #(dict.insert(runs_acc, rid, run), counts_acc, n)
+            }
+          },
+        )
+      let next_schedules =
+        dict.fold(counts, state.schedules, fn(schs, sid, bump) {
+          case dict.get(schs, sid) {
+            Error(_) -> schs
+            Ok(sch) -> {
+              let next_failures = sch.consecutive_failures + bump
+              let pause = sch.enabled && next_failures >= failure_limit
+              dict.insert(
+                schs,
+                sid,
+                schedule.Schedule(
+                  ..sch,
+                  consecutive_failures: next_failures,
+                  enabled: case pause {
+                    True -> False
+                    False -> sch.enabled
+                  },
+                  disabled_reason: case pause {
+                    True ->
+                      Some(
+                        "paused after "
+                        <> int.to_string(failure_limit)
+                        <> " consecutive failures",
+                      )
+                    False -> sch.disabled_reason
+                  },
+                  next_run_at: case pause {
+                    True -> None
+                    False -> sch.next_run_at
+                  },
+                  updated_at: now,
+                ),
+              )
+            }
+          }
+        })
+      process.send(reply, Ok(total))
+      actor.continue(
+        State(..state, schedules: next_schedules, schedule_runs: next_runs),
+      )
+    }
+
+    ListScheduleThreadsForArchive(schedule_id, reply) -> {
+      let ids =
+        state.threads
+        |> dict.values
+        |> list.filter(fn(stored) {
+          stored.summary.meta.schedule_id == Some(schedule_id)
+          && !stored.summary.meta.archived
+        })
+        |> list.sort(fn(a, b) {
+          case
+            int.compare(b.summary.meta.created_at, a.summary.meta.created_at)
+          {
+            order.Eq -> string.compare(b.summary.id, a.summary.id)
+            other -> other
+          }
+        })
+        |> list.map(fn(stored) { stored.summary.id })
+      process.send(reply, Ok(ids))
+      actor.continue(state)
+    }
+
+    ListTimezoneNames(reply) -> {
+      process.send(
+        reply,
+        Ok([
+          "America/Los_Angeles",
+          "America/New_York",
+          "Asia/Tokyo",
+          "Europe/London",
+          "UTC",
+        ]),
+      )
+      actor.continue(state)
+    }
+
+    TzLocalParts(epoch_s, _tz, reply) -> {
+      process.send(reply, Ok(schedule.epoch_to_utc(epoch_s)))
+      actor.continue(state)
+    }
+
+    TzResolveLocal(year, month, day, hour, minute, _tz, reply) -> {
+      process.send(
+        reply,
+        Ok(
+          schedule.Unique(schedule.utc_to_epoch(year, month, day, hour, minute)),
+        ),
+      )
+      actor.continue(state)
     }
 
     Accounts(reply) -> {

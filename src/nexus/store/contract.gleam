@@ -167,6 +167,7 @@ fn make_meta(
     bot_id: bot_id,
     parent_thread_id: parent_thread_id,
     project_slug: None,
+    schedule_id: None,
     read_only: False,
     created_at: created_at,
   )
@@ -2835,14 +2836,20 @@ fn case_projects_and_workspaces(s: Store) -> Result(Nil, String) {
     "delete_project alpha",
     s.delete_project("alpha", now + 60),
   ))
+  let del_opt = case del {
+    store.ProjectDeleted(d) -> Some(d)
+    _ -> None
+  }
   use _ <- result.try(expect_eq(
     "delete_project archives project threads + DM subtree",
-    option.map(del, fn(d) { d.archived_thread_ids }),
+    option.map(del_opt, fn(d) { d.archived_thread_ids }),
     Some(["t-proj", "t-proj-dm"]),
   ))
   use _ <- result.try(expect_eq(
     "delete_project tombstones workspace",
-    option.map(del, fn(d) { list.map(d.tombstoned_workspaces, fn(w) { w.id }) }),
+    option.map(del_opt, fn(d) {
+      list.map(d.tombstoned_workspaces, fn(w) { w.id })
+    }),
     Some(["ws-project-alpha"]),
   ))
   use locked_parent <- result.try(expect_ok(
@@ -2881,9 +2888,9 @@ fn case_projects_and_workspaces(s: Store) -> Result(Nil, String) {
     s.delete_project("alpha", now + 70),
   ))
   use _ <- result.try(expect_eq(
-    "second delete_project returns None",
+    "second delete_project returns ProjectNotFound",
     del_again,
-    None,
+    store.ProjectNotFound,
   ))
   use after_del <- result.try(expect_ok(
     "get_project deleted alpha",

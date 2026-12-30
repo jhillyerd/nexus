@@ -41,6 +41,7 @@ select
   thread.workspace_domains,
   thread.parent_thread_id,
   thread.project_slug,
+  thread.schedule_id,
   thread.read_only,
   thread.context_window,
   thread.last_context_tokens,

@@ -49,6 +49,7 @@ import nexus/auth
 import nexus/bot
 import nexus/node
 import nexus/project
+import nexus/schedule
 import nexus/skill
 import nexus/thread
 import nexus/thread/transcript.{type Transcript}
@@ -138,6 +139,15 @@ pub type DeletedProject {
     archived_thread_ids: List(String),
     tombstoned_workspaces: List(TombstonedWorkspace),
   )
+}
+
+/// Outcome of `store.delete_project` (`docs/plans/scheduled-tasks.md`, Phase 1):
+/// serializes with concurrent schedule writes on the project row lock so a
+/// project referenced by any schedule is refused atomically.
+pub type DeleteProjectResult {
+  ProjectDeleted(DeletedProject)
+  ProjectNotFound
+  ProjectReferencedBySchedules(List(String))
 }
 
 /// Managed workspace links attached to a stored thread (workspace-sandbox
@@ -316,6 +326,38 @@ pub type StoredBot =
 /// (`docs/plans/projects.md`, Phase 1).
 pub type StoredProject =
   project.Project
+
+/// A stored schedule row (`docs/plans/scheduled-tasks.md`, Phase 1).
+pub type StoredSchedule =
+  schedule.Schedule
+
+/// A stored schedule_run audit row (`docs/plans/scheduled-tasks.md`, Phase 1).
+pub type StoredScheduleRun =
+  schedule.ScheduleRun
+
+/// Atomic schedule tick update paired with a `schedule_run` insert.
+pub type ScheduleTickUpdate {
+  ScheduleTickUpdate(
+    schedule_id: String,
+    next_run_at: Option(Int),
+    enabled: Bool,
+    disabled_reason: Option(String),
+    updated_at: Int,
+  )
+}
+
+/// Atomic schedule state update paired with finishing a `schedule_run`.
+pub type ScheduleRunOutcomeUpdate {
+  ScheduleRunOutcomeUpdate(
+    schedule_id: String,
+    consecutive_failures: Int,
+    last_run_at: Option(Int),
+    enabled: Bool,
+    disabled_reason: Option(String),
+    next_run_at: Option(Int),
+    updated_at: Int,
+  )
+}
 
 /// A stored Postgres-backed skill row (`docs/plans/skills.md`, Phase 1).
 pub type StoredSkill =
@@ -587,11 +629,11 @@ pub type Store {
     /// if missing or deleted.
     unarchive_project: fn(String, Int) -> Result(Bool, StoreError),
     /// Permanently soft-delete a project at `now` inside one transaction:
-    /// archives + locks its threads (`read_only = true`, `workspace_id = null`)
-    /// and tombstones its live project workspace. Returns `Ok(None)` if
-    /// missing or already deleted.
-    delete_project: fn(String, Int) ->
-      Result(Option(DeletedProject), StoreError),
+    /// locks the live project row `FOR UPDATE`, refuses if any schedule
+    /// references it, otherwise archives + locks its threads
+    /// (`read_only = true`, `workspace_id = null`) and tombstones its live
+    /// project workspace.
+    delete_project: fn(String, Int) -> Result(DeleteProjectResult, StoreError),
     // ---- provider rows (docs/plans/multi-provider.md §5.3) ----
     /// Every stored provider, ordered by id (registry boot load). The
     /// ciphertext rides along: decryption lives in the registry.
@@ -794,6 +836,65 @@ pub type Store {
     /// Delete one bundled resource file by `(skill_id, path)`. Returns
     /// `Ok(True)` if deleted, `Ok(False)` if missing.
     delete_skill_file: fn(String, String) -> Result(Bool, StoreError),
+    // ---- schedule & schedule_run rows (`docs/plans/scheduled-tasks.md`) ----
+    /// Every stored schedule, ordered by `lower(name), id`.
+    list_schedules: fn() -> Result(List(StoredSchedule), StoreError),
+    /// One stored schedule by id (`Ok(None)` if missing).
+    get_schedule: fn(String) -> Result(Option(StoredSchedule), StoreError),
+    /// Persist a new schedule row (locks live project `FOR SHARE` when scoped).
+    /// Returns `Ok(False)` if the referenced project is missing or soft-deleted.
+    insert_schedule: fn(StoredSchedule) -> Result(Bool, StoreError),
+    /// Update a stored schedule row (locks live project `FOR SHARE` when scoped).
+    /// Returns `Ok(False)` if the schedule is missing or the project is missing/deleted.
+    update_schedule: fn(StoredSchedule) -> Result(Bool, StoreError),
+    /// Hard-delete a schedule (cascades `schedule_run`, nulls `thread.schedule_id`).
+    delete_schedule: fn(String) -> Result(Bool, StoreError),
+    /// Names of all schedules referencing `bot_id` (enabled or disabled).
+    list_schedule_names_for_bot: fn(String) -> Result(List(String), StoreError),
+    /// Names of all schedules referencing `project_slug` (enabled or disabled).
+    list_schedule_names_for_project: fn(String) ->
+      Result(List(String), StoreError),
+    /// Recent runs for one schedule, newest first (capped by `limit`).
+    list_schedule_runs: fn(String, Int) ->
+      Result(List(StoredScheduleRun), StoreError),
+    /// Atomically persist an optional schedule tick update and insert a
+    /// `schedule_run` row in one transaction.
+    claim_schedule_run: fn(Option(ScheduleTickUpdate), StoredScheduleRun) ->
+      Result(Nil, StoreError),
+    /// Attach the created/resolved `thread_id` to an active `schedule_run`.
+    update_schedule_run_thread: fn(String, String) -> Result(Nil, StoreError),
+    /// Atomically mark a `schedule_run` finished and optionally update the
+    /// parent schedule's failure counter / `last_run_at` / auto-pause state.
+    finish_schedule_run: fn(
+      String,
+      schedule.RunStatus,
+      Int,
+      Option(String),
+      Option(ScheduleRunOutcomeUpdate),
+    ) -> Result(Nil, StoreError),
+    /// Rebind a persistent schedule's `persistent_thread_id`.
+    update_schedule_persistent_thread: fn(String, Option(String), Int) ->
+      Result(Nil, StoreError),
+    /// Update a schedule's `next_run_at` / `enabled` / `disabled_reason` (e.g.,
+    /// boot reconciliation cron skip).
+    update_schedule_after_tick: fn(ScheduleTickUpdate) ->
+      Result(Nil, StoreError),
+    /// Boot reconciliation step 1: atomically mark all stale `'running'` rows
+    /// failed, increment affected schedules' `consecutive_failures`, and
+    /// auto-pause any enabled schedule reaching `failure_limit`.
+    reconcile_stale_schedule_runs: fn(Int, Int) -> Result(Int, StoreError),
+    /// Non-archived threads created by `schedule_id`, newest first (for
+    /// `per_run` auto-archive retention).
+    list_schedule_threads_for_archive: fn(String) ->
+      Result(List(String), StoreError),
+    /// Valid IANA timezone names from Postgres `pg_timezone_names`.
+    list_timezone_names: fn() -> Result(List(String), StoreError),
+    /// Decompose a UTC epoch second into local date/time parts in `tz`.
+    tz_local_parts: fn(Int, String) ->
+      Result(schedule.LocalDateTime, StoreError),
+    /// Resolve a local `(y, m, d, h, min)` in `tz` into UTC epoch second(s).
+    tz_resolve_local: fn(Int, Int, Int, Int, Int, String) ->
+      Result(schedule.LocalResolution, StoreError),
   )
 }
 

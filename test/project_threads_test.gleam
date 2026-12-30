@@ -102,6 +102,10 @@ fn test_config(workspace_root: Option(String)) -> config.Config {
     secure_cookies: False,
     public_url: None,
     skill_max_bytes: 65_536,
+    schedule_max_concurrent: 2,
+    schedule_failure_limit: 5,
+    schedule_once_grace_seconds: 3600,
+    schedule_default_timezone: "UTC",
   )
 }
 
@@ -716,6 +720,7 @@ pub fn project_delete_waits_for_inflight_worker_before_disk_gc_test() {
         parent_thread_id: None,
         project_slug: Some("busy"),
         project_brief: None,
+        schedule_id: None,
         title: "",
         context_window: None,
         workspace_mode: bot.WorkspaceThread,
@@ -944,6 +949,7 @@ pub fn plugin_call_context_delivered_for_project_dm_unassigned_and_hydration_tes
         parent_thread_id: None,
         project_slug: Some("acme"),
         project_brief: None,
+        schedule_id: None,
         title: "",
         context_window: None,
         workspace_mode: bot.WorkspaceThread,
@@ -1010,6 +1016,7 @@ pub fn plugin_call_context_delivered_for_project_dm_unassigned_and_hydration_tes
         parent_thread_id: None,
         project_slug: None,
         project_brief: None,
+        schedule_id: None,
         title: "",
         context_window: None,
         workspace_mode: bot.WorkspaceThread,

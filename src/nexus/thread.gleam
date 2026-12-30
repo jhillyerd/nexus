@@ -626,6 +626,10 @@ pub type ThreadSpec {
     /// is its title), so `arm_utility` no-ops and no model title/tag
     /// call ever fires for one.
     parent_thread_id: Option(String),
+    /// Provenance pointer to the schedule that created this thread (`None` on
+    /// human threads). Like `parent_thread_id`, display/routing metadata only —
+    /// never enters request bytes, and causes `arm_utility` to no-op.
+    schedule_id: Option(String),
     /// The STARTING archived flag, from the same fact the registry's
     /// meta holds at start time (`False` on fresh creates; a hydrated
     /// archived thread rehydrates born-archived from its stored row —
@@ -749,6 +753,11 @@ pub type ThreadMeta {
     /// display/routing metadata — never a request byte. Retained even after
     /// project soft-delete as provenance on the archived read-only threads.
     project_slug: Option(String),
+    /// Provenance pointer to the schedule that created this thread
+    /// (`docs/plans/scheduled-tasks.md`): display/routing metadata only — never
+    /// a request byte. `ON DELETE SET NULL` preserves threads if the schedule
+    /// is deleted.
+    schedule_id: Option(String),
     /// True once the owning project has been deleted: the thread stays
     /// permanently archived and cannot be restored.
     read_only: Bool,
@@ -816,6 +825,8 @@ pub type ThreadSummary {
     bot_id: Option(String),
     /// Optional project membership frozen at creation (`docs/plans/projects.md`).
     project_slug: Option(String),
+    /// Optional schedule provenance frozen at creation (`docs/plans/scheduled-tasks.md`).
+    schedule_id: Option(String),
     /// True when the owning project was deleted (permanently archived, no Restore).
     read_only: Bool,
     /// The frozen toolset names resolved for this thread at creation
@@ -1144,6 +1155,7 @@ type State {
     /// channels. Keys the utility-arm guard (a channel never runs it) —
     /// display/routing metadata, never a request byte.
     parent_thread_id: Option(String),
+    schedule_id: Option(String),
     /// The LIVE archived flag: born from the spec (a hydrated archived
     /// thread starts archived; a fresh thread does not), updated by the
     /// registry's archive-cascade notify so any archived thread (ordinary
@@ -1266,6 +1278,7 @@ fn start_builder(spec: ThreadSpec) {
     roster: roster,
     utility_apply: utility_apply,
     parent_thread_id: parent_thread_id,
+    schedule_id: schedule_id,
     archived: archived,
     context_window: context_window,
     last_context_tokens: last_context_tokens,
@@ -1326,6 +1339,7 @@ fn start_builder(spec: ThreadSpec) {
       // starting archived flag ride the spec (the registry derives both
       // — a hydrated channel is born archived from its stored row).
       parent_thread_id: parent_thread_id,
+      schedule_id: schedule_id,
       archived: archived,
       base_opts: base_opts,
       usage: usage,
@@ -2837,17 +2851,12 @@ fn cancel_utility(state: State) -> State {
 /// message re-checks every condition at fire time, so racing timers are
 /// harmless.
 fn arm_utility(state: State, committed: Bool) -> State {
-  case state.parent_thread_id {
-    // A CHANNEL never runs the utility arm (bot-channels plan, #123):
-    // its purpose is known at creation — the target bot's name is its
-    // title, set at insert — so a model call to title/tag it would
-    // spend tokens discovering what we already know and its tags would
-    // pollute the shared tag corpus. One guard keyed off the spec's
-    // parent id: no attempt is armed, no completion fires, the
-    // PASS machinery never engages, and `title_source`/`tags_source`
-    // stay 'auto' untouched.
-    Some(_) -> State(..state, utility_pending: False)
-    None ->
+  case state.parent_thread_id, state.schedule_id {
+    // A CHANNEL or SCHEDULED thread never runs the utility arm: its title is
+    // deterministic at creation, so a model call to title/tag it would spend
+    // tokens discovering what we already know.
+    Some(_), _ | _, Some(_) -> State(..state, utility_pending: False)
+    None, None ->
       case
         committed || state.utility_pending,
         state.utility_attempted,
@@ -3224,6 +3233,7 @@ fn handle_manual_compact(
                     && !state.utility_attempted
                     && state.cfg.utility_enabled
                     && option.is_none(state.parent_thread_id)
+                    && option.is_none(state.schedule_id)
                   let state =
                     State(
                       ..cancel_utility(state),

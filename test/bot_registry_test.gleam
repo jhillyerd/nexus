@@ -79,6 +79,10 @@ fn test_config() {
     secure_cookies: False,
     public_url: None,
     skill_max_bytes: 65_536,
+    schedule_max_concurrent: 2,
+    schedule_failure_limit: 5,
+    schedule_once_grace_seconds: 3600,
+    schedule_default_timezone: "UTC",
   )
 }
 
@@ -580,8 +584,8 @@ pub fn invalid_name_and_model_refused_test() {
   |> should.equal(Error(bot_registry.ReservedName))
   should.equal(
     bot_registry.describe(bot_registry.ReservedName),
-    "bot name 'system' is reserved (roster messages are authored by"
-      <> " \"system\")",
+    "bot name 'system' or 'schedule' is reserved (system roster and"
+      <> " scheduled-prompt messages use those authors)",
   )
   // The humanized blank-name refusal (Wave 7 `F10`): human phrasing
   // leads, the diagnostic stays.

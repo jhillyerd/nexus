@@ -71,6 +71,7 @@ import nexus/tools/plugin_registry.{
 import nexus/tools/tool_provider.{
   type ConfigField, BoolField, IntField, SecretField, StringField, UrlField,
 }
+import nexus/ui/settings_schedules
 
 /// Which settings category the page's tab rail shows. Bots comes first
 /// and is the default: once providers are configured, users spend most
@@ -81,6 +82,7 @@ pub type SettingsTab {
   BotsTab
   ProjectsTab
   SkillsTab
+  SchedulesTab
   ProvidersTab
   PluginsTab
   McpTab
@@ -94,6 +96,7 @@ pub fn parse_tab(raw: String) -> Option(SettingsTab) {
     "bots" -> Some(BotsTab)
     "projects" -> Some(ProjectsTab)
     "skills" -> Some(SkillsTab)
+    "schedules" -> Some(SchedulesTab)
     "providers" -> Some(ProvidersTab)
     "plugins" -> Some(PluginsTab)
     "mcp" -> Some(McpTab)
@@ -613,6 +616,8 @@ pub type State {
     skill_file_executable_draft: Bool,
     skill_file_error: Option(String),
     skill_file_confirm: Option(String),
+    // ---- Schedules (`docs/plans/scheduled-tasks.md`, Phase 3) ----
+    schedules: settings_schedules.State,
   )
 }
 
@@ -1041,6 +1046,8 @@ pub type Msg {
     path: String,
     result: Result(Nil, skill_registry.RegistryError),
   )
+  // ---- Schedules (`docs/plans/scheduled-tasks.md`, Phase 3) ----
+  SchedulesMsg(settings_schedules.Msg)
 }
 
 /// What the sub-component asks the parent (chat) model to do. Signals
@@ -1200,6 +1207,7 @@ pub fn init_for(role: auth.Role) -> State {
     skill_file_executable_draft: False,
     skill_file_error: None,
     skill_file_confirm: None,
+    schedules: settings_schedules.initial(),
   )
 }
 
@@ -1236,6 +1244,7 @@ pub fn clear_status(state: State) -> State {
     skill_file_executable_draft: False,
     skill_file_error: None,
     skill_file_confirm: None,
+    schedules: settings_schedules.initial(),
   )
 }
 
@@ -1413,6 +1422,7 @@ fn stand_down_forms(state: State) -> State {
     skill_file_executable_draft: False,
     skill_file_error: None,
     skill_file_confirm: None,
+    schedules: settings_schedules.initial(),
   )
 }
 
@@ -1678,6 +1688,10 @@ fn update_authorized(
 ) -> #(State, Effect(Msg), List(Signal)) {
   case msg {
     Ignored -> #(state, effect.none(), [])
+
+    // Intercepted by `ui.gleam` (which owns `model.schedules`, `model.bot_list`,
+    // and `model.default_timezone`).
+    SchedulesMsg(_) -> #(state, effect.none(), [])
 
     // The load retries never reach `update`: the shell's lifted
     // `Settings(msg)` arm intercepts them before delegation (re-critique
@@ -6092,6 +6106,10 @@ pub fn view(
       nav_count(bots_seen, bot_list),
       nav_count(projects_seen, project_list),
       nav_count(skills_seen, skill_list),
+      case state.schedules.loaded {
+        True -> Some(list.length(state.schedules.schedules))
+        False -> None
+      },
       nav_count(providers_seen, provider_list),
       nav_count(plugins_seen, plugin_list),
       nav_count(mcp_seen, mcp_list),
@@ -6128,6 +6146,15 @@ pub fn view(
           ),
           projects_section(state, project_list, projects_seen),
           skills_section(state, skill_list, skills_seen),
+          element.map(
+            settings_schedules.view(
+              state.schedules,
+              bot_list,
+              project_list,
+              active_tab == SchedulesTab,
+            ),
+            SchedulesMsg,
+          ),
           providers_section(state, provider_list, bot_list, providers_seen),
           plugins_section(state, plugin_list, plugins_seen),
           mcp_section(state, mcp_list, mcp_seen),
@@ -6372,6 +6399,7 @@ fn settings_alert_banner(
       option.map(state.skill_last_error, fn(err) {
         "skill operation failed: " <> err
       })
+    SchedulesTab -> None
     PluginsTab ->
       option.map(state.plugin_last_error, fn(err) {
         "plugin operation failed: " <> err
@@ -6562,6 +6590,7 @@ fn settings_nav(
   bot_count: Option(Int),
   project_count: Option(Int),
   skill_count: Option(Int),
+  schedule_count: Option(Int),
   provider_count: Option(Int),
   plugin_count: Option(Int),
   mcp_count: Option(Int),
@@ -6586,6 +6615,13 @@ fn settings_nav(
         tab_button("bots", "Bots", BotsTab, active, bot_count),
         tab_button("projects", "Projects", ProjectsTab, active, project_count),
         tab_button("skills", "Skills", SkillsTab, active, skill_count),
+        tab_button(
+          "schedules",
+          "Schedules",
+          SchedulesTab,
+          active,
+          schedule_count,
+        ),
         tab_button(
           "providers",
           "Providers",
@@ -12015,7 +12051,9 @@ fn bot_error_field(error: bot_registry.RegistryError) -> Option(BotField) {
     bot_registry.InvalidContextWindow -> Some(BotContextWindowField)
     bot_registry.InvalidWorkspaceDomains(_) -> Some(BotWorkspaceDomainsField)
     bot_registry.InvalidSkills(_) -> Some(BotSkillsField)
-    bot_registry.Unknown | bot_registry.StoreFailed(_) -> None
+    bot_registry.Unknown
+    | bot_registry.ReferencedBySchedules(_)
+    | bot_registry.StoreFailed(_) -> None
   }
 }
 
@@ -15821,7 +15859,9 @@ fn project_error_field(
     project_registry.InvalidSlug
     | project_registry.ReservedSlug
     | project_registry.DuplicateSlug -> Some(ProjectSlugField)
-    project_registry.Unknown | project_registry.StoreFailed(_) -> None
+    project_registry.Unknown
+    | project_registry.ReferencedBySchedules(_)
+    | project_registry.StoreFailed(_) -> None
   }
 }
 

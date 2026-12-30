@@ -51,6 +51,8 @@ pub type RegistryError {
   InvalidName
   /// Slug already exists (either live, archived, or previously deleted).
   DuplicateSlug
+  /// One or more schedules reference this project (enabled or disabled).
+  ReferencedBySchedules(names: List(String))
   /// The store refused or failed; carries the seam's sanitized text.
   StoreFailed(String)
 }
@@ -63,6 +65,9 @@ pub fn describe(error: RegistryError) -> String {
     ReservedSlug -> project.describe(project.ReservedSlug)
     InvalidName -> project.describe(project.InvalidName)
     DuplicateSlug -> "project slug already exists or was previously used"
+    ReferencedBySchedules(names) ->
+      "cannot delete project: referenced by schedule(s): "
+      <> string.join(names, ", ")
     StoreFailed(reason) -> reason
   }
 }
@@ -334,13 +339,17 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
               process.send(reply, Error(StoreFailed(error)))
               actor.continue(state)
             }
-            Ok(None) -> {
+            Ok(store.ProjectNotFound) -> {
               process.send(reply, Error(Unknown))
               actor.continue(
                 State(..state, rows: dict.delete(state.rows, row.slug)),
               )
             }
-            Ok(Some(deleted)) -> {
+            Ok(store.ProjectReferencedBySchedules(names)) -> {
+              process.send(reply, Error(ReferencedBySchedules(names)))
+              actor.continue(state)
+            }
+            Ok(store.ProjectDeleted(deleted)) -> {
               case
                 rescue.rescue(fn() {
                   state.on_project_deleted(
