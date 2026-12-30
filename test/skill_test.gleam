@@ -85,6 +85,10 @@ fn test_cfg() -> config.Config {
     secure_cookies: False,
     public_url: None,
     skill_max_bytes: 65_536,
+    schedule_max_concurrent: 2,
+    schedule_failure_limit: 5,
+    schedule_once_grace_seconds: 3600,
+    schedule_default_timezone: "UTC",
   )
 }
 
@@ -583,6 +587,7 @@ pub fn thread_create_and_dm_freeze_skills_and_zero_skill_unchanged_test() {
         parent_thread_id: None,
         project_slug: None,
         project_brief: None,
+        schedule_id: None,
         title: "",
         context_window: None,
         workspace_mode: bot.WorkspaceThread,
@@ -612,6 +617,7 @@ pub fn thread_create_and_dm_freeze_skills_and_zero_skill_unchanged_test() {
         parent_thread_id: None,
         project_slug: None,
         project_brief: None,
+        schedule_id: None,
         title: "",
         context_window: None,
         workspace_mode: bot.WorkspaceThread,
@@ -793,6 +799,8 @@ pub fn ui_skills_tab_and_info_pane_escape_hostile_text_test() {
       mcp: process.new_subject(),
       projects: process.new_subject(),
       skills: process.new_subject(),
+      schedules: None,
+      default_timezone: "UTC",
       models_timeout_ms: 1000,
       thread: Some("s1"),
       settings_tab: None,
@@ -811,6 +819,7 @@ pub fn ui_skills_tab_and_info_pane_escape_hostile_text_test() {
       archived: False,
       bot_id: None,
       project_slug: None,
+      schedule_id: None,
       read_only: False,
       toolset: ["read_skill"],
       skills: ["<script>xss</script>", "nexus"],

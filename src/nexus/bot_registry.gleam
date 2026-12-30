@@ -129,6 +129,8 @@ pub type RegistryError {
   /// conflicting duplicate resolved names, or enabled skills on a chat-only
   /// bot.
   InvalidSkills(reason: String)
+  /// One or more schedules reference this bot (enabled or disabled).
+  ReferencedBySchedules(names: List(String))
   /// The store refused or failed; carries the seam's sanitized text.
   StoreFailed(String)
 }
@@ -146,6 +148,9 @@ pub fn describe(error: RegistryError) -> String {
     InvalidContextWindow -> bot.describe(bot.InvalidContextWindow)
     InvalidWorkspaceDomains(reason) -> reason
     InvalidSkills(reason) -> reason
+    ReferencedBySchedules(names) ->
+      "cannot delete bot: referenced by schedule(s): "
+      <> string.join(names, ", ")
     StoreFailed(reason) -> reason
   }
 }
@@ -484,19 +489,38 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           actor.continue(state)
         }
         Ok(_) ->
-          case state.store.delete_bot(id) {
+          case state.store.list_schedule_names_for_bot(id) {
             Error(error) -> {
               process.send(reply, Error(StoreFailed(error)))
               actor.continue(state)
             }
-            Ok(tombstoned) -> {
-              // No re-check race to bridge: threads carry ON DELETE SET
-              // NULL provenance, so nothing can pin a bot. Clean up any
-              // unreferenced bot workspaces tombstoned with the delete.
-              workspace_gc.cleanup_async(state.store, tombstoned)
-              process.send(reply, Ok(Nil))
-              actor.continue(State(..state, rows: dict.delete(state.rows, id)))
+            Ok([_, ..] as names) -> {
+              process.send(reply, Error(ReferencedBySchedules(names)))
+              actor.continue(state)
             }
+            Ok([]) ->
+              case state.store.delete_bot(id) {
+                Error(error) -> {
+                  // Close the check-then-delete race window: if a schedule was
+                  // created between the pre-check and delete_bot, Postgres's
+                  // ON DELETE RESTRICT rejects the delete; re-checking here
+                  // surfaces the friendly ReferencedBySchedules (409) instead
+                  // of a raw StoreFailed (502).
+                  case state.store.list_schedule_names_for_bot(id) {
+                    Ok([_, ..] as names) ->
+                      process.send(reply, Error(ReferencedBySchedules(names)))
+                    _ -> process.send(reply, Error(StoreFailed(error)))
+                  }
+                  actor.continue(state)
+                }
+                Ok(tombstoned) -> {
+                  workspace_gc.cleanup_async(state.store, tombstoned)
+                  process.send(reply, Ok(Nil))
+                  actor.continue(
+                    State(..state, rows: dict.delete(state.rows, id)),
+                  )
+                }
+              }
           }
       }
 

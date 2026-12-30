@@ -26,6 +26,7 @@ import gleam/erlang/process.{type Subject}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/string
 import nexus/bot_registry
 import nexus/config.{type Config}
 import nexus/llm/provider.{type Provider}
@@ -105,7 +106,16 @@ pub fn create_thread_from_bot(
   registry: Subject(thread_registry.Msg),
   bot_id: String,
 ) -> Result(thread.ThreadSummary, CreateProblem) {
-  do_create_thread_from_bot(bots, providers, registry, bot_id, None, None)
+  do_create_thread_from_bot(
+    bots,
+    providers,
+    registry,
+    bot_id,
+    None,
+    None,
+    None,
+    "",
+  )
 }
 
 /// Create a thread FROM a bot, optionally bound to an active project
@@ -124,7 +134,16 @@ pub fn create_thread_from_bot_in_project(
 ) -> Result(thread.ThreadSummary, CreateProblem) {
   case project_slug {
     None ->
-      do_create_thread_from_bot(bots, providers, registry, bot_id, None, None)
+      do_create_thread_from_bot(
+        bots,
+        providers,
+        registry,
+        bot_id,
+        None,
+        None,
+        None,
+        "",
+      )
     Some(slug) ->
       case project_registry.get_project(projects, slug) {
         Error(project_registry.Unknown) -> Error(ProjectUnknown(slug))
@@ -140,8 +159,60 @@ pub fn create_thread_from_bot_in_project(
                 bot_id,
                 Some(proj.slug),
                 project.format_brief(proj),
+                None,
+                "",
               )
           }
+      }
+  }
+}
+
+/// Create a thread on behalf of a schedule (`docs/plans/scheduled-tasks.md`,
+/// Phase 2): uses the same bot/provider/project/toolset freeze path as human
+/// creates, sets `schedule_id = Some(schedule_id)` and deterministic `title`,
+/// and allows archived projects (archived projects retain their workspaces and
+/// threads; only missing/deleted projects are refused).
+pub fn create_scheduled_thread(
+  bots: Subject(bot_registry.Msg),
+  providers: Subject(provider_registry.Msg),
+  projects: Subject(project_registry.Msg),
+  registry: Subject(thread_registry.Msg),
+  bot_id: String,
+  project_slug: Option(String),
+  schedule_id: String,
+  title: String,
+) -> Result(thread.ThreadSummary, CreateProblem) {
+  let title = case string.trim(title) {
+    "" -> "Scheduled run " <> schedule_id
+    titled -> titled
+  }
+  case project_slug {
+    None ->
+      do_create_thread_from_bot(
+        bots,
+        providers,
+        registry,
+        bot_id,
+        None,
+        None,
+        Some(schedule_id),
+        title,
+      )
+    Some(slug) ->
+      case project_registry.get_project(projects, slug) {
+        Error(project_registry.Unknown) -> Error(ProjectUnknown(slug))
+        Error(_) -> Error(ProjectsUnavailable)
+        Ok(proj) ->
+          do_create_thread_from_bot(
+            bots,
+            providers,
+            registry,
+            bot_id,
+            Some(proj.slug),
+            project.format_brief(proj),
+            Some(schedule_id),
+            title,
+          )
       }
   }
 }
@@ -153,6 +224,8 @@ fn do_create_thread_from_bot(
   bot_id: String,
   project_slug: Option(String),
   project_brief: Option(String),
+  schedule_id: Option(String),
+  title: String,
 ) -> Result(thread.ThreadSummary, CreateProblem) {
   case bot_registry.get_bot(bots, bot_id) {
     Error(bot_registry.Unknown) -> Error(BotUnknown(bot_id))
@@ -193,7 +266,8 @@ fn do_create_thread_from_bot(
               parent_thread_id: option.None,
               project_slug: project_slug,
               project_brief: project_brief,
-              title: "",
+              schedule_id: schedule_id,
+              title: title,
               context_window: bot.context_window,
               workspace_mode: bot.workspace_mode,
               workspace_net: bot.workspace_net,

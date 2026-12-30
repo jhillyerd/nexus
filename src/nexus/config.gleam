@@ -209,6 +209,19 @@ pub type Config {
     /// Maximum UTF-8 byte size for a skill body or bundled resource read
     /// (`NEXUS_SKILL_MAX_BYTES`, default `65536` = 64 KiB, floor `1024`).
     skill_max_bytes: Int,
+    /// Scheduled tasks: global cap on simultaneous scheduled runs
+    /// (`NEXUS_SCHEDULE_MAX_CONCURRENT`, default `2`, floor `1`).
+    schedule_max_concurrent: Int,
+    /// Scheduled tasks: consecutive failures before auto-pausing a schedule
+    /// (`NEXUS_SCHEDULE_FAILURE_LIMIT`, default `5`, floor `1`).
+    schedule_failure_limit: Int,
+    /// Scheduled tasks: overdue grace window for one-shot schedules across
+    /// server downtime (`NEXUS_SCHEDULE_ONCE_GRACE_SECONDS`, default `3600`,
+    /// floor `0`).
+    schedule_once_grace_seconds: Int,
+    /// Scheduled tasks: fallback IANA timezone when browser TZ is unavailable
+    /// (`NEXUS_SCHEDULE_DEFAULT_TIMEZONE`, default `"UTC"`).
+    schedule_default_timezone: String,
   )
 }
 
@@ -624,6 +637,32 @@ fn parse_env(
     65_536,
     min: 1024,
   ))
+  use schedule_max_concurrent <- result.try(optional_int_range(
+    get,
+    "NEXUS_SCHEDULE_MAX_CONCURRENT",
+    2,
+    min: 1,
+    max: max_context_window,
+  ))
+  use schedule_failure_limit <- result.try(optional_int_range(
+    get,
+    "NEXUS_SCHEDULE_FAILURE_LIMIT",
+    5,
+    min: 1,
+    max: max_context_window,
+  ))
+  use schedule_once_grace_seconds <- result.try(optional_int_range(
+    get,
+    "NEXUS_SCHEDULE_ONCE_GRACE_SECONDS",
+    3600,
+    min: 0,
+    max: max_context_window,
+  ))
+  use schedule_default_timezone <- result.try(optional_string_or(
+    get,
+    "NEXUS_SCHEDULE_DEFAULT_TIMEZONE",
+    "UTC",
+  ))
   // The ASCII note rides the DEFAULT prompt only, and only while
   // codemode is enabled: an explicitly set NEXUS_SYSTEM_PROMPT is the
   // operator's own text and is never amended (enable codemode with a
@@ -689,6 +728,10 @@ fn parse_env(
     secure_cookies: secure_cookies,
     public_url: public_url,
     skill_max_bytes: skill_max_bytes,
+    schedule_max_concurrent: schedule_max_concurrent,
+    schedule_failure_limit: schedule_failure_limit,
+    schedule_once_grace_seconds: schedule_once_grace_seconds,
+    schedule_default_timezone: schedule_default_timezone,
   ))
 }
 

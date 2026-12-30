@@ -81,6 +81,10 @@ fn test_config(root: String) -> config.Config {
     secure_cookies: False,
     public_url: None,
     skill_max_bytes: 65_536,
+    schedule_max_concurrent: 2,
+    schedule_failure_limit: 5,
+    schedule_once_grace_seconds: 3600,
+    schedule_default_timezone: "UTC",
   )
 }
 
@@ -99,6 +103,7 @@ fn fresh_meta(
     bot_id: Some(store_mock.fixture_bot_id),
     parent_thread_id: parent,
     project_slug: None,
+    schedule_id: None,
     read_only: False,
     created_at: created_at,
   )
@@ -349,6 +354,7 @@ pub fn registry_create_tracks_workspaces_lazily_and_delete_cleans_disk_test() {
         parent_thread_id: None,
         project_slug: None,
         project_brief: None,
+        schedule_id: None,
         title: "",
         context_window: None,
         workspace_mode: bot.WorkspaceThread,
@@ -546,7 +552,8 @@ pub fn project_workspace_ref_tombstone_and_gc_lifecycle_test() {
   let assert Ok(Nil) = simplifile.create_directory_all(proj_dir)
   let assert Ok(Nil) = simplifile.write(proj_dir <> "/notes.md", "shared")
 
-  let assert Ok(Some(deleted)) = seam.delete_project("alpha", now + 20)
+  let assert Ok(store.ProjectDeleted(deleted)) =
+    seam.delete_project("alpha", now + 20)
   should.equal(list.map(deleted.tombstoned_workspaces, fn(w) { w.id }), [
     "ws-project-alpha",
   ])

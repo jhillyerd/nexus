@@ -43,6 +43,7 @@ fn test_summary(id: String, now: Int) -> store.StoredSummary {
       bot_id: None,
       parent_thread_id: None,
       project_slug: None,
+      schedule_id: None,
       read_only: False,
     ),
     toolset: [],

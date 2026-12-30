@@ -7,6 +7,7 @@ from thread
 where (message_count <= 1 or (workspace_root is not null and message_count <= 2))
   and title_source = 'auto'
   and pinned = false
+  and schedule_id is null
   and last_active_at < now() - interval '15 minutes'
   and not exists (
     select 1 from thread c where c.parent_thread_id = thread.id

@@ -44,7 +44,7 @@ Key properties:
 
 ---
 
-### 2. Schema (`sql/migrations/0015_schedules.sql`)
+### 2. Schema (`sql/migrations/0017_schedules.sql`)
 
 Singular, unquoted-safe table and column names, `timestamptz` timestamps (read as `extract(epoch from x)::int8`, written via `to_timestamp($1)` or `now()`), `<parent>_id` foreign keys, and `<table>_<purpose>` indexes per `AGENTS.md`:
 
@@ -208,7 +208,7 @@ New modules:
 - `src/nexus/store/sql/*schedule*.sql` — squirrel queries for `schedule` and `schedule_run`.
 
 Modified modules:
-- `sql/migrations/0015_schedules.sql` — schema migration.
+- `sql/migrations/0017_schedules.sql` — schema migration.
 - `src/nexus/store.gleam` & `src/nexus/store/persist.gleam` — store seam methods + `test/store_mock.gleam` stubs.
 - `src/nexus/config.gleam` — scheduler env vars.
 - `src/nexus/bot.gleam`, `src/nexus/bot_registry.gleam` & `src/nexus/project_registry.gleam` — reserve `"schedule"` in bot name validation (alongside `"system"`), and add delete guards blocking deletion when any schedule references the bot or project.
@@ -242,7 +242,7 @@ Modified modules:
 ## Phased rollout
 
 ### Phase 1 — Schema, pure domain & store seam
-- Migration `sql/migrations/0015_schedules.sql` (`schedule`, `schedule_run`, `thread.schedule_id`).
+- Migration `sql/migrations/0017_schedules.sql` (`schedule`, `schedule_run`, `thread.schedule_id`).
 - Squirrel queries + `store.gleam` / `persist.gleam` / `store_mock.gleam`.
 - Pure `nexus/schedule.gleam`: types, validation, 5-field cron parser/matcher, next-tick calculator with `TzResolver` seam, title formatting.
 - Bot & project deletion guards (`bot_registry.delete_bot`, `project_registry.delete_project`).

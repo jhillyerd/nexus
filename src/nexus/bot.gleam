@@ -300,8 +300,8 @@ pub fn describe(error: BotError) -> String {
     // blank field.
     InvalidName -> "Bot name can't be blank (must be non-empty after trimming)"
     ReservedName ->
-      "bot name 'system' is reserved (roster messages are authored by"
-      <> " \"system\")"
+      "bot name 'system' or 'schedule' is reserved (system roster and"
+      <> " scheduled-prompt messages use those authors)"
     InvalidModel ->
       "Bot model can't be blank (must be non-empty after trimming)"
     InvalidTools ->
@@ -325,13 +325,11 @@ pub fn describe(error: BotError) -> String {
 pub fn validate_name(name: String) -> Result(String, BotError) {
   case string.trim(name) {
     "" -> Error(InvalidName)
-    // `system` is reserved (environments plan Phase 1): roster
-    // messages ride the display-only origin sidecar with author
-    // `system`, and the UI branches on that exact string to render a
-    // status line — a bot named `system` would have its messages
-    // render as status lines on every path (live echo, mid-turn
-    // join, replay).
-    "system" -> Error(ReservedName)
+    // `system` and `schedule` are reserved: roster messages ride the
+    // display-only origin sidecar with author `system`, and scheduled runs
+    // ride it with author `schedule`, so a bot with either name would collide
+    // with UI provenance rendering.
+    "system" | "schedule" -> Error(ReservedName)
     trimmed -> Ok(trimmed)
   }
 }

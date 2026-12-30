@@ -184,8 +184,8 @@ pub fn delete_project_forwards_archived_thread_ids_to_hook_test() {
   let seam =
     store.Store(..base, delete_project: fn(slug, now) {
       case base.delete_project(slug, now) {
-        Ok(Some(deleted)) ->
-          Ok(Some(
+        Ok(store.ProjectDeleted(deleted)) ->
+          Ok(store.ProjectDeleted(
             store.DeletedProject(..deleted, archived_thread_ids: ["s1", "s2"]),
           ))
         other -> other

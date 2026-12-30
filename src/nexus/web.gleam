@@ -39,6 +39,7 @@ import nexus/llm/provider_registry
 import nexus/node
 import nexus/node/adapter as node_adapter
 import nexus/project_registry
+import nexus/schedule_registry
 import nexus/skill
 import nexus/skill_registry
 import nexus/store
@@ -105,6 +106,40 @@ pub fn handler_with_oauth_options(
   oauth_state oauth_state: process.Subject(mcp_oauth_state.Msg),
   now_s now_s: fn() -> Int,
 ) -> fn(Request(mist.Connection)) -> Response(mist.ResponseData) {
+  handler_with_options(
+    cfg,
+    registry_name,
+    providers_name,
+    bots_name,
+    plugins_name,
+    mcp_name,
+    projects_name,
+    skills_name,
+    schedules_name: None,
+    store: store,
+    oauth_http_client: oauth_http_client,
+    oauth_state: oauth_state,
+    now_s: now_s,
+  )
+}
+
+/// Full handler constructor including optional `schedules_name` for Settings →
+/// Schedules over `/ws`.
+pub fn handler_with_options(
+  cfg: Config,
+  registry_name: process.Name(thread_registry.Msg),
+  providers_name: process.Name(provider_registry.Msg),
+  bots_name: process.Name(bot_registry.Msg),
+  plugins_name: process.Name(plugin_registry.Msg),
+  mcp_name: process.Name(mcp_registry.Msg),
+  projects_name: process.Name(project_registry.Msg),
+  skills_name: process.Name(skill_registry.Msg),
+  schedules_name schedules_name: Option(process.Name(schedule_registry.Msg)),
+  store store: store.Store,
+  oauth_http_client oauth_http_client: mcp_oauth.HttpClient,
+  oauth_state oauth_state: process.Subject(mcp_oauth_state.Msg),
+  now_s now_s: fn() -> Int,
+) -> fn(Request(mist.Connection)) -> Response(mist.ResponseData) {
   let registry = process.named_subject(registry_name)
   let providers = process.named_subject(providers_name)
   let bots = process.named_subject(bots_name)
@@ -112,6 +147,7 @@ pub fn handler_with_oauth_options(
   let mcp = process.named_subject(mcp_name)
   let projects = process.named_subject(projects_name)
   let skills = process.named_subject(skills_name)
+  let schedules = option.map(schedules_name, process.named_subject)
   let limiter =
     rate_limit.start(
       rate_limit.default_max_attempts,
@@ -190,6 +226,8 @@ pub fn handler_with_oauth_options(
             mcp,
             projects,
             skills,
+            schedules,
+            cfg.schedule_default_timezone,
             thread_create.models_timeout(cfg),
             store,
             pair_base(cfg),
@@ -1509,6 +1547,7 @@ pub fn bot_error_fields(error: bot_registry.RegistryError) -> #(Int, String) {
     bot_registry.InvalidWorkspaceDomains(_) -> 400
     bot_registry.InvalidSkills(_) -> 400
     bot_registry.DuplicateName -> 409
+    bot_registry.ReferencedBySchedules(_) -> 409
     bot_registry.StoreFailed(_) -> 502
   }
   #(status, bot_registry.describe(error))

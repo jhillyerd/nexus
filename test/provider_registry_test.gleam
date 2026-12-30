@@ -79,6 +79,10 @@ fn test_config() -> config.Config {
     secure_cookies: False,
     public_url: None,
     skill_max_bytes: 65_536,
+    schedule_max_concurrent: 2,
+    schedule_failure_limit: 5,
+    schedule_once_grace_seconds: 3600,
+    schedule_default_timezone: "UTC",
   )
 }
 
@@ -163,6 +167,7 @@ fn fresh_meta() -> thread.ThreadMeta {
     bot_id: None,
     parent_thread_id: None,
     project_slug: None,
+    schedule_id: None,
     read_only: False,
     created_at: 1_700_000_000,
   )

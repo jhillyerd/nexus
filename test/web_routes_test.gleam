@@ -107,6 +107,10 @@ fn test_config() -> Config {
     secure_cookies: False,
     public_url: None,
     skill_max_bytes: 65_536,
+    schedule_max_concurrent: 2,
+    schedule_failure_limit: 5,
+    schedule_once_grace_seconds: 3600,
+    schedule_default_timezone: "UTC",
   )
 }
 
@@ -392,6 +396,7 @@ fn create(
         parent_thread_id: None,
         project_slug: None,
         project_brief: None,
+        schedule_id: None,
         title: "",
         context_window: None,
         workspace_mode: bot.WorkspaceThread,

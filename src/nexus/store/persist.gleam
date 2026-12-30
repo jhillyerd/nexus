@@ -38,6 +38,7 @@ import nexus/bot
 import nexus/config.{type Config}
 import nexus/node
 import nexus/project
+import nexus/schedule
 import nexus/skill
 import nexus/store
 import nexus/store/sql
@@ -158,7 +159,7 @@ pub type Msg {
   DeleteProject(
     slug: String,
     now: Int,
-    reply: Subject(Result(option.Option(store.DeletedProject), String)),
+    reply: Subject(Result(store.DeleteProjectResult, String)),
   )
   // ---- provider rows (docs/plans/multi-provider.md §5.3) ----
   ListProviders(reply: Subject(Result(List(store.StoredProvider), String)))
@@ -357,6 +358,87 @@ pub type Msg {
     skill_id: String,
     path: String,
     reply: Subject(Result(Bool, String)),
+  )
+  // ---- schedule & schedule_run rows (`docs/plans/scheduled-tasks.md`) ----
+  ListSchedules(reply: Subject(Result(List(store.StoredSchedule), String)))
+  GetSchedule(
+    id: String,
+    reply: Subject(Result(option.Option(store.StoredSchedule), String)),
+  )
+  InsertSchedule(
+    schedule: store.StoredSchedule,
+    reply: Subject(Result(Bool, String)),
+  )
+  UpdateSchedule(
+    schedule: store.StoredSchedule,
+    reply: Subject(Result(Bool, String)),
+  )
+  DeleteSchedule(id: String, reply: Subject(Result(Bool, String)))
+  ListScheduleNamesForBot(
+    bot_id: String,
+    reply: Subject(Result(List(String), String)),
+  )
+  ListScheduleNamesForProject(
+    project_slug: String,
+    reply: Subject(Result(List(String), String)),
+  )
+  ListScheduleRuns(
+    schedule_id: String,
+    limit: Int,
+    reply: Subject(Result(List(store.StoredScheduleRun), String)),
+  )
+  ClaimScheduleRun(
+    tick_update: option.Option(store.ScheduleTickUpdate),
+    run: store.StoredScheduleRun,
+    reply: Subject(Result(Nil, String)),
+  )
+  UpdateScheduleRunThread(
+    run_id: String,
+    thread_id: String,
+    reply: Subject(Result(Nil, String)),
+  )
+  FinishScheduleRun(
+    run_id: String,
+    status: schedule.RunStatus,
+    finished_at: Int,
+    error: option.Option(String),
+    schedule_update: option.Option(store.ScheduleRunOutcomeUpdate),
+    reply: Subject(Result(Nil, String)),
+  )
+  UpdateSchedulePersistentThread(
+    schedule_id: String,
+    thread_id: option.Option(String),
+    updated_at: Int,
+    reply: Subject(Result(Nil, String)),
+  )
+  UpdateScheduleAfterTick(
+    tick_update: store.ScheduleTickUpdate,
+    reply: Subject(Result(Nil, String)),
+  )
+  ReconcileStaleScheduleRuns(
+    now: Int,
+    failure_limit: Int,
+    reply: Subject(Result(Int, String)),
+  )
+  ListScheduleThreadsForArchive(
+    schedule_id: String,
+    keep: Int,
+    reply: Subject(Result(List(String), String)),
+  )
+  ListTimezoneNames(reply: Subject(Result(List(String), String)))
+  TzLocalParts(
+    epoch_s: Int,
+    tz: String,
+    reply: Subject(Result(schedule.LocalDateTime, String)),
+  )
+  TzResolveLocal(
+    year: Int,
+    month: Int,
+    day: Int,
+    hour: Int,
+    minute: Int,
+    tz: String,
+    reply: Subject(Result(schedule.LocalResolution, String)),
   )
 }
 
@@ -900,6 +982,104 @@ pub fn seam(store_actor: Subject(Msg)) -> store.Store {
         DeleteSkillFile(skill_id, path, reply)
       })
     },
+    list_schedules: fn() {
+      actor.call(store_actor, call_timeout_ms, ListSchedules)
+    },
+    get_schedule: fn(id) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        GetSchedule(id, reply)
+      })
+    },
+    insert_schedule: fn(sch) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        InsertSchedule(sch, reply)
+      })
+    },
+    update_schedule: fn(sch) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        UpdateSchedule(sch, reply)
+      })
+    },
+    delete_schedule: fn(id) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        DeleteSchedule(id, reply)
+      })
+    },
+    list_schedule_names_for_bot: fn(bot_id) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        ListScheduleNamesForBot(bot_id, reply)
+      })
+    },
+    list_schedule_names_for_project: fn(project_slug) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        ListScheduleNamesForProject(project_slug, reply)
+      })
+    },
+    list_schedule_runs: fn(schedule_id, limit) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        ListScheduleRuns(schedule_id, limit, reply)
+      })
+    },
+    claim_schedule_run: fn(tick_update, run) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        ClaimScheduleRun(tick_update, run, reply)
+      })
+    },
+    update_schedule_run_thread: fn(run_id, thread_id) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        UpdateScheduleRunThread(run_id, thread_id, reply)
+      })
+    },
+    finish_schedule_run: fn(run_id, status, finished_at, error, schedule_update) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        FinishScheduleRun(
+          run_id,
+          status,
+          finished_at,
+          error,
+          schedule_update,
+          reply,
+        )
+      })
+    },
+    update_schedule_persistent_thread: fn(schedule_id, thread_id, updated_at) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        UpdateSchedulePersistentThread(
+          schedule_id,
+          thread_id,
+          updated_at,
+          reply,
+        )
+      })
+    },
+    update_schedule_after_tick: fn(tick_update) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        UpdateScheduleAfterTick(tick_update, reply)
+      })
+    },
+    reconcile_stale_schedule_runs: fn(now, failure_limit) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        ReconcileStaleScheduleRuns(now, failure_limit, reply)
+      })
+    },
+    list_schedule_threads_for_archive: fn(schedule_id, keep) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        ListScheduleThreadsForArchive(schedule_id, keep, reply)
+      })
+    },
+    list_timezone_names: fn() {
+      actor.call(store_actor, call_timeout_ms, ListTimezoneNames)
+    },
+    tz_local_parts: fn(epoch_s, tz) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        TzLocalParts(epoch_s, tz, reply)
+      })
+    },
+    tz_resolve_local: fn(year, month, day, hour, minute, tz) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        TzResolveLocal(year, month, day, hour, minute, tz, reply)
+      })
+    },
   )
 }
 
@@ -973,6 +1153,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
                         bot_id: row.bot_id,
                         parent_thread_id: row.parent_thread_id,
                         project_slug: row.project_slug,
+                        schedule_id: row.schedule_id,
                         read_only: row.read_only,
                         created_at: row.created_s,
                       ),
@@ -1143,6 +1324,9 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           option.unwrap(summary.meta.project_slug, ""),
           // Frozen skill bindings (`docs/plans/skills.md`, Phase 1, $26).
           store.encode_thread_skills(summary.skills),
+          // Schedule provenance (`docs/plans/scheduled-tasks.md`, $27):
+          // '' sentinel inserts NULL.
+          option.unwrap(summary.meta.schedule_id, ""),
         )
         |> result.map_error(query_error)
         |> result.try(fn(returned) {
@@ -2802,46 +2986,472 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
     DeleteProject(slug, now, reply) -> {
       let outcome =
         pog.transaction(state.db, fn(tx) {
-          use deleted_rows <- result.try(
-            sql.delete_project(tx, slug, int.to_float(now))
+          use locked <- result.try(
+            sql.lock_live_project(tx, slug)
             |> result.map_error(query_error),
           )
-          case deleted_rows.rows {
-            [] -> Ok(None)
+          case locked.rows {
+            [] -> Ok(store.ProjectNotFound)
             [_, ..] -> {
-              use thread_rows <- result.try(
-                sql.archive_project_threads(tx, slug)
+              use schedule_rows <- result.try(
+                sql.list_schedule_names_for_project(tx, slug)
                 |> result.map_error(query_error),
               )
-              use ws_rows <- result.try(
-                sql.tombstone_project_workspace(tx, slug)
-                |> result.map_error(query_error),
-              )
-              let archived_thread_ids =
-                thread_rows.rows
-                |> list.map(fn(r) { r.id })
-                |> list.sort(string.compare)
-              let tombstoned_workspaces =
-                ws_rows.rows
-                |> list.map(fn(r) {
-                  store.TombstonedWorkspace(
-                    id: r.id,
-                    root: r.root,
-                    rel_path: r.rel_path,
+              case schedule_rows.rows {
+                [_, ..] as refs ->
+                  Ok(
+                    store.ProjectReferencedBySchedules(
+                      list.map(refs, fn(r) { r.name }),
+                    ),
                   )
-                })
-                |> list.sort(fn(a, b) { string.compare(a.id, b.id) })
-              Ok(
-                Some(store.DeletedProject(
-                  archived_thread_ids: archived_thread_ids,
-                  tombstoned_workspaces: tombstoned_workspaces,
-                )),
-              )
+                [] -> {
+                  use deleted_rows <- result.try(
+                    sql.delete_project(tx, slug, int.to_float(now))
+                    |> result.map_error(query_error),
+                  )
+                  case deleted_rows.rows {
+                    [] -> Ok(store.ProjectNotFound)
+                    [_, ..] -> {
+                      use thread_rows <- result.try(
+                        sql.archive_project_threads(tx, slug)
+                        |> result.map_error(query_error),
+                      )
+                      use ws_rows <- result.try(
+                        sql.tombstone_project_workspace(tx, slug)
+                        |> result.map_error(query_error),
+                      )
+                      let archived_thread_ids =
+                        thread_rows.rows
+                        |> list.map(fn(r) { r.id })
+                        |> list.sort(string.compare)
+                      let tombstoned_workspaces =
+                        ws_rows.rows
+                        |> list.map(fn(r) {
+                          store.TombstonedWorkspace(
+                            id: r.id,
+                            root: r.root,
+                            rel_path: r.rel_path,
+                          )
+                        })
+                        |> list.sort(fn(a, b) { string.compare(a.id, b.id) })
+                      Ok(
+                        store.ProjectDeleted(store.DeletedProject(
+                          archived_thread_ids: archived_thread_ids,
+                          tombstoned_workspaces: tombstoned_workspaces,
+                        )),
+                      )
+                    }
+                  }
+                }
+              }
             }
           }
         })
         |> result.map_error(transaction_error)
       process.send(reply, outcome)
+      actor.continue(state)
+    }
+
+    // ---- schedule & schedule_run rows (`docs/plans/scheduled-tasks.md`) ----
+    ListSchedules(reply) -> {
+      let result =
+        sql.list_schedules(state.db)
+        |> result.map_error(query_error)
+        |> result.try(fn(returned) {
+          list.try_map(returned.rows, fn(row) {
+            schedule_from_row(
+              row.id,
+              row.name,
+              row.bot_id,
+              row.project_slug,
+              row.prompt,
+              row.trigger_kind,
+              row.cron_expr,
+              row.run_at_s,
+              row.timezone,
+              row.thread_mode,
+              row.persistent_thread_id,
+              row.auto_archive_after_runs,
+              row.enabled,
+              row.disabled_reason,
+              row.consecutive_failures,
+              row.next_run_s,
+              row.last_run_s,
+              row.created_s,
+              row.updated_s,
+            )
+          })
+        })
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    GetSchedule(id, reply) -> {
+      let result =
+        sql.get_schedule(state.db, id)
+        |> result.map_error(query_error)
+        |> result.try(fn(returned) {
+          case returned.rows {
+            [row] ->
+              schedule_from_row(
+                row.id,
+                row.name,
+                row.bot_id,
+                row.project_slug,
+                row.prompt,
+                row.trigger_kind,
+                row.cron_expr,
+                row.run_at_s,
+                row.timezone,
+                row.thread_mode,
+                row.persistent_thread_id,
+                row.auto_archive_after_runs,
+                row.enabled,
+                row.disabled_reason,
+                row.consecutive_failures,
+                row.next_run_s,
+                row.last_run_s,
+                row.created_s,
+                row.updated_s,
+              )
+              |> result.map(Some)
+            _ -> Ok(None)
+          }
+        })
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    InsertSchedule(sch, reply) -> {
+      let #(trigger_kind, cron_expr, run_at_s) = trigger_to_columns(sch.trigger)
+      let result =
+        sql.insert_schedule(
+          state.db,
+          sch.id,
+          sch.name,
+          sch.bot_id,
+          option.unwrap(sch.project_slug, ""),
+          sch.prompt,
+          trigger_kind,
+          cron_expr,
+          run_at_s,
+          sch.timezone,
+          schedule.thread_mode_to_string(sch.thread_mode),
+          option.unwrap(sch.persistent_thread_id, ""),
+          option.unwrap(sch.auto_archive_after_runs, 0),
+          sch.enabled,
+          option.unwrap(sch.disabled_reason, ""),
+          sch.consecutive_failures,
+          option.unwrap(sch.next_run_at, 0),
+          option.unwrap(sch.last_run_at, 0),
+          sch.created_at,
+          sch.updated_at,
+        )
+        |> result.map(fn(returned) { !list.is_empty(returned.rows) })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    UpdateSchedule(sch, reply) -> {
+      let #(trigger_kind, cron_expr, run_at_s) = trigger_to_columns(sch.trigger)
+      let result =
+        sql.update_schedule(
+          state.db,
+          sch.id,
+          sch.name,
+          sch.bot_id,
+          option.unwrap(sch.project_slug, ""),
+          sch.prompt,
+          trigger_kind,
+          cron_expr,
+          run_at_s,
+          sch.timezone,
+          schedule.thread_mode_to_string(sch.thread_mode),
+          option.unwrap(sch.persistent_thread_id, ""),
+          option.unwrap(sch.auto_archive_after_runs, 0),
+          sch.enabled,
+          option.unwrap(sch.disabled_reason, ""),
+          sch.consecutive_failures,
+          option.unwrap(sch.next_run_at, 0),
+          option.unwrap(sch.last_run_at, 0),
+          sch.updated_at,
+        )
+        |> result.map(fn(returned) { !list.is_empty(returned.rows) })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    DeleteSchedule(id, reply) -> {
+      let result =
+        sql.delete_schedule(state.db, id)
+        |> result.map(fn(returned) { !list.is_empty(returned.rows) })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    ListScheduleNamesForBot(bot_id, reply) -> {
+      let result =
+        sql.list_schedule_names_for_bot(state.db, bot_id)
+        |> result.map(fn(returned) {
+          list.map(returned.rows, fn(row) { row.name })
+        })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    ListScheduleNamesForProject(project_slug, reply) -> {
+      let result =
+        sql.list_schedule_names_for_project(state.db, project_slug)
+        |> result.map(fn(returned) {
+          list.map(returned.rows, fn(row) { row.name })
+        })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    ListScheduleRuns(schedule_id, limit, reply) -> {
+      let result =
+        sql.list_schedule_runs(state.db, schedule_id, limit)
+        |> result.map_error(query_error)
+        |> result.try(fn(returned) {
+          list.try_map(returned.rows, fn(row) {
+            schedule_run_from_row(
+              row.id,
+              row.schedule_id,
+              row.thread_id,
+              row.trigger,
+              row.status,
+              row.scheduled_s,
+              row.started_s,
+              row.finished_s,
+              row.error,
+            )
+          })
+        })
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    ClaimScheduleRun(tick_update, run, reply) -> {
+      let outcome =
+        pog.transaction(state.db, fn(tx) {
+          use Nil <- result.try(case tick_update {
+            None -> Ok(Nil)
+            Some(upd) ->
+              sql.update_schedule_after_tick(
+                tx,
+                upd.schedule_id,
+                option.unwrap(upd.next_run_at, 0),
+                upd.enabled,
+                option.unwrap(upd.disabled_reason, ""),
+                upd.updated_at,
+              )
+              |> result.map(fn(_) { Nil })
+              |> result.map_error(query_error)
+          })
+          sql.insert_schedule_run(
+            tx,
+            run.id,
+            run.schedule_id,
+            option.unwrap(run.thread_id, ""),
+            schedule.run_trigger_to_string(run.trigger),
+            schedule.run_status_to_string(run.status),
+            run.scheduled_at,
+            run.started_at,
+            option.unwrap(run.finished_at, 0),
+            option.unwrap(run.error, ""),
+          )
+          |> result.map(fn(_) { Nil })
+          |> result.map_error(query_error)
+        })
+        |> result.map_error(transaction_error)
+      process.send(reply, outcome)
+      actor.continue(state)
+    }
+
+    UpdateScheduleRunThread(run_id, thread_id, reply) -> {
+      let result =
+        sql.update_schedule_run_thread(state.db, run_id, thread_id)
+        |> result.map(fn(_) { Nil })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    FinishScheduleRun(
+      run_id,
+      status,
+      finished_at,
+      error,
+      schedule_update,
+      reply,
+    ) -> {
+      let outcome =
+        pog.transaction(state.db, fn(tx) {
+          use _ <- result.try(
+            sql.finish_schedule_run(
+              tx,
+              run_id,
+              schedule.run_status_to_string(status),
+              finished_at,
+              option.unwrap(error, ""),
+            )
+            |> result.map_error(query_error),
+          )
+          case schedule_update {
+            None -> Ok(Nil)
+            Some(upd) ->
+              sql.update_schedule_after_run(
+                tx,
+                upd.schedule_id,
+                upd.consecutive_failures,
+                option.unwrap(upd.last_run_at, 0),
+                upd.enabled,
+                option.unwrap(upd.disabled_reason, ""),
+                option.unwrap(upd.next_run_at, 0),
+                upd.updated_at,
+              )
+              |> result.map(fn(_) { Nil })
+              |> result.map_error(query_error)
+          }
+        })
+        |> result.map_error(transaction_error)
+      process.send(reply, outcome)
+      actor.continue(state)
+    }
+
+    UpdateSchedulePersistentThread(schedule_id, thread_id, updated_at, reply) -> {
+      let result =
+        sql.update_schedule_persistent_thread(
+          state.db,
+          schedule_id,
+          option.unwrap(thread_id, ""),
+          updated_at,
+        )
+        |> result.map(fn(_) { Nil })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    UpdateScheduleAfterTick(upd, reply) -> {
+      let result =
+        sql.update_schedule_after_tick(
+          state.db,
+          upd.schedule_id,
+          option.unwrap(upd.next_run_at, 0),
+          upd.enabled,
+          option.unwrap(upd.disabled_reason, ""),
+          upd.updated_at,
+        )
+        |> result.map(fn(_) { Nil })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    ReconcileStaleScheduleRuns(now, failure_limit, reply) -> {
+      let outcome =
+        pog.transaction(state.db, fn(tx) {
+          use stale <- result.try(
+            sql.reconcile_stale_schedule_runs(tx, now)
+            |> result.map_error(query_error),
+          )
+          let counts =
+            list.fold(stale.rows, dict.new(), fn(acc, row) {
+              let prev = result.unwrap(dict.get(acc, row.schedule_id), 0)
+              dict.insert(acc, row.schedule_id, prev + 1)
+            })
+          use _ <- result.try(
+            dict.to_list(counts)
+            |> list.try_each(fn(pair) {
+              let #(schedule_id, count) = pair
+              sql.bump_schedule_failures_after_restart(
+                tx,
+                schedule_id,
+                count,
+                failure_limit,
+                now,
+              )
+              |> result.map(fn(_) { Nil })
+              |> result.map_error(query_error)
+            }),
+          )
+          Ok(list.length(stale.rows))
+        })
+        |> result.map_error(transaction_error)
+      process.send(reply, outcome)
+      actor.continue(state)
+    }
+
+    ListScheduleThreadsForArchive(schedule_id, keep, reply) -> {
+      let result =
+        sql.list_schedule_threads_for_archive(state.db, schedule_id, keep)
+        |> result.map(fn(returned) {
+          list.map(returned.rows, fn(row) { row.id })
+        })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    ListTimezoneNames(reply) -> {
+      let result =
+        sql.list_timezone_names(state.db)
+        |> result.map(fn(returned) {
+          list.filter_map(returned.rows, fn(row) {
+            option.to_result(row.name, Nil)
+          })
+        })
+        |> result.map_error(query_error)
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    TzLocalParts(epoch_s, tz, reply) -> {
+      let result =
+        sql.tz_local_parts(state.db, epoch_s, tz)
+        |> result.map_error(query_error)
+        |> result.try(fn(returned) {
+          case returned.rows {
+            [row] ->
+              Ok(schedule.LocalDateTime(
+                year: row.year,
+                month: row.month,
+                day: row.day,
+                hour: row.hour,
+                minute: row.minute,
+                dow: row.dow,
+              ))
+            _ -> Error("timezone conversion returned no rows")
+          }
+        })
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    TzResolveLocal(year, month, day, hour, minute, tz, reply) -> {
+      let result =
+        sql.tz_resolve_local(state.db, year, month, day, hour, minute, tz)
+        |> result.map_error(query_error)
+        |> result.try(fn(returned) {
+          case returned.rows {
+            [row] ->
+              case row.exists_locally, row.second_epoch_s {
+                False, _ -> Ok(schedule.NonExistent)
+                True, 0 -> Ok(schedule.Unique(row.first_epoch_s))
+                True, second ->
+                  Ok(schedule.Ambiguous(row.first_epoch_s, second))
+              }
+            _ -> Error("timezone resolution returned no rows")
+          }
+        })
+      process.send(reply, result)
       actor.continue(state)
     }
   }
@@ -3165,6 +3775,7 @@ fn stored_summary_from_row(
           // thread; Some = a bot channel hanging off its parent.
           parent_thread_id: row.parent_thread_id,
           project_slug: row.project_slug,
+          schedule_id: row.schedule_id,
           read_only: row.read_only,
           created_at: row.created_s,
         ),
@@ -3573,5 +4184,116 @@ fn api_key_from_row(
     created_at: created_s,
     expires_at: expires_at,
     last_used_at: last_used_at,
+  ))
+}
+
+fn trigger_to_columns(trigger: schedule.Trigger) -> #(String, String, Int) {
+  case trigger {
+    schedule.Cron(expr) -> #("cron", expr, 0)
+    schedule.Once(run_at) -> #("once", "", run_at)
+  }
+}
+
+fn schedule_from_row(
+  id: String,
+  name: String,
+  bot_id: String,
+  project_slug: option.Option(String),
+  prompt: String,
+  trigger_kind: String,
+  cron_expr: option.Option(String),
+  run_at_s: Int,
+  timezone: String,
+  thread_mode_raw: String,
+  persistent_thread_id: option.Option(String),
+  auto_archive_after_runs: option.Option(Int),
+  enabled: Bool,
+  disabled_reason: option.Option(String),
+  consecutive_failures: Int,
+  next_run_s: Int,
+  last_run_s: Int,
+  created_s: Int,
+  updated_s: Int,
+) -> Result(store.StoredSchedule, String) {
+  use trigger <- result.try(case trigger_kind, cron_expr, run_at_s {
+    "cron", Some(expr), _ -> Ok(schedule.Cron(expr))
+    "once", _, s if s > 0 -> Ok(schedule.Once(s))
+    _, _, _ ->
+      Error(
+        "invalid stored schedule trigger for " <> id <> ": " <> trigger_kind,
+      )
+  })
+  use thread_mode <- result.try(
+    schedule.thread_mode_from_string(thread_mode_raw)
+    |> result.replace_error(
+      "invalid stored thread_mode for " <> id <> ": " <> thread_mode_raw,
+    ),
+  )
+  let next_run_at = case next_run_s {
+    0 -> None
+    s -> Some(s)
+  }
+  let last_run_at = case last_run_s {
+    0 -> None
+    s -> Some(s)
+  }
+  Ok(schedule.Schedule(
+    id: id,
+    name: name,
+    bot_id: bot_id,
+    project_slug: project_slug,
+    prompt: prompt,
+    trigger: trigger,
+    timezone: timezone,
+    thread_mode: thread_mode,
+    persistent_thread_id: persistent_thread_id,
+    auto_archive_after_runs: auto_archive_after_runs,
+    enabled: enabled,
+    disabled_reason: disabled_reason,
+    consecutive_failures: consecutive_failures,
+    next_run_at: next_run_at,
+    last_run_at: last_run_at,
+    created_at: created_s,
+    updated_at: updated_s,
+  ))
+}
+
+fn schedule_run_from_row(
+  id: String,
+  schedule_id: String,
+  thread_id: option.Option(String),
+  trigger_raw: String,
+  status_raw: String,
+  scheduled_s: Int,
+  started_s: Int,
+  finished_s: Int,
+  error: option.Option(String),
+) -> Result(store.StoredScheduleRun, String) {
+  use trigger <- result.try(
+    schedule.run_trigger_from_string(trigger_raw)
+    |> result.replace_error(
+      "invalid stored run trigger for " <> id <> ": " <> trigger_raw,
+    ),
+  )
+  use status <- result.try(
+    schedule.run_status_from_string(status_raw)
+    |> result.replace_error(
+      "invalid stored run status for " <> id <> ": " <> status_raw,
+    ),
+  )
+  let finished_at = case finished_s {
+    0 -> None
+    s -> Some(s)
+  }
+  Ok(schedule.ScheduleRun(
+    id: id,
+    schedule_id: schedule_id,
+    thread_id: thread_id,
+    trigger: trigger,
+    status: status,
+    scheduled_at: scheduled_s,
+    started_at: started_s,
+    finished_at: finished_at,
+    error: error,
   ))
 }

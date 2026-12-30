@@ -78,6 +78,10 @@ fn test_config() -> config.Config {
     secure_cookies: False,
     public_url: None,
     skill_max_bytes: 65_536,
+    schedule_max_concurrent: 2,
+    schedule_failure_limit: 5,
+    schedule_once_grace_seconds: 3600,
+    schedule_default_timezone: "UTC",
   )
 }
 
@@ -511,6 +515,7 @@ pub fn hydration_filters_disabled_compiled_plugin_and_live_refresh_toggles_test(
         parent_thread_id: None,
         project_slug: None,
         project_brief: None,
+        schedule_id: None,
         title: "",
         context_window: None,
         workspace_mode: bot.WorkspaceThread,
@@ -580,6 +585,7 @@ pub fn hydration_filters_disabled_compiled_plugin_and_live_refresh_toggles_test(
         bot_id: Some(store_mock.fixture_bot_id),
         parent_thread_id: None,
         project_slug: None,
+        schedule_id: None,
         read_only: False,
         created_at: 1_700_000_000,
       ),

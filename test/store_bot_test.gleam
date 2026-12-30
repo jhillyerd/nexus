@@ -54,6 +54,7 @@ fn summary(id: String, bot_id: option.Option(String)) -> store.StoredSummary {
       bot_id: bot_id,
       parent_thread_id: None,
       project_slug: None,
+      schedule_id: None,
       read_only: False,
       created_at: 1_700_000_000,
     ),
