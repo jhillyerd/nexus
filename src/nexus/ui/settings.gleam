@@ -16649,6 +16649,7 @@ fn skill_bundled_files_section(state: State, s: SkillView) -> Element(Msg) {
                   attr.rows(8),
                   attr.class("mono-input"),
                   event.on_input(SkillFileContentChanged),
+                  ..invalid_field_attrs(file_err_active, "skill-file-err")
                 ],
                 state.skill_file_content_draft,
               ),

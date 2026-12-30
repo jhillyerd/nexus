@@ -16747,18 +16747,31 @@ pub fn skills_panel_hardening_readonly_and_forms_test() {
 
 pub fn skills_page_js_guards_nested_file_editor_and_confirm_delete_test() {
   let html = page.html()
+  should_contain(
+    html,
+    "var modFileEd = aeMod && aeMod.closest ? aeMod.closest('#skill-file-editor') : null;",
+  )
+  should_contain(
+    html,
+    "var saveFileBtn = modFileEd.querySelector('#save-skill-file');",
+  )
   should_contain(html, "aeEnter.closest('#skill-file-editor')")
   should_contain(html, "var fileEd = ed.querySelector('#skill-file-editor');")
   should_contain(
     html,
-    "var cancelFileBtn = fileEd.querySelector('#cancel-skill-file');",
+    "if (fileEd && isVisible(fileEd) && t && fileEd.contains(t)) {",
   )
-  should_contain(html, ".skill-file-item")
-  should_contain(html, ".skill-file-actions .ctl.danger-quiet")
   should_contain(
     html,
-    "var returnBtn =\n            (fileItem && fileItem.querySelector('.skill-file-toggle'))\n            || ed.querySelector('#add-skill-file');",
+    "var cancelFileBtn = fileEd.querySelector('#cancel-skill-file');",
   )
+  should_contain(
+    html,
+    "var returnBtn = rowToggle || ed.querySelector('#add-skill-file');",
+  )
+  should_contain(html, "rowToggle.focus();\n          rowToggle.click();")
+  should_contain(html, ".skill-file-item")
+  should_contain(html, ".skill-file-actions .ctl.danger-quiet")
   should_contain(html, "#app .settings-editor h3.skill-sub-heading")
   should_contain(
     html,
