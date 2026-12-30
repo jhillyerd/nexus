@@ -19,9 +19,9 @@
 
 ## Runtime Self-Knowledge (Bundled in `priv/docs/`)
 
-Curated, concise operator and user guides packaged inside the OTP release for Nexus's planned built-in `nexus` skill (see [docs/plans/skills.md](docs/plans/skills.md) §5a):
+Curated, concise operator and user guides packaged inside the OTP release for Nexus's built-in `nexus` skill (see [docs/plans/completed/skills.md](docs/plans/completed/skills.md) §5a):
 
-- [Self-Knowledge Topic Index](priv/docs/INDEX.md): Compact topic index for bots, channels, projects, workspaces, remote nodes, plugins/MCP, compaction, and configuration.
+- [Self-Knowledge Topic Index](priv/docs/INDEX.md): Compact topic index for bots, skills, channels, projects, workspaces, remote nodes, plugins/MCP, compaction, and configuration.
 
 ## Architecture & Contributor Reference
 

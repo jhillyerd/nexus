@@ -5,6 +5,7 @@ Use `read_skill("nexus", "<topic>.md")` to load a specific guide. Load only the 
 ## Topics
 
 - [bots.md](bots.md) — Providers, bot templates, per-thread frozen snapshots, toolsets, and chat-only bots.
+- [skills.md](skills.md) — Postgres and built-in skills (`read_skill`), bot assignment, bundled files, read-only script staging, and `SKILL.md` import/export.
 - [channels.md](channels.md) — Inter-bot DM channels (`bot_message`, `list_bots`), `allow_inbound`, hop limits, and archive/delete cascades.
 - [projects.md](projects.md) — Shared project workspaces (`projects/<slug>`), project briefs, plugin data partitioning, and archiving.
 - [workspaces.md](workspaces.md) — Local workspace tools (`bash`, `read_file`, `write_file`, `list_dir`), `thread` vs `bot` modes, `bwrap`/`nono` sandboxing, and network policies.

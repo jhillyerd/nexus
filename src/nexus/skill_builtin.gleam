@@ -27,7 +27,7 @@ pub const nexus_skill_name = "nexus"
 
 /// Tier 1 description for the built-in `"nexus"` skill.
 pub const nexus_skill_description =
-  "Self-knowledge guide for Nexus: bots, channels, projects, workspaces, remote nodes, plugins/MCP, compaction, and configuration."
+  "Self-knowledge guide for Nexus: bots, skills, channels, projects, workspaces, remote nodes, plugins/MCP, compaction, and configuration."
 
 /// Default `SkillSource` backed by this package's `priv/docs/` directory.
 pub fn builtin_source() -> SkillSource {
