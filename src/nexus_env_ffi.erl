@@ -53,7 +53,8 @@
 -define(DEFAULT_PATH, "/usr/local/bin:/usr/bin:/bin").
 -define(MAX_SYMLINK_HOPS, 40).
 
--export([resolve/1, is_executable/1, inherited_path/0, unique_id/0, open_port/5,
+-export([resolve/1, is_executable/1, inherited_path/0, unique_id/0,
+         with_skill_stage_lock/2, open_port/5,
          port_os_pid/1, cgroup_create/2, cgroup_cleanup/1, kill_tree/2,
          to_text_lossy/1, read_confined/3, write_confined/3,
          list_dir_confined/3, split_line/1, kill_group_marker/1,
@@ -99,6 +100,9 @@ inherited_path() ->
 
 unique_id() ->
     integer_to_binary(erlang:unique_integer([positive, monotonic])).
+
+with_skill_stage_lock(ThreadId, Fun) ->
+    global:trans({nexus_skill_stage, ThreadId}, Fun).
 
 executable(F) ->
     case file:read_file_info(F) of

@@ -3288,10 +3288,31 @@ fn case_skills_and_atomic_thread_skills(s: Store) -> Result(Nil, String) {
     sws2,
     sws1,
   ))
+  // Duplicate live SkillWorkspace for the same thread is refused
+  // (`workspace_skill_live`).
+  use _ <- result.try(expect_err(
+    "duplicate live skill workspace refused",
+    s.insert_workspace(store.StoredWorkspace(
+      id: "ws-skill-t-skills-dup",
+      kind: store.SkillWorkspace,
+      root: skill_root,
+      rel_path: "skills/t-skills-dup",
+      thread_id: Some("t-skills"),
+      bot_id: None,
+      project_slug: None,
+      created_at: now,
+      last_used_at: None,
+      deleted_at: None,
+    )),
+  ))
 
   use del_t_skills <- result.try(expect_ok(
     "delete_thread t-skills tombstones skill workspace",
     s.delete_thread("t-skills"),
+  ))
+  use _ <- result.try(expect_err(
+    "deleted t-skills no longer exists",
+    s.get_thread("t-skills"),
   ))
   use _ <- result.try(
     expect_eq(

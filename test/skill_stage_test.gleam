@@ -263,7 +263,64 @@ pub fn stage_thread_skills_materializes_permissions_restages_and_prunes_test() {
   simplifile.read(script_path) |> should.equal(Ok("#!/bin/sh\necho v2\n"))
   simplifile.is_file(ref_path) |> should.equal(Ok(False))
 
+  // Deleting the LAST bundled file cleans up the previously staged dir and
+  // returns Ok(None) so stale files do not linger on disk.
+  let assert Ok(True) = seam.delete_skill_file("sk1", "scripts/check.sh")
+  skill_stage.stage_thread_skills(deps, root, "t1", bindings)
+  |> should.equal(Ok(None))
+  simplifile.is_directory(staged_dir) |> should.equal(Ok(False))
+
   let _ = simplifile.delete(root)
+}
+
+pub fn stage_thread_skills_rejects_symlinked_staging_components_test() {
+  let root = fresh_root("symlink")
+  let outside = fresh_root("outside")
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  store_mock.ensure_fixture_bot(seam)
+  let now = 1_700_000_000
+
+  let summary = test_summary("t1", now)
+  let assert Ok(Nil) = seam.insert_thread(summary, "system")
+  let assert Ok(Nil) =
+    seam.insert_skill(skill.StoredSkill(
+      id: "sk1",
+      name: "deploy",
+      description: "Deploy",
+      body: "Body",
+      bot_count: 0,
+      created_at: now,
+      updated_at: now,
+    ))
+  let assert Ok(Nil) =
+    seam.upsert_skill_file(skill.StoredSkillFile(
+      skill_id: "sk1",
+      path: "scripts/check.sh",
+      content: "#!/bin/sh\necho hi\n",
+      executable: True,
+      updated_at: now,
+    ))
+
+  // Plant a symlink at <root>/skills/t1 pointing outside workspace_root.
+  let assert Ok(Nil) = simplifile.create_directory_all(root <> "/skills")
+  let assert Ok(Nil) =
+    simplifile.create_symlink(to: outside, from: root <> "/skills/t1")
+
+  let deps =
+    skill_stage.StageDeps(
+      ensure_skill_workspace: seam.ensure_skill_workspace,
+      list_skill_files: seam.list_skill_files,
+      now: fn() { now },
+    )
+  skill_stage.stage_thread_skills(deps, root, "t1", [
+    skill.ThreadSkill(name: "deploy", binding: skill.DbBinding(Some("sk1"))),
+  ])
+  |> should.be_error
+  simplifile.is_directory(outside <> "/deploy") |> should.equal(Ok(False))
+
+  let _ = simplifile.delete(root)
+  let _ = simplifile.delete(outside)
 }
 
 pub fn stage_thread_skills_fails_closed_when_workspace_register_fails_test() {

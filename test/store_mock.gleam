@@ -4030,12 +4030,24 @@ fn insert_workspace_checked(
           })
         _, _, _ -> False
       }
-      case path_taken, bot_live_taken, project_live_taken {
-        True, _, _ ->
+      let skill_live_taken = case ws.kind, ws.deleted_at, ws.thread_id {
+        store.SkillWorkspace, None, Some(tid) ->
+          workspaces
+          |> dict.values
+          |> list.any(fn(existing) {
+            existing.kind == store.SkillWorkspace
+            && existing.deleted_at == None
+            && existing.thread_id == Some(tid)
+          })
+        _, _, _ -> False
+      }
+      case path_taken, bot_live_taken, project_live_taken, skill_live_taken {
+        True, _, _, _ ->
           Error("duplicate workspace_path " <> ws.root <> "/" <> ws.rel_path)
-        False, True, _ -> Error("duplicate workspace_bot_live")
-        False, False, True -> Error("duplicate workspace_project_live")
-        False, False, False -> Ok(dict.insert(workspaces, ws.id, ws))
+        False, True, _, _ -> Error("duplicate workspace_bot_live")
+        False, False, True, _ -> Error("duplicate workspace_project_live")
+        False, False, False, True -> Error("duplicate workspace_skill_live")
+        False, False, False, False -> Ok(dict.insert(workspaces, ws.id, ws))
       }
     }
   }
