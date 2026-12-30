@@ -3014,8 +3014,13 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   color: var(--pico-muted-color); }
 #app .settings-editor textarea { resize: vertical; min-height: 4.5rem; flex: 0 0 auto; }
 #app .settings-editor textarea.bot-system-prompt { min-height: 7rem; }
+#app .mono-input { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--nexus-text-sm); line-height: 1.5; }
 #app .settings-editor h3.skill-sub-heading { margin: 0; font-size: var(--nexus-text-sm); font-weight: 500; text-transform: none; letter-spacing: normal; color: var(--pico-color); }
 #app .skill-files-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; }
+#app .skill-file-panel .row-controls button,
+#app .skill-file-new-panel .row-controls button { font-size: var(--nexus-text-sm); padding: .36rem .8rem; }
+#app #save-skill-file { background: var(--pico-primary-background); border-color: var(--pico-primary-border); color: var(--pico-primary-inverse); font-weight: 600; }
+#app #save-skill-file:hover:not(:disabled) { background: var(--pico-primary-hover-background); border-color: var(--pico-primary-hover-border); }
 #app .skill-file-item > .confirm-delete { padding: .45rem .7rem; border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent); }
 #app .skill-file-list { display: flex; flex-direction: column; border: 1px solid color-mix(in srgb, currentColor 15%, transparent); border-radius: 10px; overflow: hidden; }
 #app .skill-file-item + .skill-file-item { border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent); }

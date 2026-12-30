@@ -16657,6 +16657,8 @@ pub fn skills_panel_hardening_readonly_and_forms_test() {
     "<h3 class=\"skill-sub-heading\">Instructions (read-only)</h3>",
   )
   should_not_contain(ro_html, "<label>Instructions (read-only)</label>")
+  should_contain(ro_html, "class=\"badge\">read-only · built-in</span>")
+  should_not_contain(ro_html, "class=\"badge off\">read-only · built-in</span>")
   should_contain(ro_html, "aria-label=\"Skill instructions\"")
   should_contain(ro_html, "tabindex=\"0\"")
 
@@ -16669,11 +16671,13 @@ pub fn skills_panel_hardening_readonly_and_forms_test() {
   should_not_contain(add_html, "aria-label=\"New skill description\"")
   should_not_contain(add_html, "aria-label=\"New skill markdown instructions\"")
 
-  // 3. Edit skill + bundled files: aria-controls, field_error styling/wiring,
-  //    and inline delete confirmation (no immediate delete on first click).
+  // 3. Edit skill + bundled files: opening edit does not trigger a redundant
+  //    SkillsChanged reload, and bundled files expose aria-controls,
+  //    field_error styling/wiring, and inline delete confirmation.
   let editing =
     loaded
     |> step(ui.Settings(ui_settings.SkillEditToggled(editable.id)))
+  editing.skills_gen |> should.equal(loaded.skills_gen)
   let editing_with_files =
     editing
     |> step(
@@ -16691,6 +16695,13 @@ pub fn skills_panel_hardening_readonly_and_forms_test() {
     |> view_string
   should_contain(expanded_html, "aria-expanded=\"true\"")
   should_contain(expanded_html, "aria-controls=\"skill-file-editor\"")
+  should_contain(expanded_html, "class=\"badge ok\">+x</span>")
+  should_not_contain(expanded_html, "class=\"badge on\">+x</span>")
+  should_contain(
+    expanded_html,
+    "class=\"settings-add-btn\" id=\"add-skill-file\"",
+  )
+  should_not_contain(expanded_html, "class=\"secondary\"")
   should_contain(expanded_html, "class=\"checkbox-field\"")
   should_not_contain(expanded_html, "aria-label=\"Skill slug name\"")
 
@@ -16772,6 +16783,11 @@ pub fn skills_page_js_guards_nested_file_editor_and_confirm_delete_test() {
   should_contain(html, "rowToggle.focus();\n          rowToggle.click();")
   should_contain(html, ".skill-file-item")
   should_contain(html, ".skill-file-actions .ctl.danger-quiet")
+  should_contain(html, "#app .mono-input { font-family: ui-monospace")
+  should_contain(
+    html,
+    "#app #save-skill-file { background: var(--pico-primary-background);",
+  )
   should_contain(html, "#app .settings-editor h3.skill-sub-heading")
   should_contain(
     html,
