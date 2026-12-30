@@ -422,6 +422,7 @@ pub type Msg {
   )
   ListScheduleThreadsForArchive(
     schedule_id: String,
+    keep: Int,
     reply: Subject(Result(List(String), String)),
   )
   ListTimezoneNames(reply: Subject(Result(List(String), String)))
@@ -1061,9 +1062,9 @@ pub fn seam(store_actor: Subject(Msg)) -> store.Store {
         ReconcileStaleScheduleRuns(now, failure_limit, reply)
       })
     },
-    list_schedule_threads_for_archive: fn(schedule_id) {
+    list_schedule_threads_for_archive: fn(schedule_id, keep) {
       actor.call(store_actor, call_timeout_ms, fn(reply) {
-        ListScheduleThreadsForArchive(schedule_id, reply)
+        ListScheduleThreadsForArchive(schedule_id, keep, reply)
       })
     },
     list_timezone_names: fn() {
@@ -3388,9 +3389,9 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
       actor.continue(state)
     }
 
-    ListScheduleThreadsForArchive(schedule_id, reply) -> {
+    ListScheduleThreadsForArchive(schedule_id, keep, reply) -> {
       let result =
-        sql.list_schedule_threads_for_archive(state.db, schedule_id)
+        sql.list_schedule_threads_for_archive(state.db, schedule_id, keep)
         |> result.map(fn(returned) {
           list.map(returned.rows, fn(row) { row.id })
         })

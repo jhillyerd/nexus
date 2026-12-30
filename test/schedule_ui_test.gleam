@@ -106,10 +106,27 @@ pub fn schedules_form_defaults_timezone_and_previews_cron_test() {
   form1.timezone |> should.equal("America/New_York")
   form1.bot_id |> should.equal("b1")
 
-  // Async preview result updates form only when matching current expr & tz
-  let #(st1b, _, _) =
+  // Stale preview result for a different expr/tz is ignored
+  let #(st1_stale, _, _) =
     settings_schedules.update(
       st1,
+      settings_schedules.CronPreviewLoaded(
+        "*/5 * * * *",
+        "America/New_York",
+        Ok(["2026-05-02 00:05"]),
+      ),
+      None,
+      seam,
+      [b],
+      "America/New_York",
+    )
+  let assert Some(form1_stale) = st1_stale.form
+  form1_stale.cron_preview |> should.equal(Ok([]))
+
+  // Matching preview result updates form
+  let #(st1b, _, _) =
+    settings_schedules.update(
+      st1_stale,
       settings_schedules.CronPreviewLoaded(
         "0 9 * * *",
         "America/New_York",

@@ -501,7 +501,16 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
             Ok([]) ->
               case state.store.delete_bot(id) {
                 Error(error) -> {
-                  process.send(reply, Error(StoreFailed(error)))
+                  // Close the check-then-delete race window: if a schedule was
+                  // created between the pre-check and delete_bot, Postgres's
+                  // ON DELETE RESTRICT rejects the delete; re-checking here
+                  // surfaces the friendly ReferencedBySchedules (409) instead
+                  // of a raw StoreFailed (502).
+                  case state.store.list_schedule_names_for_bot(id) {
+                    Ok([_, ..] as names) ->
+                      process.send(reply, Error(ReferencedBySchedules(names)))
+                    _ -> process.send(reply, Error(StoreFailed(error)))
+                  }
                   actor.continue(state)
                 }
                 Ok(tombstoned) -> {

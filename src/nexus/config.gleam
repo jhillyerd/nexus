@@ -637,22 +637,26 @@ fn parse_env(
     65_536,
     min: 1024,
   ))
-  use schedule_max_concurrent <- result.try(optional_min_int(
+  use schedule_max_concurrent <- result.try(optional_int_range(
     get,
     "NEXUS_SCHEDULE_MAX_CONCURRENT",
     2,
     min: 1,
+    max: max_context_window,
   ))
-  use schedule_failure_limit <- result.try(optional_min_int(
+  use schedule_failure_limit <- result.try(optional_int_range(
     get,
     "NEXUS_SCHEDULE_FAILURE_LIMIT",
     5,
     min: 1,
+    max: max_context_window,
   ))
-  use schedule_once_grace_seconds <- result.try(optional_non_negative_int(
+  use schedule_once_grace_seconds <- result.try(optional_int_range(
     get,
     "NEXUS_SCHEDULE_ONCE_GRACE_SECONDS",
     3600,
+    min: 0,
+    max: max_context_window,
   ))
   use schedule_default_timezone <- result.try(optional_string_or(
     get,

@@ -441,6 +441,7 @@ pub type MockMsg {
   )
   ListScheduleThreadsForArchive(
     schedule_id: String,
+    keep: Int,
     reply: Subject(Result(List(String), String)),
   )
   ListTimezoneNames(reply: Subject(Result(List(String), String)))
@@ -932,8 +933,10 @@ pub fn seam(mock: Subject(MockMsg)) -> Store {
         ReconcileStaleScheduleRuns(now, failure_limit, r)
       })
     },
-    list_schedule_threads_for_archive: fn(schedule_id) {
-      call(mock, 5000, fn(r) { ListScheduleThreadsForArchive(schedule_id, r) })
+    list_schedule_threads_for_archive: fn(schedule_id, keep) {
+      call(mock, 5000, fn(r) {
+        ListScheduleThreadsForArchive(schedule_id, keep, r)
+      })
     },
     list_timezone_names: fn() { call(mock, 5000, ListTimezoneNames) },
     tz_local_parts: fn(epoch_s, tz) {
@@ -2682,88 +2685,107 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
           actor.continue(state)
         }
         True -> {
-          let now = timing.wall_now_s()
-          let threads =
-            dict.fold(state.threads, dict.new(), fn(acc, thread_id, stored) {
-              let updated = case stored.summary.meta.bot_id {
-                Some(bot_id) if bot_id == id ->
-                  Stored(
-                    ..stored,
-                    summary: store.StoredSummary(
-                      ..stored.summary,
-                      meta: thread.ThreadMeta(
-                        ..stored.summary.meta,
-                        bot_id: None,
-                      ),
-                    ),
-                  )
-                _ -> stored
-              }
-              dict.insert(acc, thread_id, updated)
-            })
-          let #(workspaces, tombstoned) =
-            dict.fold(state.workspaces, #(dict.new(), []), fn(acc, wid, ws) {
-              let #(map, list_acc) = acc
-              case ws.bot_id {
-                Some(bot_id) if bot_id == id -> {
-                  let referenced =
-                    state.threads
-                    |> dict.values
-                    |> list.any(fn(stored) {
-                      case stored.summary.workspaces {
-                        Some(tw) -> tw.workspace_id == wid
-                        None -> False
-                      }
-                    })
-                  case
-                    ws.kind == store.BotWorkspace
-                    && ws.deleted_at == None
-                    && !referenced
-                  {
-                    True -> #(
-                      dict.insert(
-                        map,
-                        wid,
-                        store.StoredWorkspace(
-                          ..ws,
-                          bot_id: None,
-                          deleted_at: Some(now),
+          let referenced =
+            state.schedules
+            |> dict.values
+            |> list.any(fn(s) { s.bot_id == id })
+          case referenced {
+            True -> {
+              process.send(
+                reply,
+                Error(
+                  "foreign key violation: bot "
+                  <> id
+                  <> " is referenced by schedule(s)",
+                ),
+              )
+              actor.continue(state)
+            }
+            False -> {
+              let now = timing.wall_now_s()
+              let threads =
+                dict.fold(state.threads, dict.new(), fn(acc, thread_id, stored) {
+                  let updated = case stored.summary.meta.bot_id {
+                    Some(bot_id) if bot_id == id ->
+                      Stored(
+                        ..stored,
+                        summary: store.StoredSummary(
+                          ..stored.summary,
+                          meta: thread.ThreadMeta(
+                            ..stored.summary.meta,
+                            bot_id: None,
+                          ),
                         ),
-                      ),
-                      [
-                        store.TombstonedWorkspace(
-                          id: ws.id,
-                          root: ws.root,
-                          rel_path: ws.rel_path,
-                        ),
-                        ..list_acc
-                      ],
-                    )
-                    False -> #(
-                      dict.insert(
-                        map,
-                        wid,
-                        store.StoredWorkspace(..ws, bot_id: None),
-                      ),
-                      list_acc,
-                    )
+                      )
+                    _ -> stored
                   }
-                }
-                _ -> #(dict.insert(map, wid, ws), list_acc)
-              }
-            })
-          let sorted =
-            list.sort(tombstoned, fn(a, b) { string.compare(a.id, b.id) })
-          process.send(reply, Ok(sorted))
-          actor.continue(
-            State(
-              ..state,
-              threads: threads,
-              workspaces: workspaces,
-              bots: dict.delete(state.bots, id),
-              events: [EvDeleteBot(id), ..state.events],
-            ),
-          )
+                  dict.insert(acc, thread_id, updated)
+                })
+              let #(workspaces, tombstoned) =
+                dict.fold(state.workspaces, #(dict.new(), []), fn(acc, wid, ws) {
+                  let #(map, list_acc) = acc
+                  case ws.bot_id {
+                    Some(bot_id) if bot_id == id -> {
+                      let referenced =
+                        state.threads
+                        |> dict.values
+                        |> list.any(fn(stored) {
+                          case stored.summary.workspaces {
+                            Some(tw) -> tw.workspace_id == wid
+                            None -> False
+                          }
+                        })
+                      case
+                        ws.kind == store.BotWorkspace
+                        && ws.deleted_at == None
+                        && !referenced
+                      {
+                        True -> #(
+                          dict.insert(
+                            map,
+                            wid,
+                            store.StoredWorkspace(
+                              ..ws,
+                              bot_id: None,
+                              deleted_at: Some(now),
+                            ),
+                          ),
+                          [
+                            store.TombstonedWorkspace(
+                              id: ws.id,
+                              root: ws.root,
+                              rel_path: ws.rel_path,
+                            ),
+                            ..list_acc
+                          ],
+                        )
+                        False -> #(
+                          dict.insert(
+                            map,
+                            wid,
+                            store.StoredWorkspace(..ws, bot_id: None),
+                          ),
+                          list_acc,
+                        )
+                      }
+                    }
+                    _ -> #(dict.insert(map, wid, ws), list_acc)
+                  }
+                })
+              let sorted =
+                list.sort(tombstoned, fn(a, b) { string.compare(a.id, b.id) })
+              process.send(reply, Ok(sorted))
+              actor.continue(
+                State(
+                  ..state,
+                  threads: threads,
+                  workspaces: workspaces,
+                  bots: dict.delete(state.bots, id),
+                  events: [EvDeleteBot(id), ..state.events],
+                ),
+              )
+            }
+          }
         }
       }
     }
@@ -4231,12 +4253,19 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
     }
 
     ClaimScheduleRun(tick_update, run, reply) -> {
-      case dict.has_key(state.schedule_runs, run.id) {
-        True -> {
+      case
+        dict.has_key(state.schedule_runs, run.id),
+        dict.has_key(state.schedules, run.schedule_id)
+      {
+        True, _ -> {
           process.send(reply, Error("duplicate schedule_run id " <> run.id))
           actor.continue(state)
         }
-        False -> {
+        _, False -> {
+          process.send(reply, Error("unknown schedule_id " <> run.schedule_id))
+          actor.continue(state)
+        }
+        False, True -> {
           let next_schedules = case tick_update {
             None -> state.schedules
             Some(upd) ->
@@ -4442,7 +4471,7 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
       )
     }
 
-    ListScheduleThreadsForArchive(schedule_id, reply) -> {
+    ListScheduleThreadsForArchive(schedule_id, keep, reply) -> {
       let ids =
         state.threads
         |> dict.values
@@ -4459,21 +4488,14 @@ fn handle(state: State, msg: MockMsg) -> actor.Next(State, MockMsg) {
           }
         })
         |> list.map(fn(stored) { stored.summary.id })
+        |> list.drop(keep)
+        |> list.take(100)
       process.send(reply, Ok(ids))
       actor.continue(state)
     }
 
     ListTimezoneNames(reply) -> {
-      process.send(
-        reply,
-        Ok([
-          "America/Los_Angeles",
-          "America/New_York",
-          "Asia/Tokyo",
-          "Europe/London",
-          "UTC",
-        ]),
-      )
+      process.send(reply, Ok(["UTC"]))
       actor.continue(state)
     }
 
@@ -4617,6 +4639,7 @@ fn never_used(summary: StoredSummary, cutoff_s: Int) -> Bool {
   empty
   && summary.meta.title_source == thread.AutoTitle
   && !summary.meta.pinned
+  && option.is_none(summary.meta.schedule_id)
   && summary.last_active_at < cutoff_s
 }
 

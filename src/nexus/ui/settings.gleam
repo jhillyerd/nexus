@@ -1244,7 +1244,13 @@ pub fn clear_status(state: State) -> State {
     skill_file_executable_draft: False,
     skill_file_error: None,
     skill_file_confirm: None,
-    schedules: settings_schedules.initial(),
+    schedules: settings_schedules.State(
+      ..state.schedules,
+      status: None,
+      error: None,
+      form: None,
+      confirm_delete: None,
+    ),
   )
 }
 
@@ -1422,7 +1428,11 @@ fn stand_down_forms(state: State) -> State {
     skill_file_executable_draft: False,
     skill_file_error: None,
     skill_file_confirm: None,
-    schedules: settings_schedules.initial(),
+    schedules: settings_schedules.State(
+      ..state.schedules,
+      form: None,
+      confirm_delete: None,
+    ),
   )
 }
 
@@ -6106,7 +6116,9 @@ pub fn view(
       nav_count(bots_seen, bot_list),
       nav_count(projects_seen, project_list),
       nav_count(skills_seen, skill_list),
-      case state.schedules.loaded {
+      case
+        state.schedules.loaded && option.is_none(state.schedules.load_error)
+      {
         True -> Some(list.length(state.schedules.schedules))
         False -> None
       },

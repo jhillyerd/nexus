@@ -2142,11 +2142,27 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               model.default_timezone,
             )
           let next_settings =
-            ui_settings.State(..model.settings, schedules: next_sch)
+            ui_settings.State(
+              ..model.settings,
+              schedules: next_sch,
+              dialog_dirty: settings_schedules.is_dirty(next_sch),
+            )
           let mapped_eff =
             effect.map(sch_eff, fn(m) { Settings(ui_settings.SchedulesMsg(m)) })
+          let delete_sync_eff = case sub_msg {
+            settings_schedules.Deleted(deleted_id, Ok(Nil)) -> [
+              effect.from(fn(_dispatch) {
+                thread_registry.schedule_deleted(model.registry, deleted_id)
+              }),
+              threads_effect(model),
+            ]
+            _ -> []
+          }
           case open_tid {
-            None -> #(Model(..model, settings: next_settings), mapped_eff)
+            None -> #(
+              Model(..model, settings: next_settings),
+              effect.batch([mapped_eff, ..delete_sync_eff]),
+            )
             Some(tid) -> {
               let closed =
                 Model(
@@ -2155,7 +2171,10 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
                   settings: ui_settings.clear_status(next_settings),
                 )
               let #(selected_model, select_eff) = update(closed, Select(tid))
-              #(selected_model, effect.batch([mapped_eff, select_eff]))
+              #(
+                selected_model,
+                effect.batch([mapped_eff, select_eff, ..delete_sync_eff]),
+              )
             }
           }
         }

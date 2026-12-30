@@ -4861,7 +4861,8 @@ pub type ListScheduleThreadsForArchiveRow {
   ListScheduleThreadsForArchiveRow(id: String)
 }
 
-/// Non-archived threads created by a schedule, newest first (for auto-archive retention).
+/// Non-archived threads created by a schedule beyond the newest $2 retained
+/// runs, bounded to a batch of 100 rows per pass (for auto-archive retention).
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -4869,21 +4870,26 @@ pub type ListScheduleThreadsForArchiveRow {
 pub fn list_schedule_threads_for_archive(
   db: pog.Connection,
   schedule_id: String,
+  arg_2: Int,
 ) -> Result(pog.Returned(ListScheduleThreadsForArchiveRow), pog.QueryError) {
   let decoder = {
     use id <- decode.field(0, decode.string)
     decode.success(ListScheduleThreadsForArchiveRow(id:))
   }
 
-  "-- Non-archived threads created by a schedule, newest first (for auto-archive retention).
+  "-- Non-archived threads created by a schedule beyond the newest $2 retained
+-- runs, bounded to a batch of 100 rows per pass (for auto-archive retention).
 select id
 from thread
 where schedule_id = $1
   and archived_at is null
 order by created_at desc, id desc
+offset $2::int
+limit 100
 "
   |> pog.query
   |> pog.parameter(pog.text(schedule_id))
+  |> pog.parameter(pog.int(arg_2))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -6984,6 +6990,8 @@ pub fn update_schedule_run_thread(
 update schedule_run
 set thread_id = $2
 where id = $1
+  and status = 'running'
+  and thread_id is null
 "
   |> pog.query
   |> pog.parameter(pog.text(id))

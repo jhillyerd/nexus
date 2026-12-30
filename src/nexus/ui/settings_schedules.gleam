@@ -47,7 +47,15 @@ pub type ScheduleForm {
     enabled: Bool,
     cron_preview: Result(List(String), String),
     form_error: Option(String),
+    dirty: Bool,
   )
+}
+
+pub fn is_dirty(state: State) -> Bool {
+  case state.form {
+    Some(form) -> form.dirty
+    None -> False
+  }
 }
 
 pub type State {
@@ -126,7 +134,10 @@ pub fn load_effect(
   schedules: Option(Subject(schedule_registry.Msg)),
 ) -> Effect(Msg) {
   case schedules {
-    None -> effect.none()
+    None ->
+      effect.from(fn(dispatch) {
+        dispatch(Loaded(Error("scheduler is not enabled")))
+      })
     Some(reg) ->
       effect.from(fn(dispatch) {
         let res = case
@@ -160,21 +171,31 @@ pub fn update(
   case msg {
     LoadRequested -> #(state, load_effect(schedules_reg), None)
 
-    Loaded(Ok(#(items, tzs, active))) -> #(
-      State(
-        ..state,
-        schedules: items,
-        loaded: True,
-        load_error: None,
-        timezones: case tzs {
-          [] -> ["UTC"]
-          xs -> xs
-        },
-        active_ids: active,
-      ),
-      effect.none(),
-      None,
-    )
+    Loaded(Ok(#(items, tzs, active))) -> {
+      let poll_eff = case active {
+        [] -> effect.none()
+        [_, ..] ->
+          effect.from(fn(dispatch) {
+            process.sleep(2000)
+            dispatch(LoadRequested)
+          })
+      }
+      #(
+        State(
+          ..state,
+          schedules: items,
+          loaded: True,
+          load_error: None,
+          timezones: case tzs {
+            [] -> ["UTC"]
+            xs -> xs
+          },
+          active_ids: active,
+        ),
+        poll_eff,
+        None,
+      )
+    }
 
     Loaded(Error(err)) -> #(
       State(..state, loaded: True, load_error: Some(err)),
@@ -209,6 +230,7 @@ pub fn update(
           enabled: True,
           cron_preview: Ok([]),
           form_error: None,
+          dirty: False,
         )
       #(
         State(..state, form: Some(form), confirm_delete: None, error: None),
@@ -253,6 +275,7 @@ pub fn update(
           enabled: sch.enabled,
           cron_preview: Ok([]),
           form_error: None,
+          dirty: False,
         )
       #(
         State(..state, form: Some(form), confirm_delete: None, error: None),
@@ -264,34 +287,40 @@ pub fn update(
     CloseForm -> #(State(..state, form: None), effect.none(), None)
 
     FormNameChanged(v) -> #(
-      map_form(state, fn(f) { ScheduleForm(..f, name: v, form_error: None) }),
+      map_form(state, fn(f) {
+        ScheduleForm(..f, name: v, form_error: None, dirty: True)
+      }),
       effect.none(),
       None,
     )
 
     FormBotChanged(v) -> #(
-      map_form(state, fn(f) { ScheduleForm(..f, bot_id: v, form_error: None) }),
+      map_form(state, fn(f) {
+        ScheduleForm(..f, bot_id: v, form_error: None, dirty: True)
+      }),
       effect.none(),
       None,
     )
 
     FormProjectChanged(v) -> #(
       map_form(state, fn(f) {
-        ScheduleForm(..f, project_slug: v, form_error: None)
+        ScheduleForm(..f, project_slug: v, form_error: None, dirty: True)
       }),
       effect.none(),
       None,
     )
 
     FormPromptChanged(v) -> #(
-      map_form(state, fn(f) { ScheduleForm(..f, prompt: v, form_error: None) }),
+      map_form(state, fn(f) {
+        ScheduleForm(..f, prompt: v, form_error: None, dirty: True)
+      }),
       effect.none(),
       None,
     )
 
     FormTriggerKindChanged(v) -> #(
       map_form(state, fn(f) {
-        ScheduleForm(..f, trigger_kind: v, form_error: None)
+        ScheduleForm(..f, trigger_kind: v, form_error: None, dirty: True)
       }),
       effect.none(),
       None,
@@ -300,7 +329,7 @@ pub fn update(
     FormCronChanged(v) -> {
       let next =
         map_form(state, fn(f) {
-          ScheduleForm(..f, cron_expr: v, form_error: None)
+          ScheduleForm(..f, cron_expr: v, form_error: None, dirty: True)
         })
       let eff = case next.form {
         Some(f) -> cron_preview_effect(v, f.timezone, persistence)
@@ -311,7 +340,7 @@ pub fn update(
 
     FormRunAtChanged(v) -> #(
       map_form(state, fn(f) {
-        ScheduleForm(..f, run_at_local: v, form_error: None)
+        ScheduleForm(..f, run_at_local: v, form_error: None, dirty: True)
       }),
       effect.none(),
       None,
@@ -320,7 +349,7 @@ pub fn update(
     FormTimezoneChanged(v) -> {
       let next =
         map_form(state, fn(f) {
-          ScheduleForm(..f, timezone: v, form_error: None)
+          ScheduleForm(..f, timezone: v, form_error: None, dirty: True)
         })
       let eff = case next.form {
         Some(f) -> cron_preview_effect(f.cron_expr, v, persistence)
@@ -342,7 +371,7 @@ pub fn update(
 
     FormThreadModeChanged(v) -> #(
       map_form(state, fn(f) {
-        ScheduleForm(..f, thread_mode: v, form_error: None)
+        ScheduleForm(..f, thread_mode: v, form_error: None, dirty: True)
       }),
       effect.none(),
       None,
@@ -350,14 +379,16 @@ pub fn update(
 
     FormAutoArchiveChanged(v) -> #(
       map_form(state, fn(f) {
-        ScheduleForm(..f, auto_archive: v, form_error: None)
+        ScheduleForm(..f, auto_archive: v, form_error: None, dirty: True)
       }),
       effect.none(),
       None,
     )
 
     FormEnabledChanged(v) -> #(
-      map_form(state, fn(f) { ScheduleForm(..f, enabled: v, form_error: None) }),
+      map_form(state, fn(f) {
+        ScheduleForm(..f, enabled: v, form_error: None, dirty: True)
+      }),
       effect.none(),
       None,
     )
@@ -662,7 +693,7 @@ pub fn view(
 ) -> Element(Msg) {
   html.section(
     [
-      attr.id("panel-schedules"),
+      attr.id("schedules-panel"),
       attr.class("settings-panel"),
       attr.role("tabpanel"),
       attr.aria("labelledby", "tab-schedules"),
@@ -679,6 +710,15 @@ pub fn view(
           ]),
         ]),
         html.div([attr.class("settings-section-actions")], [
+          html.button(
+            [
+              attr.type_("button"),
+              attr.class("secondary outline sm"),
+              attr.disabled(state.busy),
+              event.on_click(LoadRequested),
+            ],
+            [html.text("Refresh")],
+          ),
           html.button(
             [
               attr.type_("button"),
@@ -724,13 +764,17 @@ pub fn view(
           view_form(form, bots, projects, state.timezones, state.busy)
         None -> element.none()
       },
-      case state.loaded, state.load_error, state.schedules {
-        False, _, _ ->
-          html.p([attr.class("muted")], [html.text("Loading schedules…")])
-        True, Some(err), [] ->
+      case state.load_error {
+        Some(err) ->
           html.div([attr.class("note err"), attr.role("alert")], [
             html.text("Could not load schedules: " <> err),
           ])
+        None -> element.none()
+      },
+      case state.loaded, state.load_error, state.schedules {
+        False, _, _ ->
+          html.p([attr.class("muted")], [html.text("Loading schedules…")])
+        True, Some(_), [] -> element.none()
         True, _, [] ->
           html.p([attr.class("muted")], [
             html.text(

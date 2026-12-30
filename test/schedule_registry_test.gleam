@@ -712,8 +712,14 @@ pub fn persistent_thread_reuse_recreation_and_busy_skip_test() {
     |> actor.on_message(fn(state, msg) {
       let #(tid_sub, archived) = state
       case msg {
-        SetThread(tid, sub) -> actor.continue(#(Some(#(tid, sub)), False))
-        SetArchivedFlag(a) -> actor.continue(#(tid_sub, a))
+        SetThread(tid, sub, reply) -> {
+          process.send(reply, Nil)
+          actor.continue(#(Some(#(tid, sub)), False))
+        }
+        SetArchivedFlag(a, reply) -> {
+          process.send(reply, Nil)
+          actor.continue(#(tid_sub, a))
+        }
         LookupThread(wanted, reply) -> {
           let res = case tid_sub {
             Some(#(tid, sub)) if tid == wanted -> Some(#(sub, archived))
@@ -742,7 +748,7 @@ pub fn persistent_thread_reuse_recreation_and_busy_skip_test() {
           process.send(titles, title)
           let tid = "tp-" <> int.to_string(next_id())
           let sub = start_fake_thread(tid, SucceedNow, received)
-          process.send(tracker, SetThread(tid, sub))
+          actor.call(tracker, 1000, fn(r) { SetThread(tid, sub, r) })
           Ok(#(tid, sub))
         },
         get_thread: fn(tid) {
@@ -797,7 +803,7 @@ pub fn persistent_thread_reuse_recreation_and_busy_skip_test() {
   run2.thread_id |> should.equal(Some("tp-1"))
 
   // Archive tp-1 -> Run 3 silently creates tp-2 and rebinds persistent_thread_id
-  process.send(tracker, SetArchivedFlag(True))
+  actor.call(tracker, 1000, fn(r) { SetArchivedFlag(True, r) })
   let assert Ok(r3) = schedule_registry.run_now(reg, sch.id)
   wait_until(40, fn() {
     case schedule_registry.list_runs(reg, sch.id, 10) {
@@ -812,7 +818,7 @@ pub fn persistent_thread_reuse_recreation_and_busy_skip_test() {
 
   // Busy persistent thread -> Skipped without incrementing consecutive_failures
   let busy_sub = start_fake_thread("tp-2", RespondBusy, received)
-  process.send(tracker, SetThread("tp-2", busy_sub))
+  actor.call(tracker, 1000, fn(r) { SetThread("tp-2", busy_sub, r) })
   let assert Ok(r4) = schedule_registry.run_now(reg, sch.id)
   wait_until(40, fn() {
     case schedule_registry.list_runs(reg, sch.id, 10) {
@@ -826,8 +832,8 @@ pub fn persistent_thread_reuse_recreation_and_busy_skip_test() {
 }
 
 type TrackerMsg {
-  SetThread(String, Subject(thread.Msg))
-  SetArchivedFlag(Bool)
+  SetThread(String, Subject(thread.Msg), Subject(Nil))
+  SetArchivedFlag(Bool, Subject(Nil))
   LookupThread(String, Subject(option.Option(#(Subject(thread.Msg), Bool))))
 }
 
@@ -849,7 +855,10 @@ pub fn consecutive_failures_auto_pause_and_reset_test() {
           process.send(reply, behavior)
           actor.continue(behavior)
         }
-        SetBehavior(next) -> actor.continue(next)
+        SetBehavior(next, reply) -> {
+          process.send(reply, Nil)
+          actor.continue(next)
+        }
       }
     })
     |> actor.start
@@ -894,7 +903,7 @@ pub fn consecutive_failures_auto_pause_and_reset_test() {
     )
 
   // Manual stop: marks run Failed ("stopped by user"), does NOT bump consecutive_failures
-  process.send(mode_sub, SetBehavior(StopNow))
+  actor.call(mode_sub, 1000, fn(r) { SetBehavior(StopNow, r) })
   let assert Ok(r_stop) = schedule_registry.run_now(reg, sch.id)
   wait_until(40, fn() {
     case schedule_registry.list_runs(reg, sch.id, 10) {
@@ -909,7 +918,7 @@ pub fn consecutive_failures_auto_pause_and_reset_test() {
   after_stop.enabled |> should.be_true
 
   // Failure 1 -> consecutive_failures = 1, still enabled
-  process.send(mode_sub, SetBehavior(FailNow("provider 503")))
+  actor.call(mode_sub, 1000, fn(r) { SetBehavior(FailNow("provider 503"), r) })
   let assert Ok(r1) = schedule_registry.run_now(reg, sch.id)
   wait_until(40, fn() {
     case schedule_registry.list_runs(reg, sch.id, 10) {
@@ -948,7 +957,7 @@ pub fn consecutive_failures_auto_pause_and_reset_test() {
 
 type ModeMsg {
   GetBehavior(Subject(FakeBehavior))
-  SetBehavior(FakeBehavior)
+  SetBehavior(FakeBehavior, Subject(Nil))
 }
 
 // ---------------------------------------------------------------------------

@@ -321,6 +321,10 @@ pub type Msg {
   /// never call each other. No store write (the FK's SET NULL already
   /// fixed every row inside the delete itself).
   BotDeleted(id: String, reply: Subject(Nil))
+  /// A schedule was deleted (`docs/plans/scheduled-tasks.md`): scrub its
+  /// provenance pointer from live records (`meta.schedule_id` + `spec.schedule_id`)
+  /// and dormant summaries, mirroring `thread.schedule_id ON DELETE SET NULL`.
+  ScheduleDeleted(id: String, reply: Subject(Nil))
   /// A project was soft-deleted (`docs/plans/projects.md`, Phase 2):
   /// sync live + dormant `ThreadMeta` (`archived = True`, `pinned = False`,
   /// `read_only = True`), detach `workspaces`, notify live actors with
@@ -2554,6 +2558,33 @@ fn handle_rest(state: State, msg: Msg) -> actor.Next(State, Msg) {
           }
         }
       }
+    }
+
+    ScheduleDeleted(id, reply) -> {
+      let scrub_meta = fn(meta: thread.ThreadMeta) -> thread.ThreadMeta {
+        case meta.schedule_id {
+          Some(sid) if sid == id -> thread.ThreadMeta(..meta, schedule_id: None)
+          _ -> meta
+        }
+      }
+      let threads =
+        dict.map_values(state.threads, fn(_, record) {
+          case record.meta.schedule_id {
+            Some(sid) if sid == id ->
+              Record(
+                ..record,
+                meta: thread.ThreadMeta(..record.meta, schedule_id: None),
+                spec: thread.ThreadSpec(..record.spec, schedule_id: None),
+              )
+            _ -> record
+          }
+        })
+      let dormant =
+        dict.map_values(state.dormant, fn(_, summary) {
+          store.StoredSummary(..summary, meta: scrub_meta(summary.meta))
+        })
+      process.send(reply, Nil)
+      actor.continue(State(..state, threads: threads, dormant: dormant))
     }
 
     BotDeleted(id, reply) -> {
@@ -5542,6 +5573,12 @@ pub fn delete_thread(registry: Subject(Msg), id: String) -> Bool {
 /// ON DELETE SET NULL and bot_id rides no query but insert_thread.
 pub fn bot_deleted(registry: Subject(Msg), id: String) -> Nil {
   actor.call(registry, 5000, fn(reply) { BotDeleted(id:, reply:) })
+}
+
+/// A schedule was deleted: scrub its provenance pointer from live and dormant
+/// thread summaries (mirroring `thread.schedule_id ON DELETE SET NULL`).
+pub fn schedule_deleted(registry: Subject(Msg), id: String) -> Nil {
+  actor.call(registry, 5000, fn(reply) { ScheduleDeleted(id:, reply:) })
 }
 
 /// Bot-to-bot delivery (bots P3c, #97): the client ask the `bot_message`

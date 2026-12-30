@@ -17,6 +17,9 @@ import gleam/string
 /// Maximum length (in graphemes) of a schedule display name.
 pub const max_name_length = 120
 
+/// Maximum PostgreSQL `int4` value for `auto_archive_after_runs`.
+pub const max_auto_archive_runs = 2_147_483_647
+
 /// How a schedule triggers.
 pub type Trigger {
   /// Standard 5-field cron expression (`minute hour dom month dow`).
@@ -211,13 +214,13 @@ pub fn validate_prompt(prompt: String) -> Result(String, ScheduleError) {
   }
 }
 
-/// Validate an optional auto-archive retention count (`>= 1` when set).
+/// Validate an optional auto-archive retention count (`1..2_147_483_647` when set).
 pub fn validate_auto_archive(
   runs: Option(Int),
 ) -> Result(Option(Int), ScheduleError) {
   case runs {
     None -> Ok(None)
-    Some(n) if n >= 1 -> Ok(Some(n))
+    Some(n) if n >= 1 && n <= max_auto_archive_runs -> Ok(Some(n))
     Some(_) -> Error(InvalidAutoArchive)
   }
 }

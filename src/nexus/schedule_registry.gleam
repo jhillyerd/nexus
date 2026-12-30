@@ -8,6 +8,8 @@
 //// bot/project existence checks) arrive as injected closures so offline actor
 //// tests stay 100% network- and database-free.
 
+import gleam/bit_array
+import gleam/crypto
 import gleam/dict.{type Dict}
 import gleam/erlang/process.{type Monitor, type Pid, type Subject}
 import gleam/int
@@ -208,6 +210,17 @@ pub fn start(
         xs -> xs
       }
       let tz_set = set.from_list(tz_list)
+      use Nil <- result.try(
+        case set.contains(tz_set, cfg.schedule_default_timezone) {
+          True -> Ok(Nil)
+          False ->
+            Error(
+              "invalid NEXUS_SCHEDULE_DEFAULT_TIMEZONE '"
+              <> cfg.schedule_default_timezone
+              <> "': not a known IANA timezone",
+            )
+        },
+      )
       // Boot reconciliation step 1: mark stale 'running' rows failed,
       // increment consecutive_failures, auto-pause at failure_limit.
       use stale_count <- result.try(
@@ -881,16 +894,18 @@ fn execute_run(
         Ok(None) ->
           case hooks.create_thread(sch, sch.name) {
             Error(err) -> Error(err)
-            Ok(#(new_tid, sub)) -> {
+            Ok(#(new_tid, sub)) ->
               case
-                persistence.update_schedule_persistent_thread(
-                  sch.id,
-                  Some(new_tid),
-                  hooks.now_s(),
-                )
+                retry_once(fn() {
+                  persistence.update_schedule_persistent_thread(
+                    sch.id,
+                    Some(new_tid),
+                    hooks.now_s(),
+                  )
+                })
               {
-                Ok(_) -> Nil
-                Error(err) ->
+                Ok(_) -> Ok(#(new_tid, sub, Some(new_tid)))
+                Error(err) -> {
                   log.warn(
                     "schedule_registry",
                     "failed to persist schedule persistent_thread_id",
@@ -900,9 +915,9 @@ fn execute_run(
                       log.str("error", err),
                     ],
                   )
+                  Error("failed to persist persistent thread link: " <> err)
+                }
               }
-              Ok(#(new_tid, sub, Some(new_tid)))
-            }
           }
       }
     }
@@ -910,38 +925,59 @@ fn execute_run(
 
   case thread_res {
     Error(reason) -> #(RunFailed(reason), None)
-    Ok(#(thread_id, thread_sub, new_persistent_tid)) -> {
-      let _ = persistence.update_schedule_run_thread(run_id, thread_id)
-      // Join, monitor thread actor, deliver prompt with author = Some("schedule"),
-      // and wait for terminal event.
-      let events_sub = process.new_subject()
-      let thread_mon = case process.subject_owner(thread_sub) {
-        Ok(owner_pid) -> Some(process.monitor(owner_pid))
-        Error(_) -> None
-      }
-      process.send(thread_sub, thread.Join(events_sub, 1))
-      let send_res =
-        rescue.rescue(fn() {
-          actor.call(thread_sub, 5000, fn(reply) {
-            thread.Send(sch.prompt, Some("schedule"), 0, reply)
-          })
+    Ok(#(thread_id, thread_sub, new_persistent_tid)) ->
+      case
+        retry_once(fn() {
+          persistence.update_schedule_run_thread(run_id, thread_id)
         })
-      let outcome = case send_res {
-        Error(_) -> RunFailed("thread actor unavailable")
-        Ok(thread.Busy) -> RunSkipped("thread busy with active turn")
-        Ok(thread.Refused(reason)) -> RunFailed(reason)
-        Ok(thread.Sent) -> wait_for_turn_end(events_sub, thread_mon)
+      {
+        Error(err) -> {
+          log.warn(
+            "schedule_registry",
+            "failed to attach thread_id to schedule_run",
+            [
+              log.str("run_id", run_id),
+              log.str("thread_id", thread_id),
+              log.str("error", err),
+            ],
+          )
+          #(
+            RunFailed("failed to attach thread to run record: " <> err),
+            new_persistent_tid,
+          )
+        }
+        Ok(_) -> {
+          // Join, monitor thread actor, deliver prompt with author = Some("schedule"),
+          // and wait for terminal event.
+          let events_sub = process.new_subject()
+          let thread_mon = case process.subject_owner(thread_sub) {
+            Ok(owner_pid) -> Some(process.monitor(owner_pid))
+            Error(_) -> None
+          }
+          process.send(thread_sub, thread.Join(events_sub, 1))
+          let send_res =
+            rescue.rescue(fn() {
+              actor.call(thread_sub, 5000, fn(reply) {
+                thread.Send(sch.prompt, Some("schedule"), 0, reply)
+              })
+            })
+          let outcome = case send_res {
+            Error(_) -> RunFailed("thread actor unavailable")
+            Ok(thread.Busy) -> RunSkipped("thread busy with active turn")
+            Ok(thread.Refused(reason)) -> RunFailed(reason)
+            Ok(thread.Sent) -> wait_for_turn_end(events_sub, thread_mon)
+          }
+          let _ =
+            rescue.rescue(fn() {
+              process.send(thread_sub, thread.Leave(events_sub))
+            })
+          case thread_mon {
+            Some(m) -> process.demonitor_process(m)
+            None -> Nil
+          }
+          #(outcome, new_persistent_tid)
+        }
       }
-      let _ =
-        rescue.rescue(fn() {
-          process.send(thread_sub, thread.Leave(events_sub))
-        })
-      case thread_mon {
-        Some(m) -> process.demonitor_process(m)
-        None -> Nil
-      }
-      #(outcome, new_persistent_tid)
-    }
   }
 }
 
@@ -1011,14 +1047,14 @@ fn handle_run_finished(
                   next_run_at: sch.next_run_at,
                   updated_at: now,
                 )
-              let _ =
-                state.store.finish_schedule_run(
-                  run_id,
-                  Succeeded,
-                  now,
-                  None,
-                  Some(upd),
-                )
+              persist_finish(
+                state.store,
+                run_id,
+                Succeeded,
+                now,
+                None,
+                Some(upd),
+              )
               // Per-run auto-archive retention (async so registry never blocks).
               case sch.thread_mode, sch.auto_archive_after_runs {
                 PerRun, Some(keep) ->
@@ -1040,25 +1076,25 @@ fn handle_run_finished(
               dict.insert(state.schedules, sch.id, updated)
             }
             RunStopped -> {
-              let _ =
-                state.store.finish_schedule_run(
-                  run_id,
-                  Failed,
-                  now,
-                  Some("stopped by user"),
-                  None,
-                )
+              persist_finish(
+                state.store,
+                run_id,
+                Failed,
+                now,
+                Some("stopped by user"),
+                None,
+              )
               dict.insert(state.schedules, sch.id, sch)
             }
             RunSkipped(reason) -> {
-              let _ =
-                state.store.finish_schedule_run(
-                  run_id,
-                  Skipped,
-                  now,
-                  Some(reason),
-                  None,
-                )
+              persist_finish(
+                state.store,
+                run_id,
+                Skipped,
+                now,
+                Some(reason),
+                None,
+              )
               dict.insert(state.schedules, sch.id, sch)
             }
             RunFailed(reason) -> {
@@ -1092,14 +1128,14 @@ fn handle_run_finished(
                   next_run_at: next_run,
                   updated_at: now,
                 )
-              let _ =
-                state.store.finish_schedule_run(
-                  run_id,
-                  Failed,
-                  now,
-                  Some(reason),
-                  Some(upd),
-                )
+              persist_finish(
+                state.store,
+                run_id,
+                Failed,
+                now,
+                Some(reason),
+                Some(upd),
+              )
               let updated =
                 Schedule(
                   ..sch,
@@ -1129,18 +1165,52 @@ fn spawn_auto_archive(
 ) -> Nil {
   let _ =
     process.spawn_unlinked(fn() {
-      case persistence.list_schedule_threads_for_archive(schedule_id) {
+      case persistence.list_schedule_threads_for_archive(schedule_id, keep) {
         Error(_) -> Nil
-        Ok(thread_ids) -> {
-          let to_archive = list.drop(thread_ids, keep)
+        Ok(to_archive) ->
           list.each(to_archive, fn(tid) {
             let _ = archive_thread(tid)
             Nil
           })
-        }
       }
     })
   Nil
+}
+
+fn retry_once(op: fn() -> Result(a, String)) -> Result(a, String) {
+  case op() {
+    Ok(val) -> Ok(val)
+    Error(_) -> op()
+  }
+}
+
+fn persist_finish(
+  persistence: Store,
+  run_id: String,
+  status: schedule.RunStatus,
+  now: Int,
+  error: Option(String),
+  schedule_update: Option(store.ScheduleRunOutcomeUpdate),
+) -> Nil {
+  case
+    retry_once(fn() {
+      persistence.finish_schedule_run(
+        run_id,
+        status,
+        now,
+        error,
+        schedule_update,
+      )
+    })
+  {
+    Ok(_) -> Nil
+    Error(err) ->
+      log.error(
+        "schedule_registry",
+        "failed to persist schedule_run completion",
+        [log.str("run_id", run_id), log.str("error", err)],
+      )
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1423,7 +1493,11 @@ fn max_schedule_counter(rows: List(Schedule)) -> Int {
 }
 
 fn mint_run_id(now: Int, counter: Int) -> String {
-  "sr" <> int.to_string(now) <> "-" <> int.to_string(counter)
+  let rand =
+    crypto.strong_random_bytes(4)
+    |> bit_array.base16_encode
+    |> string.lowercase
+  "sr" <> int.to_string(now) <> "-" <> int.to_string(counter) <> "-" <> rand
 }
 
 fn find_active_by_run_id(

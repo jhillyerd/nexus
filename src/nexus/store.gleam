@@ -883,9 +883,9 @@ pub type Store {
     /// failed, increment affected schedules' `consecutive_failures`, and
     /// auto-pause any enabled schedule reaching `failure_limit`.
     reconcile_stale_schedule_runs: fn(Int, Int) -> Result(Int, StoreError),
-    /// Non-archived threads created by `schedule_id`, newest first (for
-    /// `per_run` auto-archive retention).
-    list_schedule_threads_for_archive: fn(String) ->
+    /// Non-archived threads created by `schedule_id` past the newest `keep`
+    /// runs (bounded batch of 100, for `per_run` auto-archive retention).
+    list_schedule_threads_for_archive: fn(String, Int) ->
       Result(List(String), StoreError),
     /// Valid IANA timezone names from Postgres `pg_timezone_names`.
     list_timezone_names: fn() -> Result(List(String), StoreError),
