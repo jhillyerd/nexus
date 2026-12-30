@@ -612,6 +612,7 @@ pub type State {
     skill_file_content_draft: String,
     skill_file_executable_draft: Bool,
     skill_file_error: Option(String),
+    skill_file_confirm: Option(String),
   )
 }
 
@@ -1032,7 +1033,9 @@ pub type Msg {
     skill_id: String,
     result: Result(SkillFileView, skill_registry.RegistryError),
   )
-  SkillFileDeleteClicked(skill_id: String, path: String)
+  SkillFileDeleteRequested(path: String)
+  SkillFileDeleteCancelled
+  SkillFileDeleteConfirmed(skill_id: String, path: String)
   SkillFileDeleted(
     skill_id: String,
     path: String,
@@ -1196,6 +1199,7 @@ pub fn init_for(role: auth.Role) -> State {
     skill_file_content_draft: "",
     skill_file_executable_draft: False,
     skill_file_error: None,
+    skill_file_confirm: None,
   )
 }
 
@@ -1231,6 +1235,7 @@ pub fn clear_status(state: State) -> State {
     skill_file_content_draft: "",
     skill_file_executable_draft: False,
     skill_file_error: None,
+    skill_file_confirm: None,
   )
 }
 
@@ -1407,6 +1412,7 @@ fn stand_down_forms(state: State) -> State {
     skill_file_content_draft: "",
     skill_file_executable_draft: False,
     skill_file_error: None,
+    skill_file_confirm: None,
   )
 }
 
@@ -5782,6 +5788,7 @@ fn update_authorized(
         skill_file_content_draft: "",
         skill_file_executable_draft: False,
         skill_file_error: None,
+        skill_file_confirm: None,
       ),
       effect.none(),
       [],
@@ -5936,7 +5943,28 @@ fn update_authorized(
       )
     }
 
-    SkillFileDeleteClicked(skill_id, path) ->
+    SkillFileDeleteRequested(path) ->
+      case state.pending_op {
+        Some(_) -> #(state, effect.none(), [])
+        None -> #(
+          State(
+            ..state,
+            skill_file_confirm: toggle_open(state.skill_file_confirm, path),
+            skill_file_error: None,
+            status_notice: None,
+          ),
+          effect.none(),
+          [],
+        )
+      }
+
+    SkillFileDeleteCancelled -> #(
+      State(..state, skill_file_confirm: None),
+      effect.none(),
+      [],
+    )
+
+    SkillFileDeleteConfirmed(skill_id, path) ->
       case state.pending_op {
         Some(_) -> #(state, effect.none(), [])
         None ->
@@ -5963,6 +5991,10 @@ fn update_authorized(
             True -> False
             False -> state.skill_file_editor_open
           },
+          skill_file_confirm: case state.skill_file_confirm == Some(path) {
+            True -> None
+            False -> state.skill_file_confirm
+          },
           skill_file_error: None,
           status_notice: Some(named_notice("Skill file", path, "deleted")),
         ),
@@ -5971,12 +6003,16 @@ fn update_authorized(
       )
     }
 
-    SkillFileDeleted(_skill_id, _path, Error(err)) -> {
+    SkillFileDeleted(_skill_id, path, Error(err)) -> {
       let reason = skill_registry.describe(err)
       #(
         State(
           ..state,
           pending_op: None,
+          skill_file_confirm: case state.skill_file_confirm == Some(path) {
+            True -> None
+            False -> state.skill_file_confirm
+          },
           skill_file_error: Some(reason),
           status_notice: None,
         ),
@@ -16254,7 +16290,6 @@ fn add_skill_form(state: State) -> Element(Msg) {
               attr.name("name"),
               attr.aria("required", "true"),
               attr.placeholder("e.g. code-review"),
-              attr.aria("label", "New skill slug name"),
               attr.data("editor-autofocus", ""),
               event.on_input(fn(_) { DialogTouched }),
               ..invalid_field_attrs(
@@ -16284,7 +16319,6 @@ fn add_skill_form(state: State) -> Element(Msg) {
               attr.name("description"),
               attr.aria("required", "true"),
               attr.placeholder("One-line summary shown in <available_skills>"),
-              attr.aria("label", "New skill description"),
               event.on_input(fn(_) { DialogTouched }),
               ..invalid_field_attrs(
                 option.is_some(desc_err),
@@ -16315,7 +16349,6 @@ fn add_skill_form(state: State) -> Element(Msg) {
                 attr.class("mono-input"),
                 attr.aria("required", "true"),
                 attr.placeholder("# Skill instructions..."),
-                attr.aria("label", "New skill markdown instructions"),
                 event.on_input(fn(_) { DialogTouched }),
                 ..invalid_field_attrs(
                   option.is_some(body_err),
@@ -16403,7 +16436,6 @@ fn skill_edit_form(state: State, s: SkillView) -> Element(Msg) {
               attr.name("name"),
               attr.value(s.name),
               attr.aria("required", "true"),
-              attr.aria("label", "Skill slug name"),
               attr.data("editor-autofocus", ""),
               event.on_input(fn(_) { DialogTouched }),
               ..invalid_field_attrs(
@@ -16433,7 +16465,6 @@ fn skill_edit_form(state: State, s: SkillView) -> Element(Msg) {
               attr.name("description"),
               attr.value(s.description),
               attr.aria("required", "true"),
-              attr.aria("label", "Skill description"),
               event.on_input(fn(_) { DialogTouched }),
               ..invalid_field_attrs(
                 option.is_some(desc_err),
@@ -16463,7 +16494,6 @@ fn skill_edit_form(state: State, s: SkillView) -> Element(Msg) {
                 attr.rows(12),
                 attr.class("mono-input"),
                 attr.aria("required", "true"),
-                attr.aria("label", "Skill markdown instructions"),
                 event.on_input(fn(_) { DialogTouched }),
                 ..invalid_field_attrs(
                   option.is_some(body_err),
@@ -16483,30 +16513,53 @@ fn skill_edit_form(state: State, s: SkillView) -> Element(Msg) {
 }
 
 fn skill_readonly_view(state: State, s: SkillView) -> Element(Msg) {
-  html.div([attr.id("view-skill-editor"), attr.class("settings-editor")], [
-    html.header([attr.class("settings-editor-head")], [
-      html.div([attr.class("settings-editor-nav")], [
-        html.button(
+  html.div(
+    [
+      attr.id("view-skill-editor"),
+      attr.class("settings-editor"),
+      attr.role("region"),
+      attr.attribute("data-settings-editor", "true"),
+      attr.aria("labelledby", "view-skill-editor-title"),
+    ],
+    [
+      html.header([attr.class("settings-editor-head")], [
+        html.div([attr.class("settings-editor-nav")], [
+          html.button(
+            [
+              attr.type_("button"),
+              attr.class("settings-editor-back"),
+              attr.attribute("data-editor-back", "true"),
+              event.on_click(SkillEditToggled(s.id)),
+            ],
+            [
+              html.span([attr.aria("hidden", "true")], [html.text("←")]),
+              html.text(" Back to Skills"),
+            ],
+          ),
+        ]),
+        html.div([attr.class("settings-editor-title-row")], [
+          html.h2([attr.id("view-skill-editor-title")], [html.text(s.name)]),
+          span_badge("off", "read-only · built-in"),
+        ]),
+        html.p([attr.class("settings-sec-sub")], [html.text(s.description)]),
+      ]),
+      html.div([attr.class("form-field")], [
+        html.h3([attr.class("skill-sub-heading")], [
+          html.text("Instructions (read-only)"),
+        ]),
+        html.pre(
           [
-            attr.type_("button"),
-            attr.class("settings-editor-back"),
-            event.on_click(SkillEditToggled(s.id)),
+            attr.class("skill-file-pre"),
+            attr.attribute("tabindex", "0"),
+            attr.role("region"),
+            attr.aria("label", "Skill instructions"),
           ],
-          [html.text("← Back to Skills")],
+          [html.text(s.body)],
         ),
       ]),
-      html.div([attr.class("settings-editor-title-row")], [
-        html.h2([], [html.text(s.name)]),
-        span_badge("off", "read-only · built-in"),
-      ]),
-      html.p([attr.class("settings-sec-sub")], [html.text(s.description)]),
-    ]),
-    html.div([attr.class("form-field")], [
-      html.label([], [html.text("Instructions (read-only)")]),
-      html.pre([attr.class("skill-file-pre")], [html.text(s.body)]),
-    ]),
-    skill_bundled_files_section(state, s),
-  ])
+      skill_bundled_files_section(state, s),
+    ],
+  )
 }
 
 fn skill_bundled_files_section(state: State, s: SkillView) -> Element(Msg) {
@@ -16519,9 +16572,10 @@ fn skill_bundled_files_section(state: State, s: SkillView) -> Element(Msg) {
     state.skill_file_editor_open
     && !state.skill_file_edit_existing
     && !s.read_only
+  let file_err_active = option.is_some(state.skill_file_error)
   html.div([attr.class("form-field skill-files-section")], [
     html.div([attr.class("skill-files-head")], [
-      html.label([], [
+      html.h3([attr.class("skill-sub-heading")], [
         html.text(
           "Bundled files"
           <> case state.skill_files_loading {
@@ -16554,13 +16608,7 @@ fn skill_bundled_files_section(state: State, s: SkillView) -> Element(Msg) {
           )
       },
     ]),
-    case state.skill_file_error {
-      Some(err) ->
-        html.p([attr.class("field-error"), attr.role("alert")], [
-          html.text(err),
-        ])
-      None -> element.none()
-    },
+    field_error("skill-file-err", state.skill_file_error),
     case adding_new {
       False -> element.none()
       True ->
@@ -16570,23 +16618,26 @@ fn skill_bundled_files_section(state: State, s: SkillView) -> Element(Msg) {
             html.div([attr.class("form-field")], [
               html.label([attr.for("skill-file-path")], [
                 html.text("Relative path"),
+                required_mark(),
               ]),
               html.input([
                 attr.id("skill-file-path"),
                 attr.type_("text"),
                 attr.value(state.skill_file_path_draft),
+                attr.aria("required", "true"),
                 attr.placeholder("e.g. references/api.md or scripts/check.sh"),
                 event.on_input(SkillFilePathChanged),
+                ..invalid_field_attrs(file_err_active, "skill-file-err")
               ]),
             ]),
-            html.label([], [
+            html.label([attr.class("checkbox-field")], [
               html.input([
                 attr.id("skill-file-executable"),
                 attr.type_("checkbox"),
                 attr.checked(state.skill_file_executable_draft),
                 event.on_check(SkillFileExecutableChanged),
               ]),
-              html.text(" Executable script (+x)"),
+              html.text("Executable script (+x)"),
             ]),
             html.div([attr.class("form-field")], [
               html.label([attr.for("skill-file-content")], [
@@ -16598,6 +16649,7 @@ fn skill_bundled_files_section(state: State, s: SkillView) -> Element(Msg) {
                   attr.rows(8),
                   attr.class("mono-input"),
                   event.on_input(SkillFileContentChanged),
+                  ..invalid_field_attrs(file_err_active, "skill-file-err")
                 ],
                 state.skill_file_content_draft,
               ),
@@ -16646,6 +16698,7 @@ fn skill_bundled_files_section(state: State, s: SkillView) -> Element(Msg) {
           list.map(files, fn(f) {
             let deleting =
               state.pending_op == Some(DeletingSkillFile(s.id, f.path))
+            let confirm_open = state.skill_file_confirm == Some(f.path)
             let is_open =
               state.skill_file_editor_open
               && state.skill_file_edit_existing
@@ -16661,19 +16714,25 @@ fn skill_bundled_files_section(state: State, s: SkillView) -> Element(Msg) {
               [
                 html.div([attr.class("skill-file-row")], [
                   html.button(
-                    [
-                      attr.type_("button"),
-                      attr.class("skill-file-toggle"),
-                      attr.aria("expanded", case is_open {
-                        True -> "true"
-                        False -> "false"
-                      }),
-                      attr.title(case is_open {
-                        True -> "Collapse " <> f.path
-                        False -> "Open " <> f.path
-                      }),
-                      event.on_click(SkillFileEditClicked(f.path)),
-                    ],
+                    list.flatten([
+                      [
+                        attr.type_("button"),
+                        attr.class("skill-file-toggle"),
+                        attr.aria("expanded", case is_open {
+                          True -> "true"
+                          False -> "false"
+                        }),
+                        attr.title(case is_open {
+                          True -> "Collapse " <> f.path
+                          False -> "Open " <> f.path
+                        }),
+                        event.on_click(SkillFileEditClicked(f.path)),
+                      ],
+                      case is_open {
+                        True -> [attr.aria("controls", "skill-file-editor")]
+                        False -> []
+                      },
+                    ]),
                     [
                       html.span(
                         [
@@ -16709,11 +16768,47 @@ fn skill_bundled_files_section(state: State, s: SkillView) -> Element(Msg) {
                           "Delete skill file " <> f.path,
                           busy,
                           deleting,
-                          SkillFileDeleteClicked(s.id, f.path),
+                          SkillFileDeleteRequested(f.path),
                         ),
                       ])
                   },
                 ]),
+                case f.read_only {
+                  True -> element.none()
+                  False ->
+                    html.div(
+                      [
+                        attr.class("confirm-delete"),
+                        attr.role("status"),
+                        attr.aria("live", "polite"),
+                        attr.hidden(!confirm_open),
+                      ],
+                      [
+                        html.span([], [
+                          html.text("Delete \"" <> f.path <> "\"?"),
+                        ]),
+                        html.button(
+                          [
+                            attr.type_("button"),
+                            attr.class("danger"),
+                            attr.disabled(busy),
+                            event.on_click(SkillFileDeleteConfirmed(
+                              s.id,
+                              f.path,
+                            )),
+                            ..busy_attrs(deleting)
+                          ],
+                          [
+                            html.text(case deleting {
+                              True -> "Deleting…"
+                              False -> "Delete file"
+                            }),
+                          ],
+                        ),
+                        keep_button(f.path, busy, SkillFileDeleteCancelled),
+                      ],
+                    )
+                },
                 case is_open {
                   False -> element.none()
                   True ->
@@ -16725,9 +16820,15 @@ fn skill_bundled_files_section(state: State, s: SkillView) -> Element(Msg) {
                             attr.class("skill-file-panel"),
                           ],
                           [
-                            html.pre([attr.class("skill-file-pre")], [
-                              html.text(f.content),
-                            ]),
+                            html.pre(
+                              [
+                                attr.class("skill-file-pre"),
+                                attr.attribute("tabindex", "0"),
+                                attr.role("region"),
+                                attr.aria("label", "Content of " <> f.path),
+                              ],
+                              [html.text(f.content)],
+                            ),
                           ],
                         )
                       False ->
@@ -16737,14 +16838,14 @@ fn skill_bundled_files_section(state: State, s: SkillView) -> Element(Msg) {
                             attr.class("skill-file-panel"),
                           ],
                           [
-                            html.label([], [
+                            html.label([attr.class("checkbox-field")], [
                               html.input([
                                 attr.id("skill-file-executable"),
                                 attr.type_("checkbox"),
                                 attr.checked(state.skill_file_executable_draft),
                                 event.on_check(SkillFileExecutableChanged),
                               ]),
-                              html.text(" Executable script (+x)"),
+                              html.text("Executable script (+x)"),
                             ]),
                             html.textarea(
                               [
@@ -16753,6 +16854,10 @@ fn skill_bundled_files_section(state: State, s: SkillView) -> Element(Msg) {
                                 attr.class("mono-input"),
                                 attr.aria("label", "Content of " <> f.path),
                                 event.on_input(SkillFileContentChanged),
+                                ..invalid_field_attrs(
+                                  file_err_active,
+                                  "skill-file-err",
+                                )
                               ],
                               state.skill_file_content_draft,
                             ),

@@ -27,6 +27,7 @@ import nexus/llm/provider_registry
 import nexus/node
 import nexus/project
 import nexus/project_registry
+import nexus/skill
 import nexus/skill_registry
 import nexus/store
 import nexus/support/log
@@ -16595,4 +16596,187 @@ pub fn projects_read_only_archived_thread_ux_test() {
     ro_html,
     "class=\"read-only-badge\">Read-only (project deleted)</span>",
   )
+}
+
+pub fn skills_panel_hardening_readonly_and_forms_test() {
+  let builtin =
+    skill.SkillView(
+      id: "builtin:nexus-guide",
+      source: skill.Builtin,
+      read_only: True,
+      name: "nexus-guide",
+      description: "Built-in guide",
+      body: "# Nexus Guide\n\nBody text.",
+      bot_count: 1,
+      created_at: None,
+      updated_at: None,
+    )
+  let editable =
+    skill.SkillView(
+      id: "db:code-review",
+      source: skill.Db,
+      read_only: False,
+      name: "code-review",
+      description: "Review checklist",
+      body: "# Code Review",
+      bot_count: 0,
+      created_at: Some(1_700_000_000),
+      updated_at: Some(1_700_000_000),
+    )
+  let bundled =
+    skill.SkillFileView(
+      path: "scripts/check.sh",
+      content: "#!/bin/sh\necho ok\n",
+      executable: True,
+      updated_at: Some(1_700_000_000),
+      read_only: False,
+    )
+
+  let base =
+    new_model()
+    |> step(ui.SettingsToggled)
+    |> step(ui.Settings(ui_settings.TabSelected(ui_settings.SkillsTab)))
+  let loaded =
+    base
+    |> step(ui.SkillsLoaded(base.skills_gen, [builtin, editable]))
+
+  // 1. Read-only view satisfies the settings_editor_shell contract.
+  let ro_html =
+    loaded
+    |> step(ui.Settings(ui_settings.SkillEditToggled(builtin.id)))
+    |> view_string
+  should_contain(ro_html, "id=\"view-skill-editor\"")
+  should_contain(ro_html, "data-settings-editor=\"true\"")
+  should_contain(ro_html, "role=\"region\"")
+  should_contain(ro_html, "aria-labelledby=\"view-skill-editor-title\"")
+  should_contain(ro_html, "id=\"view-skill-editor-title\"")
+  should_contain(ro_html, "data-editor-back=\"true\"")
+  should_contain(ro_html, "<span aria-hidden=\"true\">←</span> Back to Skills")
+  should_contain(
+    ro_html,
+    "<h3 class=\"skill-sub-heading\">Instructions (read-only)</h3>",
+  )
+  should_not_contain(ro_html, "<label>Instructions (read-only)</label>")
+  should_contain(ro_html, "aria-label=\"Skill instructions\"")
+  should_contain(ro_html, "tabindex=\"0\"")
+
+  // 2. Add skill form inputs do not override their visible <label> via aria-label.
+  let add_html =
+    loaded
+    |> step(ui.Settings(ui_settings.SkillAddToggled))
+    |> view_string
+  should_not_contain(add_html, "aria-label=\"New skill slug name\"")
+  should_not_contain(add_html, "aria-label=\"New skill description\"")
+  should_not_contain(add_html, "aria-label=\"New skill markdown instructions\"")
+
+  // 3. Edit skill + bundled files: aria-controls, field_error styling/wiring,
+  //    and inline delete confirmation (no immediate delete on first click).
+  let editing =
+    loaded
+    |> step(ui.Settings(ui_settings.SkillEditToggled(editable.id)))
+  let editing_with_files =
+    editing
+    |> step(
+      ui.Settings(ui_settings.SkillFilesLoaded(
+        editable.id,
+        editing.settings.edit_skill_gen,
+        Ok([bundled]),
+      )),
+    )
+
+  // Expanded file toggle exposes aria-controls="skill-file-editor".
+  let expanded_html =
+    editing_with_files
+    |> step(ui.Settings(ui_settings.SkillFileEditClicked(bundled.path)))
+    |> view_string
+  should_contain(expanded_html, "aria-expanded=\"true\"")
+  should_contain(expanded_html, "aria-controls=\"skill-file-editor\"")
+  should_contain(expanded_html, "class=\"checkbox-field\"")
+  should_not_contain(expanded_html, "aria-label=\"Skill slug name\"")
+
+  // Validation error renders via field_error("skill-file-err", ...) with
+  // settings-error styling and links #skill-file-path via aria-invalid/describedby.
+  let err_html =
+    editing_with_files
+    |> step(ui.Settings(ui_settings.SkillFileNewClicked))
+    |> step(
+      ui.Settings(ui_settings.SkillFileSaved(
+        editable.id,
+        Error(skill_registry.InvalidPath),
+      )),
+    )
+    |> view_string
+  should_contain(err_html, "id=\"skill-file-err\"")
+  should_contain(err_html, "class=\"settings-error field-error\"")
+  should_contain(err_html, "role=\"alert\"")
+  should_contain(err_html, "aria-required=\"true\"")
+  should_contain(err_html, "aria-invalid=\"true\"")
+  should_contain(err_html, "aria-describedby=\"skill-file-err\"")
+
+  // Delete request opens inline confirmation instead of deleting immediately.
+  let confirming =
+    editing_with_files
+    |> step(ui.Settings(ui_settings.SkillFileDeleteRequested(bundled.path)))
+  confirming.settings.skill_file_confirm |> should.equal(Some(bundled.path))
+  confirming.settings.pending_op |> should.equal(None)
+  let confirm_html = view_string(confirming)
+  should_contain(confirm_html, "Delete &quot;scripts/check.sh&quot;?")
+  should_contain(confirm_html, "Delete file")
+
+  // Cancelling clears confirmation without deleting.
+  let cancelled =
+    confirming
+    |> step(ui.Settings(ui_settings.SkillFileDeleteCancelled))
+  cancelled.settings.skill_file_confirm |> should.equal(None)
+  cancelled.settings.skill_files |> list.length |> should.equal(1)
+
+  // Confirming arms DeletingSkillFile.
+  let confirmed =
+    confirming
+    |> step(
+      ui.Settings(ui_settings.SkillFileDeleteConfirmed(
+        editable.id,
+        bundled.path,
+      )),
+    )
+  confirmed.settings.pending_op
+  |> should.equal(
+    Some(ui_settings.DeletingSkillFile(editable.id, bundled.path)),
+  )
+}
+
+pub fn skills_page_js_guards_nested_file_editor_and_confirm_delete_test() {
+  let html = page.html()
+  should_contain(
+    html,
+    "var modFileEd = aeMod && aeMod.closest ? aeMod.closest('#skill-file-editor') : null;",
+  )
+  should_contain(
+    html,
+    "var saveFileBtn = modFileEd.querySelector('#save-skill-file');",
+  )
+  should_contain(html, "aeEnter.closest('#skill-file-editor')")
+  should_contain(html, "var fileEd = ed.querySelector('#skill-file-editor');")
+  should_contain(
+    html,
+    "if (fileEd && isVisible(fileEd) && t && fileEd.contains(t)) {",
+  )
+  should_contain(
+    html,
+    "var cancelFileBtn = fileEd.querySelector('#cancel-skill-file');",
+  )
+  should_contain(
+    html,
+    "var returnBtn = rowToggle || ed.querySelector('#add-skill-file');",
+  )
+  should_contain(html, "rowToggle.focus();\n          rowToggle.click();")
+  should_contain(html, ".skill-file-item")
+  should_contain(html, ".skill-file-actions .ctl.danger-quiet")
+  should_contain(html, "#app .settings-editor h3.skill-sub-heading")
+  should_contain(
+    html,
+    "#app .skill-files-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; }",
+  )
+  should_contain(html, "#app .skill-file-pre:focus-visible")
+  should_contain(html, "#app .skill-file-toggle {\n    min-height: 24px;")
 }
