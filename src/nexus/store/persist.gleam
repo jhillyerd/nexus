@@ -129,6 +129,13 @@ pub type Msg {
     created_at: Int,
     reply: Subject(Result(store.ProjectWorkspaceRef, String)),
   )
+  EnsureSkillWorkspace(
+    thread_id: String,
+    root: String,
+    rel_path: String,
+    created_at: Int,
+    reply: Subject(Result(store.SkillWorkspaceRef, String)),
+  )
   // ---- project rows (docs/plans/projects.md, Phase 1) ----
   ListProjects(reply: Subject(Result(List(store.StoredProject), String)))
   GetProject(
@@ -539,6 +546,11 @@ pub fn seam(store_actor: Subject(Msg)) -> store.Store {
     ensure_project_workspace: fn(project_slug, root, rel_path, created_at) {
       actor.call(store_actor, call_timeout_ms, fn(reply) {
         EnsureProjectWorkspace(project_slug, root, rel_path, created_at, reply)
+      })
+    },
+    ensure_skill_workspace: fn(thread_id, root, rel_path, created_at) {
+      actor.call(store_actor, call_timeout_ms, fn(reply) {
+        EnsureSkillWorkspace(thread_id, root, rel_path, created_at, reply)
       })
     },
     list_projects: fn() {
@@ -2652,6 +2664,38 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
               Error(
                 "project workspace missing after insert for " <> project_slug,
               )
+          }
+      }
+      process.send(reply, result)
+      actor.continue(state)
+    }
+
+    EnsureSkillWorkspace(thread_id, root, rel_path, created_at, reply) -> {
+      // Same two-statement READ COMMITTED pattern as EnsureBotWorkspace:
+      // unscoped ON CONFLICT DO NOTHING then fresh re-select of the live row.
+      let ws_id = "ws-skill-" <> thread_id
+      let result = case
+        sql.insert_skill_workspace(
+          state.db,
+          ws_id,
+          root,
+          rel_path,
+          thread_id,
+          int.to_float(created_at),
+        )
+      {
+        Error(error) -> Error(query_error(error))
+        Ok(_) ->
+          case sql.get_skill_workspace(state.db, thread_id) {
+            Error(error) -> Error(query_error(error))
+            Ok(pog.Returned(_, [row, ..])) ->
+              Ok(store.SkillWorkspaceRef(
+                id: row.id,
+                root: row.root,
+                rel_path: row.rel_path,
+              ))
+            Ok(pog.Returned(_, [])) ->
+              Error("skill workspace missing after insert for " <> thread_id)
           }
       }
       process.send(reply, result)

@@ -145,6 +145,7 @@ fn run_backend(backend: workspace.SandboxBackend) -> Int {
       workspace_domains: [],
       roster: workspace.attached_targets(),
       remote: None,
+      stage_skills: None,
     ))
   let host_net_handle =
     Some(workspace.Environment(
@@ -156,6 +157,7 @@ fn run_backend(backend: workspace.SandboxBackend) -> Int {
       workspace_domains: [],
       roster: workspace.attached_targets(),
       remote: None,
+      stage_skills: None,
     ))
   let proxy_ssrf_handle =
     Some(workspace.Environment(
@@ -167,6 +169,7 @@ fn run_backend(backend: workspace.SandboxBackend) -> Int {
       workspace_domains: [],
       roster: workspace.attached_targets(),
       remote: None,
+      stage_skills: None,
     ))
   let proxy_allow_handle =
     Some(workspace.Environment(
@@ -178,6 +181,7 @@ fn run_backend(backend: workspace.SandboxBackend) -> Int {
       workspace_domains: ["localhost"],
       roster: workspace.attached_targets(),
       remote: None,
+      stage_skills: None,
     ))
   let sandbox = build_config(backend, state_dir, 1024, 64)
   let tight_sandbox = build_config(backend, state_dir, 128, 32)
@@ -224,6 +228,9 @@ fn run_backend(backend: workspace.SandboxBackend) -> Int {
         }),
         #("memory cap trips cleanly without harming BEAM", fn() {
           probe_memory_cap(handle, tight_sandbox, sandbox)
+        }),
+        #("staged skill scripts execute read-only and stay isolated", fn() {
+          probe_staged_skills(backend, root, uniq, sandbox)
         }),
       ]
       list.each(probes, fn(probe) {
@@ -1015,6 +1022,114 @@ fn probe_memory_cap(
   )
 }
 
+fn probe_staged_skills(
+  backend: workspace.SandboxBackend,
+  root: String,
+  uniq: String,
+  sandbox: workspace.SandboxConfig,
+) -> Nil {
+  let staged_t1 = filepath.join(root, "skills/t1")
+  let scripts_dir = filepath.join(staged_t1, "deploy/scripts")
+  let refs_dir = filepath.join(staged_t1, "deploy/references")
+  let assert Ok(Nil) = simplifile.create_directory_all(scripts_dir)
+  let assert Ok(Nil) = simplifile.create_directory_all(refs_dir)
+
+  let script_path = filepath.join(scripts_dir, "hello.sh")
+  let ref_path = filepath.join(refs_dir, "note.txt")
+  let expected_marker = "skill-script-ok-" <> uniq
+  let expected_ref = "skill-ref-ok-" <> uniq
+  let assert Ok(Nil) =
+    simplifile.write(script_path, "#!/bin/sh\necho " <> expected_marker <> "\n")
+  let assert Ok(Nil) = simplifile.write(ref_path, expected_ref <> "\n")
+  let assert Ok(Nil) = simplifile.set_permissions_octal(script_path, 0o555)
+  let assert Ok(Nil) = simplifile.set_permissions_octal(ref_path, 0o444)
+
+  // Plant an unbound sibling thread's skill directory outside t1's mount.
+  let sibling_skill_dir = filepath.join(root, "skills/t2/secret/scripts")
+  let assert Ok(Nil) = simplifile.create_directory_all(sibling_skill_dir)
+  let sibling_secret = "unbound-skill-secret-" <> uniq
+  let sibling_secret_path = filepath.join(sibling_skill_dir, "secret.sh")
+  let assert Ok(Nil) =
+    simplifile.write(
+      sibling_secret_path,
+      "#!/bin/sh\necho " <> sibling_secret <> "\n",
+    )
+  let assert Ok(Nil) =
+    simplifile.set_permissions_octal(sibling_secret_path, 0o555)
+
+  let skills_handle =
+    Some(workspace.Environment(
+      workspace_root: root,
+      thread_id: "t1",
+      workspace_rel_path: Some("threads/t1"),
+      tmp_rel_path: Some("tmp/t1"),
+      workspace_net: workspace.NetNone,
+      workspace_domains: [],
+      roster: workspace.attached_targets(),
+      remote: None,
+      stage_skills: Some(fn() { Ok(Some(staged_t1)) }),
+    ))
+
+  // 1. Positive control: execute bundled script and read bundled reference.
+  let script_cmd = case backend {
+    workspace.SandboxBwrap ->
+      "/skills/deploy/scripts/hello.sh && \"$NEXUS_SKILLS_DIR/deploy/scripts/hello.sh\" && cat /skills/deploy/references/note.txt"
+    _ ->
+      "\"$NEXUS_SKILLS_DIR/deploy/scripts/hello.sh\" && cat \"$NEXUS_SKILLS_DIR/deploy/references/note.txt\""
+  }
+  let assert Ok(out) =
+    run_cmd(skills_handle, sandbox, process.new_subject(), 10_000, script_cmd)
+  assert_true(
+    string.contains(out, expected_marker),
+    "staged skill script executes inside sandbox",
+  )
+  assert_true(
+    string.contains(out, expected_ref),
+    "staged skill reference is readable inside sandbox",
+  )
+
+  // 2. Read-only enforcement: cannot create, overwrite, or delete in skills dir.
+  let write_cmd =
+    "(echo pwned > \"$NEXUS_SKILLS_DIR/deploy/pwned.txt\" 2>&1 || echo WRITE_BLOCKED); "
+    <> "(echo pwned > \"$NEXUS_SKILLS_DIR/deploy/scripts/hello.sh\" 2>&1 || echo OVERWRITE_BLOCKED); "
+    <> "(rm -f \"$NEXUS_SKILLS_DIR/deploy/references/note.txt\" 2>&1 || echo DELETE_BLOCKED)"
+  let assert Ok(ro_out) =
+    run_cmd(skills_handle, sandbox, process.new_subject(), 10_000, write_cmd)
+  assert_true(
+    string.contains(ro_out, "WRITE_BLOCKED"),
+    "creating files in staged skills dir is blocked",
+  )
+  assert_true(
+    string.contains(ro_out, "OVERWRITE_BLOCKED"),
+    "overwriting staged skill script is blocked",
+  )
+  assert_true(
+    string.contains(ro_out, "DELETE_BLOCKED"),
+    "deleting staged skill file is blocked",
+  )
+  assert_true(
+    simplifile.is_file(filepath.join(staged_t1, "deploy/pwned.txt"))
+      == Ok(False),
+    "pwned.txt was not created on host",
+  )
+  assert_true(
+    simplifile.read(ref_path) == Ok(expected_ref <> "\n"),
+    "staged reference file remains intact on host",
+  )
+
+  // 3. Isolation: cannot read unbound sibling thread's staged skills.
+  let escape_cmd =
+    "cat "
+    <> workspace.shell_single_quote(sibling_secret_path)
+    <> " 2>&1 || true; cat \"$NEXUS_SKILLS_DIR/../t2/secret/scripts/secret.sh\" 2>&1 || true"
+  let assert Ok(escape_out) =
+    run_cmd(skills_handle, sandbox, process.new_subject(), 10_000, escape_cmd)
+  assert_true(
+    !string.contains(escape_out, sibling_secret),
+    "unbound sibling skill directory is unreadable inside sandbox",
+  )
+}
+
 fn poll_tag_present(pattern: String, attempts: Int) -> Nil {
   let host_tmp =
     Some(workspace.Environment(
@@ -1026,6 +1141,7 @@ fn poll_tag_present(pattern: String, attempts: Int) -> Nil {
       workspace_domains: [],
       roster: workspace.attached_targets(),
       remote: None,
+      stage_skills: None,
     ))
   case
     run_host_bash(
@@ -1064,6 +1180,7 @@ fn poll_tag_gone(pattern: String, attempts: Int) -> Nil {
       workspace_domains: [],
       roster: workspace.attached_targets(),
       remote: None,
+      stage_skills: None,
     ))
   case
     run_host_bash(

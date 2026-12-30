@@ -2732,6 +2732,7 @@ pub fn env_toolset_runner_receives_environment_handle_test() {
     _workspace_domains,
     roster,
     _remote,
+    _stage_skills,
   ))) = process.receive(seen, 5000)
   should.equal(got_root, root)
   should.equal(id, summary.id)
@@ -2966,6 +2967,7 @@ pub fn env_toolset_hydrate_injects_workspace_and_tmp_rel_paths_test() {
     _workspace_domains,
     roster,
     _remote,
+    _stage_skills,
   ))) = process.receive(seen, 5000)
   should.equal(got_root, old_root)
   should.equal(id, "s78")

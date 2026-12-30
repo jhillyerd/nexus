@@ -72,6 +72,7 @@ import nexus/tools/tool_provider
 import nexus/tools/web_fetch_cache
 import nexus/workspace
 import nexus/workspace/gc as workspace_gc
+import nexus/workspace/skill_stage
 
 /// The factory's child-start argument: everything needed to (re)start one
 /// thread actor identically.
@@ -1795,6 +1796,8 @@ fn finish_start_new_thread(
           workspaces,
           requested.workspace_net,
           requested.workspace_domains,
+          skill_bindings,
+          state.store,
           state.self,
           state.cfg,
         ),
@@ -1841,6 +1844,11 @@ fn finish_start_new_thread(
           state.store,
           state.static_sources,
           state.cfg.skill_max_bytes,
+          scripts_mount_for(
+            workspace_root,
+            workspaces,
+            state.cfg.workspace_sandbox,
+          ),
           spec.toolset,
           skill_bindings,
         ),
@@ -3297,6 +3305,8 @@ fn lazy_start(state: State, summary: StoredSummary) -> Resolved {
                 summary.workspaces,
                 summary.workspace_net,
                 summary.workspace_domains,
+                summary.skills,
+                state.store,
                 state.self,
                 state.cfg,
               )
@@ -3333,6 +3343,11 @@ fn lazy_start(state: State, summary: StoredSummary) -> Resolved {
                 state.store,
                 state.static_sources,
                 state.cfg.skill_max_bytes,
+                scripts_mount_for(
+                  summary.workspace_root,
+                  summary.workspaces,
+                  state.cfg.workspace_sandbox,
+                ),
                 toolset,
                 bindings,
               )
@@ -4582,11 +4597,32 @@ fn env_toolset(
   workspaces: Option(store.ThreadWorkspaces),
   fallback_net: bot.WorkspaceNet,
   fallback_domains: List(String),
+  skill_bindings: List(skill.ThreadSkill),
+  persistence: Store,
   registry: Subject(Msg),
   cfg: Config,
 ) -> thread.Toolset {
   let workspace_rel_path = option.map(workspaces, fn(ws) { ws.rel_path })
   let tmp_rel_path = option.then(workspaces, fn(ws) { ws.tmp_rel_path })
+  let stage_skills = case workspaces, has_db_skill_bindings(skill_bindings) {
+    Some(_), True -> {
+      let deps =
+        skill_stage.StageDeps(
+          ensure_skill_workspace: persistence.ensure_skill_workspace,
+          list_skill_files: persistence.list_skill_files,
+          now: timing.wall_now_s,
+        )
+      Some(fn() {
+        skill_stage.stage_thread_skills(
+          deps,
+          workspace_root,
+          thread_id,
+          skill_bindings,
+        )
+      })
+    }
+    _, _ -> None
+  }
   let base = toolset.runner
   // Bind only the needed scalars outside `router` so the full `Config`
   // (including secrets and system prompt) is not captured into per-thread
@@ -4642,6 +4678,7 @@ fn env_toolset(
           workspace_domains: live_domains,
           roster: workspace.attached_targets(),
           remote: Some(router),
+          stage_skills: stage_skills,
         )),
         call_context,
         skills,
@@ -4649,6 +4686,31 @@ fn env_toolset(
       )
     },
   )
+}
+
+fn has_db_skill_bindings(bindings: List(skill.ThreadSkill)) -> Bool {
+  list.any(bindings, fn(b) {
+    case b.binding {
+      skill.DbBinding(Some(_)) -> True
+      _ -> False
+    }
+  })
+}
+
+fn scripts_mount_for(
+  workspace_root: Option(String),
+  workspaces: Option(store.ThreadWorkspaces),
+  sandbox: config.WorkspaceSandbox,
+) -> Option(skill.ScriptsMount) {
+  case workspace_root, workspaces {
+    Some(_), Some(_) ->
+      case sandbox {
+        config.SandboxBwrap -> Some(skill.BwrapMounted)
+        config.SandboxNono | config.SandboxNone ->
+          Some(skill.PathPrefix("$NEXUS_SKILLS_DIR"))
+      }
+    _, _ -> None
+  }
 }
 
 /// The thread's CURRENT workspace network policy, resolved live from
@@ -4830,12 +4892,13 @@ fn skills_toolset(
   persistence: Store,
   static_sources: List(skill.SkillSource),
   max_bytes: Int,
+  scripts_mount: Option(skill.ScriptsMount),
   toolset: thread.Toolset,
   bindings: List(skill.ThreadSkill),
 ) -> thread.Toolset {
   let base = toolset.runner
   let loader =
-    skill.build_loader(
+    skill.build_loader_with_staging(
       bindings,
       skill.DbSkillReader(
         get_skill: persistence.get_skill,
@@ -4844,6 +4907,7 @@ fn skills_toolset(
       ),
       static_sources,
       max_bytes,
+      scripts_mount,
     )
   thread.Toolset(
     ..toolset,
@@ -5222,6 +5286,8 @@ fn refresh_live_threads(
                   record.workspaces,
                   record.workspace_net,
                   record.workspace_domains,
+                  record.skills,
+                  acc.store,
                   acc.self,
                   acc.cfg,
                 )
@@ -5253,6 +5319,11 @@ fn refresh_live_threads(
                   acc.store,
                   acc.static_sources,
                   acc.cfg.skill_max_bytes,
+                  scripts_mount_for(
+                    record.workspace_root,
+                    record.workspaces,
+                    acc.cfg.workspace_sandbox,
+                  ),
                   wrapped,
                   bindings,
                 )

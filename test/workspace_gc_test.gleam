@@ -415,6 +415,7 @@ pub fn env_workspace_dir_uses_rel_path_when_present_test() {
       workspace_domains: [],
       roster: workspace.attached_targets(),
       remote: None,
+      stage_skills: None,
     )
   workspace.workspace_dir(new_env) |> should.equal("/srv/ws/threads/s5")
   workspace.tmp_dir(new_env) |> should.equal(Some("/srv/ws/tmp/s5"))
@@ -429,6 +430,7 @@ pub fn env_workspace_dir_uses_rel_path_when_present_test() {
       workspace_domains: [],
       roster: workspace.attached_targets(),
       remote: None,
+      stage_skills: None,
     )
   workspace.workspace_dir(legacy_env) |> should.equal("/srv/ws/s5")
   workspace.tmp_dir(legacy_env) |> should.equal(None)
@@ -449,6 +451,7 @@ pub fn env_workspace_dir_uses_rel_path_when_present_test() {
           workspace_domains: [],
           roster: workspace.attached_targets(),
           remote: None,
+          stage_skills: None,
         )
       workspace.workspace_dir(bad_env) |> should.equal("/srv/ws/s5")
       workspace.tmp_dir(bad_env) |> should.equal(None)
@@ -476,6 +479,7 @@ pub fn workspace_kind_round_trips_project_variant_test() {
   store.workspace_kind_to_string(store.ProjectWorkspace)
   |> should.equal("project")
   store.workspace_kind_to_string(store.TmpWorkspace) |> should.equal("tmp")
+  store.workspace_kind_to_string(store.SkillWorkspace) |> should.equal("skill")
 
   store.workspace_kind_from_string("thread")
   |> should.equal(Ok(store.ThreadWorkspace))
@@ -485,6 +489,8 @@ pub fn workspace_kind_round_trips_project_variant_test() {
   |> should.equal(Ok(store.ProjectWorkspace))
   store.workspace_kind_from_string("tmp")
   |> should.equal(Ok(store.TmpWorkspace))
+  store.workspace_kind_from_string("skill")
+  |> should.equal(Ok(store.SkillWorkspace))
   store.workspace_kind_from_string("unknown") |> should.equal(Error(Nil))
 }
 
@@ -551,6 +557,51 @@ pub fn project_workspace_ref_tombstone_and_gc_lifecycle_test() {
 
   should.equal(workspace_gc.cleanup(seam, deleted.tombstoned_workspaces), 1)
   simplifile.is_directory(proj_dir) |> should.equal(Ok(False))
+  should.equal(store_mock.workspaces(mock), [])
+
+  let _ = simplifile.delete(root)
+  Nil
+}
+
+pub fn skill_workspace_readonly_files_tombstone_and_gc_cleanup_test() {
+  let root = fresh_root("skillws")
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  store_mock.ensure_fixture_bot(seam)
+  let now = 1_700_000_000
+
+  let summary = env_summary("t-sk", root, None, now, 2)
+  let assert Ok(Nil) = seam.insert_thread(summary, "system")
+
+  let assert Ok(ref1) =
+    seam.ensure_skill_workspace("t-sk", root, "skills/t-sk", now)
+  should.equal(ref1.id, "ws-skill-t-sk")
+  let assert Ok(ref2) =
+    seam.ensure_skill_workspace("t-sk", "/other", "skills/t-sk", now + 5)
+  should.equal(ref2, ref1)
+
+  // Materialize 0o555 executable + 0o444 read-only files under skills/t-sk.
+  let scripts_dir = root <> "/skills/t-sk/deploy/scripts"
+  let refs_dir = root <> "/skills/t-sk/deploy/references"
+  let assert Ok(Nil) = simplifile.create_directory_all(scripts_dir)
+  let assert Ok(Nil) = simplifile.create_directory_all(refs_dir)
+  let script_path = scripts_dir <> "/check.sh"
+  let ref_path = refs_dir <> "/guide.md"
+  let assert Ok(Nil) = simplifile.write(script_path, "#!/bin/sh\necho ok\n")
+  let assert Ok(Nil) = simplifile.write(ref_path, "# Guide\n")
+  let assert Ok(Nil) = simplifile.set_permissions_octal(script_path, 0o555)
+  let assert Ok(Nil) = simplifile.set_permissions_octal(ref_path, 0o444)
+
+  // Deleting the thread tombstones thread, tmp, and skill workspaces together.
+  let assert Ok(tombstoned) = seam.delete_thread("t-sk")
+  let ids = list.map(tombstoned, fn(w) { w.id })
+  should.be_true(list.contains(ids, "ws-skill-t-sk"))
+  should.be_true(list.contains(ids, "ws-thread-t-sk"))
+  should.be_true(list.contains(ids, "ws-tmp-t-sk"))
+
+  // Guarded disk GC removes the read-only staged files cleanly and drops rows.
+  should.equal(workspace_gc.cleanup(seam, tombstoned), 3)
+  simplifile.is_directory(root <> "/skills/t-sk") |> should.equal(Ok(False))
   should.equal(store_mock.workspaces(mock), [])
 
   let _ = simplifile.delete(root)

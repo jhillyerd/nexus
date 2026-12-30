@@ -37,6 +37,7 @@ fn env_for(root: String) -> Option(workspace.Environment) {
     workspace_domains: [],
     roster: workspace.attached_targets(),
     remote: None,
+    stage_skills: None,
   ))
 }
 
@@ -166,6 +167,7 @@ pub fn route_names_live_roster_test() {
         "proxmox-2",
       ],
       remote: None,
+      stage_skills: None,
     )
   let assert Ok(_) = workspace.route(Some(env), "workspace")
   let assert Error(
@@ -205,6 +207,7 @@ pub fn bash_runs_in_workspace_cwd_test() {
         workspace_domains: [],
         roster: workspace.attached_targets(),
         remote: None,
+        stage_skills: None,
       )),
     )
   let _ = simplifile.delete(root)
@@ -272,6 +275,7 @@ pub fn bash_environment_is_allowlisted_test() {
       workspace_domains: [],
       roster: workspace.attached_targets(),
       remote: None,
+      stage_skills: None,
     ))
   let assert True = string.contains(out, "HOME=" <> ws)
   // CA paths pass through (OCR review): non-secret, and dropping them
@@ -297,6 +301,7 @@ pub fn bash_sets_and_lazily_creates_per_thread_tmpdir_test() {
       workspace_domains: [],
       roster: workspace.attached_targets(),
       remote: None,
+      stage_skills: None,
     )
   let expected_tmp = filepath.join(root, "tmp/t1")
   workspace.tmp_dir(handle) |> should_equal(Some(expected_tmp))
@@ -849,6 +854,7 @@ pub fn confinement_normalization_test() {
       workspace_domains: [],
       roster: workspace.attached_targets(),
       remote: None,
+      stage_skills: None,
     )
   let assert Ok("/srv/nexus/s12") = workspace.confined(e, ".")
   // `a/../..` folds ABOVE the workspace root: refused (the pop is
@@ -1311,6 +1317,7 @@ pub fn workspace_dir_derivation_test() {
     workspace_domains: [],
     roster: workspace.attached_targets(),
     remote: None,
+    stage_skills: None,
   ))
   |> should_equal("/srv/nx/s3")
 }
@@ -1356,6 +1363,7 @@ pub fn remote_dispatch_routes_all_four_tools_test() {
       workspace_domains: [],
       roster: ["workspace", "node-a"],
       remote: Some(capture_router(seen)),
+      stage_skills: None,
     ))
   let cancel = process.new_subject()
 
@@ -1424,6 +1432,7 @@ pub fn remote_errors_pass_through_test() {
       remote: Some(fn(_t, _tool, _args, _c) {
         Error("target \"node-a\" is not attached. attached targets: workspace")
       }),
+      stage_skills: None,
     ))
   let cancel = process.new_subject()
   let assert Error(
@@ -1452,6 +1461,7 @@ pub fn remote_none_falls_back_to_local_route_test() {
       workspace_domains: [],
       roster: ["workspace", "node-a"],
       remote: None,
+      stage_skills: None,
     ))
   let cancel = process.new_subject()
   let assert Error(reason) =
@@ -1483,6 +1493,7 @@ pub fn workspace_target_never_dispatches_remotely_test() {
       workspace_domains: [],
       roster: ["workspace"],
       remote: Some(capture_router(seen)),
+      stage_skills: None,
     ))
   let cancel = process.new_subject()
   let assert Ok(_) =
@@ -2278,6 +2289,7 @@ pub fn sandbox_nono_fake_wrapper_env_and_reexport_test() {
       workspace_domains: [],
       roster: workspace.attached_targets(),
       remote: None,
+      stage_skills: None,
     )
   let sandbox =
     workspace.SandboxConfig(
@@ -2472,6 +2484,7 @@ fn run_real_bwrap_integration() -> Nil {
       workspace_domains: [],
       roster: workspace.attached_targets(),
       remote: None,
+      stage_skills: None,
     ))
   let sandbox =
     workspace.SandboxConfig(
@@ -2588,6 +2601,7 @@ fn run_real_nono_integration() -> Nil {
       workspace_domains: [],
       roster: workspace.attached_targets(),
       remote: None,
+      stage_skills: None,
     ))
   let sandbox =
     workspace.SandboxConfig(
