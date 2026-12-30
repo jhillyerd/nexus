@@ -1120,7 +1120,7 @@ fn inline_focus_js() -> String {
   <> "  var confirmReturnTarget = function (box) {\n"
   <> "    var saved = box.__nexusReturnFocus;\n"
   <> "    if (saved && saved.isConnected && !saved.disabled && isVisible(saved)) return saved;\n"
-  <> "    var row = box.closest('.bot-row, .provider-row, .thread-row, .user-row, .api-key-row, .account-sessions-actions, .mcp-oauth-connection');\n"
+  <> "    var row = box.closest('.bot-row, .provider-row, .thread-row, .user-row, .api-key-row, .account-sessions-actions, .mcp-oauth-connection, .skill-file-item');\n"
   <> "    if (!row) return null;\n"
   <> "    if (box.getAttribute('data-confirm-return') === 'role') {\n"
   <> "      var roleSel = row.querySelector('.settings-row-actions select');\n"
@@ -1133,6 +1133,7 @@ fn inline_focus_js() -> String {
   <> "      || row.querySelector('.row-controls .ctl.danger-quiet')\n"
   <> "      || row.querySelector('.settings-row-actions .ctl.danger-quiet')\n"
   <> "      || row.querySelector('.mcp-oauth-connection-row .ctl.danger-quiet')\n"
+  <> "      || row.querySelector('.skill-file-actions .ctl.danger-quiet')\n"
   <> "      || row.querySelector('#account-sign-out-others')\n"
   <> "      || row.querySelector('.thread-main');\n"
   <> "    return trigger && !trigger.disabled && isVisible(trigger) ? trigger : null;\n"
@@ -1165,7 +1166,7 @@ fn inline_focus_js() -> String {
   <> "      var cOpen = !box.hidden && isVisible(box);\n"
   <> "      var cWasOpen = !!box.__nexusConfirmOpen;\n"
   <> "      box.__nexusConfirmOpen = cOpen;\n"
-  <> "      var cRow = box.closest('.bot-row, .provider-row, .thread-row, .user-row, .api-key-row, .account-sessions-actions, .mcp-oauth-connection');\n"
+  <> "      var cRow = box.closest('.bot-row, .provider-row, .thread-row, .user-row, .api-key-row, .account-sessions-actions, .mcp-oauth-connection, .skill-file-item');\n"
   <> "      var cAe = root.activeElement;\n"
   <> "      if (cOpen && !cWasOpen) {\n"
   <> "        var cOurs =\n"
@@ -1179,6 +1180,7 @@ fn inline_focus_js() -> String {
   <> "                || cRow.querySelector('.row-controls .ctl.danger-quiet')\n"
   <> "                || cRow.querySelector('.settings-row-actions .ctl.danger-quiet')\n"
   <> "                || cRow.querySelector('.mcp-oauth-connection-row .ctl.danger-quiet')\n"
+  <> "                || cRow.querySelector('.skill-file-actions .ctl.danger-quiet')\n"
   <> "                || cRow.querySelector('.thread-main')));\n"
   <> "          var keepBtn = keepButtonOf(box);\n"
   <> "          if (keepBtn && !keepBtn.disabled) keepBtn.focus();\n"
@@ -1284,7 +1286,7 @@ fn inline_focus_js() -> String {
   <> "    if (!box || box.hidden || !isVisible(box)) {\n"
   <> "      if (isTextInput(t)) return;\n"
   <> "      box = null;\n"
-  <> "      var row = t && t.closest ? t.closest('.bot-row, .provider-row, .thread-row, .user-row, .api-key-row, .account-sessions-actions, .mcp-oauth-connection') : null;\n"
+  <> "      var row = t && t.closest ? t.closest('.bot-row, .provider-row, .thread-row, .user-row, .api-key-row, .account-sessions-actions, .mcp-oauth-connection, .skill-file-item') : null;\n"
   <> "      var rowBox = row ? row.querySelector('.confirm-delete:not([hidden])') : null;\n"
   <> "      if (rowBox && isVisible(rowBox)) {\n"
   <> "        box = rowBox;\n"
@@ -1646,7 +1648,7 @@ fn settings_editor_js() -> String {
   <> "        aeEnter &&\n"
   <> "        aeEnter.tagName === 'INPUT' &&\n"
   <> "        aeEnter.closest &&\n"
-  <> "        aeEnter.closest('.tool-picker-filter')\n"
+  <> "        (aeEnter.closest('.tool-picker-filter') || aeEnter.closest('#skill-file-editor'))\n"
   <> "      ) {\n"
   <> "        e.preventDefault();\n"
   <> "        return;\n"
@@ -1656,6 +1658,20 @@ fn settings_editor_js() -> String {
   <> "      if (e.defaultPrevented || ed.querySelector('.combo-list.open')) return;\n"
   <> "      var t = (e.composedPath && e.composedPath()[0]) || root.activeElement || e.target;\n"
   <> "      if (t && t.tagName && t.tagName.toUpperCase() === 'SELECT') return;\n"
+  <> "      var fileEd = ed.querySelector('#skill-file-editor');\n"
+  <> "      if (fileEd && isVisible(fileEd)) {\n"
+  <> "        var cancelFileBtn = fileEd.querySelector('#cancel-skill-file');\n"
+  <> "        if (cancelFileBtn && !cancelFileBtn.disabled) {\n"
+  <> "          e.preventDefault();\n"
+  <> "          var fileItem = fileEd.closest('.skill-file-item');\n"
+  <> "          var returnBtn =\n"
+  <> "            (fileItem && fileItem.querySelector('.skill-file-toggle'))\n"
+  <> "            || ed.querySelector('#add-skill-file');\n"
+  <> "          if (returnBtn && !returnBtn.disabled) returnBtn.focus();\n"
+  <> "          cancelFileBtn.click();\n"
+  <> "          return;\n"
+  <> "        }\n"
+  <> "      }\n"
   <> "      var backBtn = ed.querySelector('[data-editor-back=\"true\"]');\n"
   <> "      if (backBtn && !backBtn.disabled) {\n"
   <> "        e.preventDefault();\n"
@@ -2983,7 +2999,9 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   color: var(--pico-muted-color); }
 #app .settings-editor textarea { resize: vertical; min-height: 4.5rem; flex: 0 0 auto; }
 #app .settings-editor textarea.bot-system-prompt { min-height: 7rem; }
-#app .skill-files-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+#app .settings-editor h3.skill-sub-heading { margin: 0; font-size: var(--nexus-text-sm); font-weight: 500; text-transform: none; letter-spacing: normal; color: var(--pico-color); }
+#app .skill-files-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; }
+#app .skill-file-item > .confirm-delete { padding: .45rem .7rem; border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent); }
 #app .skill-file-list { display: flex; flex-direction: column; border: 1px solid color-mix(in srgb, currentColor 15%, transparent); border-radius: 10px; overflow: hidden; }
 #app .skill-file-item + .skill-file-item { border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent); }
 #app .skill-file-row { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .45rem .7rem; }
@@ -2995,7 +3013,10 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 #app .skill-file-actions { display: inline-flex; align-items: center; gap: .35rem; flex-shrink: 0; }
 #app .skill-file-panel { border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent); padding: .7rem; display: flex; flex-direction: column; gap: .6rem; background: color-mix(in srgb, currentColor 3%, transparent); }
 #app .skill-file-new-panel { border: 1px solid color-mix(in srgb, currentColor 15%, transparent); border-radius: 10px; padding: .75rem; display: flex; flex-direction: column; gap: .6rem; background: color-mix(in srgb, currentColor 3%, transparent); }
+#app .skill-file-panel .checkbox-field,
+#app .skill-file-new-panel .checkbox-field { display: flex; align-items: center; gap: .45rem; cursor: pointer; }
 #app .skill-file-pre { margin: 0; padding: .75rem; max-height: 26rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--nexus-text-meta); line-height: 1.5; border: 1px solid color-mix(in srgb, currentColor 14%, transparent); border-radius: 8px; background: var(--pico-code-background-color); color: var(--pico-color); }
+#app .skill-file-pre:focus-visible { outline: 2px solid var(--pico-primary); outline-offset: 2px; }
 #app .workspace-fieldset { display: flex; flex-direction: column; gap: .6rem; margin: 0;
   padding: .65rem .75rem .75rem; border-radius: 10px;
   border: 1px solid color-mix(in srgb, currentColor 15%, transparent); }
@@ -3849,6 +3870,9 @@ details.chip-group[open] > .chip-row { margin-top: .35rem; }
   #app .filter-box .filter-clear {
     min-height: 24px;
     min-width: 24px;
+  }
+  #app .skill-file-toggle {
+    min-height: 24px;
   }
 }
 @media (max-width: 900px) {
