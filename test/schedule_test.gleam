@@ -125,6 +125,25 @@ pub fn matches_local_dom_dow_or_rule_test() {
   |> should.be_true
   schedule.matches_local(dom_only, LocalDateTime(2026, 7, 16, 9, 0, 4))
   |> should.be_false
+
+  // Vixie stepped wildcards: `*/1` and `*/2` are wildcard-based, so they
+  // INTERSECT with DOW rather than ORing.
+  let assert Ok(step1_mon) = schedule.parse_cron("0 9 */1 * MON")
+  schedule.matches_local(step1_mon, LocalDateTime(2026, 6, 8, 9, 0, 1))
+  |> should.be_true
+  schedule.matches_local(step1_mon, LocalDateTime(2026, 6, 9, 9, 0, 2))
+  |> should.be_false
+
+  let assert Ok(step2_mon) = schedule.parse_cron("0 9 */2 * MON")
+  // 2026-06-15 is odd day (15) AND Monday -> matches
+  schedule.matches_local(step2_mon, LocalDateTime(2026, 6, 15, 9, 0, 1))
+  |> should.be_true
+  // 2026-06-08 is even day (8) AND Monday -> does not match */2
+  schedule.matches_local(step2_mon, LocalDateTime(2026, 6, 8, 9, 0, 1))
+  |> should.be_false
+  // 2026-06-17 is odd day (17) AND Wednesday -> does not match MON
+  schedule.matches_local(step2_mon, LocalDateTime(2026, 6, 17, 9, 0, 3))
+  |> should.be_false
 }
 
 // ---------------------------------------------------------------------------

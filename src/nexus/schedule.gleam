@@ -295,8 +295,10 @@ pub fn parse_cron(expr: String) -> Result(CronSpec, String) {
         doms: doms,
         months: months,
         dows: dows,
-        dom_restricted: dom_f != "*",
-        dow_restricted: dow_f != "*",
+        // Vixie/cronie semantics: fields beginning with `*` (including stepped
+        // wildcards like `*/2`) are wildcard-based (unrestricted for the OR rule).
+        dom_restricted: !string.starts_with(dom_f, "*"),
+        dow_restricted: !string.starts_with(dow_f, "*"),
       ))
     }
     _ -> Error("expected exactly 5 space-separated fields")
@@ -533,11 +535,13 @@ pub fn matches_local(spec: CronSpec, dt: LocalDateTime) -> Bool {
 }
 
 fn day_matches(spec: CronSpec, day: Int, dow: Int) -> Bool {
+  let dom_ok = list.contains(spec.doms, day)
+  let dow_ok = list.contains(spec.dows, dow)
   case spec.dom_restricted, spec.dow_restricted {
-    True, True -> list.contains(spec.doms, day) || list.contains(spec.dows, dow)
-    True, False -> list.contains(spec.doms, day)
-    False, True -> list.contains(spec.dows, dow)
-    False, False -> True
+    // Neither field is wildcard-based: Vixie OR semantics.
+    True, True -> dom_ok || dow_ok
+    // At least one field is wildcard-based (`*` or `*/n`): intersect both sets.
+    _, _ -> dom_ok && dow_ok
   }
 }
 

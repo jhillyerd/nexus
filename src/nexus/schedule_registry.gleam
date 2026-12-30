@@ -147,14 +147,30 @@ pub type Msg {
   ActiveScheduleIds(reply: Subject(List(String)))
   /// Deterministic test/internal hook: run a tick check immediately.
   Tick
-  /// Internal: watcher finished a run.
-  RunFinished(
-    run_id: String,
-    outcome: RunOutcome,
-    new_persistent_thread_id: Option(String),
+  /// Internal: serialize persistent-thread binding with schedule edits.
+  BindPersistentThread(
+    schedule_id: String,
+    thread_id: String,
+    reply: Subject(Result(Nil, String)),
   )
+  /// Internal: watcher finished a run.
+  RunFinished(run_id: String, outcome: RunOutcome)
+  /// Internal: retry any terminal run-completion writes that failed on a
+  /// transient store outage.
+  RetryPendingFinishes
   /// Internal: monitored watcher exited unexpectedly.
   WatcherDown(down: process.Down)
+}
+
+type PendingFinish {
+  PendingFinish(
+    schedule_id: String,
+    run_id: String,
+    status: schedule.RunStatus,
+    finished_at: Int,
+    error: Option(String),
+    schedule_update: Option(store.ScheduleRunOutcomeUpdate),
+  )
 }
 
 type ActiveRun {
@@ -186,6 +202,8 @@ type State {
     active: Dict(String, ActiveRun),
     /// Waiting FIFO when `dict.size(active) >= cfg.schedule_max_concurrent`.
     waiting: List(QueuedRun),
+    /// Terminal run-completion writes retained for retry after transient store errors.
+    pending_finishes: List(PendingFinish),
     /// Currently armed single BEAM timer, cancelled before re-arming.
     timer: Option(process.Timer),
   )
@@ -265,6 +283,7 @@ pub fn start(
           run_counter: run_counter,
           active: dict.new(),
           waiting: [],
+          pending_finishes: [],
           timer: None,
         )
       let armed = case has_due_once {
@@ -303,25 +322,26 @@ fn reconcile_overdue(
         case sch.trigger {
           Cron(expr) -> {
             // Skip all missed ticks; advance to next strictly future tick.
-            let next_opt = case schedule.parse_cron(expr) {
-              Ok(spec) ->
-                case schedule.next_fire(spec, now, sch.timezone, resolver) {
-                  Ok(ts) -> Some(ts)
-                  Error(_) -> None
-                }
-              Error(_) -> None
-            }
+            // Propagate parse/timezone errors rather than silently leaving an
+            // enabled schedule unarmed with `next_run_at = None`.
+            use spec <- result.try(schedule.parse_cron(expr))
+            use next_ts <- result.try(schedule.next_fire(
+              spec,
+              now,
+              sch.timezone,
+              resolver,
+            ))
             let upd =
               store.ScheduleTickUpdate(
                 schedule_id: sch.id,
-                next_run_at: next_opt,
+                next_run_at: Some(next_ts),
                 enabled: True,
                 disabled_reason: None,
                 updated_at: now,
               )
             use Nil <- result.try(persistence.update_schedule_after_tick(upd))
             let updated =
-              Schedule(..sch, next_run_at: next_opt, updated_at: now)
+              Schedule(..sch, next_run_at: Some(next_ts), updated_at: now)
             Ok(#([updated, ..out], r_counter, has_due))
           }
           Once(run_at) ->
@@ -525,12 +545,17 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
                 }
                 Error(_) -> state.active
               }
+              let next_pending =
+                list.filter(state.pending_finishes, fn(p) {
+                  p.schedule_id != id
+                })
               let next_state =
                 State(
                   ..state,
                   schedules: dict.delete(state.schedules, id),
                   active: next_active,
                   waiting: next_waiting,
+                  pending_finishes: next_pending,
                 )
                 |> drain_waiting
                 |> arm_timer
@@ -606,34 +631,139 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
             other -> other
           }
         })
-      let next_state =
-        list.fold(due, state, fn(acc, pair) {
+      let #(next_state, had_error) =
+        list.fold(due, #(state, False), fn(acc, pair) {
+          let #(cur_state, errored) = acc
           let #(scheduled_at, sch) = pair
-          // Re-read from acc.schedules in case an earlier step touched state.
-          case dict.get(acc.schedules, sch.id) {
-            Error(_) -> acc
+          // Re-read from cur_state.schedules in case an earlier step touched state.
+          case dict.get(cur_state.schedules, sch.id) {
+            Error(_) -> #(cur_state, errored)
             Ok(fresh) ->
-              case trigger_schedule(acc, fresh, Scheduled, scheduled_at, now) {
-                Ok(#(updated_state, _)) -> updated_state
+              case
+                trigger_schedule(cur_state, fresh, Scheduled, scheduled_at, now)
+              {
+                Ok(#(updated_state, _)) -> #(updated_state, errored)
                 Error(err) -> {
                   log.error(
                     "schedule_registry",
                     "failed to trigger due schedule",
                     [log.str("schedule_id", fresh.id), log.str("error", err)],
                   )
-                  acc
+                  #(cur_state, True)
                 }
               }
           }
         })
-        |> arm_timer
+      let armed = case had_error {
+        True -> arm_timer_with_min_delay(next_state, 5000)
+        False -> arm_timer(next_state)
+      }
+      actor.continue(armed)
+    }
+
+    BindPersistentThread(schedule_id, thread_id, reply) -> {
+      case dict.get(state.schedules, schedule_id) {
+        Error(_) -> {
+          process.send(reply, Error("schedule was deleted"))
+          actor.continue(state)
+        }
+        Ok(sch) ->
+          case sch.thread_mode {
+            PerRun -> {
+              process.send(
+                reply,
+                Error("schedule is no longer in persistent mode"),
+              )
+              actor.continue(state)
+            }
+            Persistent -> {
+              let now = state.hooks.now_s()
+              case
+                retry_once(fn() {
+                  state.store.update_schedule_persistent_thread(
+                    schedule_id,
+                    Some(thread_id),
+                    now,
+                  )
+                })
+              {
+                Ok(_) -> {
+                  let updated =
+                    Schedule(
+                      ..sch,
+                      persistent_thread_id: Some(thread_id),
+                      updated_at: now,
+                    )
+                  process.send(reply, Ok(Nil))
+                  actor.continue(
+                    State(
+                      ..state,
+                      schedules: dict.insert(
+                        state.schedules,
+                        schedule_id,
+                        updated,
+                      ),
+                    ),
+                  )
+                }
+                Error(err) -> {
+                  log.warn(
+                    "schedule_registry",
+                    "failed to persist schedule persistent_thread_id",
+                    [
+                      log.str("schedule_id", schedule_id),
+                      log.str("thread_id", thread_id),
+                      log.str("error", err),
+                    ],
+                  )
+                  process.send(
+                    reply,
+                    Error("failed to persist persistent thread link: " <> err),
+                  )
+                  actor.continue(state)
+                }
+              }
+            }
+          }
+      }
+    }
+
+    RunFinished(run_id, outcome) -> {
+      let next_state = handle_run_finished(state, run_id, outcome)
       actor.continue(next_state)
     }
 
-    RunFinished(run_id, outcome, new_persistent_tid) -> {
-      let next_state =
-        handle_run_finished(state, run_id, outcome, new_persistent_tid)
-      actor.continue(next_state)
+    RetryPendingFinishes -> {
+      let remaining =
+        list.filter(state.pending_finishes, fn(pending) {
+          case
+            state.store.finish_schedule_run(
+              pending.run_id,
+              pending.status,
+              pending.finished_at,
+              pending.error,
+              pending.schedule_update,
+            )
+          {
+            Ok(_) -> False
+            Error(err) -> {
+              log.warn(
+                "schedule_registry",
+                "retrying schedule_run completion failed",
+                [log.str("run_id", pending.run_id), log.str("error", err)],
+              )
+              True
+            }
+          }
+        })
+      case remaining {
+        [] -> Nil
+        [_, ..] -> {
+          let _ = process.send_after(state.self, 5000, RetryPendingFinishes)
+          Nil
+        }
+      }
+      actor.continue(State(..state, pending_finishes: remaining))
     }
 
     WatcherDown(down) -> {
@@ -647,7 +777,6 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
                   state,
                   active_run.run_id,
                   RunFailed("run watcher crashed"),
-                  None,
                 )
               actor.continue(next_state)
             }
@@ -673,36 +802,32 @@ fn trigger_schedule(
   let run_id = mint_run_id(now, next_rc)
 
   // Compute the schedule tick advance (for Scheduled ticks only; Manual leaves
-  // next_run_at and enabled untouched).
-  let #(tick_update, next_sch) = case trigger {
-    Manual -> #(None, sch)
+  // next_run_at and enabled untouched). Propagate cron/timezone lookup errors
+  // rather than clearing `next_run_at` to `None`.
+  use #(tick_update, next_sch) <- result.try(case trigger {
+    Manual -> Ok(#(None, sch))
     Scheduled ->
       case sch.trigger {
         Cron(expr) -> {
-          let next_ts = case schedule.parse_cron(expr) {
-            Ok(spec) ->
-              case
-                schedule.next_fire(
-                  spec,
-                  now,
-                  sch.timezone,
-                  state.hooks.tz_resolver,
-                )
-              {
-                Ok(ts) -> Some(ts)
-                Error(_) -> None
-              }
-            Error(_) -> None
-          }
+          use spec <- result.try(schedule.parse_cron(expr))
+          use next_ts <- result.try(schedule.next_fire(
+            spec,
+            now,
+            sch.timezone,
+            state.hooks.tz_resolver,
+          ))
           let upd =
             store.ScheduleTickUpdate(
               schedule_id: sch.id,
-              next_run_at: next_ts,
+              next_run_at: Some(next_ts),
               enabled: sch.enabled,
               disabled_reason: sch.disabled_reason,
               updated_at: now,
             )
-          #(Some(upd), Schedule(..sch, next_run_at: next_ts, updated_at: now))
+          Ok(#(
+            Some(upd),
+            Schedule(..sch, next_run_at: Some(next_ts), updated_at: now),
+          ))
         }
         Once(_) -> {
           let upd =
@@ -713,7 +838,7 @@ fn trigger_schedule(
               disabled_reason: Some("completed one-shot"),
               updated_at: now,
             )
-          #(
+          Ok(#(
             Some(upd),
             Schedule(
               ..sch,
@@ -722,10 +847,10 @@ fn trigger_schedule(
               next_run_at: None,
               updated_at: now,
             ),
-          )
+          ))
         }
       }
-  }
+  })
 
   // 1. Per-schedule overlap check (active in-flight or waiting in queue).
   let overlap_reason = case dict.has_key(state.active, sch.id) {
@@ -825,9 +950,9 @@ fn dispatch_run(
   let hooks = state.hooks
   let pid =
     process.spawn_unlinked(fn() {
-      let #(outcome, new_persistent_tid) =
-        execute_run(sch, run_id, scheduled_at, persistence, hooks)
-      process.send(self, RunFinished(run_id, outcome, new_persistent_tid))
+      let outcome =
+        execute_run(self, sch, run_id, scheduled_at, persistence, hooks)
+      process.send(self, RunFinished(run_id, outcome))
     })
   let mon = process.monitor(pid)
   let active_run =
@@ -860,12 +985,13 @@ fn drain_waiting(state: State) -> State {
 }
 
 fn execute_run(
+  registry: Subject(Msg),
   sch: Schedule,
   run_id: String,
   scheduled_at: Int,
   persistence: Store,
   hooks: Hooks,
-) -> #(RunOutcome, Option(String)) {
+) -> RunOutcome {
   // Resolve or create target thread.
   let thread_res = case sch.thread_mode {
     PerRun -> {
@@ -875,7 +1001,6 @@ fn execute_run(
       }
       let title = schedule.format_per_run_title(sch.name, dt)
       hooks.create_thread(sch, title)
-      |> result.map(fn(pair) { #(pair.0, pair.1, None) })
     }
     Persistent -> {
       let reuse = case sch.persistent_thread_id {
@@ -890,33 +1015,23 @@ fn execute_run(
       }
       case reuse {
         Error(err) -> Error(err)
-        Ok(Some(#(tid, sub))) -> Ok(#(tid, sub, None))
+        Ok(Some(#(tid, sub))) -> Ok(#(tid, sub))
         Ok(None) ->
           case hooks.create_thread(sch, sch.name) {
             Error(err) -> Error(err)
             Ok(#(new_tid, sub)) ->
+              // Serialize persistent-thread binding through the registry actor
+              // so concurrent schedule edits or mode changes cannot overwrite it.
               case
-                retry_once(fn() {
-                  persistence.update_schedule_persistent_thread(
-                    sch.id,
-                    Some(new_tid),
-                    hooks.now_s(),
-                  )
+                rescue.rescue(fn() {
+                  actor.call(registry, 10_000, fn(reply) {
+                    BindPersistentThread(sch.id, new_tid, reply)
+                  })
                 })
               {
-                Ok(_) -> Ok(#(new_tid, sub, Some(new_tid)))
-                Error(err) -> {
-                  log.warn(
-                    "schedule_registry",
-                    "failed to persist schedule persistent_thread_id",
-                    [
-                      log.str("schedule_id", sch.id),
-                      log.str("thread_id", new_tid),
-                      log.str("error", err),
-                    ],
-                  )
-                  Error("failed to persist persistent thread link: " <> err)
-                }
+                Ok(Ok(Nil)) -> Ok(#(new_tid, sub))
+                Ok(Error(err)) -> Error(err)
+                Error(_) -> Error("schedule registry unavailable for bind")
               }
           }
       }
@@ -924,8 +1039,8 @@ fn execute_run(
   }
 
   case thread_res {
-    Error(reason) -> #(RunFailed(reason), None)
-    Ok(#(thread_id, thread_sub, new_persistent_tid)) ->
+    Error(reason) -> RunFailed(reason)
+    Ok(#(thread_id, thread_sub)) ->
       case
         retry_once(fn() {
           persistence.update_schedule_run_thread(run_id, thread_id)
@@ -941,10 +1056,7 @@ fn execute_run(
               log.str("error", err),
             ],
           )
-          #(
-            RunFailed("failed to attach thread to run record: " <> err),
-            new_persistent_tid,
-          )
+          RunFailed("failed to attach thread to run record: " <> err)
         }
         Ok(_) -> {
           // Join, monitor thread actor, deliver prompt with author = Some("schedule"),
@@ -975,7 +1087,7 @@ fn execute_run(
             Some(m) -> process.demonitor_process(m)
             None -> Nil
           }
-          #(outcome, new_persistent_tid)
+          outcome
         }
       }
   }
@@ -1017,7 +1129,6 @@ fn handle_run_finished(
   state: State,
   run_id: String,
   outcome: RunOutcome,
-  new_persistent_tid: Option(String),
 ) -> State {
   case find_active_by_run_id(state.active, run_id) {
     // Idempotency guard: schedule deleted mid-run or already released.
@@ -1026,15 +1137,11 @@ fn handle_run_finished(
       process.demonitor_process(active_run.monitor)
       let next_active = dict.delete(state.active, active_run.schedule_id)
       let now = state.hooks.now_s()
-      let next_schedules = case
+      let #(next_schedules, extra_pending) = case
         dict.get(state.schedules, active_run.schedule_id)
       {
-        Error(_) -> state.schedules
-        Ok(sch0) -> {
-          let sch = case new_persistent_tid {
-            Some(tid) -> Schedule(..sch0, persistent_thread_id: Some(tid))
-            None -> sch0
-          }
+        Error(_) -> #(state.schedules, None)
+        Ok(sch) ->
           case outcome {
             RunSucceeded -> {
               let upd =
@@ -1047,14 +1154,16 @@ fn handle_run_finished(
                   next_run_at: sch.next_run_at,
                   updated_at: now,
                 )
-              persist_finish(
-                state.store,
-                run_id,
-                Succeeded,
-                now,
-                None,
-                Some(upd),
-              )
+              let pending =
+                persist_finish(
+                  state.store,
+                  sch.id,
+                  run_id,
+                  Succeeded,
+                  now,
+                  None,
+                  Some(upd),
+                )
               // Per-run auto-archive retention (async so registry never blocks).
               case sch.thread_mode, sch.auto_archive_after_runs {
                 PerRun, Some(keep) ->
@@ -1073,29 +1182,33 @@ fn handle_run_finished(
                   last_run_at: Some(now),
                   updated_at: now,
                 )
-              dict.insert(state.schedules, sch.id, updated)
+              #(dict.insert(state.schedules, sch.id, updated), pending)
             }
             RunStopped -> {
-              persist_finish(
-                state.store,
-                run_id,
-                Failed,
-                now,
-                Some("stopped by user"),
-                None,
-              )
-              dict.insert(state.schedules, sch.id, sch)
+              let pending =
+                persist_finish(
+                  state.store,
+                  sch.id,
+                  run_id,
+                  Failed,
+                  now,
+                  Some("stopped by user"),
+                  None,
+                )
+              #(dict.insert(state.schedules, sch.id, sch), pending)
             }
             RunSkipped(reason) -> {
-              persist_finish(
-                state.store,
-                run_id,
-                Skipped,
-                now,
-                Some(reason),
-                None,
-              )
-              dict.insert(state.schedules, sch.id, sch)
+              let pending =
+                persist_finish(
+                  state.store,
+                  sch.id,
+                  run_id,
+                  Skipped,
+                  now,
+                  Some(reason),
+                  None,
+                )
+              #(dict.insert(state.schedules, sch.id, sch), pending)
             }
             RunFailed(reason) -> {
               let next_failures = sch.consecutive_failures + 1
@@ -1128,14 +1241,16 @@ fn handle_run_finished(
                   next_run_at: next_run,
                   updated_at: now,
                 )
-              persist_finish(
-                state.store,
-                run_id,
-                Failed,
-                now,
-                Some(reason),
-                Some(upd),
-              )
+              let pending =
+                persist_finish(
+                  state.store,
+                  sch.id,
+                  run_id,
+                  Failed,
+                  now,
+                  Some(reason),
+                  Some(upd),
+                )
               let updated =
                 Schedule(
                   ..sch,
@@ -1145,12 +1260,29 @@ fn handle_run_finished(
                   next_run_at: next_run,
                   updated_at: now,
                 )
-              dict.insert(state.schedules, sch.id, updated)
+              #(dict.insert(state.schedules, sch.id, updated), pending)
             }
           }
+      }
+      let next_pending = case extra_pending {
+        None -> state.pending_finishes
+        Some(p) -> {
+          case state.pending_finishes {
+            [] -> {
+              let _ = process.send_after(state.self, 5000, RetryPendingFinishes)
+              Nil
+            }
+            _ -> Nil
+          }
+          list.append(state.pending_finishes, [p])
         }
       }
-      State(..state, active: next_active, schedules: next_schedules)
+      State(
+        ..state,
+        active: next_active,
+        schedules: next_schedules,
+        pending_finishes: next_pending,
+      )
       |> drain_waiting
       |> arm_timer
     }
@@ -1186,12 +1318,13 @@ fn retry_once(op: fn() -> Result(a, String)) -> Result(a, String) {
 
 fn persist_finish(
   persistence: Store,
+  schedule_id: String,
   run_id: String,
   status: schedule.RunStatus,
   now: Int,
   error: Option(String),
   schedule_update: Option(store.ScheduleRunOutcomeUpdate),
-) -> Nil {
+) -> Option(PendingFinish) {
   case
     retry_once(fn() {
       persistence.finish_schedule_run(
@@ -1203,13 +1336,22 @@ fn persist_finish(
       )
     })
   {
-    Ok(_) -> Nil
-    Error(err) ->
+    Ok(_) -> None
+    Error(err) -> {
       log.error(
         "schedule_registry",
-        "failed to persist schedule_run completion",
+        "failed to persist schedule_run completion; retaining for retry",
         [log.str("run_id", run_id), log.str("error", err)],
       )
+      Some(PendingFinish(
+        schedule_id: schedule_id,
+        run_id: run_id,
+        status: status,
+        finished_at: now,
+        error: error,
+        schedule_update: schedule_update,
+      ))
+    }
   }
 }
 
@@ -1218,6 +1360,10 @@ fn persist_finish(
 // ---------------------------------------------------------------------------
 
 fn arm_timer(state: State) -> State {
+  arm_timer_with_min_delay(state, 0)
+}
+
+fn arm_timer_with_min_delay(state: State, min_delay_ms: Int) -> State {
   case state.timer {
     Some(t) -> {
       let _ = process.cancel_timer(t)
@@ -1244,7 +1390,7 @@ fn arm_timer(state: State) -> State {
     None -> State(..state, timer: None)
     Some(ts) -> {
       let now = state.hooks.now_s()
-      let delta_ms = int.max(0, ts - now) * 1000
+      let delta_ms = int.max(min_delay_ms, int.max(0, ts - now) * 1000)
       let sleep_ms = int.min(delta_ms, max_timer_sleep_ms)
       let t = process.send_after(state.self, sleep_ms, Tick)
       State(..state, timer: Some(t))
@@ -1373,9 +1519,14 @@ fn validate_and_merge(
     now,
     state.hooks.tz_resolver,
   ))
-  let persistent_thread_id = case thread_mode {
-    PerRun -> None
-    Persistent -> existing.persistent_thread_id
+  // Clear persistent_thread_id if switching to PerRun OR if the bot/project
+  // changed (existing thread keeps its frozen bot/project as history).
+  let persistent_thread_id = case
+    thread_mode,
+    bot_id == existing.bot_id && project_slug == existing.project_slug
+  {
+    Persistent, True -> existing.persistent_thread_id
+    _, _ -> None
   }
   let effective_archive = case thread_mode {
     PerRun -> auto_archive
@@ -1448,7 +1599,11 @@ fn validate_trigger(
     }
     Once(run_at) ->
       case enabled {
-        False -> Ok(#(Once(run_at), None))
+        False ->
+          case run_at > 0 {
+            True -> Ok(#(Once(run_at), None))
+            False -> Error(InvalidRunAt)
+          }
         True -> {
           use valid_ts <- result.try(
             schedule.validate_once_future(run_at, now)

@@ -2141,11 +2141,18 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               model.bot_list,
               model.default_timezone,
             )
+          let was_sch_dirty =
+            settings_schedules.is_dirty(model.settings.schedules)
+          let is_sch_dirty = settings_schedules.is_dirty(next_sch)
           let next_settings =
             ui_settings.State(
               ..model.settings,
               schedules: next_sch,
-              dialog_dirty: settings_schedules.is_dirty(next_sch),
+              dialog_dirty: case was_sch_dirty, is_sch_dirty {
+                _, True -> True
+                True, False -> False
+                False, False -> model.settings.dialog_dirty
+              },
             )
           let mapped_eff =
             effect.map(sch_eff, fn(m) { Settings(ui_settings.SchedulesMsg(m)) })

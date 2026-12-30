@@ -4,6 +4,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/otp/actor
 import gleeunit/should
+import nexus/bot
 import nexus/config
 import nexus/llm/openai
 import nexus/schedule.{
@@ -1092,4 +1093,115 @@ pub fn per_run_auto_archive_retains_newest_n_threads_test() {
 
 fn nexus_bot_net_none() {
   store_mock.fixture_bot().workspace_net
+}
+
+pub fn persistent_thread_binding_survives_mid_run_edit_and_clears_on_bot_change_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  store_mock.ensure_fixture_bot(seam)
+  let other_bot =
+    store_mock.fixture_bot()
+    |> fn(b) { nexus_bot_with_id(b, "b-other", "Other Bot") }
+  let assert Ok(Nil) = seam.insert_bot(other_bot)
+
+  let started_sub = process.new_subject()
+  let received = process.new_subject()
+  let reg_name = process.new_name("sch_persist_edit_race")
+  let assert Ok(started) =
+    schedule_registry.start(
+      test_config(2, 5, 3600),
+      seam,
+      reg_name,
+      schedule_registry.Hooks(
+        tz_resolver: schedule.utc_resolver(),
+        now_s: fn() { 1_700_000_000 },
+        validate_bot: fn(_) { Ok(Nil) },
+        validate_project: fn(_) { Ok(Nil) },
+        create_thread: fn(_sch, _title) {
+          Ok(#(
+            "tp-edit",
+            start_fake_thread("tp-edit", BlockUntil(started_sub), received),
+          ))
+        },
+        get_thread: fn(_) { Ok(None) },
+        archive_thread: fn(_) { Ok(Nil) },
+      ),
+    )
+  let reg = started.data
+
+  let assert Ok(sch) =
+    schedule_registry.create_schedule(
+      reg,
+      ScheduleParams(
+        name: "Standing",
+        bot_id: store_mock.fixture_bot_id,
+        project_slug: None,
+        prompt: "ping",
+        trigger: Cron("0 9 * * *"),
+        timezone: "UTC",
+        thread_mode: Persistent,
+        auto_archive_after_runs: None,
+        enabled: False,
+      ),
+    )
+
+  // Start run -> worker creates tp-edit and binds it synchronously through registry
+  let assert Ok(r1) = schedule_registry.run_now(reg, sch.id)
+  let assert Ok(#("tp-edit", gate)) = process.receive(started_sub, 1000)
+
+  // Edit schedule name MID-RUN -> must preserve the newly bound persistent_thread_id
+  let assert Ok(edited) =
+    schedule_registry.update_schedule(
+      reg,
+      sch.id,
+      schedule.ScheduleUpdate(
+        name: Some("Standing Renamed"),
+        bot_id: None,
+        project_slug: None,
+        prompt: None,
+        trigger: None,
+        timezone: None,
+        thread_mode: None,
+        auto_archive_after_runs: None,
+        enabled: None,
+      ),
+    )
+  edited.persistent_thread_id |> should.equal(Some("tp-edit"))
+
+  // Finish run and confirm BOTH memory and Postgres store hold tp-edit
+  process.send(gate, Nil)
+  wait_until(40, fn() {
+    case schedule_registry.list_runs(reg, sch.id, 10) {
+      Ok([r]) -> r.id == r1.id && r.status == Succeeded
+      _ -> False
+    }
+  })
+  |> should.be_true
+  let assert Ok(Some(stored)) = seam.get_schedule(sch.id)
+  stored.persistent_thread_id |> should.equal(Some("tp-edit"))
+
+  // Changing bot_id clears persistent_thread_id so next run gets a fresh thread
+  let assert Ok(rebound) =
+    schedule_registry.update_schedule(
+      reg,
+      sch.id,
+      schedule.ScheduleUpdate(
+        name: None,
+        bot_id: Some("b-other"),
+        project_slug: None,
+        prompt: None,
+        trigger: None,
+        timezone: None,
+        thread_mode: None,
+        auto_archive_after_runs: None,
+        enabled: None,
+      ),
+    )
+  rebound.persistent_thread_id |> should.equal(None)
+  let assert Ok(Some(stored_after)) = seam.get_schedule(sch.id)
+  stored_after.persistent_thread_id |> should.equal(None)
+}
+
+fn nexus_bot_with_id(b: bot.Bot, id: String, name: String) -> bot.Bot {
+  bot.Bot(..b, id: id, name: name)
 }

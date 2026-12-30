@@ -394,9 +394,9 @@ pub fn update(
     )
 
     FormSubmitted ->
-      case state.form, schedules_reg {
-        None, _ | _, None -> #(state, effect.none(), None)
-        Some(form), Some(reg) ->
+      case state.busy, state.form, schedules_reg {
+        True, _, _ | _, None, _ | _, _, None -> #(state, effect.none(), None)
+        False, Some(form), Some(reg) ->
           case parse_form_submission(form, persistence) {
             Error(msg) -> #(
               map_form(state, fn(f) { ScheduleForm(..f, form_error: Some(msg)) }),
