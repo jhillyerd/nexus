@@ -1,8 +1,8 @@
 ---
 title: Nexus — Postgres-backed skills (progressive disclosure via `read_skill`)
-status: active
+status: completed
 tags: [computing, self-hosting, local-llm, agents, gleam, beam, skills, postgres]
-updated: 2026-12-27
+updated: 2026-12-30
 ---
 
 # Skills: Postgres-backed progressive disclosure for bots and threads
