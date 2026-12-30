@@ -5614,7 +5614,7 @@ fn update_authorized(
               skill_file_error: None,
             ),
             list_skill_files_effect(skills, id, next_gen),
-            [SkillsChanged],
+            [],
           )
         }
       }
@@ -16126,7 +16126,7 @@ fn skill_row(state: State, s: SkillView) -> Element(Msg) {
       html.div([attr.class("provider-head")], [
         html.strong([attr.class("provider-name")], [html.text(s.name)]),
         case s.read_only {
-          True -> span_badge("off", "read-only · built-in")
+          True -> span_badge("", "read-only · built-in")
           False -> element.none()
         },
       ]),
@@ -16539,7 +16539,7 @@ fn skill_readonly_view(state: State, s: SkillView) -> Element(Msg) {
         ]),
         html.div([attr.class("settings-editor-title-row")], [
           html.h2([attr.id("view-skill-editor-title")], [html.text(s.name)]),
-          span_badge("off", "read-only · built-in"),
+          span_badge("", "read-only · built-in"),
         ]),
         html.p([attr.class("settings-sec-sub")], [html.text(s.description)]),
       ]),
@@ -16592,7 +16592,10 @@ fn skill_bundled_files_section(state: State, s: SkillView) -> Element(Msg) {
             [
               attr.id("add-skill-file"),
               attr.type_("button"),
-              attr.class("secondary"),
+              attr.class(case adding_new {
+                True -> "settings-add-btn on"
+                False -> "settings-add-btn"
+              }),
               attr.disabled(busy),
               event.on_click(case adding_new {
                 True -> SkillFileEditorCancelled
@@ -16674,7 +16677,6 @@ fn skill_bundled_files_section(state: State, s: SkillView) -> Element(Msg) {
                 [
                   attr.id("cancel-skill-file"),
                   attr.type_("button"),
-                  attr.class("secondary"),
                   event.on_click(SkillFileEditorCancelled),
                 ],
                 [html.text("Cancel")],
@@ -16693,7 +16695,8 @@ fn skill_bundled_files_section(state: State, s: SkillView) -> Element(Msg) {
           ),
         ])
       False, files ->
-        html.div(
+        keyed.element(
+          "div",
           [attr.class("skill-file-list")],
           list.map(files, fn(f) {
             let deleting =
@@ -16703,195 +16706,199 @@ fn skill_bundled_files_section(state: State, s: SkillView) -> Element(Msg) {
               state.skill_file_editor_open
               && state.skill_file_edit_existing
               && state.skill_file_path_draft == f.path
-            html.div(
-              [
-                attr.class(case is_open {
-                  True -> "skill-file-item is-open"
-                  False -> "skill-file-item"
-                }),
-                attr.data("skill-file-path", f.path),
-              ],
-              [
-                html.div([attr.class("skill-file-row")], [
-                  html.button(
-                    list.flatten([
-                      [
-                        attr.type_("button"),
-                        attr.class("skill-file-toggle"),
-                        attr.aria("expanded", case is_open {
-                          True -> "true"
-                          False -> "false"
-                        }),
-                        attr.title(case is_open {
-                          True -> "Collapse " <> f.path
-                          False -> "Open " <> f.path
-                        }),
-                        event.on_click(SkillFileEditClicked(f.path)),
-                      ],
-                      case is_open {
-                        True -> [attr.aria("controls", "skill-file-editor")]
-                        False -> []
-                      },
-                    ]),
-                    [
-                      html.span(
+            #(
+              f.path,
+              html.div(
+                [
+                  attr.class(case is_open {
+                    True -> "skill-file-item is-open"
+                    False -> "skill-file-item"
+                  }),
+                  attr.data("skill-file-path", f.path),
+                ],
+                [
+                  html.div([attr.class("skill-file-row")], [
+                    html.button(
+                      list.flatten([
                         [
-                          attr.class("skill-file-chev"),
-                          attr.aria("hidden", "true"),
-                        ],
-                        [
-                          html.text(case is_open {
-                            True -> "▾"
-                            False -> "▸"
+                          attr.type_("button"),
+                          attr.class("skill-file-toggle"),
+                          attr.aria("expanded", case is_open {
+                            True -> "true"
+                            False -> "false"
                           }),
+                          attr.title(case is_open {
+                            True -> "Collapse " <> f.path
+                            False -> "Open " <> f.path
+                          }),
+                          event.on_click(SkillFileEditClicked(f.path)),
                         ],
-                      ),
-                      html.span([attr.class("skill-file-path-label")], [
-                        html.text(f.path),
+                        case is_open {
+                          True -> [attr.aria("controls", "skill-file-editor")]
+                          False -> []
+                        },
                       ]),
-                      case f.executable {
-                        True -> span_badge("on", "+x")
-                        False -> element.none()
-                      },
-                    ],
-                  ),
-                  case f.read_only {
-                    True -> element.none()
-                    False ->
-                      html.div([attr.class("skill-file-actions")], [
-                        settings_danger_control(
-                          case deleting {
-                            True -> "Deleting…"
-                            False -> "Delete"
-                          },
-                          "Delete " <> f.path,
-                          "Delete skill file " <> f.path,
-                          busy,
-                          deleting,
-                          SkillFileDeleteRequested(f.path),
-                        ),
-                      ])
-                  },
-                ]),
-                case f.read_only {
-                  True -> element.none()
-                  False ->
-                    html.div(
                       [
-                        attr.class("confirm-delete"),
-                        attr.role("status"),
-                        attr.aria("live", "polite"),
-                        attr.hidden(!confirm_open),
-                      ],
-                      [
-                        html.span([], [
-                          html.text("Delete \"" <> f.path <> "\"?"),
-                        ]),
-                        html.button(
+                        html.span(
                           [
-                            attr.type_("button"),
-                            attr.class("danger"),
-                            attr.disabled(busy),
-                            event.on_click(SkillFileDeleteConfirmed(
-                              s.id,
-                              f.path,
-                            )),
-                            ..busy_attrs(deleting)
+                            attr.class("skill-file-chev"),
+                            attr.aria("hidden", "true"),
                           ],
                           [
-                            html.text(case deleting {
-                              True -> "Deleting…"
-                              False -> "Delete file"
+                            html.text(case is_open {
+                              True -> "▾"
+                              False -> "▸"
                             }),
                           ],
                         ),
-                        keep_button(f.path, busy, SkillFileDeleteCancelled),
+                        html.span([attr.class("skill-file-path-label")], [
+                          html.text(f.path),
+                        ]),
+                        case f.executable {
+                          True -> span_badge("ok", "+x")
+                          False -> element.none()
+                        },
                       ],
-                    )
-                },
-                case is_open {
-                  False -> element.none()
-                  True ->
+                    ),
                     case f.read_only {
-                      True ->
-                        html.div(
-                          [
-                            attr.id("skill-file-editor"),
-                            attr.class("skill-file-panel"),
-                          ],
-                          [
-                            html.pre(
-                              [
-                                attr.class("skill-file-pre"),
-                                attr.attribute("tabindex", "0"),
-                                attr.role("region"),
-                                attr.aria("label", "Content of " <> f.path),
-                              ],
-                              [html.text(f.content)],
-                            ),
-                          ],
-                        )
+                      True -> element.none()
                       False ->
-                        html.div(
-                          [
-                            attr.id("skill-file-editor"),
-                            attr.class("skill-file-panel"),
-                          ],
-                          [
-                            html.label([attr.class("checkbox-field")], [
-                              html.input([
-                                attr.id("skill-file-executable"),
-                                attr.type_("checkbox"),
-                                attr.checked(state.skill_file_executable_draft),
-                                event.on_check(SkillFileExecutableChanged),
+                        html.div([attr.class("skill-file-actions")], [
+                          settings_danger_control(
+                            case deleting {
+                              True -> "Deleting…"
+                              False -> "Delete"
+                            },
+                            "Delete " <> f.path,
+                            "Delete skill file " <> f.path,
+                            busy,
+                            deleting,
+                            SkillFileDeleteRequested(f.path),
+                          ),
+                        ])
+                    },
+                  ]),
+                  case f.read_only {
+                    True -> element.none()
+                    False ->
+                      html.div(
+                        [
+                          attr.class("confirm-delete"),
+                          attr.role("status"),
+                          attr.aria("live", "polite"),
+                          attr.hidden(!confirm_open),
+                        ],
+                        [
+                          html.span([], [
+                            html.text("Delete \"" <> f.path <> "\"?"),
+                          ]),
+                          html.button(
+                            [
+                              attr.type_("button"),
+                              attr.class("danger"),
+                              attr.disabled(busy),
+                              event.on_click(SkillFileDeleteConfirmed(
+                                s.id,
+                                f.path,
+                              )),
+                              ..busy_attrs(deleting)
+                            ],
+                            [
+                              html.text(case deleting {
+                                True -> "Deleting…"
+                                False -> "Delete file"
+                              }),
+                            ],
+                          ),
+                          keep_button(f.path, busy, SkillFileDeleteCancelled),
+                        ],
+                      )
+                  },
+                  case is_open {
+                    False -> element.none()
+                    True ->
+                      case f.read_only {
+                        True ->
+                          html.div(
+                            [
+                              attr.id("skill-file-editor"),
+                              attr.class("skill-file-panel"),
+                            ],
+                            [
+                              html.pre(
+                                [
+                                  attr.class("skill-file-pre"),
+                                  attr.attribute("tabindex", "0"),
+                                  attr.role("region"),
+                                  attr.aria("label", "Content of " <> f.path),
+                                ],
+                                [html.text(f.content)],
+                              ),
+                            ],
+                          )
+                        False ->
+                          html.div(
+                            [
+                              attr.id("skill-file-editor"),
+                              attr.class("skill-file-panel"),
+                            ],
+                            [
+                              html.label([attr.class("checkbox-field")], [
+                                html.input([
+                                  attr.id("skill-file-executable"),
+                                  attr.type_("checkbox"),
+                                  attr.checked(
+                                    state.skill_file_executable_draft,
+                                  ),
+                                  event.on_check(SkillFileExecutableChanged),
+                                ]),
+                                html.text("Executable script (+x)"),
                               ]),
-                              html.text("Executable script (+x)"),
-                            ]),
-                            html.textarea(
-                              [
-                                attr.id("skill-file-content"),
-                                attr.rows(8),
-                                attr.class("mono-input"),
-                                attr.aria("label", "Content of " <> f.path),
-                                event.on_input(SkillFileContentChanged),
-                                ..invalid_field_attrs(
-                                  file_err_active,
-                                  "skill-file-err",
-                                )
-                              ],
-                              state.skill_file_content_draft,
-                            ),
-                            html.div([attr.class("row-controls")], [
-                              html.button(
+                              html.textarea(
                                 [
-                                  attr.id("save-skill-file"),
-                                  attr.type_("button"),
-                                  attr.disabled(busy),
-                                  event.on_click(SkillFileSaveClicked(s.id)),
-                                  ..busy_attrs(saving_file)
+                                  attr.id("skill-file-content"),
+                                  attr.rows(8),
+                                  attr.class("mono-input"),
+                                  attr.aria("label", "Content of " <> f.path),
+                                  event.on_input(SkillFileContentChanged),
+                                  ..invalid_field_attrs(
+                                    file_err_active,
+                                    "skill-file-err",
+                                  )
                                 ],
-                                [
-                                  html.text(case saving_file {
-                                    True -> "Saving…"
-                                    False -> "Save file"
-                                  }),
-                                ],
+                                state.skill_file_content_draft,
                               ),
-                              html.button(
-                                [
-                                  attr.id("cancel-skill-file"),
-                                  attr.type_("button"),
-                                  attr.class("secondary"),
-                                  event.on_click(SkillFileEditorCancelled),
-                                ],
-                                [html.text("Cancel")],
-                              ),
-                            ]),
-                          ],
-                        )
-                    }
-                },
-              ],
+                              html.div([attr.class("row-controls")], [
+                                html.button(
+                                  [
+                                    attr.id("save-skill-file"),
+                                    attr.type_("button"),
+                                    attr.disabled(busy),
+                                    event.on_click(SkillFileSaveClicked(s.id)),
+                                    ..busy_attrs(saving_file)
+                                  ],
+                                  [
+                                    html.text(case saving_file {
+                                      True -> "Saving…"
+                                      False -> "Save file"
+                                    }),
+                                  ],
+                                ),
+                                html.button(
+                                  [
+                                    attr.id("cancel-skill-file"),
+                                    attr.type_("button"),
+                                    event.on_click(SkillFileEditorCancelled),
+                                  ],
+                                  [html.text("Cancel")],
+                                ),
+                              ]),
+                            ],
+                          )
+                      }
+                  },
+                ],
+              ),
             )
           }),
         )
