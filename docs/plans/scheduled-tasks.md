@@ -116,10 +116,10 @@ CREATE INDEX thread_schedule
 ```
 
 **Schema notes:**
-- **Deletion guards (`ON DELETE RESTRICT` + registry checks):**
+- **Deletion guards (`ON DELETE RESTRICT` + transactional row locks):**
   - `schedule.bot_id` uses `ON DELETE RESTRICT`, backed by an explicit check in `bot_registry.delete_bot` (via `store.list_schedule_names_for_bot`) so the UI surfaces a clear message naming the referencing schedule(s) regardless of whether they are enabled or disabled.
-  - Projects use soft-delete (`project.deleted_at`), so `project_registry.delete_project` runs the symmetric check (`store.list_schedule_names_for_project`) before setting `deleted_at`. Archiving a project (`project.archived_at`) remains allowed — archived projects keep their workspaces and threads usable.
-  - Deleting a schedule (`DELETE FROM schedule`) cascades to `schedule_run` and `SET NULL`s `thread.schedule_id` so existing run threads are preserved intact.
+  - Projects use soft-delete (`project.deleted_at`), so an FK alone cannot prevent a concurrent schedule create/update from binding to a project being soft-deleted. Serialize both sides on the `project` row lock inside a single Postgres transaction: `project_registry.delete_project` locks the live project (`SELECT slug FROM project WHERE slug = $1 AND deleted_at IS NULL FOR UPDATE`), checks `schedule` references inside that transaction, and only sets `deleted_at = now()` if none exist; symmetrically, `create_schedule` / `update_schedule` with `project_slug = Some(slug)` locks the live project (`SELECT slug FROM project WHERE slug = $1 AND deleted_at IS NULL FOR SHARE`) in the same transaction before writing `schedule`, refusing missing or soft-deleted projects. Archiving a project (`project.archived_at`) remains allowed — archived projects keep their workspaces and threads usable.
+  - Deleting a schedule (`DELETE FROM schedule`) cascades to `schedule_run` and `SET NULL`s `thread.schedule_id` so existing run threads are preserved intact. If a run is in flight or queued when a schedule is deleted, `schedule_registry` removes it from the waiting queue, demonitors/detaches its active watcher, and releases the concurrency slot immediately (draining the waiting queue); any in-flight thread turn finishes as an ordinary thread, and late `RunFinished` / `DOWN` messages for a deleted or already-released `run_id` are ignored idempotently without touching deleted DB rows or leaking capacity.
 - **Extensibility for future carry-forward summarization:** `thread_mode` is plain `text` with a `CHECK` constraint, and `schedule_run` already indexes `(schedule_id, started_at DESC)` with `thread_id`. Supporting a future `'carry_forward'` mode will only add `'carry_forward'` to the `CHECK` constraint and a nullable `summary_prompt text` column.
 - **Boot prune safety:** Scheduled threads keep `title_source = 'auto'` at creation (matching `create_dm`: the deterministic `NewThread.title` is persisted directly, `arm_utility` no-ops on `spec.schedule_id`, and users can still rename them manually). Because `src/nexus/store/sql/select_never_used_threads.sql` selects sweep candidates with `title_source = 'auto'` and `message_count <= 1` (or `<= 2` with a workspace roster line), add `AND schedule_id IS NULL` to `select_never_used_threads.sql` so a scheduled thread that crashed before its first turn committed is not silently swept before boot reconciliation marks its run failed.
 
@@ -152,33 +152,36 @@ Pure domain module (zero network, actor, or store imports, matching `nexus/bot.g
 
 #### Boot reconciliation (missed runs & interrupted runs)
 On `schedule_registry` startup (after `thread_registry` is live):
-1. **Stale `running` runs:** Any `schedule_run` row still in `status = 'running'` from before a crash/restart is marked `status = 'failed'`, `finished_at = now()`, `error = 'interrupted by server restart'`.
-2. **Overdue enabled schedules (`next_run_at <= now`):**
+1. **Stale `running` runs (with failure accounting):** Atomically in a single transaction, mark every `schedule_run` row still in `status = 'running'` from before a crash/restart as `status = 'failed'`, `finished_at = now()`, `error = 'interrupted by server restart'`, increment each affected schedule's `consecutive_failures` by its interrupted run count, and for any enabled schedule whose updated `consecutive_failures >= NEXUS_SCHEDULE_FAILURE_LIMIT`, set `enabled = false`, `disabled_reason = "paused after " <> limit <> " consecutive failures"`, `next_run_at = NULL`.
+2. **Overdue enabled schedules (`next_run_at <= now`):** Runs only on schedules still `enabled = true` after step 1:
    - **Cron:** Skip all missed ticks; compute and persist the next strictly future `next_run_at > now`. (No catch-up storm after downtime.)
    - **One-shot:**
      - If `now - run_at <= NEXUS_SCHEDULE_ONCE_GRACE_SECONDS`: queue for immediate one-time execution on boot.
-     - Otherwise: insert a `schedule_run` row with `status = 'missed'`, `error = 'missed during downtime (past grace window)'`, set `enabled = false`, `disabled_reason = 'missed during downtime'`, `next_run_at = NULL`.
+     - Otherwise: atomically insert a `schedule_run` row with `status = 'missed'`, `error = 'missed during downtime (past grace window)'` and update `schedule` (`enabled = false`, `disabled_reason = 'missed during downtime'`, `next_run_at = NULL`).
 
 #### Tick dispatch, overlap & concurrency
-- `schedule_registry` maintains an in-memory map of schedules + active in-flight runs (`Dict(schedule_id, run_id)` and count of active runs).
+- `schedule_registry` maintains an in-memory map of schedules, active in-flight runs (`Dict(schedule_id, ActiveRun(run_id, watcher_pid, monitor_ref))` + active count), and a deduplicated waiting FIFO (`List(#(schedule_id, run_id))`).
 - Instead of polling every second, `schedule_registry` arms a single BEAM timer (`process.send_after`) to the earliest `next_run_at` across all enabled schedules (clamped to a max sleep interval, e.g., 60s, to guard against clock adjustments), re-arming whenever a schedule is created, updated, enabled, disabled, or fired.
 - When a schedule is due (or triggered via manual **"Run now"**):
-  1. **Advance `next_run_at` immediately (for scheduled ticks):**
-     - Cron: compute and persist next future `next_run_at` before dispatching, so a slow run or crash never double-fires the same tick.
-     - One-shot: set `enabled = false`, `disabled_reason = 'completed one-shot'`, `next_run_at = NULL` once dispatched (for manual "Run now", do not alter `next_run_at` or `enabled`).
-  2. **Per-schedule overlap check:** If `schedule_id` already has a run in flight, record a `schedule_run` row with `status = 'skipped'`, `error = 'previous run still in progress'`, and do not start a second turn. (Note: does **not** increment `consecutive_failures`.)
-  3. **Global concurrency cap check:** If `active_runs >= NEXUS_SCHEDULE_MAX_CONCURRENT`:
-     - Queue the schedule in a bounded in-memory waiting FIFO (deduplicated per `schedule_id`, so a schedule never queues twice) and dispatch as soon as an active slot frees up; if a schedule is already queued when its next tick arrives, record `status = 'skipped'`, `error = 'queued run still pending'`.
-  4. **Resolve thread:**
+  1. **Per-schedule overlap check:** If `schedule_id` already has an active run in flight or a claimed run waiting in the concurrency queue:
+     - Atomically in one transaction: advance the schedule tick (for scheduled cron/one-shot ticks; manual "Run now" leaves timing unchanged) AND insert a `schedule_run` row with `status = 'skipped'` (`error = 'previous run still in progress'` or `'queued run still pending'`). Do not start a second turn and do not increment `consecutive_failures`.
+  2. **Atomic tick advance + claim `schedule_run`:** Atomically in a single Postgres transaction:
+     - Advance the schedule for scheduled ticks — cron: compute and persist the next strictly future `next_run_at`; one-shot: set `enabled = false`, `disabled_reason = 'completed one-shot'`, `next_run_at = NULL` (for manual "Run now", leave `next_run_at` and `enabled` unchanged).
+     - Insert the `schedule_run` row with `status = 'running'`, `thread_id = NULL`, `scheduled_at`, `started_at = now()`.
+     - Because the tick advance and run-row insert commit together, a crash at any point after claiming leaves an auditable `running` row (reconciled on boot) and never silently drops a firing.
+  3. **Global concurrency cap check:** If `active_runs >= NEXUS_SCHEDULE_MAX_CONCURRENT`, append `#(schedule_id, run_id)` to the waiting FIFO and wait until an active slot frees up; otherwise claim a slot and dispatch immediately.
+  4. **Resolve thread & attach `thread_id`:**
      - `per_run`: call `thread_registry.create` with the bot's resolved template, optional `project_slug` + `project_brief`, `schedule_id = Some(id)`, and `title = "<name> — <YYYY-MM-DD HH:MM>"` (formatted in the schedule's timezone).
      - `persistent`: if `persistent_thread_id` is `Some(tid)`, check if it exists and is not archived (via `thread_registry`); if missing or archived, create a fresh thread titled `<name>` with `schedule_id = Some(id)` and persist the new `persistent_thread_id` on `schedule`.
+     - If thread creation fails (e.g., provider down or unknown toolset), report `RunFinished(run_id, Failed(reason))` immediately so the already-inserted `schedule_run` row is marked `failed` with normal failure accounting and slot release.
+     - On success, persist `UPDATE schedule_run SET thread_id = $2 WHERE id = $1`.
   5. **Deliver turn & observe completion:**
-     - Insert `schedule_run` (`status = 'running'`, `thread_id`, `scheduled_at`, `started_at = now()`).
-     - Spawn a lightweight linked/monitored **run watcher** process that joins the target thread, delivers `prompt` (with display-only `author = Some("schedule")`), waits for the terminal thread event (`TurnDone`, `TurnStopped`, or `TurnFailed`) or thread `DOWN`, and reports `RunFinished(run_id, outcome)` back to `schedule_registry`.
+     - Spawn a lightweight monitored **run watcher** process that joins the target thread, delivers `prompt` (with display-only `author = Some("schedule")`), waits for the terminal thread event (`TurnDone`, `TurnStopped`, or `TurnFailed`) or thread `DOWN`, and reports `RunFinished(run_id, outcome)` back to `schedule_registry`.
      - If `SendResult.Busy` occurs on a persistent thread (e.g., a human is mid-turn in that persistent thread), mark the run `status = 'skipped'`, `error = 'thread busy with active turn'` (does not increment `consecutive_failures`).
 
 #### Completion, failure tracking & retention
-When `RunFinished(run_id, outcome)` arrives at `schedule_registry`:
+When `RunFinished(run_id, outcome)` (or a watcher `DOWN`) arrives at `schedule_registry`:
+- **Idempotency guard (deleted schedule / already released):** Look up `run_id` in the active-runs map; if absent (e.g., the schedule was deleted mid-run and its slot was already released), ignore the message without touching the database.
 - **Success (`TurnDone`):**
   - Update `schedule_run` (`status = 'succeeded'`, `finished_at = now()`).
   - Reset `schedule.consecutive_failures = 0`, update `last_run_at = now()`.
