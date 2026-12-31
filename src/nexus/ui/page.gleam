@@ -3096,6 +3096,47 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   background: color-mix(in srgb, var(--pico-primary) 10%, transparent); color: var(--pico-primary); }
 .provider-row p.settings-error { margin: 0; }
 .provider-form-buttons { display: flex; gap: .3rem; }
+/* Settings -> Schedules layout (F2): flat bordered rows, clamped prompts,
+   scrollable run history table, and Signal Blue primary CTAs matching
+   nexus's Operator's Bench primitives. */
+#app .settings-sec-head > .schedule-sec-actions { display: flex; align-items: center;
+  gap: .4rem; flex-wrap: wrap; flex: 0 0 auto; }
+#app #add-schedule.settings-add-btn,
+#app .schedule-form button[type='submit'] {
+  background: var(--pico-primary-background);
+  border-color: var(--pico-primary-border);
+  color: var(--pico-primary-inverse); font-weight: 600; }
+#app #add-schedule.settings-add-btn:hover:not(:disabled),
+#app .schedule-form button[type='submit']:hover:not(:disabled) {
+  background: var(--pico-primary-hover-background);
+  border-color: var(--pico-primary-hover-border); }
+#app #schedules-panel > .note { width: 100%; display: flex; flex-direction: row;
+  align-items: center; justify-content: space-between; gap: .5rem; }
+#app .schedule-row .project-badge { margin-left: 0; }
+#app .schedule-prompt { margin: 0; display: -webkit-box; -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+#app .schedule-runs { display: flex; flex-direction: column; gap: .4rem;
+  padding-top: .45rem;
+  border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent); }
+#app .schedule-runs h4 { margin: 0; font-size: var(--nexus-text-label); font-weight: 600;
+  text-transform: uppercase; letter-spacing: .07em; color: var(--pico-muted-color); }
+#app .schedule-runs p { margin: 0; }
+#app .schedule-runs-wrap { overflow-x: auto; max-width: 100%; }
+#app .schedule-runs-table { width: 100%; margin: 0; font-size: var(--nexus-text-meta);
+  border-collapse: collapse; }
+#app .schedule-runs-table th, #app .schedule-runs-table td {
+  padding: .3rem .45rem; text-align: left; vertical-align: middle;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+  background: transparent; }
+#app .schedule-runs-table th { font-size: var(--nexus-text-label); font-weight: 600;
+  color: var(--pico-muted-color); white-space: nowrap; }
+#app .schedule-runs-table tbody tr:last-child td { border-bottom: none; }
+#app .schedule-form form { display: flex; flex-direction: column; gap: .65rem; margin: 0; }
+#app .schedule-form label:not(.checkbox-field) { display: flex; flex-direction: column;
+  gap: .25rem; min-width: 0; font-size: var(--nexus-text-sm); font-weight: 500; }
+#app .schedule-form label.checkbox-field { display: flex; align-items: center;
+  gap: .45rem; cursor: pointer; font-size: var(--nexus-text-sm); }
+#app .schedule-form .provider-form-buttons { gap: .45rem; align-items: center; }
 /* Wave 5 (F26): the old compact button override is gone — these divs
    sit on the editor foot, so `#app .settings-editor-foot button` (sm = the
    12px floor, roomier padding) is the one typography owner. */
