@@ -31,6 +31,26 @@ import nexus/store.{type Store}
 import nexus/support/rescue
 import nexus/support/timing
 
+pub const pending_op_watchdog_ms = 10_000
+
+pub const load_error_prefix = "Could not load schedules: "
+
+pub type FormField {
+  NameField
+  BotField
+  PromptField
+  CronField
+  RunAtField
+  AutoArchiveField
+}
+
+pub type PendingOp {
+  SavingSchedule
+  TogglingSchedule(id: String)
+  TriggeringSchedule(id: String)
+  DeletingSchedule(id: String)
+}
+
 pub type ScheduleForm {
   ScheduleForm(
     editing_id: Option(String),
@@ -46,6 +66,7 @@ pub type ScheduleForm {
     auto_archive: String,
     enabled: Bool,
     cron_preview: Result(List(String), String),
+    field_errors: Dict(FormField, String),
     form_error: Option(String),
     dirty: Bool,
   )
@@ -58,18 +79,61 @@ pub fn is_dirty(state: State) -> Bool {
   }
 }
 
+pub fn is_saving(state: State) -> Bool {
+  dict.has_key(state.pending_ops, SavingSchedule)
+}
+
+pub fn clear_status(state: State) -> State {
+  State(..state, status: None)
+}
+
+pub fn dismiss_error(state: State) -> State {
+  State(..state, error: None, load_error_dismissed: True)
+}
+
+pub fn form_summary(form: ScheduleForm) -> #(String, String) {
+  let tz = case string.trim(form.timezone) {
+    "" -> "UTC"
+    s -> s
+  }
+  let mode = case string.trim(form.thread_mode) {
+    "" -> "per_run"
+    s -> s
+  }
+  case form.trigger_kind {
+    "once" -> {
+      let local = case string.trim(form.run_at_local) {
+        "" -> "unset"
+        s -> s
+      }
+      #("once · " <> local <> " · " <> tz <> " · " <> mode, "once · " <> tz)
+    }
+    _ -> {
+      let expr = case string.trim(form.cron_expr) {
+        "" -> "unset"
+        s -> s
+      }
+      #("cron · " <> expr <> " · " <> tz <> " · " <> mode, "cron · " <> tz)
+    }
+  }
+}
+
 pub type State {
   State(
     schedules: List(Schedule),
     loaded: Bool,
+    retrying: Bool,
     load_error: Option(String),
+    load_error_dismissed: Bool,
     timezones: List(String),
     active_ids: List(String),
+    poll_gen: Int,
     expanded_id: Option(String),
     runs: Dict(String, List(ScheduleRun)),
     form: Option(ScheduleForm),
     confirm_delete: Option(String),
-    busy: Bool,
+    pending_ops: Dict(PendingOp, Int),
+    pending_op_gen: Int,
     status: Option(String),
     error: Option(String),
   )
@@ -79,14 +143,18 @@ pub fn initial() -> State {
   State(
     schedules: [],
     loaded: False,
+    retrying: False,
     load_error: None,
+    load_error_dismissed: False,
     timezones: ["UTC"],
     active_ids: [],
+    poll_gen: 0,
     expanded_id: None,
     runs: dict.new(),
     form: None,
     confirm_delete: None,
-    busy: False,
+    pending_ops: dict.new(),
+    pending_op_gen: 0,
     status: None,
     error: None,
   )
@@ -94,6 +162,7 @@ pub fn initial() -> State {
 
 pub type Msg {
   LoadRequested
+  PollTick(gen: Int)
   Loaded(Result(#(List(Schedule), List(String), List(String)), String))
   OpenCreateForm
   OpenEditForm(Schedule)
@@ -115,18 +184,19 @@ pub type Msg {
     result: Result(List(String), String),
   )
   FormSubmitted
-  Saved(Result(Schedule, String))
+  Saved(gen: Int, result: Result(Schedule, String))
   ToggleEnabled(id: String, enabled: Bool)
-  Toggled(result: Result(Schedule, String))
+  Toggled(gen: Int, id: String, result: Result(Schedule, String))
   RunNowClicked(id: String)
-  RunNowDone(id: String, result: Result(ScheduleRun, String))
+  RunNowDone(gen: Int, id: String, result: Result(ScheduleRun, String))
   DeleteArmed(id: String)
   DeleteCancelled
   DeleteConfirmed(id: String)
-  Deleted(id: String, result: Result(Nil, String))
+  Deleted(gen: Int, id: String, result: Result(Nil, String))
   ToggleHistory(id: String)
   RunsLoaded(id: String, result: Result(List(ScheduleRun), String))
   OpenThreadClicked(thread_id: String)
+  PendingOpTimedOut(op: PendingOp, gen: Int)
   NoticeDismissed
 }
 
@@ -167,38 +237,67 @@ pub fn update(
   persistence: Store,
   bots: List(Bot),
   default_timezone: String,
+  tab_active: Bool,
 ) -> #(State, Effect(Msg), Option(String)) {
   case msg {
-    LoadRequested -> #(state, load_effect(schedules_reg), None)
+    LoadRequested -> #(
+      State(..state, retrying: True, load_error_dismissed: False),
+      load_effect(schedules_reg),
+      None,
+    )
+
+    PollTick(gen) ->
+      case tab_active && gen == state.poll_gen && state.active_ids != [] {
+        True -> #(state, load_effect(schedules_reg), None)
+        False -> #(state, effect.none(), None)
+      }
 
     Loaded(Ok(#(items, tzs, active))) -> {
-      let poll_eff = case active {
-        [] -> effect.none()
-        [_, ..] ->
-          effect.from(fn(dispatch) {
-            process.sleep(2000)
-            dispatch(LoadRequested)
-          })
+      let should_poll = tab_active && active != []
+      let next_poll_gen = case should_poll {
+        True -> state.poll_gen + 1
+        False -> state.poll_gen
+      }
+      let poll_eff = case should_poll {
+        True -> poll_after_effect(next_poll_gen)
+        False -> effect.none()
+      }
+      let runs_eff = case state.expanded_id {
+        Some(exp_id) ->
+          case active != [] || list.contains(state.active_ids, exp_id) {
+            True -> load_runs_effect(schedules_reg, exp_id)
+            False -> effect.none()
+          }
+        None -> effect.none()
       }
       #(
         State(
           ..state,
           schedules: items,
           loaded: True,
+          retrying: False,
           load_error: None,
+          load_error_dismissed: False,
           timezones: case tzs {
             [] -> ["UTC"]
             xs -> xs
           },
           active_ids: active,
+          poll_gen: next_poll_gen,
         ),
-        poll_eff,
+        effect.batch([poll_eff, runs_eff]),
         None,
       )
     }
 
     Loaded(Error(err)) -> #(
-      State(..state, loaded: True, load_error: Some(err)),
+      State(
+        ..state,
+        loaded: True,
+        retrying: False,
+        load_error: Some(err),
+        load_error_dismissed: False,
+      ),
       effect.none(),
       None,
     )
@@ -229,11 +328,18 @@ pub fn update(
           auto_archive: "",
           enabled: True,
           cron_preview: Ok([]),
+          field_errors: dict.new(),
           form_error: None,
           dirty: False,
         )
       #(
-        State(..state, form: Some(form), confirm_delete: None, error: None),
+        State(
+          ..state,
+          form: Some(form),
+          confirm_delete: None,
+          status: None,
+          error: None,
+        ),
         cron_preview_effect(default_cron, tz, persistence),
         None,
       )
@@ -274,12 +380,23 @@ pub fn update(
           },
           enabled: sch.enabled,
           cron_preview: Ok([]),
+          field_errors: dict.new(),
           form_error: None,
           dirty: False,
         )
+      let preview_eff = case tk {
+        "once" -> effect.none()
+        _ -> cron_preview_effect(cron_s, sch.timezone, persistence)
+      }
       #(
-        State(..state, form: Some(form), confirm_delete: None, error: None),
-        cron_preview_effect(cron_s, sch.timezone, persistence),
+        State(
+          ..state,
+          form: Some(form),
+          confirm_delete: None,
+          status: None,
+          error: None,
+        ),
+        preview_eff,
         None,
       )
     }
@@ -288,7 +405,13 @@ pub fn update(
 
     FormNameChanged(v) -> #(
       map_form(state, fn(f) {
-        ScheduleForm(..f, name: v, form_error: None, dirty: True)
+        ScheduleForm(
+          ..f,
+          name: v,
+          field_errors: dict.delete(f.field_errors, NameField),
+          form_error: None,
+          dirty: True,
+        )
       }),
       effect.none(),
       None,
@@ -296,7 +419,13 @@ pub fn update(
 
     FormBotChanged(v) -> #(
       map_form(state, fn(f) {
-        ScheduleForm(..f, bot_id: v, form_error: None, dirty: True)
+        ScheduleForm(
+          ..f,
+          bot_id: v,
+          field_errors: dict.delete(f.field_errors, BotField),
+          form_error: None,
+          dirty: True,
+        )
       }),
       effect.none(),
       None,
@@ -312,24 +441,48 @@ pub fn update(
 
     FormPromptChanged(v) -> #(
       map_form(state, fn(f) {
-        ScheduleForm(..f, prompt: v, form_error: None, dirty: True)
+        ScheduleForm(
+          ..f,
+          prompt: v,
+          field_errors: dict.delete(f.field_errors, PromptField),
+          form_error: None,
+          dirty: True,
+        )
       }),
       effect.none(),
       None,
     )
 
-    FormTriggerKindChanged(v) -> #(
-      map_form(state, fn(f) {
-        ScheduleForm(..f, trigger_kind: v, form_error: None, dirty: True)
-      }),
-      effect.none(),
-      None,
-    )
+    FormTriggerKindChanged(v) -> {
+      let next =
+        map_form(state, fn(f) {
+          ScheduleForm(
+            ..f,
+            trigger_kind: v,
+            field_errors: f.field_errors
+              |> dict.delete(CronField)
+              |> dict.delete(RunAtField),
+            form_error: None,
+            dirty: True,
+          )
+        })
+      let eff = case v, next.form {
+        "once", _ | _, None -> effect.none()
+        _, Some(f) -> cron_preview_effect(f.cron_expr, f.timezone, persistence)
+      }
+      #(next, eff, None)
+    }
 
     FormCronChanged(v) -> {
       let next =
         map_form(state, fn(f) {
-          ScheduleForm(..f, cron_expr: v, form_error: None, dirty: True)
+          ScheduleForm(
+            ..f,
+            cron_expr: v,
+            field_errors: dict.delete(f.field_errors, CronField),
+            form_error: None,
+            dirty: True,
+          )
         })
       let eff = case next.form {
         Some(f) -> cron_preview_effect(v, f.timezone, persistence)
@@ -340,7 +493,13 @@ pub fn update(
 
     FormRunAtChanged(v) -> #(
       map_form(state, fn(f) {
-        ScheduleForm(..f, run_at_local: v, form_error: None, dirty: True)
+        ScheduleForm(
+          ..f,
+          run_at_local: v,
+          field_errors: dict.delete(f.field_errors, RunAtField),
+          form_error: None,
+          dirty: True,
+        )
       }),
       effect.none(),
       None,
@@ -349,11 +508,18 @@ pub fn update(
     FormTimezoneChanged(v) -> {
       let next =
         map_form(state, fn(f) {
-          ScheduleForm(..f, timezone: v, form_error: None, dirty: True)
+          ScheduleForm(
+            ..f,
+            timezone: v,
+            field_errors: dict.delete(f.field_errors, RunAtField),
+            form_error: None,
+            dirty: True,
+          )
         })
       let eff = case next.form {
-        Some(f) -> cron_preview_effect(f.cron_expr, v, persistence)
-        None -> effect.none()
+        Some(f) if f.trigger_kind != "once" ->
+          cron_preview_effect(f.cron_expr, v, persistence)
+        _ -> effect.none()
       }
       #(next, eff, None)
     }
@@ -371,7 +537,16 @@ pub fn update(
 
     FormThreadModeChanged(v) -> #(
       map_form(state, fn(f) {
-        ScheduleForm(..f, thread_mode: v, form_error: None, dirty: True)
+        ScheduleForm(
+          ..f,
+          thread_mode: v,
+          field_errors: case v {
+            "per_run" -> f.field_errors
+            _ -> dict.delete(f.field_errors, AutoArchiveField)
+          },
+          form_error: None,
+          dirty: True,
+        )
       }),
       effect.none(),
       None,
@@ -379,7 +554,13 @@ pub fn update(
 
     FormAutoArchiveChanged(v) -> #(
       map_form(state, fn(f) {
-        ScheduleForm(..f, auto_archive: v, form_error: None, dirty: True)
+        ScheduleForm(
+          ..f,
+          auto_archive: v,
+          field_errors: dict.delete(f.field_errors, AutoArchiveField),
+          form_error: None,
+          dirty: True,
+        )
       }),
       effect.none(),
       None,
@@ -394,89 +575,138 @@ pub fn update(
     )
 
     FormSubmitted ->
-      case state.busy, state.form, schedules_reg {
-        True, _, _ | _, None, _ | _, _, None -> #(state, effect.none(), None)
-        False, Some(form), Some(reg) ->
-          case parse_form_submission(form, persistence) {
-            Error(msg) -> #(
-              map_form(state, fn(f) { ScheduleForm(..f, form_error: Some(msg)) }),
+      case
+        dict.has_key(state.pending_ops, SavingSchedule),
+        state.form,
+        schedules_reg
+      {
+        True, _, _ | _, None, _ -> #(state, effect.none(), None)
+        False, Some(form), maybe_reg ->
+          case validate_form_submission(form, persistence) {
+            Error(field_errs) -> #(
+              map_form(state, fn(f) {
+                ScheduleForm(..f, field_errors: field_errs, form_error: None)
+              }),
               effect.none(),
               None,
             )
-            Ok(params) -> {
-              let eff =
-                effect.from(fn(dispatch) {
-                  let res = case form.editing_id {
-                    None ->
-                      case
-                        rescue.rescue(fn() {
-                          schedule_registry.create_schedule(reg, params)
-                        })
-                      {
-                        Ok(Ok(s)) -> Ok(s)
-                        Ok(Error(e)) -> Error(schedule_registry.describe(e))
-                        Error(_) -> Error("schedule registry unavailable")
+            Ok(params) ->
+              case maybe_reg {
+                None -> #(
+                  map_form(state, fn(f) {
+                    ScheduleForm(
+                      ..f,
+                      field_errors: dict.new(),
+                      form_error: Some("scheduler is not enabled"),
+                    )
+                  }),
+                  effect.none(),
+                  None,
+                )
+                Some(reg) -> {
+                  let build_eff = fn(gen) {
+                    effect.from(fn(dispatch) {
+                      let res = case form.editing_id {
+                        None ->
+                          case
+                            rescue.rescue(fn() {
+                              schedule_registry.create_schedule(reg, params)
+                            })
+                          {
+                            Ok(Ok(s)) -> Ok(s)
+                            Ok(Error(e)) -> Error(schedule_registry.describe(e))
+                            Error(_) -> Error("schedule registry unavailable")
+                          }
+                        Some(id) -> {
+                          let patch =
+                            schedule.ScheduleUpdate(
+                              name: Some(params.name),
+                              bot_id: Some(params.bot_id),
+                              project_slug: Some(params.project_slug),
+                              prompt: Some(params.prompt),
+                              trigger: Some(params.trigger),
+                              timezone: Some(params.timezone),
+                              thread_mode: Some(params.thread_mode),
+                              auto_archive_after_runs: Some(
+                                params.auto_archive_after_runs,
+                              ),
+                              enabled: Some(params.enabled),
+                            )
+                          case
+                            rescue.rescue(fn() {
+                              schedule_registry.update_schedule(reg, id, patch)
+                            })
+                          {
+                            Ok(Ok(s)) -> Ok(s)
+                            Ok(Error(e)) -> Error(schedule_registry.describe(e))
+                            Error(_) -> Error("schedule registry unavailable")
+                          }
+                        }
                       }
-                    Some(id) -> {
-                      let patch =
-                        schedule.ScheduleUpdate(
-                          name: Some(params.name),
-                          bot_id: Some(params.bot_id),
-                          project_slug: Some(params.project_slug),
-                          prompt: Some(params.prompt),
-                          trigger: Some(params.trigger),
-                          timezone: Some(params.timezone),
-                          thread_mode: Some(params.thread_mode),
-                          auto_archive_after_runs: Some(
-                            params.auto_archive_after_runs,
-                          ),
-                          enabled: Some(params.enabled),
-                        )
-                      case
-                        rescue.rescue(fn() {
-                          schedule_registry.update_schedule(reg, id, patch)
-                        })
-                      {
-                        Ok(Ok(s)) -> Ok(s)
-                        Ok(Error(e)) -> Error(schedule_registry.describe(e))
-                        Error(_) -> Error("schedule registry unavailable")
-                      }
-                    }
+                      dispatch(Saved(gen, res))
+                    })
                   }
-                  dispatch(Saved(res))
-                })
-              #(State(..state, busy: True, error: None), eff, None)
-            }
+                  let cleared =
+                    map_form(state, fn(f) {
+                      ScheduleForm(
+                        ..f,
+                        field_errors: dict.new(),
+                        form_error: None,
+                      )
+                    })
+                  arm_pending(cleared, SavingSchedule, build_eff)
+                }
+              }
           }
       }
 
-    Saved(Ok(sch)) -> #(
-      State(
-        ..state,
-        busy: False,
-        form: None,
-        status: Some("Saved schedule \"" <> sch.name <> "\"."),
-        error: None,
-      ),
-      load_effect(schedules_reg),
-      None,
-    )
-
-    Saved(Error(err)) -> {
-      let base = State(..state, busy: False)
-      let next = case state.form {
-        Some(_) ->
-          map_form(base, fn(f) { ScheduleForm(..f, form_error: Some(err)) })
-        None -> State(..base, error: Some(err))
+    Saved(gen, Ok(sch)) ->
+      case matches_pending(state, SavingSchedule, gen) {
+        True -> #(
+          State(
+            ..clear_pending(state, SavingSchedule),
+            form: None,
+            status: Some("Saved schedule \"" <> sch.name <> "\"."),
+            error: None,
+          ),
+          load_effect(schedules_reg),
+          None,
+        )
+        False -> #(state, load_effect(schedules_reg), None)
       }
-      #(next, effect.none(), None)
-    }
+
+    Saved(gen, Error(err)) ->
+      case matches_pending(state, SavingSchedule, gen) {
+        False -> #(state, effect.none(), None)
+        True -> {
+          let base = clear_pending(state, SavingSchedule)
+          let next = case base.form {
+            Some(_) ->
+              map_form(base, fn(f) {
+                case classify_server_error(err, f.trigger_kind) {
+                  Some(field) ->
+                    ScheduleForm(
+                      ..f,
+                      field_errors: dict.insert(f.field_errors, field, err),
+                      form_error: None,
+                    )
+                  None -> ScheduleForm(..f, form_error: Some(err))
+                }
+              })
+            None -> State(..base, error: Some(err))
+          }
+          #(next, effect.none(), None)
+        }
+      }
 
     ToggleEnabled(id, enabled) ->
-      case schedules_reg {
-        None -> #(state, effect.none(), None)
-        Some(reg) -> {
-          let eff =
+      case
+        dict.has_key(state.pending_ops, TogglingSchedule(id)),
+        schedules_reg
+      {
+        True, _ | _, None -> #(state, effect.none(), None)
+        False, Some(reg) -> {
+          let build_eff = fn(gen) {
             effect.from(fn(dispatch) {
               let res = case
                 rescue.rescue(fn() {
@@ -487,40 +717,51 @@ pub fn update(
                 Ok(Error(e)) -> Error(schedule_registry.describe(e))
                 Error(_) -> Error("schedule registry unavailable")
               }
-              dispatch(Toggled(res))
+              dispatch(Toggled(gen, id, res))
             })
-          #(State(..state, busy: True, error: None), eff, None)
+          }
+          arm_pending(state, TogglingSchedule(id), build_eff)
         }
       }
 
-    Toggled(Ok(sch)) -> {
-      let verb = case sch.enabled {
-        True -> "Enabled"
-        False -> "Disabled"
+    Toggled(gen, id, Ok(sch)) ->
+      case matches_pending(state, TogglingSchedule(id), gen) {
+        True -> {
+          let verb = case sch.enabled {
+            True -> "Enabled"
+            False -> "Disabled"
+          }
+          #(
+            State(
+              ..clear_pending(state, TogglingSchedule(id)),
+              status: Some(verb <> " schedule \"" <> sch.name <> "\"."),
+              error: None,
+            ),
+            load_effect(schedules_reg),
+            None,
+          )
+        }
+        False -> #(state, load_effect(schedules_reg), None)
       }
-      #(
-        State(
-          ..state,
-          busy: False,
-          status: Some(verb <> " schedule \"" <> sch.name <> "\"."),
-          error: None,
-        ),
-        load_effect(schedules_reg),
-        None,
-      )
-    }
 
-    Toggled(Error(err)) -> #(
-      State(..state, busy: False, error: Some(err)),
-      effect.none(),
-      None,
-    )
+    Toggled(gen, id, Error(err)) ->
+      case matches_pending(state, TogglingSchedule(id), gen) {
+        True -> #(
+          State(..clear_pending(state, TogglingSchedule(id)), error: Some(err)),
+          effect.none(),
+          None,
+        )
+        False -> #(state, effect.none(), None)
+      }
 
     RunNowClicked(id) ->
-      case schedules_reg {
-        None -> #(state, effect.none(), None)
-        Some(reg) -> {
-          let eff =
+      case
+        dict.has_key(state.pending_ops, TriggeringSchedule(id)),
+        schedules_reg
+      {
+        True, _ | _, None -> #(state, effect.none(), None)
+        False, Some(reg) -> {
+          let build_eff = fn(gen) {
             effect.from(fn(dispatch) {
               let res = case
                 rescue.rescue(fn() { schedule_registry.run_now(reg, id) })
@@ -529,39 +770,50 @@ pub fn update(
                 Ok(Error(e)) -> Error(schedule_registry.describe(e))
                 Error(_) -> Error("schedule registry unavailable")
               }
-              dispatch(RunNowDone(id, res))
+              dispatch(RunNowDone(gen, id, res))
             })
-          #(State(..state, busy: True, error: None), eff, None)
+          }
+          arm_pending(state, TriggeringSchedule(id), build_eff)
         }
       }
 
-    RunNowDone(id, Ok(run)) -> {
-      let msg = case run.status {
-        Skipped ->
-          "Run skipped: " <> option.unwrap(run.error, "already running")
-        _ -> "Triggered schedule run."
+    RunNowDone(gen, id, Ok(run)) ->
+      case matches_pending(state, TriggeringSchedule(id), gen) {
+        True -> {
+          let msg = case run.status {
+            Skipped ->
+              "Run skipped: " <> option.unwrap(run.error, "already running")
+            _ -> "Triggered schedule run."
+          }
+          #(
+            State(
+              ..clear_pending(state, TriggeringSchedule(id)),
+              status: Some(msg),
+              error: None,
+              expanded_id: Some(id),
+            ),
+            effect.batch([
+              load_effect(schedules_reg),
+              load_runs_effect(schedules_reg, id),
+            ]),
+            None,
+          )
+        }
+        False -> #(state, load_effect(schedules_reg), None)
       }
-      #(
-        State(
-          ..state,
-          busy: False,
-          status: Some(msg),
-          error: None,
-          expanded_id: Some(id),
-        ),
-        effect.batch([
-          load_effect(schedules_reg),
-          load_runs_effect(schedules_reg, id),
-        ]),
-        None,
-      )
-    }
 
-    RunNowDone(_id, Error(err)) -> #(
-      State(..state, busy: False, error: Some(err)),
-      effect.none(),
-      None,
-    )
+    RunNowDone(gen, id, Error(err)) ->
+      case matches_pending(state, TriggeringSchedule(id), gen) {
+        True -> #(
+          State(
+            ..clear_pending(state, TriggeringSchedule(id)),
+            error: Some(err),
+          ),
+          effect.none(),
+          None,
+        )
+        False -> #(state, effect.none(), None)
+      }
 
     DeleteArmed(id) -> #(
       State(..state, confirm_delete: Some(id)),
@@ -576,10 +828,13 @@ pub fn update(
     )
 
     DeleteConfirmed(id) ->
-      case schedules_reg {
-        None -> #(state, effect.none(), None)
-        Some(reg) -> {
-          let eff =
+      case
+        dict.has_key(state.pending_ops, DeletingSchedule(id)),
+        schedules_reg
+      {
+        True, _ | _, None -> #(state, effect.none(), None)
+        False, Some(reg) -> {
+          let build_eff = fn(gen) {
             effect.from(fn(dispatch) {
               let res = case
                 rescue.rescue(fn() {
@@ -590,35 +845,43 @@ pub fn update(
                 Ok(Error(e)) -> Error(schedule_registry.describe(e))
                 Error(_) -> Error("schedule registry unavailable")
               }
-              dispatch(Deleted(id, res))
+              dispatch(Deleted(gen, id, res))
             })
-          #(
-            State(..state, busy: True, confirm_delete: None, error: None),
-            eff,
-            None,
+          }
+          arm_pending(
+            State(..state, confirm_delete: None),
+            DeletingSchedule(id),
+            build_eff,
           )
         }
       }
 
-    Deleted(id, Ok(Nil)) -> #(
-      State(
-        ..state,
-        busy: False,
-        status: Some("Deleted schedule."),
-        expanded_id: case state.expanded_id == Some(id) {
-          True -> None
-          False -> state.expanded_id
-        },
-      ),
-      load_effect(schedules_reg),
-      None,
-    )
+    Deleted(gen, id, Ok(Nil)) ->
+      case matches_pending(state, DeletingSchedule(id), gen) {
+        True -> #(
+          State(
+            ..clear_pending(state, DeletingSchedule(id)),
+            status: Some("Deleted schedule."),
+            expanded_id: case state.expanded_id == Some(id) {
+              True -> None
+              False -> state.expanded_id
+            },
+          ),
+          load_effect(schedules_reg),
+          None,
+        )
+        False -> #(state, load_effect(schedules_reg), None)
+      }
 
-    Deleted(_id, Error(err)) -> #(
-      State(..state, busy: False, error: Some(err)),
-      effect.none(),
-      None,
-    )
+    Deleted(gen, id, Error(err)) ->
+      case matches_pending(state, DeletingSchedule(id), gen) {
+        True -> #(
+          State(..clear_pending(state, DeletingSchedule(id)), error: Some(err)),
+          effect.none(),
+          None,
+        )
+        False -> #(state, effect.none(), None)
+      }
 
     ToggleHistory(id) ->
       case state.expanded_id == Some(id) {
@@ -644,12 +907,82 @@ pub fn update(
 
     OpenThreadClicked(tid) -> #(state, effect.none(), Some(tid))
 
+    PendingOpTimedOut(op, gen) ->
+      case matches_pending(state, op, gen) {
+        True -> {
+          let cleared = clear_pending(state, op)
+          let reason = "Operation timed out — please retry."
+          case op, cleared.form {
+            SavingSchedule, Some(_) -> #(
+              map_form(cleared, fn(f) {
+                ScheduleForm(..f, form_error: Some(reason))
+              }),
+              effect.none(),
+              None,
+            )
+            _, _ -> #(
+              State(..cleared, error: Some(reason)),
+              effect.none(),
+              None,
+            )
+          }
+        }
+        False -> #(state, effect.none(), None)
+      }
+
     NoticeDismissed -> #(
-      State(..state, status: None, error: None),
+      State(..state, status: None, error: None, load_error_dismissed: True),
       effect.none(),
       None,
     )
   }
+}
+
+fn arm_pending(
+  state: State,
+  op: PendingOp,
+  build_eff: fn(Int) -> Effect(Msg),
+) -> #(State, Effect(Msg), Option(String)) {
+  let gen = state.pending_op_gen + 1
+  #(
+    State(
+      ..state,
+      pending_ops: dict.insert(state.pending_ops, op, gen),
+      pending_op_gen: gen,
+      status: None,
+      error: None,
+    ),
+    effect.batch([build_eff(gen), watchdog_effect(op, gen)]),
+    None,
+  )
+}
+
+fn matches_pending(state: State, op: PendingOp, gen: Int) -> Bool {
+  dict.get(state.pending_ops, op) == Ok(gen)
+}
+
+fn clear_pending(state: State, op: PendingOp) -> State {
+  State(..state, pending_ops: dict.delete(state.pending_ops, op))
+}
+
+fn watchdog_effect(op: PendingOp, gen: Int) -> Effect(Msg) {
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      process.sleep(pending_op_watchdog_ms)
+      dispatch(PendingOpTimedOut(op, gen))
+    })
+    Nil
+  })
+}
+
+fn poll_after_effect(gen: Int) -> Effect(Msg) {
+  effect.from(fn(dispatch) {
+    process.spawn_unlinked(fn() {
+      process.sleep(2000)
+      dispatch(PollTick(gen))
+    })
+    Nil
+  })
 }
 
 fn load_runs_effect(
@@ -699,98 +1032,105 @@ pub fn view(
       attr.aria("labelledby", "tab-schedules"),
       attr.hidden(!active),
     ],
-    [
-      html.div([attr.class("settings-section-head")], [
-        html.div([], [
-          html.h2([], [html.text("Schedules")]),
-          html.p([attr.class("muted")], [
-            html.text(
-              "Run bots automatically on a 5-field cron schedule or at a one-shot timestamp.",
-            ),
-          ]),
-        ]),
-        html.div([attr.class("settings-section-actions")], [
-          html.button(
-            [
-              attr.type_("button"),
-              attr.class("secondary outline sm"),
-              attr.disabled(state.busy),
-              event.on_click(LoadRequested),
-            ],
-            [html.text("Refresh")],
-          ),
-          html.button(
-            [
-              attr.type_("button"),
-              attr.disabled(state.busy || bots == []),
-              event.on_click(OpenCreateForm),
-            ],
-            [html.text("New schedule")],
+    view_list(state, bots, projects),
+  )
+}
+
+pub fn view_list(
+  state: State,
+  bots: List(Bot),
+  projects: List(Project),
+) -> List(Element(Msg)) {
+  [
+    html.header([attr.class("settings-sec-head")], [
+      html.div([], [
+        html.h2([], [html.text("Schedules")]),
+        html.p([attr.class("settings-sec-sub")], [
+          html.text(
+            "Run bots automatically on a 5-field cron schedule or at a one-shot timestamp.",
           ),
         ]),
       ]),
-      case state.status {
-        Some(msg) ->
-          html.div([attr.class("note"), attr.role("status")], [
-            html.span([], [html.text(msg)]),
-            html.button(
-              [
-                attr.type_("button"),
-                attr.class("ghost sm"),
-                event.on_click(NoticeDismissed),
-              ],
-              [html.text("Dismiss")],
-            ),
-          ])
-        None -> element.none()
-      },
-      case state.error {
-        Some(msg) ->
-          html.div([attr.class("note err"), attr.role("alert")], [
-            html.span([], [html.text(msg)]),
-            html.button(
-              [
-                attr.type_("button"),
-                attr.class("ghost sm"),
-                event.on_click(NoticeDismissed),
-              ],
-              [html.text("Dismiss")],
-            ),
-          ])
-        None -> element.none()
-      },
-      case state.form {
-        Some(form) ->
-          view_form(form, bots, projects, state.timezones, state.busy)
-        None -> element.none()
-      },
-      case state.load_error {
-        Some(err) ->
-          html.div([attr.class("note err"), attr.role("alert")], [
-            html.text("Could not load schedules: " <> err),
-          ])
-        None -> element.none()
-      },
-      case state.loaded, state.load_error, state.schedules {
-        False, _, _ ->
-          html.p([attr.class("muted")], [html.text("Loading schedules…")])
-        True, Some(_), [] -> element.none()
-        True, _, [] ->
+      html.div([attr.class("schedule-sec-actions")], [
+        html.button(
+          [
+            attr.type_("button"),
+            attr.class("ctl"),
+            attr.disabled(state.retrying),
+            event.on_click(LoadRequested),
+            ..busy_attrs(state.retrying)
+          ],
+          [html.text("Refresh")],
+        ),
+        html.button(
+          [
+            attr.id("add-schedule"),
+            attr.type_("button"),
+            attr.class("settings-add-btn"),
+            attr.disabled(bots == []),
+            event.on_click(OpenCreateForm),
+          ],
+          [html.text("New schedule")],
+        ),
+      ]),
+    ]),
+    case state.schedules, state.loaded, state.retrying, state.load_error {
+      [], False, _, _ | [], _, True, _ ->
+        html.p([attr.class("muted"), attr.role("status")], [
+          html.text("Loading…"),
+        ])
+      [], True, False, Some(_) ->
+        html.div([attr.class("settings-empty-row")], [
           html.p([attr.class("muted")], [
-            html.text(
-              "No schedules yet. Create one to run a bot automatically on a cron or one-shot trigger.",
-            ),
-          ])
-        True, _, rows ->
+            html.text("Schedules could not be loaded."),
+          ]),
+          html.button(
+            [
+              attr.id("retry-schedules-load"),
+              attr.type_("button"),
+              attr.class("open-settings-btn retry-load-btn"),
+              event.on_click(LoadRequested),
+            ],
+            [html.text("Retry")],
+          ),
+        ])
+      [], True, False, None ->
+        html.p([attr.class("muted")], [
+          html.text(
+            "No schedules yet. Create one to run a bot automatically on a cron or one-shot trigger.",
+          ),
+        ])
+      rows, _, _, load_err ->
+        element.fragment([
           html.div(
-            [attr.class("settings-list schedule-list")],
+            [attr.class("provider-list")],
             list.map(rows, fn(sch) {
               view_schedule_row(state, sch, bots, projects)
             }),
-          )
-      },
-    ],
-  )
+          ),
+          case load_err {
+            Some(_) ->
+              html.div([attr.class("settings-empty-row")], [
+                html.p([attr.class("muted")], [
+                  html.text(
+                    "The last refresh failed — showing the last known list.",
+                  ),
+                ]),
+                html.button(
+                  [
+                    attr.id("retry-schedules-load"),
+                    attr.type_("button"),
+                    attr.class("open-settings-btn retry-load-btn"),
+                    event.on_click(LoadRequested),
+                  ],
+                  [html.text("Retry")],
+                ),
+              ])
+            None -> element.none()
+          },
+        ])
+    },
+  ]
 }
 
 fn view_schedule_row(
@@ -802,6 +1142,10 @@ fn view_schedule_row(
   let is_running = list.contains(state.active_ids, sch.id)
   let is_expanded = state.expanded_id == Some(sch.id)
   let is_confirming_delete = state.confirm_delete == Some(sch.id)
+  let is_toggling = dict.has_key(state.pending_ops, TogglingSchedule(sch.id))
+  let is_triggering =
+    dict.has_key(state.pending_ops, TriggeringSchedule(sch.id))
+  let is_deleting = dict.has_key(state.pending_ops, DeletingSchedule(sch.id))
   let bot_label = case list.find(bots, fn(b) { b.id == sch.bot_id }) {
     Ok(b) -> b.name
     Error(_) -> sch.bot_id
@@ -815,61 +1159,95 @@ fn view_schedule_row(
     PerRun -> "Per run"
     Persistent -> "Persistent"
   }
-  html.article([attr.class("settings-card schedule-card")], [
-    html.div([attr.class("settings-card-head")], [
-      html.div([attr.class("settings-card-title")], [
-        html.strong([], [html.text(sch.name)]),
-        html.span([attr.class("badge")], [html.text(bot_label)]),
-        case sch.project_slug {
-          Some(slug) -> {
-            let proj_name = case list.find(projects, fn(p) { p.slug == slug }) {
-              Ok(p) -> p.name
-              Error(_) -> slug
+  html.div(
+    [
+      attr.class("provider-row schedule-row"),
+      attr.data("schedule-id", sch.id),
+    ],
+    [
+      html.div([attr.class("provider-main")], [
+        html.div([attr.class("provider-head")], [
+          html.strong([attr.class("provider-name")], [html.text(sch.name)]),
+          html.span([attr.class("badge")], [html.text(bot_label)]),
+          case sch.project_slug {
+            Some(slug) -> {
+              let proj_name = case
+                list.find(projects, fn(p) { p.slug == slug })
+              {
+                Ok(p) -> p.name
+                Error(_) -> slug
+              }
+              html.span([attr.class("project-badge")], [html.text(proj_name)])
             }
-            html.span([attr.class("project-badge")], [html.text(proj_name)])
-          }
-          None -> element.none()
-        },
-        html.span([attr.class("badge")], [html.text(mode_label)]),
-        html.span(
-          [
-            attr.class(case sch.enabled {
-              True -> "badge ok"
-              False -> "badge muted"
-            }),
-          ],
-          [
-            html.text(case sch.enabled {
-              True -> "Enabled"
-              False -> "Paused"
-            }),
-          ],
-        ),
+            None -> element.none()
+          },
+          html.span([attr.class("badge")], [html.text(mode_label)]),
+          html.span(
+            [
+              attr.class(case sch.enabled {
+                True -> "badge ok"
+                False -> "badge"
+              }),
+            ],
+            [
+              html.text(case sch.enabled {
+                True -> "Enabled"
+                False -> "Paused"
+              }),
+            ],
+          ),
+        ]),
+        html.div([attr.class("provider-sub mono-meta")], [
+          html.span([], [html.text(trigger_summary)]),
+          case sch.next_run_at {
+            Some(ts) ->
+              html.span([], [html.text(" · Next: " <> format_utc_stamp(ts))])
+            None -> element.none()
+          },
+          case sch.last_run_at {
+            Some(ts) ->
+              html.span([], [html.text(" · Last: " <> format_utc_stamp(ts))])
+            None -> element.none()
+          },
+        ]),
+        html.p([attr.class("provider-sub schedule-prompt")], [
+          html.text(sch.prompt),
+        ]),
       ]),
-      html.div([attr.class("settings-card-actions")], [
+      case sch.disabled_reason {
+        Some(reason) ->
+          html.div([attr.class("note err"), attr.role("alert")], [
+            html.text("Auto-disabled: " <> reason),
+          ])
+        None -> element.none()
+      },
+      html.div([attr.class("row-controls")], [
         html.button(
           [
             attr.type_("button"),
-            attr.class("secondary outline sm"),
-            attr.disabled(state.busy),
+            attr.class("ctl"),
+            attr.disabled(is_toggling || is_deleting),
             event.on_click(ToggleEnabled(sch.id, !sch.enabled)),
+            ..busy_attrs(is_toggling)
           ],
           [
-            html.text(case sch.enabled {
-              True -> "Disable"
-              False -> "Enable"
+            html.text(case is_toggling, sch.enabled {
+              True, _ -> "Updating…"
+              False, True -> "Disable"
+              False, False -> "Enable"
             }),
           ],
         ),
         html.button(
           [
             attr.type_("button"),
-            attr.class("secondary outline sm"),
-            attr.disabled(state.busy || is_running),
+            attr.class("ctl"),
+            attr.disabled(is_triggering || is_running || is_deleting),
             event.on_click(RunNowClicked(sch.id)),
+            ..busy_attrs(is_triggering)
           ],
           [
-            html.text(case is_running {
+            html.text(case is_triggering || is_running {
               True -> "Running…"
               False -> "Run now"
             }),
@@ -878,8 +1256,8 @@ fn view_schedule_row(
         html.button(
           [
             attr.type_("button"),
-            attr.class("secondary outline sm"),
-            attr.disabled(state.busy),
+            attr.class("ctl"),
+            attr.disabled(is_deleting),
             event.on_click(ToggleHistory(sch.id)),
           ],
           [
@@ -892,72 +1270,64 @@ fn view_schedule_row(
         html.button(
           [
             attr.type_("button"),
-            attr.class("secondary outline sm"),
-            attr.disabled(state.busy),
+            attr.class("ctl"),
+            attr.disabled(is_deleting),
             event.on_click(OpenEditForm(sch)),
           ],
           [html.text("Edit")],
         ),
-        case is_confirming_delete {
-          False ->
+        html.button(
+          [
+            attr.type_("button"),
+            attr.class("ctl danger-quiet"),
+            attr.disabled(is_deleting || is_confirming_delete),
+            event.on_click(DeleteArmed(sch.id)),
+            ..busy_attrs(is_deleting)
+          ],
+          [
+            html.text(case is_deleting {
+              True -> "Deleting…"
+              False -> "Delete"
+            }),
+          ],
+        ),
+      ]),
+      case is_confirming_delete {
+        False -> element.none()
+        True ->
+          html.div([attr.class("confirm-delete")], [
             html.button(
               [
                 attr.type_("button"),
-                attr.class("secondary outline sm danger"),
-                attr.disabled(state.busy),
-                event.on_click(DeleteArmed(sch.id)),
+                attr.class("danger"),
+                attr.disabled(is_deleting),
+                event.on_click(DeleteConfirmed(sch.id)),
+                ..busy_attrs(is_deleting)
               ],
-              [html.text("Delete")],
-            )
-          True ->
-            html.span([attr.class("confirm-inline")], [
-              html.button(
-                [
-                  attr.type_("button"),
-                  attr.class("sm danger"),
-                  attr.disabled(state.busy),
-                  event.on_click(DeleteConfirmed(sch.id)),
-                ],
-                [html.text("Confirm delete")],
-              ),
-              html.button(
-                [
-                  attr.type_("button"),
-                  attr.class("secondary outline sm"),
-                  event.on_click(DeleteCancelled),
-                ],
-                [html.text("Cancel")],
-              ),
-            ])
-        },
-      ]),
-    ]),
-    html.div([attr.class("schedule-meta muted")], [
-      html.span([], [html.text(trigger_summary)]),
-      case sch.next_run_at {
-        Some(ts) ->
-          html.span([], [html.text(" · Next: " <> format_utc_stamp(ts))])
-        None -> element.none()
+              [
+                html.text(case is_deleting {
+                  True -> "Deleting…"
+                  False -> "Confirm delete"
+                }),
+              ],
+            ),
+            html.button(
+              [
+                attr.type_("button"),
+                attr.disabled(is_deleting),
+                event.on_click(DeleteCancelled),
+              ],
+              [html.text("Cancel")],
+            ),
+          ])
       },
-      case sch.last_run_at {
-        Some(ts) ->
-          html.span([], [html.text(" · Last: " <> format_utc_stamp(ts))])
-        None -> element.none()
+      case is_expanded {
+        False -> element.none()
+        True ->
+          view_run_history(result.unwrap(dict.get(state.runs, sch.id), []))
       },
-    ]),
-    html.p([attr.class("schedule-prompt muted")], [html.text(sch.prompt)]),
-    case sch.disabled_reason {
-      Some(reason) ->
-        html.div([attr.class("note err"), attr.role("alert")], [
-          html.text("Auto-disabled: " <> reason),
-        ])
-      None -> element.none()
-    },
-    case is_expanded {
-      False -> element.none()
-      True -> view_run_history(result.unwrap(dict.get(state.runs, sch.id), []))
-    },
-  ])
+    ],
+  )
 }
 
 fn view_run_history(runs: List(ScheduleRun)) -> Element(Msg) {
@@ -966,101 +1336,123 @@ fn view_run_history(runs: List(ScheduleRun)) -> Element(Msg) {
     case runs {
       [] -> html.p([attr.class("muted")], [html.text("No runs recorded yet.")])
       items ->
-        html.table([attr.class("schedule-runs-table")], [
-          html.thead([], [
-            html.tr([], [
-              html.th([], [html.text("Status")]),
-              html.th([], [html.text("Trigger")]),
-              html.th([], [html.text("Started")]),
-              html.th([], [html.text("Duration")]),
-              html.th([], [html.text("Thread / Notes")]),
-            ]),
-          ]),
-          html.tbody(
-            [],
-            list.map(items, fn(r) {
-              let dur = case r.finished_at {
-                Some(fin) ->
-                  int.to_string(int.max(0, fin - r.started_at)) <> "s"
-                None -> "running…"
-              }
+        html.div([attr.class("schedule-runs-wrap")], [
+          html.table([attr.class("schedule-runs-table")], [
+            html.thead([], [
               html.tr([], [
-                html.td([], [
-                  html.span([attr.class("badge")], [
-                    html.text(schedule.run_status_to_string(r.status)),
+                html.th([], [html.text("Status")]),
+                html.th([], [html.text("Trigger")]),
+                html.th([], [html.text("Started")]),
+                html.th([], [html.text("Duration")]),
+                html.th([], [html.text("Thread / Notes")]),
+              ]),
+            ]),
+            html.tbody(
+              [],
+              list.map(items, fn(r) {
+                let dur = case r.finished_at {
+                  Some(fin) ->
+                    int.to_string(int.max(0, fin - r.started_at)) <> "s"
+                  None -> "running…"
+                }
+                html.tr([], [
+                  html.td([], [
+                    html.span([attr.class("badge")], [
+                      html.text(schedule.run_status_to_string(r.status)),
+                    ]),
                   ]),
-                ]),
-                html.td([], [
-                  html.text(case r.trigger {
-                    Scheduled -> "scheduled"
-                    Manual -> "manual"
-                  }),
-                ]),
-                html.td([], [html.text(format_utc_stamp(r.started_at))]),
-                html.td([], [html.text(dur)]),
-                html.td([], [
-                  case r.thread_id {
-                    Some(tid) ->
-                      html.button(
-                        [
-                          attr.type_("button"),
-                          attr.class("ghost sm"),
-                          event.on_click(OpenThreadClicked(tid)),
-                        ],
-                        [html.text("Open thread " <> tid)],
-                      )
-                    None -> element.none()
-                  },
-                  case r.error {
-                    Some(err) ->
-                      html.span([attr.class("muted")], [html.text(" " <> err)])
-                    None -> element.none()
-                  },
-                ]),
-              ])
-            }),
-          ),
+                  html.td([], [
+                    html.text(case r.trigger {
+                      Scheduled -> "scheduled"
+                      Manual -> "manual"
+                    }),
+                  ]),
+                  html.td([attr.class("mono-meta")], [
+                    html.text(format_utc_stamp(r.started_at)),
+                  ]),
+                  html.td([attr.class("mono-meta")], [html.text(dur)]),
+                  html.td([], [
+                    case r.thread_id {
+                      Some(tid) ->
+                        html.button(
+                          [
+                            attr.type_("button"),
+                            attr.class("ctl mono-meta"),
+                            event.on_click(OpenThreadClicked(tid)),
+                          ],
+                          [html.text("Open thread " <> tid)],
+                        )
+                      None -> element.none()
+                    },
+                    case r.error {
+                      Some(err) ->
+                        html.span([attr.class("muted")], [
+                          html.text(" " <> err),
+                        ])
+                      None -> element.none()
+                    },
+                  ]),
+                ])
+              }),
+            ),
+          ]),
         ])
     },
   ])
 }
 
-fn view_form(
+pub fn view_form_fields(
   form: ScheduleForm,
   bots: List(Bot),
   projects: List(Project),
   timezones: List(String),
-  busy: Bool,
-) -> Element(Msg) {
-  let heading = case form.editing_id {
-    None -> "New schedule"
-    Some(_) -> "Edit schedule"
-  }
+) -> List(#(String, Element(Msg))) {
   let active_projects = list.filter(projects, fn(p) { !project.is_archived(p) })
-  html.article([attr.class("settings-card schedule-form")], [
-    html.h3([], [html.text(heading)]),
-    case form.form_error {
-      Some(err) ->
-        html.div([attr.class("note err"), attr.role("alert")], [html.text(err)])
-      None -> element.none()
-    },
-    html.form([event.on_submit(fn(_) { FormSubmitted })], [
-      html.label([], [
-        html.text("Name"),
+  let name_err = option.from_result(dict.get(form.field_errors, NameField))
+  let bot_err = option.from_result(dict.get(form.field_errors, BotField))
+  let prompt_err = option.from_result(dict.get(form.field_errors, PromptField))
+  let cron_err = option.from_result(dict.get(form.field_errors, CronField))
+  let run_at_err = option.from_result(dict.get(form.field_errors, RunAtField))
+  let auto_archive_err =
+    option.from_result(dict.get(form.field_errors, AutoArchiveField))
+  [
+    #(
+      "name",
+      html.div([attr.class("form-field")], [
+        html.label([attr.for("schedule-name")], [
+          html.text("Name"),
+          required_mark(),
+        ]),
         html.input([
+          attr.id("schedule-name"),
           attr.type_("text"),
           attr.name("name"),
-          attr.required(True),
+          attr.aria("required", "true"),
+          attr.data("editor-autofocus", ""),
           attr.value(form.name),
           attr.placeholder("Daily standup digest"),
           on_value_input(FormNameChanged),
+          ..invalid_field_attrs(option.is_some(name_err), "schedule-name-err")
         ]),
+        field_error("schedule-name-err", name_err),
       ]),
-      html.div([attr.class("grid")], [
-        html.label([], [
-          html.text("Bot"),
+    ),
+    #(
+      "bot-project",
+      html.div([attr.class("form-grid-2")], [
+        html.div([attr.class("form-field")], [
+          html.label([attr.for("schedule-bot")], [
+            html.text("Bot"),
+            required_mark(),
+          ]),
           html.select(
-            [attr.name("bot_id"), on_value_change(FormBotChanged)],
+            [
+              attr.id("schedule-bot"),
+              attr.name("bot_id"),
+              attr.aria("required", "true"),
+              on_value_change(FormBotChanged),
+              ..invalid_field_attrs(option.is_some(bot_err), "schedule-bot-err")
+            ],
             list.map(bots, fn(b) {
               html.option(
                 [attr.value(b.id), attr.selected(b.id == form.bot_id)],
@@ -1068,11 +1460,18 @@ fn view_form(
               )
             }),
           ),
+          field_error("schedule-bot-err", bot_err),
         ]),
-        html.label([], [
-          html.text("Project (optional)"),
+        html.div([attr.class("form-field")], [
+          html.label([attr.for("schedule-project")], [
+            html.text("Project (optional)"),
+          ]),
           html.select(
-            [attr.name("project_slug"), on_value_change(FormProjectChanged)],
+            [
+              attr.id("schedule-project"),
+              attr.name("project_slug"),
+              on_value_change(FormProjectChanged),
+            ],
             [
               html.option(
                 [attr.value(""), attr.selected(form.project_slug == "")],
@@ -1091,24 +1490,42 @@ fn view_form(
           ),
         ]),
       ]),
-      html.label([], [
-        html.text("Prompt"),
+    ),
+    #(
+      "prompt",
+      html.div([attr.class("form-field")], [
+        html.label([attr.for("schedule-prompt")], [
+          html.text("Prompt"),
+          required_mark(),
+        ]),
         html.textarea(
           [
+            attr.id("schedule-prompt"),
             attr.name("prompt"),
             attr.rows(3),
-            attr.required(True),
+            attr.aria("required", "true"),
             attr.placeholder("Summarize open issues and recent CI runs."),
             on_value_input(FormPromptChanged),
+            ..invalid_field_attrs(
+              option.is_some(prompt_err),
+              "schedule-prompt-err",
+            )
           ],
           form.prompt,
         ),
+        field_error("schedule-prompt-err", prompt_err),
       ]),
-      html.div([attr.class("grid")], [
-        html.label([], [
-          html.text("Trigger"),
+    ),
+    #(
+      "trigger-tz",
+      html.div([attr.class("form-grid-2")], [
+        html.div([attr.class("form-field")], [
+          html.label([attr.for("schedule-trigger-kind")], [
+            html.text("Trigger"),
+          ]),
           html.select(
             [
+              attr.id("schedule-trigger-kind"),
               attr.name("trigger_kind"),
               on_value_change(FormTriggerKindChanged),
             ],
@@ -1124,10 +1541,14 @@ fn view_form(
             ],
           ),
         ]),
-        html.label([], [
-          html.text("Timezone"),
+        html.div([attr.class("form-field")], [
+          html.label([attr.for("schedule-timezone")], [html.text("Timezone")]),
           html.select(
-            [attr.name("timezone"), on_value_change(FormTimezoneChanged)],
+            [
+              attr.id("schedule-timezone"),
+              attr.name("timezone"),
+              on_value_change(FormTimezoneChanged),
+            ],
             list.map(timezones, fn(tz) {
               html.option(
                 [attr.value(tz), attr.selected(tz == form.timezone)],
@@ -1137,49 +1558,74 @@ fn view_form(
           ),
         ]),
       ]),
-      case form.trigger_kind {
-        "once" ->
-          html.label([], [
+    ),
+    #("trigger-detail", case form.trigger_kind {
+      "once" ->
+        html.div([attr.class("form-field")], [
+          html.label([attr.for("schedule-run-at")], [
             html.text("Run at (local to selected timezone)"),
-            html.input([
-              attr.type_("datetime-local"),
-              attr.name("run_at_local"),
-              attr.value(form.run_at_local),
-              on_value_input(FormRunAtChanged),
-            ]),
-          ])
-        _ ->
-          html.div([], [
-            html.label([], [
-              html.text("Cron expression (minute hour dom month dow)"),
-              html.input([
-                attr.type_("text"),
-                attr.name("cron_expr"),
-                attr.value(form.cron_expr),
-                attr.placeholder("0 9 * * MON-FRI"),
-                on_value_input(FormCronChanged),
-              ]),
-            ]),
-            case form.cron_preview {
-              Ok(times) ->
-                html.small([attr.class("muted")], [
-                  html.text(
-                    "Next runs ("
-                    <> form.timezone
-                    <> "): "
-                    <> string.join(times, " · "),
-                  ),
-                ])
-              Error(err) ->
-                html.small([attr.class("err-text")], [html.text(err)])
-            },
-          ])
-      },
-      html.div([attr.class("grid")], [
-        html.label([], [
-          html.text("Thread mode"),
+            required_mark(),
+          ]),
+          html.input([
+            attr.id("schedule-run-at"),
+            attr.type_("datetime-local"),
+            attr.name("run_at_local"),
+            attr.aria("required", "true"),
+            attr.value(form.run_at_local),
+            on_value_input(FormRunAtChanged),
+            ..invalid_field_attrs(
+              option.is_some(run_at_err),
+              "schedule-run-at-err",
+            )
+          ]),
+          field_error("schedule-run-at-err", run_at_err),
+        ])
+      _ ->
+        html.div([attr.class("form-field")], [
+          html.label([attr.for("schedule-cron")], [
+            html.text("Cron expression (minute hour dom month dow)"),
+            required_mark(),
+          ]),
+          html.input([
+            attr.id("schedule-cron"),
+            attr.type_("text"),
+            attr.name("cron_expr"),
+            attr.class("mono-input"),
+            attr.aria("required", "true"),
+            attr.value(form.cron_expr),
+            attr.placeholder("0 9 * * MON-FRI"),
+            on_value_input(FormCronChanged),
+            ..invalid_field_attrs(option.is_some(cron_err), "schedule-cron-err")
+          ]),
+          field_error("schedule-cron-err", cron_err),
+          case cron_err, form.cron_preview {
+            Some(_), _ -> element.none()
+            None, Ok(times) ->
+              html.small([attr.class("muted mono-meta")], [
+                html.text(
+                  "Next runs ("
+                  <> form.timezone
+                  <> "): "
+                  <> string.join(times, " · "),
+                ),
+              ])
+            None, Error(err) ->
+              html.small([attr.class("settings-error field-error")], [
+                html.text(err),
+              ])
+          },
+        ])
+    }),
+    #(
+      "thread-mode",
+      html.div([attr.class("form-grid-2")], [
+        html.div([attr.class("form-field")], [
+          html.label([attr.for("schedule-thread-mode")], [
+            html.text("Thread mode"),
+          ]),
           html.select(
             [
+              attr.id("schedule-thread-mode"),
               attr.name("thread_mode"),
               on_value_change(FormThreadModeChanged),
             ],
@@ -1203,21 +1649,32 @@ fn view_form(
         ]),
         case form.thread_mode {
           "per_run" ->
-            html.label([], [
-              html.text("Auto-archive after N runs (optional)"),
+            html.div([attr.class("form-field")], [
+              html.label([attr.for("schedule-auto-archive")], [
+                html.text("Auto-archive after N runs (optional)"),
+              ]),
               html.input([
+                attr.id("schedule-auto-archive"),
                 attr.type_("number"),
                 attr.min("1"),
                 attr.name("auto_archive"),
                 attr.value(form.auto_archive),
                 attr.placeholder("Keep all"),
                 on_value_input(FormAutoArchiveChanged),
+                ..invalid_field_attrs(
+                  option.is_some(auto_archive_err),
+                  "schedule-auto-archive-err",
+                )
               ]),
+              field_error("schedule-auto-archive-err", auto_archive_err),
             ])
           _ -> element.none()
         },
       ]),
-      html.label([], [
+    ),
+    #(
+      "enabled",
+      html.label([attr.class("checkbox-field")], [
         html.input([
           attr.type_("checkbox"),
           attr.checked(form.enabled),
@@ -1225,21 +1682,58 @@ fn view_form(
         ]),
         html.text(" Enabled"),
       ]),
-      html.div([attr.class("settings-form-actions")], [
-        html.button([attr.type_("submit"), attr.disabled(busy)], [
-          html.text("Save schedule"),
-        ]),
-        html.button(
+    ),
+    #("form-err", case form.form_error {
+      Some(err) ->
+        html.p(
           [
-            attr.type_("button"),
-            attr.class("secondary outline"),
-            event.on_click(CloseForm),
+            attr.id("schedule-form-err"),
+            attr.class("form-error"),
+            attr.role("alert"),
           ],
-          [html.text("Cancel")],
-        ),
-      ]),
-    ]),
+          [html.text(err)],
+        )
+      None -> element.none()
+    }),
+  ]
+}
+
+fn busy_attrs(busy: Bool) -> List(attr.Attribute(Msg)) {
+  case busy {
+    True -> [attr.aria("busy", "true")]
+    False -> []
+  }
+}
+
+fn required_mark() -> Element(Msg) {
+  html.span([attr.class("req-mark"), attr.aria("hidden", "true")], [
+    html.text("*"),
   ])
+}
+
+fn invalid_field_attrs(
+  invalid: Bool,
+  err_id: String,
+) -> List(attr.Attribute(Msg)) {
+  case invalid {
+    True -> [attr.aria("invalid", "true"), attr.aria("describedby", err_id)]
+    False -> []
+  }
+}
+
+fn field_error(err_id: String, reason: Option(String)) -> Element(Msg) {
+  case reason {
+    Some(text) ->
+      html.small(
+        [
+          attr.id(err_id),
+          attr.class("settings-error field-error"),
+          attr.role("alert"),
+        ],
+        [html.text(text)],
+      )
+    None -> element.none()
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1308,58 +1802,191 @@ fn compute_cron_preview(
   )
 }
 
-fn parse_form_submission(
+fn validate_form_submission(
   form: ScheduleForm,
   persistence: Store,
-) -> Result(schedule.ScheduleParams, String) {
-  use name <- result.try(
-    schedule.validate_name(form.name) |> result.map_error(schedule.describe),
-  )
-  use prompt <- result.try(
-    schedule.validate_prompt(form.prompt) |> result.map_error(schedule.describe),
-  )
-  use trigger <- result.try(case form.trigger_kind {
-    "once" -> {
-      use ts <- result.try(parse_datetime_local(
-        form.run_at_local,
-        form.timezone,
-        persistence,
-      ))
-      Ok(Once(ts))
-    }
+) -> Result(schedule.ScheduleParams, Dict(FormField, String)) {
+  let errors = dict.new()
+  let #(name_res, errors) = case schedule.validate_name(form.name) {
+    Ok(name) -> #(Ok(name), errors)
+    Error(e) -> #(
+      Error(Nil),
+      dict.insert(errors, NameField, schedule.describe(e)),
+    )
+  }
+  let #(bot_res, errors) = case string.trim(form.bot_id) {
+    "" -> #(
+      Error(Nil),
+      dict.insert(errors, BotField, "Select a bot for this schedule."),
+    )
+    bid -> #(Ok(bid), errors)
+  }
+  let #(prompt_res, errors) = case schedule.validate_prompt(form.prompt) {
+    Ok(p) -> #(Ok(p), errors)
+    Error(e) -> #(
+      Error(Nil),
+      dict.insert(errors, PromptField, schedule.describe(e)),
+    )
+  }
+  let #(trigger_res, errors) = case form.trigger_kind {
+    "once" ->
+      case parse_datetime_local(form.run_at_local, form.timezone, persistence) {
+        Ok(ts) -> #(Ok(Once(ts)), errors)
+        Error(msg) -> #(Error(Nil), dict.insert(errors, RunAtField, msg))
+      }
     _ -> {
       let trimmed = string.trim(form.cron_expr)
-      use _ <- result.try(schedule.parse_cron(trimmed))
-      Ok(Cron(trimmed))
-    }
-  })
-  use thread_mode <- result.try(
-    schedule.thread_mode_from_string(form.thread_mode)
-    |> result.replace_error("Invalid thread mode"),
-  )
-  use auto_archive <- result.try(case string.trim(form.auto_archive) {
-    "" -> Ok(None)
-    raw ->
-      case int.parse(raw) {
-        Ok(n) if n >= 1 -> Ok(Some(n))
-        _ -> Error("Auto-archive run count must be a positive integer")
+      case schedule.parse_cron(trimmed) {
+        Ok(_) -> #(Ok(Cron(trimmed)), errors)
+        Error(msg) -> #(Error(Nil), dict.insert(errors, CronField, msg))
       }
-  })
+    }
+  }
+  let thread_mode =
+    schedule.thread_mode_from_string(form.thread_mode)
+    |> result.unwrap(PerRun)
+  let #(auto_archive_res, errors) = case form.thread_mode {
+    "per_run" ->
+      case string.trim(form.auto_archive) {
+        "" -> #(Ok(None), errors)
+        raw ->
+          case int.parse(raw) {
+            Ok(n) if n >= 1 -> #(Ok(Some(n)), errors)
+            _ -> #(
+              Error(Nil),
+              dict.insert(
+                errors,
+                AutoArchiveField,
+                "Auto-archive run count must be a positive integer.",
+              ),
+            )
+          }
+      }
+    _ -> #(Ok(None), errors)
+  }
   let project_slug = case string.trim(form.project_slug) {
     "" -> None
     s -> Some(s)
   }
-  Ok(schedule.ScheduleParams(
-    name: name,
-    bot_id: form.bot_id,
-    project_slug: project_slug,
-    prompt: prompt,
-    trigger: trigger,
-    timezone: form.timezone,
-    thread_mode: thread_mode,
-    auto_archive_after_runs: auto_archive,
-    enabled: form.enabled,
-  ))
+  case
+    dict.is_empty(errors),
+    name_res,
+    bot_res,
+    prompt_res,
+    trigger_res,
+    auto_archive_res
+  {
+    True, Ok(name), Ok(bot_id), Ok(prompt), Ok(trigger), Ok(auto_archive) ->
+      Ok(schedule.ScheduleParams(
+        name: name,
+        bot_id: bot_id,
+        project_slug: project_slug,
+        prompt: prompt,
+        trigger: trigger,
+        timezone: form.timezone,
+        thread_mode: thread_mode,
+        auto_archive_after_runs: auto_archive,
+        enabled: form.enabled,
+      ))
+    _, _, _, _, _, _ -> Error(errors)
+  }
+}
+
+fn classify_server_error(
+  err: String,
+  trigger_kind: String,
+) -> Option(FormField) {
+  let lower = string.lowercase(err)
+  case contains_word(lower, "bot") || contains_word(lower, "bots") {
+    True -> Some(BotField)
+    False ->
+      case string.contains(lower, "name") {
+        True -> Some(NameField)
+        False ->
+          case string.contains(lower, "prompt") {
+            True -> Some(PromptField)
+            False ->
+              case string.contains(lower, "cron expression") {
+                True -> Some(CronField)
+                False ->
+                  case
+                    string.contains(lower, "auto-archive")
+                    || string.contains(lower, "auto_archive")
+                  {
+                    True -> Some(AutoArchiveField)
+                    False ->
+                      case
+                        trigger_kind == "once"
+                        && {
+                          string.contains(lower, "timestamp")
+                          || string.contains(lower, "wall-clock")
+                          || string.contains(lower, "date/time")
+                        }
+                      {
+                        True -> Some(RunAtField)
+                        False -> None
+                      }
+                  }
+              }
+          }
+      }
+  }
+}
+
+fn contains_word(haystack: String, word: String) -> Bool {
+  haystack
+  |> string.to_graphemes
+  |> list.map(fn(ch) {
+    case is_alnum_ascii(ch) {
+      True -> ch
+      False -> " "
+    }
+  })
+  |> string.concat
+  |> string.split(" ")
+  |> list.any(fn(tok) { tok == word })
+}
+
+fn is_alnum_ascii(ch: String) -> Bool {
+  case ch {
+    "a"
+    | "b"
+    | "c"
+    | "d"
+    | "e"
+    | "f"
+    | "g"
+    | "h"
+    | "i"
+    | "j"
+    | "k"
+    | "l"
+    | "m"
+    | "n"
+    | "o"
+    | "p"
+    | "q"
+    | "r"
+    | "s"
+    | "t"
+    | "u"
+    | "v"
+    | "w"
+    | "x"
+    | "y"
+    | "z"
+    | "0"
+    | "1"
+    | "2"
+    | "3"
+    | "4"
+    | "5"
+    | "6"
+    | "7"
+    | "8"
+    | "9" -> True
+    _ -> False
+  }
 }
 
 fn parse_datetime_local(
