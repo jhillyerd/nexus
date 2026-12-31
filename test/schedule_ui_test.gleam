@@ -1,6 +1,5 @@
 import gleam/dict
 import gleam/erlang/process
-import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
@@ -845,7 +844,12 @@ pub fn schedules_distill_card_controls_footer_aria_and_confirm_delete_test() {
   |> should.be_true
   string.contains(footer_html, "aria-label=\"History for Daily check\"")
   |> should.be_true
-  string.contains(footer_html, "id=\"schedule-runs-sch1\"") |> should.be_false
+  // Collapsed runs container stays mounted with hidden so aria-controls always resolves
+  string.contains(
+    footer_html,
+    "<div class=\"schedule-runs\" hidden id=\"schedule-runs-sch1\"></div>",
+  )
+  |> should.be_true
 
   // Always-mounted .confirm-delete carries role="status", aria-live="polite",
   // hidden when unarmed, clear impact copy, schedule-scoped aria-labels, and
@@ -931,7 +935,7 @@ pub fn schedules_clarify_configured_timezone_stamps_and_fallback_test() {
       last_run_at: Some(last_epoch),
     )
 
-  let #(st_loaded, _, _) =
+  let #(st_loaded, load_eff, _) =
     settings_schedules.update(
       settings_schedules.initial(),
       settings_schedules.Loaded(
@@ -943,8 +947,29 @@ pub fn schedules_clarify_configured_timezone_stamps_and_fallback_test() {
       "America/New_York",
       True,
     )
+  // Timezone formatting runs asynchronously via effect rather than blocking update
+  { load_eff == effect.none() } |> should.be_false
+  let resolved =
+    settings_schedules.resolve_stamps(
+      [
+        #(once_epoch, "America/New_York"),
+        #(next_epoch, "America/New_York"),
+        #(last_epoch, "America/New_York"),
+      ],
+      ny_seam,
+    )
+  let #(st_formatted, _, _) =
+    settings_schedules.update(
+      st_loaded,
+      settings_schedules.StampsFormatted(resolved),
+      None,
+      ny_seam,
+      [b],
+      "America/New_York",
+      True,
+    )
 
-  // Expand history and load a run to verify <time class="ts"> in Started column
+  // Expand history and load a run to verify <time class="ts"> without data-epoch
   let run =
     ScheduleRun(
       id: "sr-ny",
@@ -958,7 +983,7 @@ pub fn schedules_clarify_configured_timezone_stamps_and_fallback_test() {
       error: None,
     )
   let st_expanded =
-    settings_schedules.State(..st_loaded, expanded_id: Some("sch-once"))
+    settings_schedules.State(..st_formatted, expanded_id: Some("sch-once"))
   let #(st_with_runs, _, _) =
     settings_schedules.update(
       st_expanded,
@@ -981,10 +1006,10 @@ pub fn schedules_clarify_configured_timezone_stamps_and_fallback_test() {
   string.contains(html_ny, "UTC (America/New_York)") |> should.be_false
   string.contains(html_ny, "class=\"provider-sub mono-meta\"") |> should.be_true
 
-  // Run history Started cell uses <time class="ts" ... data-epoch=...> inside .mono-meta
+  // Run history Started cell uses <time class="ts" datetime=...> WITHOUT data-epoch
+  // so timestamps_js does not overwrite the schedule-timezone wall-clock string
   string.contains(html_ny, "<time class=\"ts\"") |> should.be_true
-  string.contains(html_ny, "data-epoch=\"" <> int.to_string(last_epoch) <> "\"")
-  |> should.be_true
+  string.contains(html_ny, "data-epoch=") |> should.be_false
   string.contains(html_ny, "2026-05-01 08:15 (America/New_York)")
   |> should.be_true
 

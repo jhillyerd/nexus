@@ -197,6 +197,7 @@ pub type Msg {
   Deleted(gen: Int, id: String, result: Result(Nil, String))
   ToggleHistory(id: String)
   RunsLoaded(id: String, result: Result(List(ScheduleRun), String))
+  StampsFormatted(stamps: Dict(#(Int, String), String))
   OpenThreadClicked(thread_id: String)
   PendingOpTimedOut(op: PendingOp, gen: Int)
   NoticeDismissed
@@ -272,13 +273,9 @@ pub fn update(
           }
         None -> effect.none()
       }
-      let next_stamps =
-        build_formatted_stamps(
-          items,
-          state.runs,
-          state.formatted_stamps,
-          persistence,
-        )
+      let #(kept_stamps, missing_keys) =
+        partition_schedule_stamps(items, state.runs, state.formatted_stamps)
+      let stamps_eff = format_stamps_effect(missing_keys, persistence)
       #(
         State(
           ..state,
@@ -293,9 +290,9 @@ pub fn update(
           },
           active_ids: active,
           poll_gen: next_poll_gen,
-          formatted_stamps: next_stamps,
+          formatted_stamps: kept_stamps,
         ),
-        effect.batch([poll_eff, runs_eff]),
+        effect.batch([poll_eff, runs_eff, stamps_eff]),
         None,
       )
     }
@@ -916,30 +913,29 @@ pub fn update(
       }
 
     RunsLoaded(id, Ok(runs)) -> {
-      let next_stamps = case list.find(state.schedules, fn(s) { s.id == id }) {
+      let missing_keys = case list.find(state.schedules, fn(s) { s.id == id }) {
         Ok(sch) ->
-          insert_run_stamps(
-            state.formatted_stamps,
-            state.formatted_stamps,
-            runs,
-            sch.timezone,
-            persistence,
-          )
-        Error(_) -> state.formatted_stamps
+          collect_missing_run_keys(runs, sch.timezone, state.formatted_stamps)
+        Error(_) -> []
       }
       #(
-        State(
-          ..state,
-          runs: dict.insert(state.runs, id, runs),
-          formatted_stamps: next_stamps,
-        ),
-        effect.none(),
+        State(..state, runs: dict.insert(state.runs, id, runs)),
+        format_stamps_effect(missing_keys, persistence),
         None,
       )
     }
 
     RunsLoaded(_id, Error(err)) -> #(
       State(..state, error: Some("could not load run history: " <> err)),
+      effect.none(),
+      None,
+    )
+
+    StampsFormatted(resolved) -> #(
+      State(
+        ..state,
+        formatted_stamps: dict.merge(state.formatted_stamps, resolved),
+      ),
       effect.none(),
       None,
     )
@@ -1429,16 +1425,13 @@ fn view_schedule_row(
             }),
           ],
         ),
-        case is_expanded {
-          False -> element.none()
-          True ->
-            view_run_history(
-              sch.id,
-              sch.timezone,
-              state.formatted_stamps,
-              result.unwrap(dict.get(state.runs, sch.id), []),
-            )
-        },
+        view_run_history(
+          sch.id,
+          sch.timezone,
+          state.formatted_stamps,
+          result.unwrap(dict.get(state.runs, sch.id), []),
+          is_expanded,
+        ),
       ]),
     ],
   )
@@ -1449,118 +1442,122 @@ fn view_run_history(
   timezone: String,
   formatted_stamps: Dict(#(Int, String), String),
   runs: List(ScheduleRun),
+  expanded: Bool,
 ) -> Element(Msg) {
   html.div(
-    [attr.id("schedule-runs-" <> schedule_id), attr.class("schedule-runs")],
     [
-      html.h4([], [html.text("Recent runs")]),
-      case runs {
-        [] ->
-          html.p([attr.class("muted")], [html.text("No runs recorded yet.")])
-        items ->
-          html.div([attr.class("schedule-runs-wrap")], [
-            html.table(
-              [
-                attr.class("schedule-runs-table"),
-                attr.aria("label", "Recent runs"),
-              ],
-              [
-                html.thead([], [
-                  html.tr([], [
-                    html.th([attr.attribute("scope", "col")], [
-                      html.text("Status"),
-                    ]),
-                    html.th([attr.attribute("scope", "col")], [
-                      html.text("Trigger"),
-                    ]),
-                    html.th([attr.attribute("scope", "col")], [
-                      html.text("Started"),
-                    ]),
-                    html.th([attr.attribute("scope", "col")], [
-                      html.text("Duration"),
-                    ]),
-                    html.th([attr.attribute("scope", "col")], [
-                      html.text("Thread / Notes"),
+      attr.id("schedule-runs-" <> schedule_id),
+      attr.class("schedule-runs"),
+      attr.hidden(!expanded),
+    ],
+    case expanded {
+      False -> []
+      True -> [
+        html.h4([], [html.text("Recent runs")]),
+        case runs {
+          [] ->
+            html.p([attr.class("muted")], [html.text("No runs recorded yet.")])
+          items ->
+            html.div([attr.class("schedule-runs-wrap")], [
+              html.table(
+                [
+                  attr.class("schedule-runs-table"),
+                  attr.aria("label", "Recent runs"),
+                ],
+                [
+                  html.thead([], [
+                    html.tr([], [
+                      html.th([attr.attribute("scope", "col")], [
+                        html.text("Status"),
+                      ]),
+                      html.th([attr.attribute("scope", "col")], [
+                        html.text("Trigger"),
+                      ]),
+                      html.th([attr.attribute("scope", "col")], [
+                        html.text("Started"),
+                      ]),
+                      html.th([attr.attribute("scope", "col")], [
+                        html.text("Duration"),
+                      ]),
+                      html.th([attr.attribute("scope", "col")], [
+                        html.text("Thread / Notes"),
+                      ]),
                     ]),
                   ]),
-                ]),
-                html.tbody(
-                  [],
-                  list.map(items, fn(r) {
-                    let dur = case r.finished_at {
-                      Some(fin) ->
-                        int.to_string(int.max(0, fin - r.started_at)) <> "s"
-                      None -> "running…"
-                    }
-                    let status_class = case r.status {
-                      Succeeded -> "badge ok"
-                      Failed -> "badge err"
-                      Running | Missed -> "badge warn"
-                      Skipped -> "badge"
-                    }
-                    let started_label = case
-                      dict.get(formatted_stamps, #(r.started_at, timezone))
-                    {
-                      Ok(local_str) -> local_str <> " (" <> timezone <> ")"
-                      Error(_) -> format_utc_stamp(r.started_at)
-                    }
-                    let iso = timing.wall_to_rfc3339(r.started_at)
-                    html.tr([], [
-                      html.td([], [
-                        html.span([attr.class(status_class)], [
-                          html.text(schedule.run_status_to_string(r.status)),
+                  html.tbody(
+                    [],
+                    list.map(items, fn(r) {
+                      let dur = case r.finished_at {
+                        Some(fin) ->
+                          int.to_string(int.max(0, fin - r.started_at)) <> "s"
+                        None -> "running…"
+                      }
+                      let status_class = case r.status {
+                        Succeeded -> "badge ok"
+                        Failed -> "badge err"
+                        Running | Missed -> "badge warn"
+                        Skipped -> "badge"
+                      }
+                      let started_label = case
+                        dict.get(formatted_stamps, #(r.started_at, timezone))
+                      {
+                        Ok(local_str) -> local_str <> " (" <> timezone <> ")"
+                        Error(_) -> format_utc_stamp(r.started_at)
+                      }
+                      let iso = timing.wall_to_rfc3339(r.started_at)
+                      html.tr([], [
+                        html.td([], [
+                          html.span([attr.class(status_class)], [
+                            html.text(schedule.run_status_to_string(r.status)),
+                          ]),
                         ]),
-                      ]),
-                      html.td([], [
-                        html.text(case r.trigger {
-                          Scheduled -> "scheduled"
-                          Manual -> "manual"
-                        }),
-                      ]),
-                      html.td([attr.class("mono-meta")], [
-                        html.time(
-                          [
-                            attr.class("ts"),
-                            attr.attribute("datetime", iso),
-                            attr.attribute(
-                              "data-epoch",
-                              int.to_string(r.started_at),
-                            ),
-                            attr.title(iso),
-                          ],
-                          [html.text(started_label)],
-                        ),
-                      ]),
-                      html.td([attr.class("mono-meta")], [html.text(dur)]),
-                      html.td([], [
-                        case r.thread_id {
-                          Some(tid) ->
-                            html.button(
-                              [
-                                attr.type_("button"),
-                                attr.class("ctl mono-meta"),
-                                event.on_click(OpenThreadClicked(tid)),
-                              ],
-                              [html.text("Open thread " <> tid)],
-                            )
-                          None -> element.none()
-                        },
-                        case r.error {
-                          Some(err) ->
-                            html.span([attr.class("muted")], [
-                              html.text(" " <> err),
-                            ])
-                          None -> element.none()
-                        },
-                      ]),
-                    ])
-                  }),
-                ),
-              ],
-            ),
-          ])
-      },
-    ],
+                        html.td([], [
+                          html.text(case r.trigger {
+                            Scheduled -> "scheduled"
+                            Manual -> "manual"
+                          }),
+                        ]),
+                        html.td([attr.class("mono-meta")], [
+                          html.time(
+                            [
+                              attr.class("ts"),
+                              attr.attribute("datetime", iso),
+                              attr.title(iso),
+                            ],
+                            [html.text(started_label)],
+                          ),
+                        ]),
+                        html.td([attr.class("mono-meta")], [html.text(dur)]),
+                        html.td([], [
+                          case r.thread_id {
+                            Some(tid) ->
+                              html.button(
+                                [
+                                  attr.type_("button"),
+                                  attr.class("ctl mono-meta"),
+                                  event.on_click(OpenThreadClicked(tid)),
+                                ],
+                                [html.text("Open thread " <> tid)],
+                              )
+                            None -> element.none()
+                          },
+                          case r.error {
+                            Some(err) ->
+                              html.span([attr.class("muted")], [
+                                html.text(" " <> err),
+                              ])
+                            None -> element.none()
+                          },
+                        ]),
+                      ])
+                    }),
+                  ),
+                ],
+              ),
+            ])
+        },
+      ]
+    },
   )
 }
 
@@ -2241,64 +2238,100 @@ fn format_datetime_local(
   <> pad2(dt.minute)
 }
 
-fn build_formatted_stamps(
+fn partition_schedule_stamps(
   items: List(Schedule),
   runs: Dict(String, List(ScheduleRun)),
   prev: Dict(#(Int, String), String),
+) -> #(Dict(#(Int, String), String), List(#(Int, String))) {
+  let needed =
+    list.fold(items, [], fn(acc, sch) {
+      let acc = case sch.trigger {
+        Once(ts) -> [#(ts, sch.timezone), ..acc]
+        Cron(_) -> acc
+      }
+      let acc = case sch.next_run_at {
+        Some(ts) -> [#(ts, sch.timezone), ..acc]
+        None -> acc
+      }
+      let acc = case sch.last_run_at {
+        Some(ts) -> [#(ts, sch.timezone), ..acc]
+        None -> acc
+      }
+      case dict.get(runs, sch.id) {
+        Ok(sch_runs) ->
+          list.fold(sch_runs, acc, fn(a, r) {
+            [#(r.started_at, sch.timezone), ..a]
+          })
+        Error(_) -> acc
+      }
+    })
+    |> list.unique
+  list.fold(needed, #(dict.new(), []), fn(pair, key) {
+    let #(kept, missing) = pair
+    let #(epoch_s, timezone) = key
+    case dict.get(prev, key) {
+      Ok(cached) -> #(dict.insert(kept, key, cached), missing)
+      Error(_) ->
+        case timezone {
+          "UTC" -> #(
+            dict.insert(
+              kept,
+              key,
+              format_local_dt(schedule.epoch_to_utc(epoch_s)),
+            ),
+            missing,
+          )
+          _ -> #(kept, [key, ..missing])
+        }
+    }
+  })
+}
+
+fn collect_missing_run_keys(
+  runs: List(ScheduleRun),
+  timezone: String,
+  prev: Dict(#(Int, String), String),
+) -> List(#(Int, String)) {
+  case timezone {
+    "UTC" -> []
+    _ ->
+      runs
+      |> list.map(fn(r) { #(r.started_at, timezone) })
+      |> list.unique
+      |> list.filter(fn(key) { !dict.has_key(prev, key) })
+  }
+}
+
+pub fn resolve_stamps(
+  keys: List(#(Int, String)),
   persistence: Store,
 ) -> Dict(#(Int, String), String) {
-  list.fold(items, dict.new(), fn(acc, sch) {
-    let acc = case sch.trigger {
-      Once(ts) -> insert_stamp(acc, prev, ts, sch.timezone, persistence)
-      Cron(_) -> acc
-    }
-    let acc = case sch.next_run_at {
-      Some(ts) -> insert_stamp(acc, prev, ts, sch.timezone, persistence)
-      None -> acc
-    }
-    let acc = case sch.last_run_at {
-      Some(ts) -> insert_stamp(acc, prev, ts, sch.timezone, persistence)
-      None -> acc
-    }
-    case dict.get(runs, sch.id) {
-      Ok(sch_runs) ->
-        insert_run_stamps(acc, prev, sch_runs, sch.timezone, persistence)
+  list.fold(keys, dict.new(), fn(acc, key) {
+    let #(epoch_s, timezone) = key
+    case persistence.tz_local_parts(epoch_s, timezone) {
+      Ok(dt) -> dict.insert(acc, key, format_local_dt(dt))
       Error(_) -> acc
     }
   })
 }
 
-fn insert_run_stamps(
-  acc: Dict(#(Int, String), String),
-  prev: Dict(#(Int, String), String),
-  runs: List(ScheduleRun),
-  timezone: String,
+fn format_stamps_effect(
+  keys: List(#(Int, String)),
   persistence: Store,
-) -> Dict(#(Int, String), String) {
-  list.fold(runs, acc, fn(stamps, r) {
-    insert_stamp(stamps, prev, r.started_at, timezone, persistence)
-  })
-}
-
-fn insert_stamp(
-  acc: Dict(#(Int, String), String),
-  prev: Dict(#(Int, String), String),
-  epoch_s: Int,
-  timezone: String,
-  persistence: Store,
-) -> Dict(#(Int, String), String) {
-  let key = #(epoch_s, timezone)
-  case dict.has_key(acc, key) {
-    True -> acc
-    False ->
-      case dict.get(prev, key) {
-        Ok(cached) -> dict.insert(acc, key, cached)
-        Error(_) ->
-          case persistence.tz_local_parts(epoch_s, timezone) {
-            Ok(dt) -> dict.insert(acc, key, format_local_dt(dt))
-            Error(_) -> acc
+) -> Effect(Msg) {
+  case keys {
+    [] -> effect.none()
+    _ ->
+      effect.from(fn(dispatch) {
+        process.spawn_unlinked(fn() {
+          let resolved = resolve_stamps(keys, persistence)
+          case dict.size(resolved) {
+            0 -> Nil
+            _ -> dispatch(StampsFormatted(resolved))
           }
-      }
+        })
+        Nil
+      })
   }
 }
 
