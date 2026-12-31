@@ -683,74 +683,60 @@ pub fn schedules_per_action_pending_watchdog_and_live_runs_refresh_test() {
   st_timed_out.error
   |> should.equal(Some("Operation timed out — please retry."))
 
-  // Polling is gated on tab_active: off-tab Loaded does not bump poll_gen
+  // RegistryChanged is gated on tab_active: off-tab is a no-op
   let st_base =
     settings_schedules.State(
       ..settings_schedules.initial(),
       schedules: [sch1],
       loaded: True,
     )
+  let dummy_reg = process.new_subject()
   let #(st_off_tab, eff_off_tab, _) =
     settings_schedules.update(
       st_base,
-      settings_schedules.Loaded(Ok(#([sch1], ["UTC"], ["sch1"]))),
-      None,
+      settings_schedules.RegistryChanged,
+      Some(dummy_reg),
       seam,
       [b],
       "UTC",
       False,
     )
-  st_off_tab.poll_gen |> should.equal(0)
+  st_off_tab |> should.equal(st_base)
   eff_off_tab |> should.equal(effect.none())
 
-  // On-tab Loaded with active schedules bumps poll_gen and schedules poll effect
-  let #(st_on_tab, eff_on_tab, _) =
+  // On-tab RegistryChanged reloads schedules (and runs when expanded_id is open)
+  let #(_st_on_tab, eff_on_tab, _) =
     settings_schedules.update(
       st_base,
-      settings_schedules.Loaded(Ok(#([sch1], ["UTC"], ["sch1"]))),
-      None,
-      seam,
-      [b],
-      "UTC",
-      True,
-    )
-  st_on_tab.poll_gen |> should.equal(1)
-  { eff_on_tab == effect.none() } |> should.be_false
-
-  // PollTick while off-tab is a no-op
-  let #(_, eff_tick_off, _) =
-    settings_schedules.update(
-      st_on_tab,
-      settings_schedules.PollTick(1),
-      None,
-      seam,
-      [b],
-      "UTC",
-      False,
-    )
-  eff_tick_off |> should.equal(effect.none())
-
-  // When expanded_id was in previous active_ids and active is now [], Loaded still
-  // batches load_runs_effect to clear "running…" (verify with a dummy subject)
-  let st_expanded_was_active =
-    settings_schedules.State(..st_base, expanded_id: Some("sch1"), active_ids: [
-      "sch1",
-    ])
-  let dummy_reg = process.new_subject()
-  let #(st_finished, eff_finished, _) =
-    settings_schedules.update(
-      st_expanded_was_active,
-      settings_schedules.Loaded(Ok(#([sch1], ["UTC"], []))),
+      settings_schedules.RegistryChanged,
       Some(dummy_reg),
       seam,
       [b],
       "UTC",
       True,
     )
-  st_finished.active_ids |> should.equal([])
-  // No poll scheduled (active == []), but load_runs_effect IS batched!
-  st_finished.poll_gen |> should.equal(0)
-  { eff_finished == effect.none() } |> should.be_false
+  { eff_on_tab == effect.none() } |> should.be_false
+
+  let st_expanded =
+    settings_schedules.State(..st_base, expanded_id: Some("sch1"))
+  let #(_st_exp_changed, eff_exp_changed, _) =
+    settings_schedules.update(
+      st_expanded,
+      settings_schedules.RegistryChanged,
+      Some(dummy_reg),
+      seam,
+      [b],
+      "UTC",
+      True,
+    )
+  { eff_exp_changed == effect.none() } |> should.be_false
+
+  // Header renders "New schedule" without a manual "Refresh" button
+  let header_html =
+    settings_schedules.view(st_base, [b], [], True) |> element.to_string
+  string.contains(header_html, ">Refresh</button>") |> should.be_false
+  string.contains(header_html, "schedule-sec-actions") |> should.be_false
+  string.contains(header_html, ">New schedule</button>") |> should.be_true
 }
 
 pub fn sidebar_source_filter_matches_schedule_id_test() {

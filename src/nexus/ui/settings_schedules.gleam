@@ -127,7 +127,6 @@ pub type State {
     load_error_dismissed: Bool,
     timezones: List(String),
     active_ids: List(String),
-    poll_gen: Int,
     expanded_id: Option(String),
     runs: Dict(String, List(ScheduleRun)),
     formatted_stamps: Dict(#(Int, String), String),
@@ -149,7 +148,6 @@ pub fn initial() -> State {
     load_error_dismissed: False,
     timezones: ["UTC"],
     active_ids: [],
-    poll_gen: 0,
     expanded_id: None,
     runs: dict.new(),
     formatted_stamps: dict.new(),
@@ -164,7 +162,7 @@ pub fn initial() -> State {
 
 pub type Msg {
   LoadRequested
-  PollTick(gen: Int)
+  RegistryChanged
   Loaded(Result(#(List(Schedule), List(String), List(String)), String))
   OpenCreateForm
   OpenEditForm(Schedule)
@@ -249,30 +247,19 @@ pub fn update(
       None,
     )
 
-    PollTick(gen) ->
-      case tab_active && gen == state.poll_gen && state.active_ids != [] {
-        True -> #(state, load_effect(schedules_reg), None)
+    RegistryChanged ->
+      case tab_active {
         False -> #(state, effect.none(), None)
+        True -> {
+          let runs_eff = case state.expanded_id {
+            Some(exp_id) -> load_runs_effect(schedules_reg, exp_id)
+            None -> effect.none()
+          }
+          #(state, effect.batch([load_effect(schedules_reg), runs_eff]), None)
+        }
       }
 
     Loaded(Ok(#(items, tzs, active))) -> {
-      let should_poll = tab_active && active != []
-      let next_poll_gen = case should_poll {
-        True -> state.poll_gen + 1
-        False -> state.poll_gen
-      }
-      let poll_eff = case should_poll {
-        True -> poll_after_effect(next_poll_gen)
-        False -> effect.none()
-      }
-      let runs_eff = case state.expanded_id {
-        Some(exp_id) ->
-          case active != [] || list.contains(state.active_ids, exp_id) {
-            True -> load_runs_effect(schedules_reg, exp_id)
-            False -> effect.none()
-          }
-        None -> effect.none()
-      }
       let #(kept_stamps, missing_keys) =
         partition_schedule_stamps(items, state.runs, state.formatted_stamps)
       let stamps_eff = format_stamps_effect(missing_keys, persistence)
@@ -289,10 +276,9 @@ pub fn update(
             xs -> xs
           },
           active_ids: active,
-          poll_gen: next_poll_gen,
           formatted_stamps: kept_stamps,
         ),
-        effect.batch([poll_eff, runs_eff, stamps_eff]),
+        stamps_eff,
         None,
       )
     }
@@ -1010,16 +996,6 @@ fn watchdog_effect(op: PendingOp, gen: Int) -> Effect(Msg) {
   })
 }
 
-fn poll_after_effect(gen: Int) -> Effect(Msg) {
-  effect.from(fn(dispatch) {
-    process.spawn_unlinked(fn() {
-      process.sleep(2000)
-      dispatch(PollTick(gen))
-    })
-    Nil
-  })
-}
-
 fn load_runs_effect(
   schedules_reg: Option(Subject(schedule_registry.Msg)),
   schedule_id: String,
@@ -1095,28 +1071,16 @@ pub fn view_list(
           ),
         ]),
       ]),
-      html.div([attr.class("schedule-sec-actions")], [
-        html.button(
-          [
-            attr.type_("button"),
-            attr.class("ctl"),
-            attr.disabled(state.retrying),
-            event.on_click(LoadRequested),
-            ..busy_attrs(state.retrying)
-          ],
-          [html.text("Refresh")],
-        ),
-        html.button(
-          [
-            attr.id("add-schedule"),
-            attr.type_("button"),
-            attr.class("settings-add-btn"),
-            attr.disabled(bots == []),
-            event.on_click(OpenCreateForm),
-          ],
-          [html.text("New schedule")],
-        ),
-      ]),
+      html.button(
+        [
+          attr.id("add-schedule"),
+          attr.type_("button"),
+          attr.class("settings-add-btn"),
+          attr.disabled(bots == []),
+          event.on_click(OpenCreateForm),
+        ],
+        [html.text("New schedule")],
+      ),
     ]),
     case state.schedules, state.loaded, state.retrying, state.load_error {
       [], False, _, _ | [], _, True, _ ->

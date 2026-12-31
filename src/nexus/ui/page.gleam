@@ -3099,8 +3099,6 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 /* Settings -> Schedules layout (F2): flat bordered rows, clamped prompts,
    scrollable run history table, and Signal Blue primary CTAs matching
    nexus's Operator's Bench primitives. */
-#app .settings-sec-head > .schedule-sec-actions { display: flex; align-items: center;
-  gap: .4rem; flex-wrap: wrap; flex: 0 0 auto; }
 #app #add-schedule.settings-add-btn {
   background: var(--pico-primary-background);
   border-color: var(--pico-primary-border);
