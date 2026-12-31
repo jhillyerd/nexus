@@ -2169,7 +2169,7 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           let mapped_eff =
             effect.map(sch_eff, fn(m) { Settings(ui_settings.SchedulesMsg(m)) })
           let delete_sync_eff = case sub_msg {
-            settings_schedules.Deleted(deleted_id, Ok(Nil)) -> [
+            settings_schedules.Deleted(_gen, deleted_id, Ok(Nil)) -> [
               effect.from(fn(_dispatch) {
                 thread_registry.schedule_deleted(model.registry, deleted_id)
               }),

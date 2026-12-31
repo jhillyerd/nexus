@@ -80,7 +80,7 @@ pub fn is_dirty(state: State) -> Bool {
 }
 
 pub fn is_saving(state: State) -> Bool {
-  state.pending_op == Some(SavingSchedule)
+  dict.has_key(state.pending_ops, SavingSchedule)
 }
 
 pub fn clear_status(state: State) -> State {
@@ -132,7 +132,7 @@ pub type State {
     runs: Dict(String, List(ScheduleRun)),
     form: Option(ScheduleForm),
     confirm_delete: Option(String),
-    pending_op: Option(PendingOp),
+    pending_ops: Dict(PendingOp, Int),
     pending_op_gen: Int,
     status: Option(String),
     error: Option(String),
@@ -153,7 +153,7 @@ pub fn initial() -> State {
     runs: dict.new(),
     form: None,
     confirm_delete: None,
-    pending_op: None,
+    pending_ops: dict.new(),
     pending_op_gen: 0,
     status: None,
     error: None,
@@ -184,19 +184,19 @@ pub type Msg {
     result: Result(List(String), String),
   )
   FormSubmitted
-  Saved(Result(Schedule, String))
+  Saved(gen: Int, result: Result(Schedule, String))
   ToggleEnabled(id: String, enabled: Bool)
-  Toggled(id: String, result: Result(Schedule, String))
+  Toggled(gen: Int, id: String, result: Result(Schedule, String))
   RunNowClicked(id: String)
-  RunNowDone(id: String, result: Result(ScheduleRun, String))
+  RunNowDone(gen: Int, id: String, result: Result(ScheduleRun, String))
   DeleteArmed(id: String)
   DeleteCancelled
   DeleteConfirmed(id: String)
-  Deleted(id: String, result: Result(Nil, String))
+  Deleted(gen: Int, id: String, result: Result(Nil, String))
   ToggleHistory(id: String)
   RunsLoaded(id: String, result: Result(List(ScheduleRun), String))
   OpenThreadClicked(thread_id: String)
-  PendingOpTimedOut(gen: Int)
+  PendingOpTimedOut(op: PendingOp, gen: Int)
   NoticeDismissed
 }
 
@@ -575,7 +575,11 @@ pub fn update(
     )
 
     FormSubmitted ->
-      case state.pending_op == Some(SavingSchedule), state.form, schedules_reg {
+      case
+        dict.has_key(state.pending_ops, SavingSchedule),
+        state.form,
+        schedules_reg
+      {
         True, _, _ | _, None, _ -> #(state, effect.none(), None)
         False, Some(form), maybe_reg ->
           case validate_form_submission(form, persistence) {
@@ -600,7 +604,7 @@ pub fn update(
                   None,
                 )
                 Some(reg) -> {
-                  let eff =
+                  let build_eff = fn(gen) {
                     effect.from(fn(dispatch) {
                       let res = case form.editing_id {
                         None ->
@@ -639,8 +643,9 @@ pub fn update(
                           }
                         }
                       }
-                      dispatch(Saved(res))
+                      dispatch(Saved(gen, res))
                     })
+                  }
                   let cleared =
                     map_form(state, fn(f) {
                       ScheduleForm(
@@ -649,48 +654,59 @@ pub fn update(
                         form_error: None,
                       )
                     })
-                  arm_pending(cleared, SavingSchedule, eff)
+                  arm_pending(cleared, SavingSchedule, build_eff)
                 }
               }
           }
       }
 
-    Saved(Ok(sch)) -> #(
-      State(
-        ..clear_pending_if(state, fn(op) { op == SavingSchedule }),
-        form: None,
-        status: Some("Saved schedule \"" <> sch.name <> "\"."),
-        error: None,
-      ),
-      load_effect(schedules_reg),
-      None,
-    )
-
-    Saved(Error(err)) -> {
-      let base = clear_pending_if(state, fn(op) { op == SavingSchedule })
-      let next = case base.form {
-        Some(_) ->
-          map_form(base, fn(f) {
-            case classify_server_error(err, f.trigger_kind) {
-              Some(field) ->
-                ScheduleForm(
-                  ..f,
-                  field_errors: dict.insert(f.field_errors, field, err),
-                  form_error: None,
-                )
-              None -> ScheduleForm(..f, form_error: Some(err))
-            }
-          })
-        None -> State(..base, error: Some(err))
+    Saved(gen, Ok(sch)) ->
+      case matches_pending(state, SavingSchedule, gen) {
+        True -> #(
+          State(
+            ..clear_pending(state, SavingSchedule),
+            form: None,
+            status: Some("Saved schedule \"" <> sch.name <> "\"."),
+            error: None,
+          ),
+          load_effect(schedules_reg),
+          None,
+        )
+        False -> #(state, load_effect(schedules_reg), None)
       }
-      #(next, effect.none(), None)
-    }
+
+    Saved(gen, Error(err)) ->
+      case matches_pending(state, SavingSchedule, gen) {
+        False -> #(state, effect.none(), None)
+        True -> {
+          let base = clear_pending(state, SavingSchedule)
+          let next = case base.form {
+            Some(_) ->
+              map_form(base, fn(f) {
+                case classify_server_error(err, f.trigger_kind) {
+                  Some(field) ->
+                    ScheduleForm(
+                      ..f,
+                      field_errors: dict.insert(f.field_errors, field, err),
+                      form_error: None,
+                    )
+                  None -> ScheduleForm(..f, form_error: Some(err))
+                }
+              })
+            None -> State(..base, error: Some(err))
+          }
+          #(next, effect.none(), None)
+        }
+      }
 
     ToggleEnabled(id, enabled) ->
-      case state.pending_op == Some(TogglingSchedule(id)), schedules_reg {
+      case
+        dict.has_key(state.pending_ops, TogglingSchedule(id)),
+        schedules_reg
+      {
         True, _ | _, None -> #(state, effect.none(), None)
         False, Some(reg) -> {
-          let eff =
+          let build_eff = fn(gen) {
             effect.from(fn(dispatch) {
               let res = case
                 rescue.rescue(fn() {
@@ -701,42 +717,51 @@ pub fn update(
                 Ok(Error(e)) -> Error(schedule_registry.describe(e))
                 Error(_) -> Error("schedule registry unavailable")
               }
-              dispatch(Toggled(id, res))
+              dispatch(Toggled(gen, id, res))
             })
-          arm_pending(state, TogglingSchedule(id), eff)
+          }
+          arm_pending(state, TogglingSchedule(id), build_eff)
         }
       }
 
-    Toggled(id, Ok(sch)) -> {
-      let verb = case sch.enabled {
-        True -> "Enabled"
-        False -> "Disabled"
+    Toggled(gen, id, Ok(sch)) ->
+      case matches_pending(state, TogglingSchedule(id), gen) {
+        True -> {
+          let verb = case sch.enabled {
+            True -> "Enabled"
+            False -> "Disabled"
+          }
+          #(
+            State(
+              ..clear_pending(state, TogglingSchedule(id)),
+              status: Some(verb <> " schedule \"" <> sch.name <> "\"."),
+              error: None,
+            ),
+            load_effect(schedules_reg),
+            None,
+          )
+        }
+        False -> #(state, load_effect(schedules_reg), None)
       }
-      #(
-        State(
-          ..clear_pending_if(state, fn(op) { op == TogglingSchedule(id) }),
-          status: Some(verb <> " schedule \"" <> sch.name <> "\"."),
-          error: None,
-        ),
-        load_effect(schedules_reg),
-        None,
-      )
-    }
 
-    Toggled(id, Error(err)) -> #(
-      State(
-        ..clear_pending_if(state, fn(op) { op == TogglingSchedule(id) }),
-        error: Some(err),
-      ),
-      effect.none(),
-      None,
-    )
+    Toggled(gen, id, Error(err)) ->
+      case matches_pending(state, TogglingSchedule(id), gen) {
+        True -> #(
+          State(..clear_pending(state, TogglingSchedule(id)), error: Some(err)),
+          effect.none(),
+          None,
+        )
+        False -> #(state, effect.none(), None)
+      }
 
     RunNowClicked(id) ->
-      case state.pending_op == Some(TriggeringSchedule(id)), schedules_reg {
+      case
+        dict.has_key(state.pending_ops, TriggeringSchedule(id)),
+        schedules_reg
+      {
         True, _ | _, None -> #(state, effect.none(), None)
         False, Some(reg) -> {
-          let eff =
+          let build_eff = fn(gen) {
             effect.from(fn(dispatch) {
               let res = case
                 rescue.rescue(fn() { schedule_registry.run_now(reg, id) })
@@ -745,41 +770,50 @@ pub fn update(
                 Ok(Error(e)) -> Error(schedule_registry.describe(e))
                 Error(_) -> Error("schedule registry unavailable")
               }
-              dispatch(RunNowDone(id, res))
+              dispatch(RunNowDone(gen, id, res))
             })
-          arm_pending(state, TriggeringSchedule(id), eff)
+          }
+          arm_pending(state, TriggeringSchedule(id), build_eff)
         }
       }
 
-    RunNowDone(id, Ok(run)) -> {
-      let msg = case run.status {
-        Skipped ->
-          "Run skipped: " <> option.unwrap(run.error, "already running")
-        _ -> "Triggered schedule run."
+    RunNowDone(gen, id, Ok(run)) ->
+      case matches_pending(state, TriggeringSchedule(id), gen) {
+        True -> {
+          let msg = case run.status {
+            Skipped ->
+              "Run skipped: " <> option.unwrap(run.error, "already running")
+            _ -> "Triggered schedule run."
+          }
+          #(
+            State(
+              ..clear_pending(state, TriggeringSchedule(id)),
+              status: Some(msg),
+              error: None,
+              expanded_id: Some(id),
+            ),
+            effect.batch([
+              load_effect(schedules_reg),
+              load_runs_effect(schedules_reg, id),
+            ]),
+            None,
+          )
+        }
+        False -> #(state, load_effect(schedules_reg), None)
       }
-      #(
-        State(
-          ..clear_pending_if(state, fn(op) { op == TriggeringSchedule(id) }),
-          status: Some(msg),
-          error: None,
-          expanded_id: Some(id),
-        ),
-        effect.batch([
-          load_effect(schedules_reg),
-          load_runs_effect(schedules_reg, id),
-        ]),
-        None,
-      )
-    }
 
-    RunNowDone(id, Error(err)) -> #(
-      State(
-        ..clear_pending_if(state, fn(op) { op == TriggeringSchedule(id) }),
-        error: Some(err),
-      ),
-      effect.none(),
-      None,
-    )
+    RunNowDone(gen, id, Error(err)) ->
+      case matches_pending(state, TriggeringSchedule(id), gen) {
+        True -> #(
+          State(
+            ..clear_pending(state, TriggeringSchedule(id)),
+            error: Some(err),
+          ),
+          effect.none(),
+          None,
+        )
+        False -> #(state, effect.none(), None)
+      }
 
     DeleteArmed(id) -> #(
       State(..state, confirm_delete: Some(id)),
@@ -794,10 +828,13 @@ pub fn update(
     )
 
     DeleteConfirmed(id) ->
-      case state.pending_op == Some(DeletingSchedule(id)), schedules_reg {
+      case
+        dict.has_key(state.pending_ops, DeletingSchedule(id)),
+        schedules_reg
+      {
         True, _ | _, None -> #(state, effect.none(), None)
         False, Some(reg) -> {
-          let eff =
+          let build_eff = fn(gen) {
             effect.from(fn(dispatch) {
               let res = case
                 rescue.rescue(fn() {
@@ -808,37 +845,43 @@ pub fn update(
                 Ok(Error(e)) -> Error(schedule_registry.describe(e))
                 Error(_) -> Error("schedule registry unavailable")
               }
-              dispatch(Deleted(id, res))
+              dispatch(Deleted(gen, id, res))
             })
+          }
           arm_pending(
             State(..state, confirm_delete: None),
             DeletingSchedule(id),
-            eff,
+            build_eff,
           )
         }
       }
 
-    Deleted(id, Ok(Nil)) -> #(
-      State(
-        ..clear_pending_if(state, fn(op) { op == DeletingSchedule(id) }),
-        status: Some("Deleted schedule."),
-        expanded_id: case state.expanded_id == Some(id) {
-          True -> None
-          False -> state.expanded_id
-        },
-      ),
-      load_effect(schedules_reg),
-      None,
-    )
+    Deleted(gen, id, Ok(Nil)) ->
+      case matches_pending(state, DeletingSchedule(id), gen) {
+        True -> #(
+          State(
+            ..clear_pending(state, DeletingSchedule(id)),
+            status: Some("Deleted schedule."),
+            expanded_id: case state.expanded_id == Some(id) {
+              True -> None
+              False -> state.expanded_id
+            },
+          ),
+          load_effect(schedules_reg),
+          None,
+        )
+        False -> #(state, load_effect(schedules_reg), None)
+      }
 
-    Deleted(id, Error(err)) -> #(
-      State(
-        ..clear_pending_if(state, fn(op) { op == DeletingSchedule(id) }),
-        error: Some(err),
-      ),
-      effect.none(),
-      None,
-    )
+    Deleted(gen, id, Error(err)) ->
+      case matches_pending(state, DeletingSchedule(id), gen) {
+        True -> #(
+          State(..clear_pending(state, DeletingSchedule(id)), error: Some(err)),
+          effect.none(),
+          None,
+        )
+        False -> #(state, effect.none(), None)
+      }
 
     ToggleHistory(id) ->
       case state.expanded_id == Some(id) {
@@ -864,36 +907,27 @@ pub fn update(
 
     OpenThreadClicked(tid) -> #(state, effect.none(), Some(tid))
 
-    PendingOpTimedOut(gen) ->
-      case state.pending_op, gen == state.pending_op_gen {
-        Some(op), True -> {
-          let next_gen = state.pending_op_gen + 1
+    PendingOpTimedOut(op, gen) ->
+      case matches_pending(state, op, gen) {
+        True -> {
+          let cleared = clear_pending(state, op)
           let reason = "Operation timed out — please retry."
-          case op, state.form {
+          case op, cleared.form {
             SavingSchedule, Some(_) -> #(
-              State(
-                ..map_form(state, fn(f) {
-                  ScheduleForm(..f, form_error: Some(reason))
-                }),
-                pending_op: None,
-                pending_op_gen: next_gen,
-              ),
+              map_form(cleared, fn(f) {
+                ScheduleForm(..f, form_error: Some(reason))
+              }),
               effect.none(),
               None,
             )
             _, _ -> #(
-              State(
-                ..state,
-                pending_op: None,
-                pending_op_gen: next_gen,
-                error: Some(reason),
-              ),
+              State(..cleared, error: Some(reason)),
               effect.none(),
               None,
             )
           }
         }
-        _, _ -> #(state, effect.none(), None)
+        False -> #(state, effect.none(), None)
       }
 
     NoticeDismissed -> #(
@@ -907,43 +941,35 @@ pub fn update(
 fn arm_pending(
   state: State,
   op: PendingOp,
-  eff: Effect(Msg),
+  build_eff: fn(Int) -> Effect(Msg),
 ) -> #(State, Effect(Msg), Option(String)) {
   let gen = state.pending_op_gen + 1
   #(
     State(
       ..state,
-      pending_op: Some(op),
+      pending_ops: dict.insert(state.pending_ops, op, gen),
       pending_op_gen: gen,
       status: None,
       error: None,
     ),
-    effect.batch([eff, watchdog_effect(gen)]),
+    effect.batch([build_eff(gen), watchdog_effect(op, gen)]),
     None,
   )
 }
 
-fn clear_pending_if(state: State, matches: fn(PendingOp) -> Bool) -> State {
-  case state.pending_op {
-    Some(op) ->
-      case matches(op) {
-        True ->
-          State(
-            ..state,
-            pending_op: None,
-            pending_op_gen: state.pending_op_gen + 1,
-          )
-        False -> state
-      }
-    None -> state
-  }
+fn matches_pending(state: State, op: PendingOp, gen: Int) -> Bool {
+  dict.get(state.pending_ops, op) == Ok(gen)
 }
 
-fn watchdog_effect(gen: Int) -> Effect(Msg) {
+fn clear_pending(state: State, op: PendingOp) -> State {
+  State(..state, pending_ops: dict.delete(state.pending_ops, op))
+}
+
+fn watchdog_effect(op: PendingOp, gen: Int) -> Effect(Msg) {
   effect.from(fn(dispatch) {
     process.spawn_unlinked(fn() {
       process.sleep(pending_op_watchdog_ms)
-      dispatch(PendingOpTimedOut(gen))
+      dispatch(PendingOpTimedOut(op, gen))
     })
     Nil
   })
@@ -1116,9 +1142,10 @@ fn view_schedule_row(
   let is_running = list.contains(state.active_ids, sch.id)
   let is_expanded = state.expanded_id == Some(sch.id)
   let is_confirming_delete = state.confirm_delete == Some(sch.id)
-  let is_toggling = state.pending_op == Some(TogglingSchedule(sch.id))
-  let is_triggering = state.pending_op == Some(TriggeringSchedule(sch.id))
-  let is_deleting = state.pending_op == Some(DeletingSchedule(sch.id))
+  let is_toggling = dict.has_key(state.pending_ops, TogglingSchedule(sch.id))
+  let is_triggering =
+    dict.has_key(state.pending_ops, TriggeringSchedule(sch.id))
+  let is_deleting = dict.has_key(state.pending_ops, DeletingSchedule(sch.id))
   let bot_label = case list.find(bots, fn(b) { b.id == sch.bot_id }) {
     Ok(b) -> b.name
     Error(_) -> sch.bot_id
@@ -1870,7 +1897,7 @@ fn classify_server_error(
   trigger_kind: String,
 ) -> Option(FormField) {
   let lower = string.lowercase(err)
-  case string.contains(lower, "bot") {
+  case contains_word(lower, "bot") || contains_word(lower, "bots") {
     True -> Some(BotField)
     False ->
       case string.contains(lower, "name") {
@@ -1903,6 +1930,62 @@ fn classify_server_error(
               }
           }
       }
+  }
+}
+
+fn contains_word(haystack: String, word: String) -> Bool {
+  haystack
+  |> string.to_graphemes
+  |> list.map(fn(ch) {
+    case is_alnum_ascii(ch) {
+      True -> ch
+      False -> " "
+    }
+  })
+  |> string.concat
+  |> string.split(" ")
+  |> list.any(fn(tok) { tok == word })
+}
+
+fn is_alnum_ascii(ch: String) -> Bool {
+  case ch {
+    "a"
+    | "b"
+    | "c"
+    | "d"
+    | "e"
+    | "f"
+    | "g"
+    | "h"
+    | "i"
+    | "j"
+    | "k"
+    | "l"
+    | "m"
+    | "n"
+    | "o"
+    | "p"
+    | "q"
+    | "r"
+    | "s"
+    | "t"
+    | "u"
+    | "v"
+    | "w"
+    | "x"
+    | "y"
+    | "z"
+    | "0"
+    | "1"
+    | "2"
+    | "3"
+    | "4"
+    | "5"
+    | "6"
+    | "7"
+    | "8"
+    | "9" -> True
+    _ -> False
   }
 }
 

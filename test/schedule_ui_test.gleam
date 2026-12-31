@@ -176,11 +176,19 @@ pub fn schedules_form_defaults_timezone_and_previews_cron_test() {
   let assert Some(form2) = st2b.form
   should.be_error(form2.cron_preview)
 
-  // Toggled(Error(_)) surfaces state.error WITHOUT closing an open form
+  // Toggled(Error(_)) matching armed pending op surfaces state.error WITHOUT closing an open form
+  let st2b_armed =
+    settings_schedules.State(
+      ..st2b,
+      pending_ops: dict.from_list([
+        #(settings_schedules.TogglingSchedule("sch1"), 1),
+      ]),
+      pending_op_gen: 1,
+    )
   let #(st3, _, _) =
     settings_schedules.update(
-      st2b,
-      settings_schedules.Toggled("sch1", Error("toggle failed")),
+      st2b_armed,
+      settings_schedules.Toggled(1, "sch1", Error("toggle failed")),
       None,
       seam,
       [b],
@@ -439,11 +447,18 @@ pub fn schedules_per_field_validation_and_server_error_test() {
   dict.has_key(form5.field_errors, settings_schedules.PromptField)
   |> should.be_true
 
-  // Non-field server error renders top-level form-error banner
+  // Non-field server error (including words containing "bot" like "rebooting")
+  // renders top-level form-error banner rather than attaching to BotField
+  let st5_saving =
+    settings_schedules.State(
+      ..st5,
+      pending_ops: dict.from_list([#(settings_schedules.SavingSchedule, 1)]),
+      pending_op_gen: 1,
+    )
   let #(st6, _, _) =
     settings_schedules.update(
-      st5,
-      settings_schedules.Saved(Error("database unavailable")),
+      st5_saving,
+      settings_schedules.Saved(1, Error("database rebooting")),
       None,
       seam,
       [],
@@ -451,7 +466,12 @@ pub fn schedules_per_field_validation_and_server_error_test() {
       True,
     )
   let assert Some(form6) = st6.form
-  form6.form_error |> should.equal(Some("database unavailable"))
+  form6.form_error |> should.equal(Some("database rebooting"))
+  {
+    dict.get(form6.field_errors, settings_schedules.BotField)
+    == Ok("database rebooting")
+  }
+  |> should.be_false
   let html6 =
     render_settings(
       ui_settings.State(
@@ -462,7 +482,41 @@ pub fn schedules_per_field_validation_and_server_error_test() {
       [],
     )
   string.contains(html6, "class=\"form-error\"") |> should.be_true
-  string.contains(html6, "database unavailable") |> should.be_true
+  string.contains(html6, "database rebooting") |> should.be_true
+
+  // Whole-token "bot" error still attaches to BotField
+  let st6_saving =
+    settings_schedules.State(
+      ..st6,
+      pending_ops: dict.from_list([#(settings_schedules.SavingSchedule, 2)]),
+      pending_op_gen: 2,
+    )
+  let #(st7, _, _) =
+    settings_schedules.update(
+      st6_saving,
+      settings_schedules.Saved(2, Error("bot not found")),
+      None,
+      seam,
+      [],
+      "UTC",
+      True,
+    )
+  let assert Some(form7) = st7.form
+  dict.get(form7.field_errors, settings_schedules.BotField)
+  |> should.equal(Ok("bot not found"))
+
+  // Late stale Saved reply after timeout does not close editor or wipe newer edits
+  let #(st8, _, _) =
+    settings_schedules.update(
+      st7,
+      settings_schedules.Saved(1, Ok(fixture_schedule("sch-late", "Late"))),
+      None,
+      seam,
+      [],
+      "UTC",
+      True,
+    )
+  option.is_some(st8.form) |> should.be_true
 }
 
 pub fn schedules_banners_and_load_failure_retry_test() {
@@ -561,46 +615,68 @@ pub fn schedules_per_action_pending_watchdog_and_live_runs_refresh_test() {
   let sch1 = fixture_schedule("sch1", "First job")
   let sch2 = fixture_schedule("sch2", "Second job")
 
-  // Per-action pending only locks the affected row/control
+  // Per-action pending tracks concurrent rows independently without hiding other rows
   let st_toggling =
     settings_schedules.State(
       ..settings_schedules.initial(),
       schedules: [sch1, sch2],
       loaded: True,
-      pending_op: Some(settings_schedules.TogglingSchedule("sch1")),
-      pending_op_gen: 3,
+      pending_ops: dict.from_list([
+        #(settings_schedules.TogglingSchedule("sch1"), 3),
+        #(settings_schedules.TriggeringSchedule("sch2"), 4),
+      ]),
+      pending_op_gen: 4,
     )
   let html_toggling =
     settings_schedules.view(st_toggling, [b], [], True) |> element.to_string
   string.contains(html_toggling, "Updating…") |> should.be_true
+  string.contains(html_toggling, "Running…") |> should.be_true
   string.contains(html_toggling, "aria-busy=\"true\"") |> should.be_true
-  // Second schedule still has an enabled Disable button
+  // Second schedule still has an enabled Disable button while triggering
   string.contains(html_toggling, ">Disable</button>") |> should.be_true
 
-  // Stale watchdog gen is ignored; matching gen clears pending_op with retryable error
+  // Stale watchdog gen is ignored; matching gen clears only that op with retryable error
   let #(st_stale_wd, _, _) =
     settings_schedules.update(
       st_toggling,
-      settings_schedules.PendingOpTimedOut(2),
+      settings_schedules.PendingOpTimedOut(
+        settings_schedules.TogglingSchedule("sch1"),
+        2,
+      ),
       None,
       seam,
       [b],
       "UTC",
       True,
     )
-  st_stale_wd.pending_op
-  |> should.equal(Some(settings_schedules.TogglingSchedule("sch1")))
+  dict.has_key(
+    st_stale_wd.pending_ops,
+    settings_schedules.TogglingSchedule("sch1"),
+  )
+  |> should.be_true
   let #(st_timed_out, _, _) =
     settings_schedules.update(
       st_toggling,
-      settings_schedules.PendingOpTimedOut(3),
+      settings_schedules.PendingOpTimedOut(
+        settings_schedules.TogglingSchedule("sch1"),
+        3,
+      ),
       None,
       seam,
       [b],
       "UTC",
       True,
     )
-  st_timed_out.pending_op |> should.equal(None)
+  dict.has_key(
+    st_timed_out.pending_ops,
+    settings_schedules.TogglingSchedule("sch1"),
+  )
+  |> should.be_false
+  dict.has_key(
+    st_timed_out.pending_ops,
+    settings_schedules.TriggeringSchedule("sch2"),
+  )
+  |> should.be_true
   st_timed_out.error
   |> should.equal(Some("Operation timed out — please retry."))
 
