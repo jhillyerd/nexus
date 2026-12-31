@@ -820,7 +820,12 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           Nil
         }
       }
-      actor.continue(State(..state, pending_finishes: remaining))
+      let next_state = State(..state, pending_finishes: remaining)
+      case list.length(remaining) < list.length(state.pending_finishes) {
+        True -> notify_subscribers(next_state)
+        False -> Nil
+      }
+      actor.continue(next_state)
     }
 
     WatcherDown(down) -> {

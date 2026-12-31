@@ -1294,6 +1294,7 @@ pub fn subscribe_notifies_on_mutations_runs_ticks_and_prunes_on_down_test() {
 
   // Scheduled tick notifies when due schedule triggers and when run finishes
   set_now(1_700_000_200)
+  let _ = now_s()
   schedule_registry.tick_now(reg)
   process.receive(sub, 500) |> should.equal(Ok(Nil))
   process.receive(sub, 1000) |> should.equal(Ok(Nil))
@@ -1305,6 +1306,24 @@ pub fn subscribe_notifies_on_mutations_runs_ticks_and_prunes_on_down_test() {
   // Unsubscribe stops notifications and decrements count
   schedule_registry.unsubscribe(reg, sub)
   schedule_registry.subscriber_count(reg) |> should.equal(0)
+  let assert Ok(sch_after_unsub) =
+    schedule_registry.create_schedule(
+      reg,
+      ScheduleParams(
+        name: "After Unsub",
+        bot_id: store_mock.fixture_bot_id,
+        project_slug: None,
+        prompt: "Check",
+        trigger: Once(1_700_000_500),
+        timezone: "UTC",
+        thread_mode: PerRun,
+        auto_archive_after_runs: None,
+        enabled: True,
+      ),
+    )
+  process.receive(sub, 50) |> should.equal(Error(Nil))
+  let assert Ok(Nil) =
+    schedule_registry.delete_schedule(reg, sch_after_unsub.id)
 
   // Spawned subscriber is automatically pruned when its process exits (DOWN)
   let ready = process.new_subject()

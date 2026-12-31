@@ -1,7 +1,9 @@
 import gleam/dict
+import gleam/dynamic
 import gleam/erlang/process
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/otp/actor
 import gleam/string
 import gleeunit/should
 import lustre/effect
@@ -12,6 +14,7 @@ import nexus/schedule.{
   type Schedule, Cron, Failed, Missed, Once, PerRun, Running, Schedule,
   ScheduleRun, Scheduled, Skipped, Succeeded,
 }
+import nexus/schedule_registry
 import nexus/store
 import nexus/thread
 import nexus/ui
@@ -709,17 +712,60 @@ pub fn schedules_per_action_pending_watchdog_and_live_runs_refresh_test() {
   eff_off_tab |> should.equal(effect.none())
 
   // On-tab RegistryChanged reloads schedules (and runs when expanded_id is open)
+  let assert Ok(reg_started) =
+    actor.new(Nil)
+    |> actor.on_message(fn(st, msg) {
+      case msg {
+        schedule_registry.List(reply) -> {
+          process.send(reply, Ok([sch1]))
+          actor.continue(st)
+        }
+        schedule_registry.ListTimezones(reply) -> {
+          process.send(reply, ["UTC"])
+          actor.continue(st)
+        }
+        schedule_registry.ActiveScheduleIds(reply) -> {
+          process.send(reply, [])
+          actor.continue(st)
+        }
+        schedule_registry.ListRuns(_id, _limit, reply) -> {
+          process.send(reply, Ok([]))
+          actor.continue(st)
+        }
+        _ -> actor.continue(st)
+      }
+    })
+    |> actor.start
+  let reg = reg_started.data
+  let run_eff_and_collect = fn(eff) {
+    let inbox = process.new_subject()
+    effect.perform(
+      eff,
+      fn(m) { process.send(inbox, m) },
+      fn(_, _) { Nil },
+      fn(_) { Nil },
+      fn() { dynamic.nil() },
+      fn(_, _) { Nil },
+      fn(_, _) { Nil },
+      fn(_) { Nil },
+    )
+    inbox
+  }
+
   let #(_st_on_tab, eff_on_tab, _) =
     settings_schedules.update(
       st_base,
       settings_schedules.RegistryChanged,
-      Some(dummy_reg),
+      Some(reg),
       seam,
       [b],
       "UTC",
       True,
     )
-  { eff_on_tab == effect.none() } |> should.be_false
+  let on_tab_inbox = run_eff_and_collect(eff_on_tab)
+  let assert Ok(settings_schedules.Loaded(Ok(_))) =
+    process.receive(on_tab_inbox, 500)
+  process.receive(on_tab_inbox, 50) |> should.equal(Error(Nil))
 
   let st_expanded =
     settings_schedules.State(..st_base, expanded_id: Some("sch1"))
@@ -727,13 +773,50 @@ pub fn schedules_per_action_pending_watchdog_and_live_runs_refresh_test() {
     settings_schedules.update(
       st_expanded,
       settings_schedules.RegistryChanged,
-      Some(dummy_reg),
+      Some(reg),
       seam,
       [b],
       "UTC",
       True,
     )
-  { eff_exp_changed == effect.none() } |> should.be_false
+  let exp_inbox = run_eff_and_collect(eff_exp_changed)
+  let assert Ok(m1) = process.receive(exp_inbox, 500)
+  let assert Ok(m2) = process.receive(exp_inbox, 500)
+  let saw_loaded = case m1, m2 {
+    settings_schedules.Loaded(Ok(_)), _ | _, settings_schedules.Loaded(Ok(_)) ->
+      True
+    _, _ -> False
+  }
+  let saw_runs = case m1, m2 {
+    settings_schedules.RunsLoaded("sch1", Ok(_)), _
+    | _, settings_schedules.RunsLoaded("sch1", Ok(_))
+    -> True
+    _, _ -> False
+  }
+  saw_loaded |> should.be_true
+  saw_runs |> should.be_true
+
+  // LoadRequested with expanded_id also refreshes runs when returning to the tab
+  let #(_st_reloaded, eff_reloaded, _) =
+    settings_schedules.update(
+      st_expanded,
+      settings_schedules.LoadRequested,
+      Some(reg),
+      seam,
+      [b],
+      "UTC",
+      True,
+    )
+  let reload_inbox = run_eff_and_collect(eff_reloaded)
+  let assert Ok(r1) = process.receive(reload_inbox, 500)
+  let assert Ok(r2) = process.receive(reload_inbox, 500)
+  let reload_saw_runs = case r1, r2 {
+    settings_schedules.RunsLoaded("sch1", Ok(_)), _
+    | _, settings_schedules.RunsLoaded("sch1", Ok(_))
+    -> True
+    _, _ -> False
+  }
+  reload_saw_runs |> should.be_true
 
   // Header renders "New schedule" without a manual "Refresh" button
   let header_html =
@@ -1600,7 +1683,8 @@ pub fn schedules_p1_form_tz_cron_presets_preview_and_hints_test() {
   string.contains(bad_html, "aria-invalid=\"true\"") |> should.be_true
   string.contains(bad_html, "role=\"alert\"") |> should.be_true
 
-  // F3: Invalid typed timezone is caught on submit with TimezoneField error
+  // F3: Invalid typed timezone attaches live error to #schedule-timezone (not #schedule-cron)
+  // and is caught on submit with TimezoneField error
   let #(st_bad_tz, _, _) =
     settings_schedules.update(
       st1,
@@ -1611,6 +1695,25 @@ pub fn schedules_p1_form_tz_cron_presets_preview_and_hints_test() {
       "America/Chicago",
       True,
     )
+  let assert Some(f_bad_tz) = st_bad_tz.form
+  f_bad_tz.cron_preview
+  |> should.equal(settings_schedules.PreviewInvalidTimezone)
+  let bad_tz_html =
+    settings_schedules.view_form_fields(f_bad_tz, [b], [], st_bad_tz.timezones)
+    |> list.map(fn(p) { p.1 })
+    |> element.fragment
+    |> element.to_string
+  string.contains(bad_tz_html, "id=\"schedule-timezone-live-err\"")
+  |> should.be_true
+  string.contains(
+    bad_tz_html,
+    "aria-describedby=\"schedule-timezone-live-err\"",
+  )
+  |> should.be_true
+  string.contains(bad_tz_html, "schedule-cron-preview-err") |> should.be_false
+  string.contains(bad_tz_html, "Select a valid timezone to preview next runs.")
+  |> should.be_true
+
   let #(st_sub, _, _) =
     settings_schedules.update(
       st_bad_tz,

@@ -48,6 +48,7 @@ pub type FormField {
 pub type CronPreview {
   PreviewLoading
   PreviewOk(List(String))
+  PreviewInvalidTimezone
   PreviewError(String)
 }
 
@@ -256,11 +257,17 @@ pub fn update(
   tab_active: Bool,
 ) -> #(State, Effect(Msg), Option(String)) {
   case msg {
-    LoadRequested -> #(
-      State(..state, retrying: True, load_error_dismissed: False),
-      load_effect(schedules_reg),
-      None,
-    )
+    LoadRequested -> {
+      let runs_eff = case state.expanded_id {
+        Some(exp_id) -> load_runs_effect(schedules_reg, exp_id)
+        None -> effect.none()
+      }
+      #(
+        State(..state, retrying: True, load_error_dismissed: False),
+        effect.batch([load_effect(schedules_reg), runs_eff]),
+        None,
+      )
+    }
 
     RegistryChanged ->
       case tab_active {
@@ -1643,6 +1650,19 @@ pub fn view_form_fields(
   let bot_err = option.from_result(dict.get(form.field_errors, BotField))
   let prompt_err = option.from_result(dict.get(form.field_errors, PromptField))
   let tz_err = option.from_result(dict.get(form.field_errors, TimezoneField))
+  let tz_live_err = case
+    tz_err,
+    form.dirty && !list.contains(timezones, string.trim(form.timezone))
+  {
+    None, True ->
+      Some("Choose a valid IANA timezone (e.g. UTC or America/New_York).")
+    _, _ -> None
+  }
+  let tz_err_id = case tz_err, tz_live_err {
+    Some(_), _ -> Some("schedule-timezone-err")
+    None, Some(_) -> Some("schedule-timezone-live-err")
+    None, None -> None
+  }
   let cron_err = option.from_result(dict.get(form.field_errors, CronField))
   let run_at_err = option.from_result(dict.get(form.field_errors, RunAtField))
   let auto_archive_err =
@@ -1817,10 +1837,10 @@ pub fn view_form_fields(
             attr.value(form.timezone),
             attr.placeholder("Search IANA timezone (e.g. America/New_York)"),
             on_value_input(FormTimezoneChanged),
-            ..invalid_field_attrs(
-              option.is_some(tz_err),
-              "schedule-timezone-err",
-            )
+            ..case tz_err_id {
+              Some(err_id) -> invalid_field_attrs(True, err_id)
+              None -> []
+            }
           ]),
           html.datalist(
             [attr.id("schedule-timezone-list")],
@@ -1829,6 +1849,7 @@ pub fn view_form_fields(
             }),
           ),
           field_error("schedule-timezone-err", tz_err),
+          field_error("schedule-timezone-live-err", tz_live_err),
         ]),
       ]),
     ),
@@ -1937,6 +1958,15 @@ pub fn view_form_fields(
                     <> string.join(times, " · "),
                   ),
                 ],
+              )
+            None, PreviewInvalidTimezone ->
+              html.small(
+                [
+                  attr.class("muted mono-meta"),
+                  attr.role("status"),
+                  attr.aria("live", "polite"),
+                ],
+                [html.text("Select a valid timezone to preview next runs.")],
               )
             None, PreviewError(err) ->
               html.small(
@@ -2145,12 +2175,7 @@ fn refresh_cron_preview(
           PreviewLoading,
           cron_preview_effect(form.cron_expr, tz, persistence),
         )
-        False -> #(
-          PreviewError(
-            "Choose a valid IANA timezone (e.g. UTC or America/New_York).",
-          ),
-          effect.none(),
-        )
+        False -> #(PreviewInvalidTimezone, effect.none())
       }
     }
   }
