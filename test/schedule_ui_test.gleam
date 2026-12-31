@@ -1,5 +1,6 @@
 import gleam/dict
 import gleam/erlang/process
+import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
 import gleeunit/should
@@ -790,4 +791,110 @@ pub fn page_shell_passes_browser_timezone_test() {
   |> should.be_true
   string.contains(html_str, "bootUrl.searchParams.set('tz', tz)")
   |> should.be_true
+}
+
+fn count_substring(haystack: String, needle: String) -> Int {
+  case string.split(haystack, needle) {
+    [] | [_] -> 0
+    parts -> list.length(parts) - 1
+  }
+}
+
+pub fn schedules_distill_card_controls_footer_aria_and_confirm_delete_test() {
+  let b = bot.Bot(..store_mock.fixture_bot(), id: "b1", name: "Ops")
+  let sch = fixture_schedule("sch1", "Daily check")
+
+  // Collapsed, unarmed state
+  let st_collapsed =
+    settings_schedules.State(
+      ..settings_schedules.initial(),
+      schedules: [sch],
+      loaded: True,
+    )
+  let html_collapsed =
+    settings_schedules.view(st_collapsed, [b], [], True) |> element.to_string
+
+  // .row-controls holds exactly 4 buttons and does NOT contain History
+  let assert Ok(#(_, after_controls)) =
+    string.split_once(html_collapsed, "<div class=\"row-controls\">")
+  let assert Ok(#(controls_html, _)) =
+    string.split_once(after_controls, "</div>")
+  count_substring(controls_html, "<button") |> should.equal(4)
+  string.contains(controls_html, "History") |> should.be_false
+
+  // Schedule-scoped aria-labels on every row control
+  string.contains(controls_html, "aria-label=\"Disable schedule Daily check\"")
+  |> should.be_true
+  string.contains(controls_html, "aria-label=\"Run now: Daily check\"")
+  |> should.be_true
+  string.contains(controls_html, "aria-label=\"Edit schedule Daily check\"")
+  |> should.be_true
+  string.contains(controls_html, "aria-label=\"Delete schedule Daily check\"")
+  |> should.be_true
+
+  // History toggle lives in .schedule-footer with aria-expanded="false" and aria-controls
+  let assert Ok(#(_, footer_html)) =
+    string.split_once(html_collapsed, "<div class=\"schedule-footer\">")
+  string.contains(footer_html, "class=\"schedule-history-toggle\"")
+  |> should.be_true
+  string.contains(footer_html, "aria-expanded=\"false\"") |> should.be_true
+  string.contains(footer_html, "aria-controls=\"schedule-runs-sch1\"")
+  |> should.be_true
+  string.contains(footer_html, "aria-label=\"History for Daily check\"")
+  |> should.be_true
+  string.contains(footer_html, "id=\"schedule-runs-sch1\"") |> should.be_false
+
+  // Always-mounted .confirm-delete carries role="status", aria-live="polite",
+  // hidden when unarmed, clear impact copy, schedule-scoped aria-labels, and
+  // data-confirm-cancel for inline_focus_js.
+  string.contains(
+    html_collapsed,
+    "aria-live=\"polite\" class=\"confirm-delete\" hidden role=\"status\"",
+  )
+  |> should.be_true
+  string.contains(
+    html_collapsed,
+    "Delete &quot;Daily check&quot;? Run history will be removed; existing threads are kept.",
+  )
+  |> should.be_true
+  string.contains(html_collapsed, "aria-label=\"Confirm delete Daily check\"")
+  |> should.be_true
+  string.contains(html_collapsed, "aria-label=\"Cancel deleting Daily check\"")
+  |> should.be_true
+  string.contains(html_collapsed, "data-confirm-cancel") |> should.be_true
+
+  // Expanded + armed delete + disabled schedule checks
+  let sch_paused = Schedule(..sch, enabled: False)
+  let st_expanded_armed =
+    settings_schedules.State(
+      ..st_collapsed,
+      schedules: [sch_paused],
+      expanded_id: Some("sch1"),
+      confirm_delete: Some("sch1"),
+    )
+  let html_expanded =
+    settings_schedules.view(st_expanded_armed, [b], [], True)
+    |> element.to_string
+  string.contains(html_expanded, "aria-label=\"Enable schedule Daily check\"")
+  |> should.be_true
+  string.contains(html_expanded, "aria-expanded=\"true\"") |> should.be_true
+  string.contains(html_expanded, "aria-label=\"Hide history for Daily check\"")
+  |> should.be_true
+  string.contains(
+    html_expanded,
+    "<div class=\"schedule-runs\" id=\"schedule-runs-sch1\">",
+  )
+  |> should.be_true
+  // Armed confirm-delete is no longer hidden
+  string.contains(
+    html_expanded,
+    "aria-live=\"polite\" class=\"confirm-delete\" role=\"status\"",
+  )
+  |> should.be_true
+
+  // Page shell wires .schedule-row into inline_focus_js and ships footer CSS
+  let doc = page.html()
+  string.contains(doc, ".skill-file-item, .schedule-row") |> should.be_true
+  string.contains(doc, "#app .schedule-footer {") |> should.be_true
+  string.contains(doc, "#app .schedule-history-toggle {") |> should.be_true
 }

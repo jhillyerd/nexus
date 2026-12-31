@@ -1226,6 +1226,10 @@ fn view_schedule_row(
           [
             attr.type_("button"),
             attr.class("ctl"),
+            attr.aria("label", case sch.enabled {
+              True -> "Disable schedule " <> sch.name
+              False -> "Enable schedule " <> sch.name
+            }),
             attr.disabled(is_toggling || is_deleting),
             event.on_click(ToggleEnabled(sch.id, !sch.enabled)),
             ..busy_attrs(is_toggling)
@@ -1242,6 +1246,7 @@ fn view_schedule_row(
           [
             attr.type_("button"),
             attr.class("ctl"),
+            attr.aria("label", "Run now: " <> sch.name),
             attr.disabled(is_triggering || is_running || is_deleting),
             event.on_click(RunNowClicked(sch.id)),
             ..busy_attrs(is_triggering)
@@ -1257,20 +1262,7 @@ fn view_schedule_row(
           [
             attr.type_("button"),
             attr.class("ctl"),
-            attr.disabled(is_deleting),
-            event.on_click(ToggleHistory(sch.id)),
-          ],
-          [
-            html.text(case is_expanded {
-              True -> "Hide history"
-              False -> "History"
-            }),
-          ],
-        ),
-        html.button(
-          [
-            attr.type_("button"),
-            attr.class("ctl"),
+            attr.aria("label", "Edit schedule " <> sch.name),
             attr.disabled(is_deleting),
             event.on_click(OpenEditForm(sch)),
           ],
@@ -1280,7 +1272,8 @@ fn view_schedule_row(
           [
             attr.type_("button"),
             attr.class("ctl danger-quiet"),
-            attr.disabled(is_deleting || is_confirming_delete),
+            attr.aria("label", "Delete schedule " <> sch.name),
+            attr.disabled(is_deleting),
             event.on_click(DeleteArmed(sch.id)),
             ..busy_attrs(is_deleting)
           ],
@@ -1292,113 +1285,162 @@ fn view_schedule_row(
           ],
         ),
       ]),
-      case is_confirming_delete {
-        False -> element.none()
-        True ->
-          html.div([attr.class("confirm-delete")], [
-            html.button(
-              [
-                attr.type_("button"),
-                attr.class("danger"),
-                attr.disabled(is_deleting),
-                event.on_click(DeleteConfirmed(sch.id)),
-                ..busy_attrs(is_deleting)
-              ],
-              [
-                html.text(case is_deleting {
-                  True -> "Deleting…"
-                  False -> "Confirm delete"
-                }),
-              ],
+      html.div(
+        [
+          attr.class("confirm-delete"),
+          attr.role("status"),
+          attr.aria("live", "polite"),
+          attr.hidden(!is_confirming_delete),
+        ],
+        [
+          html.span([], [
+            html.text(
+              "Delete \""
+              <> sch.name
+              <> "\"? Run history will be removed; existing threads are kept.",
             ),
-            html.button(
-              [
-                attr.type_("button"),
-                attr.disabled(is_deleting),
-                event.on_click(DeleteCancelled),
-              ],
-              [html.text("Cancel")],
-            ),
-          ])
-      },
-      case is_expanded {
-        False -> element.none()
-        True ->
-          view_run_history(result.unwrap(dict.get(state.runs, sch.id), []))
-      },
+          ]),
+          html.button(
+            [
+              attr.type_("button"),
+              attr.class("danger"),
+              attr.aria("label", "Confirm delete " <> sch.name),
+              attr.disabled(is_deleting),
+              event.on_click(DeleteConfirmed(sch.id)),
+              ..busy_attrs(is_deleting)
+            ],
+            [
+              html.text(case is_deleting {
+                True -> "Deleting…"
+                False -> "Confirm delete"
+              }),
+            ],
+          ),
+          html.button(
+            [
+              attr.type_("button"),
+              attr.aria("label", "Cancel deleting " <> sch.name),
+              attr.data("confirm-cancel", ""),
+              attr.disabled(is_deleting),
+              event.on_click(DeleteCancelled),
+            ],
+            [html.text("Cancel")],
+          ),
+        ],
+      ),
+      html.div([attr.class("schedule-footer")], [
+        html.button(
+          [
+            attr.type_("button"),
+            attr.class("schedule-history-toggle"),
+            attr.aria("expanded", case is_expanded {
+              True -> "true"
+              False -> "false"
+            }),
+            attr.aria("controls", "schedule-runs-" <> sch.id),
+            attr.aria("label", case is_expanded {
+              True -> "Hide history for " <> sch.name
+              False -> "History for " <> sch.name
+            }),
+            attr.disabled(is_deleting),
+            event.on_click(ToggleHistory(sch.id)),
+          ],
+          [
+            html.text(case is_expanded {
+              True -> "Hide history"
+              False -> "History"
+            }),
+          ],
+        ),
+        case is_expanded {
+          False -> element.none()
+          True ->
+            view_run_history(
+              sch.id,
+              result.unwrap(dict.get(state.runs, sch.id), []),
+            )
+        },
+      ]),
     ],
   )
 }
 
-fn view_run_history(runs: List(ScheduleRun)) -> Element(Msg) {
-  html.div([attr.class("schedule-runs")], [
-    html.h4([], [html.text("Recent runs")]),
-    case runs {
-      [] -> html.p([attr.class("muted")], [html.text("No runs recorded yet.")])
-      items ->
-        html.div([attr.class("schedule-runs-wrap")], [
-          html.table([attr.class("schedule-runs-table")], [
-            html.thead([], [
-              html.tr([], [
-                html.th([], [html.text("Status")]),
-                html.th([], [html.text("Trigger")]),
-                html.th([], [html.text("Started")]),
-                html.th([], [html.text("Duration")]),
-                html.th([], [html.text("Thread / Notes")]),
-              ]),
-            ]),
-            html.tbody(
-              [],
-              list.map(items, fn(r) {
-                let dur = case r.finished_at {
-                  Some(fin) ->
-                    int.to_string(int.max(0, fin - r.started_at)) <> "s"
-                  None -> "running…"
-                }
+fn view_run_history(
+  schedule_id: String,
+  runs: List(ScheduleRun),
+) -> Element(Msg) {
+  html.div(
+    [attr.id("schedule-runs-" <> schedule_id), attr.class("schedule-runs")],
+    [
+      html.h4([], [html.text("Recent runs")]),
+      case runs {
+        [] ->
+          html.p([attr.class("muted")], [html.text("No runs recorded yet.")])
+        items ->
+          html.div([attr.class("schedule-runs-wrap")], [
+            html.table([attr.class("schedule-runs-table")], [
+              html.thead([], [
                 html.tr([], [
-                  html.td([], [
-                    html.span([attr.class("badge")], [
-                      html.text(schedule.run_status_to_string(r.status)),
+                  html.th([], [html.text("Status")]),
+                  html.th([], [html.text("Trigger")]),
+                  html.th([], [html.text("Started")]),
+                  html.th([], [html.text("Duration")]),
+                  html.th([], [html.text("Thread / Notes")]),
+                ]),
+              ]),
+              html.tbody(
+                [],
+                list.map(items, fn(r) {
+                  let dur = case r.finished_at {
+                    Some(fin) ->
+                      int.to_string(int.max(0, fin - r.started_at)) <> "s"
+                    None -> "running…"
+                  }
+                  html.tr([], [
+                    html.td([], [
+                      html.span([attr.class("badge")], [
+                        html.text(schedule.run_status_to_string(r.status)),
+                      ]),
                     ]),
-                  ]),
-                  html.td([], [
-                    html.text(case r.trigger {
-                      Scheduled -> "scheduled"
-                      Manual -> "manual"
-                    }),
-                  ]),
-                  html.td([attr.class("mono-meta")], [
-                    html.text(format_utc_stamp(r.started_at)),
-                  ]),
-                  html.td([attr.class("mono-meta")], [html.text(dur)]),
-                  html.td([], [
-                    case r.thread_id {
-                      Some(tid) ->
-                        html.button(
-                          [
-                            attr.type_("button"),
-                            attr.class("ctl mono-meta"),
-                            event.on_click(OpenThreadClicked(tid)),
-                          ],
-                          [html.text("Open thread " <> tid)],
-                        )
-                      None -> element.none()
-                    },
-                    case r.error {
-                      Some(err) ->
-                        html.span([attr.class("muted")], [
-                          html.text(" " <> err),
-                        ])
-                      None -> element.none()
-                    },
-                  ]),
-                ])
-              }),
-            ),
-          ]),
-        ])
-    },
-  ])
+                    html.td([], [
+                      html.text(case r.trigger {
+                        Scheduled -> "scheduled"
+                        Manual -> "manual"
+                      }),
+                    ]),
+                    html.td([attr.class("mono-meta")], [
+                      html.text(format_utc_stamp(r.started_at)),
+                    ]),
+                    html.td([attr.class("mono-meta")], [html.text(dur)]),
+                    html.td([], [
+                      case r.thread_id {
+                        Some(tid) ->
+                          html.button(
+                            [
+                              attr.type_("button"),
+                              attr.class("ctl mono-meta"),
+                              event.on_click(OpenThreadClicked(tid)),
+                            ],
+                            [html.text("Open thread " <> tid)],
+                          )
+                        None -> element.none()
+                      },
+                      case r.error {
+                        Some(err) ->
+                          html.span([attr.class("muted")], [
+                            html.text(" " <> err),
+                          ])
+                        None -> element.none()
+                      },
+                    ]),
+                  ])
+                }),
+              ),
+            ]),
+          ])
+      },
+    ],
+  )
 }
 
 pub fn view_form_fields(
