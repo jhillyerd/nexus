@@ -2183,16 +2183,40 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               effect.batch([mapped_eff, ..delete_sync_eff]),
             )
             Some(tid) -> {
+              // Exiting Settings directly into a schedule run's thread must
+              // refresh the sidebar list (and supporting catalogs) just like
+              // `SettingsToggled`: the run may have created `tid` while this
+              // client sat in Settings, so without `threads_effect` the chat
+              // pane joins `tid` while the sidebar stays stale until reload.
+              // Bump `threads_gen` so any pre-click refresh cannot race ahead
+              // of the new snapshot and drop `tid`.
               let closed =
                 Model(
                   ..model,
                   view: ChatView,
+                  threads_gen: model.threads_gen + 1,
+                  projects_gen: model.projects_gen + 1,
                   settings: ui_settings.clear_status(next_settings),
+                  settings_manual: True,
+                  settings_error: None,
+                  pane_open: False,
+                  drawer_open: False,
+                  grant_minted: None,
+                  env_loading: False,
+                  confirm_revoke: None,
                 )
               let #(selected_model, select_eff) = update(closed, Select(tid))
               #(
                 selected_model,
-                effect.batch([mapped_eff, select_eff, ..delete_sync_eff]),
+                effect.batch([
+                  mapped_eff,
+                  select_eff,
+                  providers_effect(selected_model),
+                  bots_effect(selected_model),
+                  projects_effect(selected_model),
+                  threads_effect(selected_model),
+                  ..delete_sync_eff
+                ]),
               )
             }
           }
