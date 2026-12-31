@@ -3147,6 +3147,15 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 #app .schedule-runs-table th { font-size: var(--nexus-text-label); font-weight: 600;
   color: var(--pico-muted-color); white-space: nowrap; }
 #app .schedule-runs-table tbody tr:last-child td { border-bottom: none; }
+#app .schedule-run-notes { display: flex; flex-direction: column;
+  align-items: flex-start; gap: .25rem; }
+#app .schedule-run-err { margin: 0; font-size: var(--nexus-text-meta);
+  line-height: 1.35; overflow-wrap: anywhere; }
+#app .schedule-cron-presets { display: flex; flex-wrap: wrap; gap: .3rem; }
+#app .schedule-preset-btn[aria-pressed='true'] {
+  color: var(--pico-primary);
+  border-color: color-mix(in srgb, var(--pico-primary) 45%, transparent);
+  background: color-mix(in srgb, var(--pico-primary) 8%, transparent); }
 #app .schedule-editor label.checkbox-field { display: flex; align-items: center;
   gap: .45rem; cursor: pointer; font-size: var(--nexus-text-sm); }
 /* Wave 5 (F26): the old compact button override is gone — these divs

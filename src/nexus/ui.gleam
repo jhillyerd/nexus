@@ -2154,6 +2154,13 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       #(next, api_keys_effect(next))
     }
 
+    Settings(ui_settings.SchedulesMsg(settings_schedules.GoToBotsClicked)) ->
+      case auth.can_admin(model.principal.role) {
+        False -> #(model, effect.none())
+        True ->
+          update(model, Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
+      }
+
     Settings(ui_settings.SchedulesMsg(sub_msg)) ->
       case auth.can_admin(model.principal.role) {
         False -> #(model, effect.none())

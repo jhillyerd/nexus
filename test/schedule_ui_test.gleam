@@ -72,7 +72,7 @@ pub fn schedules_view_escapes_hostile_text_test() {
       schedules: [sch],
       loaded: True,
       expanded_id: Some("sch1"),
-      runs: dict.from_list([#("sch1", [run])]),
+      runs: dict.from_list([#("sch1", settings_schedules.RunsOk([run]))]),
     )
   let html_str =
     settings_schedules.view(state, [store_mock.fixture_bot()], [], True)
@@ -131,7 +131,7 @@ pub fn schedules_form_defaults_timezone_and_previews_cron_test() {
       True,
     )
   let assert Some(form1_stale) = st1_stale.form
-  form1_stale.cron_preview |> should.equal(Ok([]))
+  form1_stale.cron_preview |> should.equal(settings_schedules.PreviewLoading)
 
   // Matching preview result updates form
   let #(st1b, _, _) =
@@ -149,7 +149,8 @@ pub fn schedules_form_defaults_timezone_and_previews_cron_test() {
       True,
     )
   let assert Some(form1b) = st1b.form
-  form1b.cron_preview |> should.equal(Ok(["2026-05-02 09:00"]))
+  form1b.cron_preview
+  |> should.equal(settings_schedules.PreviewOk(["2026-05-02 09:00"]))
 
   // Invalid cron updates preview asynchronously via CronPreviewLoaded
   let #(st2, _, _) =
@@ -177,7 +178,10 @@ pub fn schedules_form_defaults_timezone_and_previews_cron_test() {
       True,
     )
   let assert Some(form2) = st2b.form
-  should.be_error(form2.cron_preview)
+  form2.cron_preview
+  |> should.equal(settings_schedules.PreviewError(
+    "expected exactly 5 space-separated fields",
+  ))
 
   // Toggled(Error(_)) matching armed pending op surfaces state.error WITHOUT closing an open form
   let st2b_armed =
@@ -1249,7 +1253,7 @@ pub fn schedules_polish_heading_table_a11y_notices_and_css_test() {
       schedules: [sch],
       loaded: True,
       expanded_id: Some("sch1"),
-      runs: dict.from_list([#("sch1", runs)]),
+      runs: dict.from_list([#("sch1", settings_schedules.RunsOk(runs))]),
     )
   let html_str = settings_schedules.view(st, [b], [], True) |> element.to_string
 
@@ -1392,4 +1396,272 @@ pub fn schedules_polish_heading_table_a11y_notices_and_css_test() {
   |> should.be_true
   string.contains(doc, "#app .schedule-history-toggle {\n    min-height: 24px;")
   |> should.be_true
+}
+
+pub fn schedules_p1_empty_bots_and_history_states_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  let b = bot.Bot(..store_mock.fixture_bot(), id: "b1", name: "Ops")
+  let sch = fixture_schedule("sch1", "Morning digest")
+
+  // F1: bots == [] shows Create a bot first tooltip and Go to Bots CTA
+  let empty_st =
+    settings_schedules.State(..settings_schedules.initial(), loaded: True)
+  let empty_html =
+    settings_schedules.view(empty_st, [], [], True) |> element.to_string
+  string.contains(empty_html, "title=\"Create a bot first\"") |> should.be_true
+  string.contains(
+    empty_html,
+    "No bots yet — create a bot before adding schedules.",
+  )
+  |> should.be_true
+  string.contains(empty_html, "id=\"go-to-bots\"") |> should.be_true
+  string.contains(empty_html, ">Go to Bots</button>") |> should.be_true
+
+  // F2: ToggleHistory sets RunsLoading and arms load_runs_effect
+  let dummy_reg = process.new_subject()
+  let with_sch =
+    settings_schedules.State(
+      ..settings_schedules.initial(),
+      schedules: [sch],
+      loaded: True,
+    )
+  let #(loading_st, toggle_eff, _) =
+    settings_schedules.update(
+      with_sch,
+      settings_schedules.ToggleHistory("sch1"),
+      Some(dummy_reg),
+      seam,
+      [b],
+      "UTC",
+      True,
+    )
+  { toggle_eff == effect.none() } |> should.be_false
+  let loading_html =
+    settings_schedules.view(loading_st, [b], [], True) |> element.to_string
+  string.contains(loading_html, "Loading run history…") |> should.be_true
+  string.contains(loading_html, "No runs recorded yet.") |> should.be_false
+
+  // F2: RunsLoaded(Error) renders inline alert + Retry button without duplicating state.error
+  let #(failed_st, _, _) =
+    settings_schedules.update(
+      loading_st,
+      settings_schedules.RunsLoaded("sch1", Error("db unavailable")),
+      Some(dummy_reg),
+      seam,
+      [b],
+      "UTC",
+      True,
+    )
+  failed_st.error |> should.equal(None)
+  let failed_html =
+    settings_schedules.view(failed_st, [b], [], True) |> element.to_string
+  string.contains(failed_html, "Could not load run history: db unavailable")
+  |> should.be_true
+  string.contains(failed_html, ">Retry</button>") |> should.be_true
+  string.contains(failed_html, "No runs recorded yet.") |> should.be_false
+
+  // F2: RetryRuns resets back to RunsLoading and re-arms load_runs_effect
+  let #(retrying_st, retry_eff, _) =
+    settings_schedules.update(
+      failed_st,
+      settings_schedules.RetryRuns("sch1"),
+      Some(dummy_reg),
+      seam,
+      [b],
+      "UTC",
+      True,
+    )
+  { retry_eff == effect.none() } |> should.be_false
+  dict.get(retrying_st.runs, "sch1")
+  |> should.equal(Ok(settings_schedules.RunsLoading))
+
+  // F6: Run failure renders in .schedule-run-notes with .settings-error + Error: prefix
+  let failed_run =
+    ScheduleRun(
+      id: "sr-err",
+      schedule_id: "sch1",
+      thread_id: Some("t-9"),
+      trigger: Scheduled,
+      status: Failed,
+      scheduled_at: 1000,
+      started_at: 1001,
+      finished_at: Some(1005),
+      error: Some("provider timeout"),
+    )
+  let #(err_run_st, _, _) =
+    settings_schedules.update(
+      retrying_st,
+      settings_schedules.RunsLoaded("sch1", Ok([failed_run])),
+      None,
+      seam,
+      [b],
+      "UTC",
+      True,
+    )
+  let err_run_html =
+    settings_schedules.view(err_run_st, [b], [], True) |> element.to_string
+  string.contains(err_run_html, "class=\"schedule-run-notes\"")
+  |> should.be_true
+  string.contains(
+    err_run_html,
+    "<span class=\"settings-error schedule-run-err\">Error: provider timeout</span>",
+  )
+  |> should.be_true
+}
+
+pub fn schedules_p1_form_tz_cron_presets_preview_and_hints_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  let b = bot.Bot(..store_mock.fixture_bot(), id: "b1", name: "Ops")
+
+  let st0 =
+    settings_schedules.State(
+      ..settings_schedules.initial(),
+      loaded: True,
+      timezones: ["America/Chicago", "America/New_York", "Europe/Berlin", "UTC"],
+    )
+  let #(st1, _, _) =
+    settings_schedules.update(
+      st0,
+      settings_schedules.OpenCreateForm,
+      None,
+      seam,
+      [b],
+      "America/Chicago",
+      True,
+    )
+  let assert Some(f1) = st1.form
+  let html1 =
+    settings_schedules.view_form_fields(f1, [b], [], st1.timezones)
+    |> list.map(fn(p) { p.1 })
+    |> element.fragment
+    |> element.to_string
+
+  // F3: Searchable timezone input + datalist with pinned default + UTC
+  string.contains(html1, "id=\"schedule-timezone\"") |> should.be_true
+  string.contains(html1, "list=\"schedule-timezone-list\"") |> should.be_true
+  string.contains(html1, "<datalist id=\"schedule-timezone-list\">")
+  |> should.be_true
+
+  // F4: Plain cron hint (no dom/dow jargon) + 4 presets
+  string.contains(html1, "day-of-month") |> should.be_true
+  string.contains(html1, "day-of-week") |> should.be_true
+  string.contains(html1, "dom month dow") |> should.be_false
+  string.contains(html1, ">Hourly</button>") |> should.be_true
+  string.contains(html1, ">Daily 9:00</button>") |> should.be_true
+  string.contains(html1, ">Weekdays 9:00</button>") |> should.be_true
+  string.contains(html1, ">Weekly Mon 9:00</button>") |> should.be_true
+
+  // F5: Loading preview shows Calculating next runs… with aria-live=polite (never blank colon)
+  string.contains(html1, "Calculating next runs…") |> should.be_true
+  string.contains(html1, "aria-live=\"polite\"") |> should.be_true
+  string.contains(html1, "Next runs (America/Chicago): <") |> should.be_false
+
+  // F7: Clearer Auto-archive label + helper hints for Thread mode and Auto-archive
+  string.contains(html1, "Keep latest N run threads (optional)")
+  |> should.be_true
+  string.contains(
+    html1,
+    "Fresh creates a new thread each run; persistent reuses one thread and accumulates context.",
+  )
+  |> should.be_true
+  string.contains(
+    html1,
+    "Older threads from this schedule are archived automatically. Leave blank to keep all.",
+  )
+  |> should.be_true
+
+  // F5: Live cron preview error wires aria-invalid, aria-describedby, and role=alert
+  let #(st_bad_cron, _, _) =
+    settings_schedules.update(
+      st1,
+      settings_schedules.CronPreviewLoaded(
+        "0 9 * * *",
+        "America/Chicago",
+        Error("invalid cron field"),
+      ),
+      None,
+      seam,
+      [b],
+      "America/Chicago",
+      True,
+    )
+  let assert Some(f_bad) = st_bad_cron.form
+  let bad_html =
+    settings_schedules.view_form_fields(f_bad, [b], [], st_bad_cron.timezones)
+    |> list.map(fn(p) { p.1 })
+    |> element.fragment
+    |> element.to_string
+  string.contains(bad_html, "id=\"schedule-cron-preview-err\"")
+  |> should.be_true
+  string.contains(bad_html, "aria-describedby=\"schedule-cron-preview-err\"")
+  |> should.be_true
+  string.contains(bad_html, "aria-invalid=\"true\"") |> should.be_true
+  string.contains(bad_html, "role=\"alert\"") |> should.be_true
+
+  // F3: Invalid typed timezone is caught on submit with TimezoneField error
+  let #(st_bad_tz, _, _) =
+    settings_schedules.update(
+      st1,
+      settings_schedules.FormTimezoneChanged("Mars/Olympus"),
+      None,
+      seam,
+      [b],
+      "America/Chicago",
+      True,
+    )
+  let #(st_sub, _, _) =
+    settings_schedules.update(
+      st_bad_tz,
+      settings_schedules.FormSubmitted,
+      None,
+      seam,
+      [b],
+      "America/Chicago",
+      True,
+    )
+  let assert Some(f_sub) = st_sub.form
+  dict.has_key(f_sub.field_errors, settings_schedules.TimezoneField)
+  |> should.be_true
+
+  // F3/F5: Whitespace-padded timezone trims before cron preview so CronPreviewLoaded resolves
+  let #(st_ws_tz, _, _) =
+    settings_schedules.update(
+      st1,
+      settings_schedules.FormTimezoneChanged(" UTC "),
+      None,
+      seam,
+      [b],
+      "America/Chicago",
+      True,
+    )
+  let #(st_ws_cron, ws_eff, _) =
+    settings_schedules.update(
+      st_ws_tz,
+      settings_schedules.FormCronChanged("0 10 * * *"),
+      None,
+      seam,
+      [b],
+      "America/Chicago",
+      True,
+    )
+  { ws_eff == effect.none() } |> should.be_false
+  let #(st_ws_resolved, _, _) =
+    settings_schedules.update(
+      st_ws_cron,
+      settings_schedules.CronPreviewLoaded(
+        "0 10 * * *",
+        "UTC",
+        Ok(["2026-05-02 10:00"]),
+      ),
+      None,
+      seam,
+      [b],
+      "America/Chicago",
+      True,
+    )
+  let assert Some(f_ws) = st_ws_resolved.form
+  f_ws.cron_preview
+  |> should.equal(settings_schedules.PreviewOk(["2026-05-02 10:00"]))
 }
