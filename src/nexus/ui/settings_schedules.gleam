@@ -186,7 +186,7 @@ pub type Msg {
   FormSubmitted
   Saved(Result(Schedule, String))
   ToggleEnabled(id: String, enabled: Bool)
-  Toggled(result: Result(Schedule, String))
+  Toggled(id: String, result: Result(Schedule, String))
   RunNowClicked(id: String)
   RunNowDone(id: String, result: Result(ScheduleRun, String))
   DeleteArmed(id: String)
@@ -701,25 +701,20 @@ pub fn update(
                 Ok(Error(e)) -> Error(schedule_registry.describe(e))
                 Error(_) -> Error("schedule registry unavailable")
               }
-              dispatch(Toggled(res))
+              dispatch(Toggled(id, res))
             })
           arm_pending(state, TogglingSchedule(id), eff)
         }
       }
 
-    Toggled(Ok(sch)) -> {
+    Toggled(id, Ok(sch)) -> {
       let verb = case sch.enabled {
         True -> "Enabled"
         False -> "Disabled"
       }
       #(
         State(
-          ..clear_pending_if(state, fn(op) {
-            case op {
-              TogglingSchedule(_) -> True
-              _ -> False
-            }
-          }),
+          ..clear_pending_if(state, fn(op) { op == TogglingSchedule(id) }),
           status: Some(verb <> " schedule \"" <> sch.name <> "\"."),
           error: None,
         ),
@@ -728,14 +723,9 @@ pub fn update(
       )
     }
 
-    Toggled(Error(err)) -> #(
+    Toggled(id, Error(err)) -> #(
       State(
-        ..clear_pending_if(state, fn(op) {
-          case op {
-            TogglingSchedule(_) -> True
-            _ -> False
-          }
-        }),
+        ..clear_pending_if(state, fn(op) { op == TogglingSchedule(id) }),
         error: Some(err),
       ),
       effect.none(),
@@ -1016,29 +1006,7 @@ pub fn view(
       attr.aria("labelledby", "tab-schedules"),
       attr.hidden(!active),
     ],
-    case state.form {
-      Some(form) -> [
-        html.div([attr.class("settings-editor schedule-editor")], [
-          html.form(
-            [
-              attr.id("schedule-form"),
-              attr.class("settings-editor-form provider-form"),
-              event.on_submit(fn(_) { FormSubmitted }),
-            ],
-            [
-              html.div(
-                [attr.class("settings-editor-body")],
-                list.map(
-                  view_form_fields(form, bots, projects, state.timezones),
-                  fn(pair) { pair.1 },
-                ),
-              ),
-            ],
-          ),
-        ]),
-      ]
-      None -> view_list(state, bots, projects)
-    },
+    view_list(state, bots, projects),
   )
 }
 
@@ -1902,16 +1870,16 @@ fn classify_server_error(
   trigger_kind: String,
 ) -> Option(FormField) {
   let lower = string.lowercase(err)
-  case string.contains(lower, "name") {
-    True -> Some(NameField)
+  case string.contains(lower, "bot") {
+    True -> Some(BotField)
     False ->
-      case string.contains(lower, "bot") {
-        True -> Some(BotField)
+      case string.contains(lower, "name") {
+        True -> Some(NameField)
         False ->
           case string.contains(lower, "prompt") {
             True -> Some(PromptField)
             False ->
-              case string.contains(lower, "cron") {
+              case string.contains(lower, "cron expression") {
                 True -> Some(CronField)
                 False ->
                   case

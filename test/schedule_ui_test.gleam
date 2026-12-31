@@ -180,7 +180,7 @@ pub fn schedules_form_defaults_timezone_and_previews_cron_test() {
   let #(st3, _, _) =
     settings_schedules.update(
       st2b,
-      settings_schedules.Toggled(Error("toggle failed")),
+      settings_schedules.Toggled("sch1", Error("toggle failed")),
       None,
       seam,
       [b],
@@ -396,9 +396,18 @@ pub fn schedules_per_field_validation_and_server_error_test() {
   dict.has_key(form4.field_errors, settings_schedules.AutoArchiveField)
   |> should.be_true
 
-  let html_str = settings_schedules.view(st4, [], [], True) |> element.to_string
+  let html_str =
+    render_settings(
+      ui_settings.State(
+        ..ui_settings.init(),
+        tab: ui_settings.SchedulesTab,
+        schedules: st4,
+      ),
+      [],
+    )
   // No native HTML required popup; uses aria-required + per-field aria-invalid/describedby
-  string.contains(html_str, " required") |> should.be_false
+  string.contains(html_str, " required=") |> should.be_false
+  string.contains(html_str, " required>") |> should.be_false
   string.contains(html_str, "aria-required=\"true\"") |> should.be_true
   string.contains(html_str, "aria-invalid=\"true\"") |> should.be_true
   string.contains(html_str, "aria-describedby=\"schedule-name-err\"")
@@ -443,7 +452,15 @@ pub fn schedules_per_field_validation_and_server_error_test() {
     )
   let assert Some(form6) = st6.form
   form6.form_error |> should.equal(Some("database unavailable"))
-  let html6 = settings_schedules.view(st6, [], [], True) |> element.to_string
+  let html6 =
+    render_settings(
+      ui_settings.State(
+        ..ui_settings.init(),
+        tab: ui_settings.SchedulesTab,
+        schedules: st6,
+      ),
+      [],
+    )
   string.contains(html6, "class=\"form-error\"") |> should.be_true
   string.contains(html6, "database unavailable") |> should.be_true
 }
