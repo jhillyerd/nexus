@@ -1,10 +1,15 @@
 import gleam/dict
+import gleam/erlang/process
 import gleam/option.{None, Some}
 import gleam/string
 import gleeunit/should
+import lustre/effect
 import lustre/element
+import nexus/auth
 import nexus/bot
-import nexus/schedule.{Cron, Failed, PerRun, Schedule, ScheduleRun, Scheduled}
+import nexus/schedule.{
+  type Schedule, Cron, Failed, PerRun, Schedule, ScheduleRun, Scheduled,
+}
 import nexus/thread
 import nexus/ui
 import nexus/ui/page
@@ -100,6 +105,7 @@ pub fn schedules_form_defaults_timezone_and_previews_cron_test() {
       seam,
       [b],
       "America/New_York",
+      True,
     )
   open_tid |> should.equal(None)
   let assert Some(form1) = st1.form
@@ -119,6 +125,7 @@ pub fn schedules_form_defaults_timezone_and_previews_cron_test() {
       seam,
       [b],
       "America/New_York",
+      True,
     )
   let assert Some(form1_stale) = st1_stale.form
   form1_stale.cron_preview |> should.equal(Ok([]))
@@ -136,6 +143,7 @@ pub fn schedules_form_defaults_timezone_and_previews_cron_test() {
       seam,
       [b],
       "America/New_York",
+      True,
     )
   let assert Some(form1b) = st1b.form
   form1b.cron_preview |> should.equal(Ok(["2026-05-02 09:00"]))
@@ -149,6 +157,7 @@ pub fn schedules_form_defaults_timezone_and_previews_cron_test() {
       seam,
       [b],
       "America/New_York",
+      True,
     )
   let #(st2b, _, _) =
     settings_schedules.update(
@@ -162,6 +171,7 @@ pub fn schedules_form_defaults_timezone_and_previews_cron_test() {
       seam,
       [b],
       "America/New_York",
+      True,
     )
   let assert Some(form2) = st2b.form
   should.be_error(form2.cron_preview)
@@ -175,6 +185,7 @@ pub fn schedules_form_defaults_timezone_and_previews_cron_test() {
       seam,
       [b],
       "America/New_York",
+      True,
     )
   st3.error |> should.equal(Some("toggle failed"))
   option.is_some(st3.form) |> should.be_true
@@ -188,8 +199,462 @@ pub fn schedules_form_defaults_timezone_and_previews_cron_test() {
       seam,
       [b],
       "UTC",
+      True,
     )
   clicked |> should.equal(Some("t-42"))
+}
+
+fn fixture_schedule(id: String, name: String) -> Schedule {
+  Schedule(
+    id: id,
+    name: name,
+    bot_id: "b1",
+    project_slug: None,
+    prompt: "Run daily check",
+    trigger: Cron("0 9 * * *"),
+    timezone: "UTC",
+    thread_mode: PerRun,
+    persistent_thread_id: None,
+    auto_archive_after_runs: None,
+    enabled: True,
+    disabled_reason: None,
+    consecutive_failures: 0,
+    next_run_at: Some(2000),
+    last_run_at: Some(1000),
+    created_at: 1000,
+    updated_at: 1000,
+  )
+}
+
+fn test_admin_principal() -> auth.Principal {
+  auth.Principal(
+    account_id: Some("acct_test_admin"),
+    username: "admin",
+    role: auth.Admin,
+    method: auth.SessionCookie("sess_test"),
+  )
+}
+
+fn render_settings(state: ui_settings.State, bots: List(bot.Bot)) -> String {
+  ui_settings.view(
+    state,
+    test_admin_principal(),
+    [],
+    bots,
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    ui_settings.Loaded,
+    ui_settings.Loaded,
+    ui_settings.Loaded,
+    ui_settings.Loaded,
+    ui_settings.Loaded,
+    ui_settings.Loaded,
+    ui_settings.Loaded,
+    ui_settings.Loaded,
+    None,
+  )
+  |> element.to_string
+}
+
+pub fn schedules_editor_shell_and_dirty_discard_banner_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  let b = bot.Bot(..store_mock.fixture_bot(), id: "b1", name: "Ops")
+
+  let st0 =
+    settings_schedules.State(..settings_schedules.initial(), loaded: True)
+  let #(st1, _, _) =
+    settings_schedules.update(
+      st0,
+      settings_schedules.OpenCreateForm,
+      None,
+      seam,
+      [b],
+      "UTC",
+      True,
+    )
+  let #(st2, _, _) =
+    settings_schedules.update(
+      st1,
+      settings_schedules.FormNameChanged("Morning digest"),
+      None,
+      seam,
+      [b],
+      "UTC",
+      True,
+    )
+  settings_schedules.is_dirty(st2) |> should.be_true
+
+  let settings_state =
+    ui_settings.State(
+      ..ui_settings.init(),
+      tab: ui_settings.SchedulesTab,
+      schedules: st2,
+      dialog_dirty: True,
+      discard_pending: Some(ui_settings.DiscardSwitchTab(ui_settings.BotsTab)),
+    )
+  let html_str = render_settings(settings_state, [b])
+
+  // Renders inside settings_editor_shell with autofocus, sticky summary, and discard strip
+  string.contains(html_str, "data-settings-editor=\"true\"") |> should.be_true
+  string.contains(html_str, "data-editor-autofocus") |> should.be_true
+  string.contains(html_str, "Back to Schedules") |> should.be_true
+  string.contains(html_str, "cron · 0 9 * * * · UTC · per_run")
+  |> should.be_true
+  string.contains(html_str, "class=\"discard-confirm\"") |> should.be_true
+  string.contains(html_str, "Discard changes?") |> should.be_true
+  string.contains(html_str, "Keep editing") |> should.be_true
+
+  // Switching trigger kind to once updates sticky footer summary
+  let #(st3, _, _) =
+    settings_schedules.update(
+      st2,
+      settings_schedules.FormTriggerKindChanged("once"),
+      None,
+      seam,
+      [b],
+      "UTC",
+      True,
+    )
+  let #(st4, _, _) =
+    settings_schedules.update(
+      st3,
+      settings_schedules.FormRunAtChanged("2027-01-15T08:30"),
+      None,
+      seam,
+      [b],
+      "UTC",
+      True,
+    )
+  let assert Some(form4) = st4.form
+  let #(summary, compact) = settings_schedules.form_summary(form4)
+  summary |> should.equal("once · 2027-01-15T08:30 · UTC · per_run")
+  compact |> should.equal("once · UTC")
+}
+
+pub fn schedules_per_field_validation_and_server_error_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+
+  // Open form with no bots, empty name/prompt, invalid cron, invalid auto-archive
+  let st0 =
+    settings_schedules.State(..settings_schedules.initial(), loaded: True)
+  let #(st1, _, _) =
+    settings_schedules.update(
+      st0,
+      settings_schedules.OpenCreateForm,
+      None,
+      seam,
+      [],
+      "UTC",
+      True,
+    )
+  let #(st2, _, _) =
+    settings_schedules.update(
+      st1,
+      settings_schedules.FormCronChanged("not a cron"),
+      None,
+      seam,
+      [],
+      "UTC",
+      True,
+    )
+  let #(st3, _, _) =
+    settings_schedules.update(
+      st2,
+      settings_schedules.FormAutoArchiveChanged("0"),
+      None,
+      seam,
+      [],
+      "UTC",
+      True,
+    )
+  let #(st4, eff4, _) =
+    settings_schedules.update(
+      st3,
+      settings_schedules.FormSubmitted,
+      None,
+      seam,
+      [],
+      "UTC",
+      True,
+    )
+  eff4 |> should.equal(effect.none())
+  let assert Some(form4) = st4.form
+  dict.has_key(form4.field_errors, settings_schedules.NameField)
+  |> should.be_true
+  dict.has_key(form4.field_errors, settings_schedules.BotField)
+  |> should.be_true
+  dict.has_key(form4.field_errors, settings_schedules.PromptField)
+  |> should.be_true
+  dict.has_key(form4.field_errors, settings_schedules.CronField)
+  |> should.be_true
+  dict.has_key(form4.field_errors, settings_schedules.AutoArchiveField)
+  |> should.be_true
+
+  let html_str = settings_schedules.view(st4, [], [], True) |> element.to_string
+  // No native HTML required popup; uses aria-required + per-field aria-invalid/describedby
+  string.contains(html_str, " required") |> should.be_false
+  string.contains(html_str, "aria-required=\"true\"") |> should.be_true
+  string.contains(html_str, "aria-invalid=\"true\"") |> should.be_true
+  string.contains(html_str, "aria-describedby=\"schedule-name-err\"")
+  |> should.be_true
+  string.contains(html_str, "aria-describedby=\"schedule-bot-err\"")
+  |> should.be_true
+  string.contains(html_str, "aria-describedby=\"schedule-prompt-err\"")
+  |> should.be_true
+  string.contains(html_str, "aria-describedby=\"schedule-cron-err\"")
+  |> should.be_true
+  string.contains(html_str, "aria-describedby=\"schedule-auto-archive-err\"")
+  |> should.be_true
+  string.contains(html_str, "field-error") |> should.be_true
+
+  // Editing Name clears only NameField error
+  let #(st5, _, _) =
+    settings_schedules.update(
+      st4,
+      settings_schedules.FormNameChanged("Digest"),
+      None,
+      seam,
+      [],
+      "UTC",
+      True,
+    )
+  let assert Some(form5) = st5.form
+  dict.has_key(form5.field_errors, settings_schedules.NameField)
+  |> should.be_false
+  dict.has_key(form5.field_errors, settings_schedules.PromptField)
+  |> should.be_true
+
+  // Non-field server error renders top-level form-error banner
+  let #(st6, _, _) =
+    settings_schedules.update(
+      st5,
+      settings_schedules.Saved(Error("database unavailable")),
+      None,
+      seam,
+      [],
+      "UTC",
+      True,
+    )
+  let assert Some(form6) = st6.form
+  form6.form_error |> should.equal(Some("database unavailable"))
+  let html6 = settings_schedules.view(st6, [], [], True) |> element.to_string
+  string.contains(html6, "class=\"form-error\"") |> should.be_true
+  string.contains(html6, "database unavailable") |> should.be_true
+}
+
+pub fn schedules_banners_and_load_failure_retry_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  let b = bot.Bot(..store_mock.fixture_bot(), id: "b1", name: "Ops")
+  let sch = fixture_schedule("sch1", "Daily check")
+
+  // Initial load failure renders Retry in panel and in #settings-alert
+  let #(st_err, _, _) =
+    settings_schedules.update(
+      settings_schedules.initial(),
+      settings_schedules.Loaded(Error("db down")),
+      None,
+      seam,
+      [b],
+      "UTC",
+      True,
+    )
+  let panel_html =
+    settings_schedules.view(st_err, [b], [], True) |> element.to_string
+  string.contains(panel_html, "id=\"retry-schedules-load\"") |> should.be_true
+  string.contains(panel_html, "Schedules could not be loaded.")
+  |> should.be_true
+  string.contains(panel_html, "class=\"note") |> should.be_false
+
+  let settings_err_html =
+    render_settings(
+      ui_settings.State(
+        ..ui_settings.init(),
+        tab: ui_settings.SchedulesTab,
+        schedules: st_err,
+      ),
+      [b],
+    )
+  string.contains(settings_err_html, "id=\"settings-alert\"") |> should.be_true
+  string.contains(settings_err_html, "Could not load schedules: db down")
+  |> should.be_true
+  string.contains(settings_err_html, "id=\"settings-alert-retry\"")
+  |> should.be_true
+
+  // Refresh failure on non-empty list keeps cards visible with stale-refresh Retry strip
+  let st_populated =
+    settings_schedules.State(
+      ..settings_schedules.initial(),
+      schedules: [sch],
+      loaded: True,
+    )
+  let #(st_stale, _, _) =
+    settings_schedules.update(
+      st_populated,
+      settings_schedules.Loaded(Error("timeout")),
+      None,
+      seam,
+      [b],
+      "UTC",
+      True,
+    )
+  let stale_html =
+    settings_schedules.view(st_stale, [b], [], True) |> element.to_string
+  string.contains(stale_html, "Daily check") |> should.be_true
+  string.contains(
+    stale_html,
+    "The last refresh failed — showing the last known list.",
+  )
+  |> should.be_true
+  string.contains(stale_html, "id=\"retry-schedules-load\"") |> should.be_true
+
+  // Status notices route through always-mounted #settings-status, not inline .note
+  let st_status =
+    settings_schedules.State(
+      ..st_populated,
+      status: Some("Saved schedule \"Daily check\"."),
+    )
+  let status_panel_html =
+    settings_schedules.view(st_status, [b], [], True) |> element.to_string
+  string.contains(status_panel_html, "class=\"note") |> should.be_false
+  let status_settings_html =
+    render_settings(
+      ui_settings.State(
+        ..ui_settings.init(),
+        tab: ui_settings.SchedulesTab,
+        schedules: st_status,
+      ),
+      [b],
+    )
+  string.contains(status_settings_html, "id=\"settings-status\"")
+  |> should.be_true
+  string.contains(status_settings_html, "Saved schedule") |> should.be_true
+}
+
+pub fn schedules_per_action_pending_watchdog_and_live_runs_refresh_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  let b = bot.Bot(..store_mock.fixture_bot(), id: "b1", name: "Ops")
+  let sch1 = fixture_schedule("sch1", "First job")
+  let sch2 = fixture_schedule("sch2", "Second job")
+
+  // Per-action pending only locks the affected row/control
+  let st_toggling =
+    settings_schedules.State(
+      ..settings_schedules.initial(),
+      schedules: [sch1, sch2],
+      loaded: True,
+      pending_op: Some(settings_schedules.TogglingSchedule("sch1")),
+      pending_op_gen: 3,
+    )
+  let html_toggling =
+    settings_schedules.view(st_toggling, [b], [], True) |> element.to_string
+  string.contains(html_toggling, "Updating…") |> should.be_true
+  string.contains(html_toggling, "aria-busy=\"true\"") |> should.be_true
+  // Second schedule still has an enabled Disable button
+  string.contains(html_toggling, ">Disable</button>") |> should.be_true
+
+  // Stale watchdog gen is ignored; matching gen clears pending_op with retryable error
+  let #(st_stale_wd, _, _) =
+    settings_schedules.update(
+      st_toggling,
+      settings_schedules.PendingOpTimedOut(2),
+      None,
+      seam,
+      [b],
+      "UTC",
+      True,
+    )
+  st_stale_wd.pending_op
+  |> should.equal(Some(settings_schedules.TogglingSchedule("sch1")))
+  let #(st_timed_out, _, _) =
+    settings_schedules.update(
+      st_toggling,
+      settings_schedules.PendingOpTimedOut(3),
+      None,
+      seam,
+      [b],
+      "UTC",
+      True,
+    )
+  st_timed_out.pending_op |> should.equal(None)
+  st_timed_out.error
+  |> should.equal(Some("Operation timed out — please retry."))
+
+  // Polling is gated on tab_active: off-tab Loaded does not bump poll_gen
+  let st_base =
+    settings_schedules.State(
+      ..settings_schedules.initial(),
+      schedules: [sch1],
+      loaded: True,
+    )
+  let #(st_off_tab, eff_off_tab, _) =
+    settings_schedules.update(
+      st_base,
+      settings_schedules.Loaded(Ok(#([sch1], ["UTC"], ["sch1"]))),
+      None,
+      seam,
+      [b],
+      "UTC",
+      False,
+    )
+  st_off_tab.poll_gen |> should.equal(0)
+  eff_off_tab |> should.equal(effect.none())
+
+  // On-tab Loaded with active schedules bumps poll_gen and schedules poll effect
+  let #(st_on_tab, eff_on_tab, _) =
+    settings_schedules.update(
+      st_base,
+      settings_schedules.Loaded(Ok(#([sch1], ["UTC"], ["sch1"]))),
+      None,
+      seam,
+      [b],
+      "UTC",
+      True,
+    )
+  st_on_tab.poll_gen |> should.equal(1)
+  { eff_on_tab == effect.none() } |> should.be_false
+
+  // PollTick while off-tab is a no-op
+  let #(_, eff_tick_off, _) =
+    settings_schedules.update(
+      st_on_tab,
+      settings_schedules.PollTick(1),
+      None,
+      seam,
+      [b],
+      "UTC",
+      False,
+    )
+  eff_tick_off |> should.equal(effect.none())
+
+  // When expanded_id was in previous active_ids and active is now [], Loaded still
+  // batches load_runs_effect to clear "running…" (verify with a dummy subject)
+  let st_expanded_was_active =
+    settings_schedules.State(..st_base, expanded_id: Some("sch1"), active_ids: [
+      "sch1",
+    ])
+  let dummy_reg = process.new_subject()
+  let #(st_finished, eff_finished, _) =
+    settings_schedules.update(
+      st_expanded_was_active,
+      settings_schedules.Loaded(Ok(#([sch1], ["UTC"], []))),
+      Some(dummy_reg),
+      seam,
+      [b],
+      "UTC",
+      True,
+    )
+  st_finished.active_ids |> should.equal([])
+  // No poll scheduled (active == []), but load_runs_effect IS batched!
+  st_finished.poll_gen |> should.equal(0)
+  { eff_finished == effect.none() } |> should.be_false
 }
 
 pub fn sidebar_source_filter_matches_schedule_id_test() {

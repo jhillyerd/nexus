@@ -1048,6 +1048,7 @@ pub type Msg {
   )
   // ---- Schedules (`docs/plans/scheduled-tasks.md`, Phase 3) ----
   SchedulesMsg(settings_schedules.Msg)
+  ScheduleFormCloseRequested
 }
 
 /// What the sub-component asks the parent (chat) model to do. Signals
@@ -1432,6 +1433,7 @@ fn stand_down_forms(state: State) -> State {
       ..state.schedules,
       form: None,
       confirm_delete: None,
+      status: None,
     ),
   )
 }
@@ -1702,6 +1704,11 @@ fn update_authorized(
     // Intercepted by `ui.gleam` (which owns `model.schedules`, `model.bot_list`,
     // and `model.default_timezone`).
     SchedulesMsg(_) -> #(state, effect.none(), [])
+
+    ScheduleFormCloseRequested ->
+      guard_close(state, DiscardClose(ScheduleFormCloseRequested), fn(s) {
+        #(stand_down_forms(s), effect.none(), [])
+      })
 
     // The load retries never reach `update`: the shell's lifted
     // `Settings(msg)` arm intercepts them before delegation (re-critique
@@ -3034,12 +3041,21 @@ fn update_authorized(
         account_pw_error: None,
         api_key_error: None,
         api_key_error_in_form: False,
+        schedules: settings_schedules.dismiss_error(state.schedules),
       ),
       effect.none(),
       [ErrorCleared],
     )
 
-    StatusDismissed -> #(State(..state, status_notice: None), effect.none(), [])
+    StatusDismissed -> #(
+      State(
+        ..state,
+        status_notice: None,
+        schedules: settings_schedules.clear_status(state.schedules),
+      ),
+      effect.none(),
+      [],
+    )
 
     PendingOpTimedOut(gen) ->
       case state.pending_op, gen == state.pending_op_gen {
@@ -6158,14 +6174,11 @@ pub fn view(
           ),
           projects_section(state, project_list, projects_seen),
           skills_section(state, skill_list, skills_seen),
-          element.map(
-            settings_schedules.view(
-              state.schedules,
-              bot_list,
-              project_list,
-              active_tab == SchedulesTab,
-            ),
-            SchedulesMsg,
+          schedules_section(
+            state,
+            bot_list,
+            project_list,
+            active_tab == SchedulesTab,
           ),
           providers_section(state, provider_list, bot_list, providers_seen),
           plugins_section(state, plugin_list, plugins_seen),
@@ -6240,6 +6253,10 @@ fn settings_offline_banner() -> Element(Msg) {
 /// `.settings-status-region:empty` (not `display: none`) when idle; all names
 /// render as hostile-text-safe Lustre text nodes.
 fn settings_status_banner(state: State) -> Element(Msg) {
+  let notice = case state.tab {
+    SchedulesTab -> option.or(state.schedules.status, state.status_notice)
+    _ -> state.status_notice
+  }
   html.div(
     [
       attr.class("settings-status-region"),
@@ -6247,7 +6264,7 @@ fn settings_status_banner(state: State) -> Element(Msg) {
       attr.aria("live", "polite"),
       attr.aria("atomic", "true"),
     ],
-    case state.status_notice {
+    case notice {
       None -> []
       Some(text) -> [
         html.div([attr.id("settings-status"), attr.class("settings-status")], [
@@ -6411,7 +6428,19 @@ fn settings_alert_banner(
       option.map(state.skill_last_error, fn(err) {
         "skill operation failed: " <> err
       })
-    SchedulesTab -> None
+    SchedulesTab ->
+      case state.schedules.error {
+        Some(err) -> Some(err)
+        None ->
+          case
+            state.schedules.load_error,
+            state.schedules.load_error_dismissed
+          {
+            Some(err), False ->
+              Some(settings_schedules.load_error_prefix <> err)
+            _, _ -> None
+          }
+      }
     PluginsTab ->
       option.map(state.plugin_last_error, fn(err) {
         "plugin operation failed: " <> err
@@ -6573,7 +6602,19 @@ fn load_retry_for(text: String) -> Option(Msg) {
                                 )
                               {
                                 True -> Some(LoadRetryApiKeys)
-                                False -> None
+                                False ->
+                                  case
+                                    string.starts_with(
+                                      text,
+                                      settings_schedules.load_error_prefix,
+                                    )
+                                  {
+                                    True ->
+                                      Some(SchedulesMsg(
+                                        settings_schedules.LoadRequested,
+                                      ))
+                                    False -> None
+                                  }
                               }
                           }
                       }
@@ -16078,6 +16119,87 @@ fn bot_skills_picker(
     },
     field_error(id_prefix <> "-err", err),
   ])
+}
+
+fn schedules_section(
+  state: State,
+  bots: List(Bot),
+  projects: List(Project),
+  active: Bool,
+) -> Element(Msg) {
+  html.section(
+    [
+      attr.id("schedules-panel"),
+      attr.class("settings-panel"),
+      attr.role("tabpanel"),
+      attr.aria("labelledby", "tab-schedules"),
+      attr.hidden(!active),
+    ],
+    case state.schedules.form {
+      Some(form) -> [schedule_editor(state, form, bots, projects)]
+      None ->
+        list.map(
+          settings_schedules.view_list(state.schedules, bots, projects),
+          element.map(_, SchedulesMsg),
+        )
+    },
+  )
+}
+
+fn schedule_editor(
+  state: State,
+  form: settings_schedules.ScheduleForm,
+  bots: List(Bot),
+  projects: List(Project),
+) -> Element(Msg) {
+  let #(editor_id, title, entity) = case form.editing_id {
+    None -> #("add-schedule-editor", "New schedule", None)
+    Some(id) -> {
+      let existing_name =
+        list.find(state.schedules.schedules, fn(s) { s.id == id })
+        |> result.map(fn(s) { s.name })
+        |> option.from_result
+      #("edit-schedule-editor", "Edit schedule", existing_name)
+    }
+  }
+  let saving = settings_schedules.is_saving(state.schedules)
+  let #(summary, summary_compact) = settings_schedules.form_summary(form)
+  let body_children =
+    settings_schedules.view_form_fields(
+      form,
+      bots,
+      projects,
+      state.schedules.timezones,
+    )
+    |> list.map(fn(pair) { #(pair.0, element.map(pair.1, SchedulesMsg)) })
+  settings_editor_shell(
+    EditorShellConfig(
+      id: editor_id,
+      extra_class: "schedule-editor",
+      data_tab: None,
+      title_id: "schedule-editor-title",
+      back_label: "Back to Schedules",
+      title: title,
+      entity: entity,
+      back_msg: ScheduleFormCloseRequested,
+      cancel_msg: ScheduleFormCloseRequested,
+      cancel_id: Some("schedule-form-cancel"),
+      form_id: "schedule-form",
+      on_submit: event.on_submit(fn(_) {
+        SchedulesMsg(settings_schedules.FormSubmitted)
+      }),
+      submit_id: Some("schedule-form-submit"),
+      submit_label: "Save schedule",
+      submit_title: None,
+      saving: saving,
+      submit_disabled: saving,
+      sub_tabs: None,
+      discard_pending: state.discard_pending,
+      summary: summary,
+      summary_compact: summary_compact,
+    ),
+    body_children,
+  )
 }
 
 fn skills_section(

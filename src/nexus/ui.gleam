@@ -2132,6 +2132,9 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       case auth.can_admin(model.principal.role) {
         False -> #(model, effect.none())
         True -> {
+          let tab_active =
+            model.view == SettingsView
+            && model.settings.tab == ui_settings.SchedulesTab
           let #(next_sch, sch_eff, open_tid) =
             settings_schedules.update(
               model.settings.schedules,
@@ -2140,6 +2143,7 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
               model.store,
               model.bot_list,
               model.default_timezone,
+              tab_active,
             )
           let was_sch_dirty =
             settings_schedules.is_dirty(model.settings.schedules)
@@ -2148,10 +2152,18 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
             ui_settings.State(
               ..model.settings,
               schedules: next_sch,
+              status_notice: case option.is_some(next_sch.status) {
+                True -> None
+                False -> model.settings.status_notice
+              },
               dialog_dirty: case was_sch_dirty, is_sch_dirty {
                 _, True -> True
                 True, False -> False
                 False, False -> model.settings.dialog_dirty
+              },
+              discard_pending: case was_sch_dirty, is_sch_dirty {
+                True, False -> None
+                _, _ -> model.settings.discard_pending
               },
             )
           let mapped_eff =
@@ -2188,13 +2200,7 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
       }
 
     Settings(msg) -> {
-      let extra_schedule_eff = case msg, auth.can_admin(model.principal.role) {
-        ui_settings.TabSelected(ui_settings.SchedulesTab), True -> [
-          settings_schedules.load_effect(model.schedules)
-          |> effect.map(fn(m) { Settings(ui_settings.SchedulesMsg(m)) }),
-        ]
-        _, _ -> []
-      }
+      let prev_tab = model.settings.tab
       // The lifted Settings sub-component: delegate, then fold its
       // signals (list reload / bot cleanup / Settings-view alert) into this
       // model. The sub-effect rides along mapped back into `Settings`.
@@ -2219,6 +2225,17 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
           model.skills,
           model.models_timeout_ms,
         )
+      let extra_schedule_eff = case
+        auth.can_admin(model.principal.role),
+        prev_tab != ui_settings.SchedulesTab,
+        settings.tab == ui_settings.SchedulesTab
+      {
+        True, True, True -> [
+          settings_schedules.load_effect(model.schedules)
+          |> effect.map(fn(m) { Settings(ui_settings.SchedulesMsg(m)) }),
+        ]
+        _, _, _ -> []
+      }
       let next_has_error =
         option.is_some(settings.last_error)
         || option.is_some(settings.bot_last_error)

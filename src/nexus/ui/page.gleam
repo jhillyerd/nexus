@@ -3101,17 +3101,13 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
    nexus's Operator's Bench primitives. */
 #app .settings-sec-head > .schedule-sec-actions { display: flex; align-items: center;
   gap: .4rem; flex-wrap: wrap; flex: 0 0 auto; }
-#app #add-schedule.settings-add-btn,
-#app .schedule-form button[type='submit'] {
+#app #add-schedule.settings-add-btn {
   background: var(--pico-primary-background);
   border-color: var(--pico-primary-border);
   color: var(--pico-primary-inverse); font-weight: 600; }
-#app #add-schedule.settings-add-btn:hover:not(:disabled),
-#app .schedule-form button[type='submit']:hover:not(:disabled) {
+#app #add-schedule.settings-add-btn:hover:not(:disabled) {
   background: var(--pico-primary-hover-background);
   border-color: var(--pico-primary-hover-border); }
-#app #schedules-panel > .note { width: 100%; display: flex; flex-direction: row;
-  align-items: center; justify-content: space-between; gap: .5rem; }
 #app .schedule-row .project-badge { margin-left: 0; }
 #app .schedule-prompt { margin: 0; display: -webkit-box; -webkit-line-clamp: 2;
   -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
@@ -3131,12 +3127,8 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 #app .schedule-runs-table th { font-size: var(--nexus-text-label); font-weight: 600;
   color: var(--pico-muted-color); white-space: nowrap; }
 #app .schedule-runs-table tbody tr:last-child td { border-bottom: none; }
-#app .schedule-form form { display: flex; flex-direction: column; gap: .65rem; margin: 0; }
-#app .schedule-form label:not(.checkbox-field) { display: flex; flex-direction: column;
-  gap: .25rem; min-width: 0; font-size: var(--nexus-text-sm); font-weight: 500; }
-#app .schedule-form label.checkbox-field { display: flex; align-items: center;
+#app .schedule-editor label.checkbox-field { display: flex; align-items: center;
   gap: .45rem; cursor: pointer; font-size: var(--nexus-text-sm); }
-#app .schedule-form .provider-form-buttons { gap: .45rem; align-items: center; }
 /* Wave 5 (F26): the old compact button override is gone — these divs
    sit on the editor foot, so `#app .settings-editor-foot button` (sm = the
    12px floor, roomier padding) is the one typography owner. */
