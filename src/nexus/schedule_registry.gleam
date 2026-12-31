@@ -145,6 +145,13 @@ pub type Msg {
   ListTimezones(reply: Subject(List(String)))
   /// Schedule IDs that currently have an active or queued run.
   ActiveScheduleIds(reply: Subject(List(String)))
+  /// Subscribe to live schedule/run change notifications. The registry
+  /// monitors the subject's owner process and prunes the entry on DOWN.
+  Subscribe(sub: Subject(Nil))
+  /// Remove a previously registered subscriber and demonitor its owner.
+  Unsubscribe(sub: Subject(Nil))
+  /// Number of currently registered live subscribers (diagnostic/test helper).
+  SubscriberCount(reply: Subject(Int))
   /// Deterministic test/internal hook: run a tick check immediately.
   Tick
   /// Internal: serialize persistent-thread binding with schedule edits.
@@ -158,7 +165,7 @@ pub type Msg {
   /// Internal: retry any terminal run-completion writes that failed on a
   /// transient store outage.
   RetryPendingFinishes
-  /// Internal: monitored watcher exited unexpectedly.
+  /// Internal: monitored watcher or subscriber process exited.
   WatcherDown(down: process.Down)
 }
 
@@ -206,6 +213,8 @@ type State {
     pending_finishes: List(PendingFinish),
     /// Currently armed single BEAM timer, cancelled before re-arming.
     timer: Option(process.Timer),
+    /// Live UI/client subscribers notified on schedule or run state changes.
+    subscribers: Dict(Subject(Nil), Option(Monitor)),
   )
 }
 
@@ -285,6 +294,7 @@ pub fn start(
           waiting: [],
           pending_finishes: [],
           timer: None,
+          subscribers: dict.new(),
         )
       let armed = case has_due_once {
         True -> {
@@ -448,6 +458,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
                   schedule_counter: next_counter,
                 )
                 |> arm_timer
+              notify_subscribers(next_state)
               process.send(reply, Ok(sch))
               actor.continue(next_state)
             }
@@ -489,6 +500,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
                       schedules: dict.insert(state.schedules, id, merged),
                     )
                     |> arm_timer
+                  notify_subscribers(next_state)
                   process.send(reply, Ok(merged))
                   actor.continue(next_state)
                 }
@@ -527,11 +539,12 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
               actor.continue(state)
             }
             Ok(False) -> {
-              process.send(reply, Error(Unknown))
-              actor.continue(
+              let next_state =
                 State(..state, schedules: dict.delete(state.schedules, id))
-                |> arm_timer,
-              )
+                |> arm_timer
+              notify_subscribers(next_state)
+              process.send(reply, Error(Unknown))
+              actor.continue(next_state)
             }
             Ok(True) -> {
               // Remove from waiting queue, demonitor/detach any active watcher,
@@ -559,6 +572,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
                 )
                 |> drain_waiting
                 |> arm_timer
+              notify_subscribers(next_state)
               process.send(reply, Ok(Nil))
               actor.continue(next_state)
             }
@@ -580,8 +594,10 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
               actor.continue(state)
             }
             Ok(#(next_state, run)) -> {
+              let armed = next_state |> arm_timer
+              notify_subscribers(armed)
               process.send(reply, Ok(run))
-              actor.continue(next_state |> arm_timer)
+              actor.continue(armed)
             }
           }
         }
@@ -613,6 +629,42 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
       actor.continue(state)
     }
 
+    Subscribe(sub) ->
+      case dict.has_key(state.subscribers, sub) {
+        True -> actor.continue(state)
+        False -> {
+          let monitor = case process.subject_owner(sub) {
+            Ok(owner) -> Some(process.monitor(owner))
+            Error(_) -> None
+          }
+          actor.continue(
+            State(
+              ..state,
+              subscribers: dict.insert(state.subscribers, sub, monitor),
+            ),
+          )
+        }
+      }
+
+    Unsubscribe(sub) ->
+      case dict.get(state.subscribers, sub) {
+        Error(_) -> actor.continue(state)
+        Ok(maybe_mon) -> {
+          case maybe_mon {
+            Some(mon) -> process.demonitor_process(mon)
+            None -> Nil
+          }
+          actor.continue(
+            State(..state, subscribers: dict.delete(state.subscribers, sub)),
+          )
+        }
+      }
+
+    SubscriberCount(reply) -> {
+      process.send(reply, dict.size(state.subscribers))
+      actor.continue(state)
+    }
+
     Tick -> {
       let now = state.hooks.now_s()
       // Collect all enabled schedules with next_run_at <= now, ordered by due time then id.
@@ -631,25 +683,25 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
             other -> other
           }
         })
-      let #(next_state, had_error) =
-        list.fold(due, #(state, False), fn(acc, pair) {
-          let #(cur_state, errored) = acc
+      let #(next_state, had_error, had_change) =
+        list.fold(due, #(state, False, False), fn(acc, pair) {
+          let #(cur_state, errored, changed) = acc
           let #(scheduled_at, sch) = pair
           // Re-read from cur_state.schedules in case an earlier step touched state.
           case dict.get(cur_state.schedules, sch.id) {
-            Error(_) -> #(cur_state, errored)
+            Error(_) -> #(cur_state, errored, changed)
             Ok(fresh) ->
               case
                 trigger_schedule(cur_state, fresh, Scheduled, scheduled_at, now)
               {
-                Ok(#(updated_state, _)) -> #(updated_state, errored)
+                Ok(#(updated_state, _)) -> #(updated_state, errored, True)
                 Error(err) -> {
                   log.error(
                     "schedule_registry",
                     "failed to trigger due schedule",
                     [log.str("schedule_id", fresh.id), log.str("error", err)],
                   )
-                  #(cur_state, True)
+                  #(cur_state, True, changed)
                 }
               }
           }
@@ -657,6 +709,10 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
       let armed = case had_error {
         True -> arm_timer_with_min_delay(next_state, 5000)
         False -> arm_timer(next_state)
+      }
+      case had_change {
+        True -> notify_subscribers(armed)
+        False -> Nil
       }
       actor.continue(armed)
     }
@@ -694,8 +750,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
                       persistent_thread_id: Some(thread_id),
                       updated_at: now,
                     )
-                  process.send(reply, Ok(Nil))
-                  actor.continue(
+                  let next_state =
                     State(
                       ..state,
                       schedules: dict.insert(
@@ -703,8 +758,10 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
                         schedule_id,
                         updated,
                       ),
-                    ),
-                  )
+                    )
+                  notify_subscribers(next_state)
+                  process.send(reply, Ok(Nil))
+                  actor.continue(next_state)
                 }
                 Error(err) -> {
                   log.warn(
@@ -763,12 +820,22 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
           Nil
         }
       }
-      actor.continue(State(..state, pending_finishes: remaining))
+      let next_state = State(..state, pending_finishes: remaining)
+      case list.length(remaining) < list.length(state.pending_finishes) {
+        True -> notify_subscribers(next_state)
+        False -> Nil
+      }
+      actor.continue(next_state)
     }
 
     WatcherDown(down) -> {
       case down {
-        process.ProcessDown(monitor: mon, ..) ->
+        process.ProcessDown(monitor: mon, ..) -> {
+          let pruned_subs =
+            dict.filter(state.subscribers, fn(_sub, maybe_mon) {
+              maybe_mon != Some(mon)
+            })
+          let state = State(..state, subscribers: pruned_subs)
           case find_active_by_monitor(state.active, mon) {
             Error(_) -> actor.continue(state)
             Ok(active_run) -> {
@@ -781,6 +848,7 @@ fn handle(state: State, msg: Msg) -> actor.Next(State, Msg) {
               actor.continue(next_state)
             }
           }
+        }
         _ -> actor.continue(state)
       }
     }
@@ -1277,16 +1345,23 @@ fn handle_run_finished(
           list.append(state.pending_finishes, [p])
         }
       }
-      State(
-        ..state,
-        active: next_active,
-        schedules: next_schedules,
-        pending_finishes: next_pending,
-      )
-      |> drain_waiting
-      |> arm_timer
+      let next_state =
+        State(
+          ..state,
+          active: next_active,
+          schedules: next_schedules,
+          pending_finishes: next_pending,
+        )
+        |> drain_waiting
+        |> arm_timer
+      notify_subscribers(next_state)
+      next_state
     }
   }
+}
+
+fn notify_subscribers(state: State) -> Nil {
+  dict.each(state.subscribers, fn(sub, _mon) { process.send(sub, Nil) })
 }
 
 fn spawn_auto_archive(
@@ -1747,6 +1822,21 @@ pub fn list_timezones(registry: Subject(Msg)) -> List(String) {
 
 pub fn active_schedule_ids(registry: Subject(Msg)) -> List(String) {
   actor.call(registry, 5000, ActiveScheduleIds)
+}
+
+/// Subscribe `sub` to live schedule/run change notifications.
+pub fn subscribe(registry: Subject(Msg), sub: Subject(Nil)) -> Nil {
+  process.send(registry, Subscribe(sub))
+}
+
+/// Unsubscribe `sub` from live schedule/run change notifications.
+pub fn unsubscribe(registry: Subject(Msg), sub: Subject(Nil)) -> Nil {
+  process.send(registry, Unsubscribe(sub))
+}
+
+/// Return the number of active subscribers (diagnostic/test helper).
+pub fn subscriber_count(registry: Subject(Msg)) -> Int {
+  actor.call(registry, 5000, SubscriberCount)
 }
 
 /// Trigger an immediate tick check (deterministic test helper).

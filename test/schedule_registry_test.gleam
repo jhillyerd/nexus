@@ -1205,3 +1205,141 @@ pub fn persistent_thread_binding_survives_mid_run_edit_and_clears_on_bot_change_
 fn nexus_bot_with_id(b: bot.Bot, id: String, name: String) -> bot.Bot {
   bot.Bot(..b, id: id, name: name)
 }
+
+pub fn subscribe_notifies_on_mutations_runs_ticks_and_prunes_on_down_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  store_mock.ensure_fixture_bot(seam)
+  let #(now_s, set_now) = start_clock(1_700_000_000)
+  let next_tid = start_counter()
+  let received = process.new_subject()
+  let reg_name = process.new_name("sch_subscribe_test")
+  let assert Ok(started) =
+    schedule_registry.start(
+      test_config(2, 5, 3600),
+      seam,
+      reg_name,
+      schedule_registry.Hooks(
+        tz_resolver: schedule.utc_resolver(),
+        now_s: now_s,
+        validate_bot: fn(_) { Ok(Nil) },
+        validate_project: fn(_) { Ok(Nil) },
+        create_thread: fn(_sch, _title) {
+          let tid = "t-sub-" <> int.to_string(next_tid())
+          Ok(#(tid, start_fake_thread(tid, SucceedNow, received)))
+        },
+        get_thread: fn(_) { Ok(None) },
+        archive_thread: fn(_) { Ok(Nil) },
+      ),
+    )
+  let reg = started.data
+
+  let sub = process.new_subject()
+  schedule_registry.subscribe(reg, sub)
+  // Duplicate subscribe does not double-register
+  schedule_registry.subscribe(reg, sub)
+  schedule_registry.subscriber_count(reg) |> should.equal(1)
+
+  // Empty tick (no due schedules) does NOT notify
+  schedule_registry.tick_now(reg)
+  process.receive(sub, 50) |> should.equal(Error(Nil))
+
+  // Create notifies
+  let assert Ok(sch) =
+    schedule_registry.create_schedule(
+      reg,
+      ScheduleParams(
+        name: "Hourly check",
+        bot_id: store_mock.fixture_bot_id,
+        project_slug: None,
+        prompt: "check",
+        trigger: Once(1_700_000_100),
+        timezone: "UTC",
+        thread_mode: PerRun,
+        auto_archive_after_runs: None,
+        enabled: True,
+      ),
+    )
+  process.receive(sub, 200) |> should.equal(Ok(Nil))
+
+  // Update notifies
+  let assert Ok(_) =
+    schedule_registry.update_schedule(
+      reg,
+      sch.id,
+      schedule.ScheduleUpdate(
+        name: Some("Hourly check v2"),
+        bot_id: None,
+        project_slug: None,
+        prompt: None,
+        trigger: None,
+        timezone: None,
+        thread_mode: None,
+        auto_archive_after_runs: None,
+        enabled: None,
+      ),
+    )
+  process.receive(sub, 200) |> should.equal(Ok(Nil))
+
+  // SetEnabled notifies
+  let assert Ok(_) = schedule_registry.set_enabled(reg, sch.id, False)
+  process.receive(sub, 200) |> should.equal(Ok(Nil))
+  let assert Ok(_) = schedule_registry.set_enabled(reg, sch.id, True)
+  process.receive(sub, 200) |> should.equal(Ok(Nil))
+
+  // Manual run_now notifies on start AND on finish
+  let assert Ok(_) = schedule_registry.run_now(reg, sch.id)
+  process.receive(sub, 200) |> should.equal(Ok(Nil))
+  process.receive(sub, 1000) |> should.equal(Ok(Nil))
+
+  // Scheduled tick notifies when due schedule triggers and when run finishes
+  set_now(1_700_000_200)
+  let _ = now_s()
+  schedule_registry.tick_now(reg)
+  process.receive(sub, 500) |> should.equal(Ok(Nil))
+  process.receive(sub, 1000) |> should.equal(Ok(Nil))
+
+  // Delete notifies
+  let assert Ok(Nil) = schedule_registry.delete_schedule(reg, sch.id)
+  process.receive(sub, 200) |> should.equal(Ok(Nil))
+
+  // Unsubscribe stops notifications and decrements count
+  schedule_registry.unsubscribe(reg, sub)
+  schedule_registry.subscriber_count(reg) |> should.equal(0)
+  let assert Ok(sch_after_unsub) =
+    schedule_registry.create_schedule(
+      reg,
+      ScheduleParams(
+        name: "After Unsub",
+        bot_id: store_mock.fixture_bot_id,
+        project_slug: None,
+        prompt: "Check",
+        trigger: Once(1_700_000_500),
+        timezone: "UTC",
+        thread_mode: PerRun,
+        auto_archive_after_runs: None,
+        enabled: True,
+      ),
+    )
+  process.receive(sub, 50) |> should.equal(Error(Nil))
+  let assert Ok(Nil) =
+    schedule_registry.delete_schedule(reg, sch_after_unsub.id)
+
+  // Spawned subscriber is automatically pruned when its process exits (DOWN)
+  let ready = process.new_subject()
+  let _ =
+    process.spawn_unlinked(fn() {
+      let ephemeral_sub = process.new_subject()
+      let gate = process.new_subject()
+      schedule_registry.subscribe(reg, ephemeral_sub)
+      process.send(ready, gate)
+      let _ = process.receive(gate, 5000)
+      Nil
+    })
+  let assert Ok(gate) = process.receive(ready, 1000)
+  wait_until(40, fn() { schedule_registry.subscriber_count(reg) == 1 })
+  |> should.be_true
+  process.send(gate, Nil)
+  wait_until(40, fn() { schedule_registry.subscriber_count(reg) == 0 })
+  |> should.be_true
+}

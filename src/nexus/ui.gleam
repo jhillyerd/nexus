@@ -1140,6 +1140,10 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       turn_notice: None,
       read_only_reason: None,
     )
+  let schedule_events_eff = case auth.can_admin(flags.principal.role) {
+    True -> schedule_events_effect(flags.schedules)
+    False -> effect.none()
+  }
   let boot_schedule_eff = case
     initial_view,
     auth.can_admin(flags.principal.role)
@@ -1149,7 +1153,10 @@ pub fn init(flags: Flags) -> #(Model, Effect(Msg)) {
       |> effect.map(fn(m) { Settings(ui_settings.SchedulesMsg(m)) })
     _, _ -> effect.none()
   }
-  #(model, effect.batch([events_effect(), boot_schedule_eff]))
+  #(
+    model,
+    effect.batch([events_effect(), schedule_events_eff, boot_schedule_eff]),
+  )
 }
 
 /// Create the long-lived thread-event subscription. The fresh subject is
@@ -1164,6 +1171,25 @@ fn events_effect() -> Effect(Msg) {
       ThreadScoped(thread_id, visit, from_thread_event(kind))
     })
   })
+}
+
+/// Subscribe this runtime to live `schedule_registry` mutations and run
+/// transitions. The registry monitors the runtime process and prunes the
+/// subscription automatically when the WebSocket closes.
+fn schedule_events_effect(
+  schedules: Option(Subject(schedule_registry.Msg)),
+) -> Effect(Msg) {
+  case schedules {
+    None -> effect.none()
+    Some(reg) ->
+      server_component.select(fn(_dispatch, subject: Subject(Nil)) {
+        schedule_registry.subscribe(reg, subject)
+        process.new_selector()
+        |> process.select_map(subject, fn(_) {
+          Settings(ui_settings.SchedulesMsg(settings_schedules.RegistryChanged))
+        })
+      })
+  }
 }
 
 pub fn update(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
@@ -2127,6 +2153,13 @@ fn update_authorized(model: Model, msg: Msg) -> #(Model, Effect(Msg)) {
         )
       #(next, api_keys_effect(next))
     }
+
+    Settings(ui_settings.SchedulesMsg(settings_schedules.GoToBotsClicked)) ->
+      case auth.can_admin(model.principal.role) {
+        False -> #(model, effect.none())
+        True ->
+          update(model, Settings(ui_settings.TabSelected(ui_settings.BotsTab)))
+      }
 
     Settings(ui_settings.SchedulesMsg(sub_msg)) ->
       case auth.can_admin(model.principal.role) {
