@@ -1124,7 +1124,7 @@ fn inline_focus_js() -> String {
   <> "  var confirmReturnTarget = function (box) {\n"
   <> "    var saved = box.__nexusReturnFocus;\n"
   <> "    if (saved && saved.isConnected && !saved.disabled && isVisible(saved)) return saved;\n"
-  <> "    var row = box.closest('.bot-row, .provider-row, .thread-row, .user-row, .api-key-row, .account-sessions-actions, .mcp-oauth-connection, .skill-file-item');\n"
+  <> "    var row = box.closest('.bot-row, .provider-row, .thread-row, .user-row, .api-key-row, .account-sessions-actions, .mcp-oauth-connection, .skill-file-item, .schedule-row');\n"
   <> "    if (!row) return null;\n"
   <> "    if (box.getAttribute('data-confirm-return') === 'role') {\n"
   <> "      var roleSel = row.querySelector('.settings-row-actions select');\n"
@@ -1170,7 +1170,7 @@ fn inline_focus_js() -> String {
   <> "      var cOpen = !box.hidden && isVisible(box);\n"
   <> "      var cWasOpen = !!box.__nexusConfirmOpen;\n"
   <> "      box.__nexusConfirmOpen = cOpen;\n"
-  <> "      var cRow = box.closest('.bot-row, .provider-row, .thread-row, .user-row, .api-key-row, .account-sessions-actions, .mcp-oauth-connection, .skill-file-item');\n"
+  <> "      var cRow = box.closest('.bot-row, .provider-row, .thread-row, .user-row, .api-key-row, .account-sessions-actions, .mcp-oauth-connection, .skill-file-item, .schedule-row');\n"
   <> "      var cAe = root.activeElement;\n"
   <> "      if (cOpen && !cWasOpen) {\n"
   <> "        var cOurs =\n"
@@ -1290,7 +1290,7 @@ fn inline_focus_js() -> String {
   <> "    if (!box || box.hidden || !isVisible(box)) {\n"
   <> "      if (isTextInput(t)) return;\n"
   <> "      box = null;\n"
-  <> "      var row = t && t.closest ? t.closest('.bot-row, .provider-row, .thread-row, .user-row, .api-key-row, .account-sessions-actions, .mcp-oauth-connection, .skill-file-item') : null;\n"
+  <> "      var row = t && t.closest ? t.closest('.bot-row, .provider-row, .thread-row, .user-row, .api-key-row, .account-sessions-actions, .mcp-oauth-connection, .skill-file-item, .schedule-row') : null;\n"
   <> "      var rowBox = row ? row.querySelector('.confirm-delete:not([hidden])') : null;\n"
   <> "      if (rowBox && isVisible(rowBox)) {\n"
   <> "        box = rowBox;\n"
@@ -3105,21 +3105,43 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   background: var(--pico-primary-background);
   border-color: var(--pico-primary-border);
   color: var(--pico-primary-inverse); font-weight: 600; }
-#app #add-schedule.settings-add-btn:hover:not(:disabled) {
-  background: var(--pico-primary-hover-background);
-  border-color: var(--pico-primary-hover-border); }
+#app .schedule-row h3.provider-name { margin: 0; font-size: inherit; font-weight: 700;
+  line-height: inherit; color: inherit; }
 #app .schedule-row .project-badge { margin-left: 0; }
 #app .schedule-prompt { margin: 0; display: -webkit-box; -webkit-line-clamp: 2;
   -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-#app .schedule-runs { display: flex; flex-direction: column; gap: .4rem;
-  padding-top: .45rem;
+#app .schedule-footer { display: flex; flex-direction: column; gap: .4rem;
+  padding-top: .4rem;
   border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent); }
+#app .schedule-history-toggle { align-self: flex-start;
+  display: inline-flex; align-items: center; gap: .35rem;
+  margin: 0; padding: .2rem .5rem;
+  background: transparent;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  border-radius: var(--pico-border-radius);
+  font-size: var(--nexus-text-label); font-weight: 500;
+  color: var(--pico-muted-color); }
+@media (hover: hover) {
+  #app #add-schedule.settings-add-btn:hover:not(:disabled) {
+    background: var(--pico-primary-hover-background);
+    border-color: var(--pico-primary-hover-border); }
+  #app .schedule-history-toggle:hover:not(:disabled) {
+    color: var(--pico-color);
+    border-color: color-mix(in srgb, currentColor 32%, transparent);
+    background: color-mix(in srgb, currentColor 6%, transparent); }
+}
+#app .schedule-history-toggle[aria-expanded='true'] {
+  color: var(--pico-primary);
+  border-color: color-mix(in srgb, var(--pico-primary) 45%, transparent);
+  background: color-mix(in srgb, var(--pico-primary) 8%, transparent); }
+#app .schedule-runs { display: flex; flex-direction: column; gap: .4rem;
+  padding-top: .2rem; }
 #app .schedule-runs h4 { margin: 0; font-size: var(--nexus-text-label); font-weight: 600;
   text-transform: uppercase; letter-spacing: .07em; color: var(--pico-muted-color); }
 #app .schedule-runs p { margin: 0; }
 #app .schedule-runs-wrap { overflow-x: auto; max-width: 100%; }
 #app .schedule-runs-table { width: 100%; margin: 0; font-size: var(--nexus-text-meta);
-  border-collapse: collapse; }
+  border-collapse: collapse; font-variant-numeric: tabular-nums; }
 #app .schedule-runs-table th, #app .schedule-runs-table td {
   padding: .3rem .45rem; text-align: left; vertical-align: middle;
   border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent);
@@ -3929,6 +3951,9 @@ details.chip-group[open] > .chip-row { margin-top: .35rem; }
     min-width: 24px;
   }
   #app .skill-file-toggle {
+    min-height: 24px;
+  }
+  #app .schedule-history-toggle {
     min-height: 24px;
   }
 }

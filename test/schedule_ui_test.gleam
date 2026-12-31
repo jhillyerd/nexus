@@ -1,5 +1,6 @@
 import gleam/dict
 import gleam/erlang/process
+import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
 import gleeunit/should
@@ -8,8 +9,10 @@ import lustre/element
 import nexus/auth
 import nexus/bot
 import nexus/schedule.{
-  type Schedule, Cron, Failed, PerRun, Schedule, ScheduleRun, Scheduled,
+  type Schedule, Cron, Failed, Missed, Once, PerRun, Running, Schedule,
+  ScheduleRun, Scheduled, Skipped, Succeeded,
 }
+import nexus/store
 import nexus/thread
 import nexus/ui
 import nexus/ui/page
@@ -789,5 +792,618 @@ pub fn page_shell_passes_browser_timezone_test() {
   string.contains(html_str, "Intl.DateTimeFormat().resolvedOptions().timeZone")
   |> should.be_true
   string.contains(html_str, "bootUrl.searchParams.set('tz', tz)")
+  |> should.be_true
+}
+
+fn count_substring(haystack: String, needle: String) -> Int {
+  case string.split(haystack, needle) {
+    [] | [_] -> 0
+    parts -> list.length(parts) - 1
+  }
+}
+
+pub fn schedules_distill_card_controls_footer_aria_and_confirm_delete_test() {
+  let b = bot.Bot(..store_mock.fixture_bot(), id: "b1", name: "Ops")
+  let sch = fixture_schedule("sch1", "Daily check")
+
+  // Collapsed, unarmed state
+  let st_collapsed =
+    settings_schedules.State(
+      ..settings_schedules.initial(),
+      schedules: [sch],
+      loaded: True,
+    )
+  let html_collapsed =
+    settings_schedules.view(st_collapsed, [b], [], True) |> element.to_string
+
+  // .row-controls holds exactly 4 buttons and does NOT contain History
+  let assert Ok(#(_, after_controls)) =
+    string.split_once(html_collapsed, "<div class=\"row-controls\">")
+  let assert Ok(#(controls_html, _)) =
+    string.split_once(after_controls, "</div>")
+  count_substring(controls_html, "<button") |> should.equal(4)
+  string.contains(controls_html, "History") |> should.be_false
+
+  // Schedule-scoped aria-labels on every row control
+  string.contains(controls_html, "aria-label=\"Disable schedule Daily check\"")
+  |> should.be_true
+  string.contains(controls_html, "aria-label=\"Run now: Daily check\"")
+  |> should.be_true
+  string.contains(controls_html, "aria-label=\"Edit schedule Daily check\"")
+  |> should.be_true
+  string.contains(controls_html, "aria-label=\"Delete schedule Daily check\"")
+  |> should.be_true
+
+  // History toggle lives in .schedule-footer with aria-expanded="false" and aria-controls
+  let assert Ok(#(_, footer_html)) =
+    string.split_once(html_collapsed, "<div class=\"schedule-footer\">")
+  string.contains(footer_html, "class=\"schedule-history-toggle\"")
+  |> should.be_true
+  string.contains(footer_html, "aria-expanded=\"false\"") |> should.be_true
+  string.contains(footer_html, "aria-controls=\"schedule-runs-sch1\"")
+  |> should.be_true
+  string.contains(footer_html, "aria-label=\"History for Daily check\"")
+  |> should.be_true
+  // Collapsed runs container stays mounted with hidden so aria-controls always resolves
+  string.contains(
+    footer_html,
+    "<div class=\"schedule-runs\" hidden id=\"schedule-runs-sch1\"></div>",
+  )
+  |> should.be_true
+
+  // Always-mounted .confirm-delete carries role="status", aria-live="polite",
+  // hidden when unarmed, clear impact copy, schedule-scoped aria-labels, and
+  // data-confirm-cancel for inline_focus_js.
+  string.contains(
+    html_collapsed,
+    "aria-live=\"polite\" class=\"confirm-delete\" hidden role=\"status\"",
+  )
+  |> should.be_true
+  string.contains(
+    html_collapsed,
+    "Delete &quot;Daily check&quot;? Run history will be removed; existing threads are kept.",
+  )
+  |> should.be_true
+  string.contains(html_collapsed, "aria-label=\"Confirm delete Daily check\"")
+  |> should.be_true
+  string.contains(html_collapsed, "aria-label=\"Cancel deleting Daily check\"")
+  |> should.be_true
+  string.contains(html_collapsed, "data-confirm-cancel") |> should.be_true
+
+  // Expanded + armed delete + disabled schedule checks
+  let sch_paused = Schedule(..sch, enabled: False)
+  let st_expanded_armed =
+    settings_schedules.State(
+      ..st_collapsed,
+      schedules: [sch_paused],
+      expanded_id: Some("sch1"),
+      confirm_delete: Some("sch1"),
+    )
+  let html_expanded =
+    settings_schedules.view(st_expanded_armed, [b], [], True)
+    |> element.to_string
+  string.contains(html_expanded, "aria-label=\"Enable schedule Daily check\"")
+  |> should.be_true
+  string.contains(html_expanded, "aria-expanded=\"true\"") |> should.be_true
+  string.contains(html_expanded, "aria-label=\"Hide history for Daily check\"")
+  |> should.be_true
+  string.contains(
+    html_expanded,
+    "<div class=\"schedule-runs\" id=\"schedule-runs-sch1\">",
+  )
+  |> should.be_true
+  // Armed confirm-delete is no longer hidden
+  string.contains(
+    html_expanded,
+    "aria-live=\"polite\" class=\"confirm-delete\" role=\"status\"",
+  )
+  |> should.be_true
+
+  // Page shell wires .schedule-row into inline_focus_js and ships footer CSS
+  let doc = page.html()
+  string.contains(doc, ".skill-file-item, .schedule-row") |> should.be_true
+  string.contains(doc, "#app .schedule-footer {") |> should.be_true
+  string.contains(doc, "#app .schedule-history-toggle {") |> should.be_true
+}
+
+pub fn schedules_clarify_configured_timezone_stamps_and_fallback_test() {
+  let mock = store_mock.start()
+  let base_seam = store_mock.seam(mock)
+  let b = bot.Bot(..store_mock.fixture_bot(), id: "b1", name: "Ops")
+
+  // 2026-05-02 14:00:00 UTC -> 2026-05-02 10:00 in America/New_York (EDT, UTC-4)
+  let once_epoch = schedule.utc_to_epoch(2026, 5, 2, 14, 0)
+  // 2026-05-03 13:30:00 UTC -> 2026-05-03 09:30 in America/New_York
+  let next_epoch = schedule.utc_to_epoch(2026, 5, 3, 13, 30)
+  // 2026-05-01 12:15:00 UTC -> 2026-05-01 08:15 in America/New_York
+  let last_epoch = schedule.utc_to_epoch(2026, 5, 1, 12, 15)
+
+  let ny_seam =
+    store.Store(..base_seam, tz_local_parts: fn(epoch_s, tz) {
+      case tz {
+        "America/New_York" -> Ok(schedule.epoch_to_utc(epoch_s - 4 * 3600))
+        _ -> Ok(schedule.epoch_to_utc(epoch_s))
+      }
+    })
+
+  let sch_once =
+    Schedule(
+      ..fixture_schedule("sch-once", "Release cut"),
+      trigger: Once(once_epoch),
+      timezone: "America/New_York",
+      next_run_at: Some(next_epoch),
+      last_run_at: Some(last_epoch),
+    )
+
+  let #(st_loaded, load_eff, _) =
+    settings_schedules.update(
+      settings_schedules.initial(),
+      settings_schedules.Loaded(
+        Ok(#([sch_once], ["America/New_York", "UTC"], [])),
+      ),
+      None,
+      ny_seam,
+      [b],
+      "America/New_York",
+      True,
+    )
+  // Timezone formatting runs asynchronously via effect rather than blocking update
+  { load_eff == effect.none() } |> should.be_false
+  let resolved =
+    settings_schedules.resolve_stamps(
+      [
+        #(once_epoch, "America/New_York"),
+        #(next_epoch, "America/New_York"),
+        #(last_epoch, "America/New_York"),
+      ],
+      ny_seam,
+    )
+  let #(st_formatted, _, _) =
+    settings_schedules.update(
+      st_loaded,
+      settings_schedules.StampsFormatted(resolved),
+      None,
+      ny_seam,
+      [b],
+      "America/New_York",
+      True,
+    )
+
+  // Expand history and load a run to verify <time class="ts"> without data-epoch
+  let run =
+    ScheduleRun(
+      id: "sr-ny",
+      schedule_id: "sch-once",
+      thread_id: None,
+      trigger: Scheduled,
+      status: Failed,
+      scheduled_at: last_epoch,
+      started_at: last_epoch,
+      finished_at: Some(last_epoch + 12),
+      error: None,
+    )
+  let st_expanded =
+    settings_schedules.State(..st_formatted, expanded_id: Some("sch-once"))
+  let #(st_with_runs, _, _) =
+    settings_schedules.update(
+      st_expanded,
+      settings_schedules.RunsLoaded("sch-once", Ok([run])),
+      None,
+      ny_seam,
+      [b],
+      "America/New_York",
+      True,
+    )
+
+  let html_ny =
+    settings_schedules.view(st_with_runs, [b], [], True) |> element.to_string
+
+  // Configured timezone stamps — never contradictory "UTC (America/New_York)"
+  string.contains(html_ny, "Once at 2026-05-02 10:00 (America/New_York)")
+  |> should.be_true
+  string.contains(html_ny, " · Next: 2026-05-03 09:30") |> should.be_true
+  string.contains(html_ny, " · Last: 2026-05-01 08:15") |> should.be_true
+  string.contains(html_ny, "UTC (America/New_York)") |> should.be_false
+  string.contains(html_ny, "class=\"provider-sub mono-meta\"") |> should.be_true
+
+  // Run history Started cell uses <time class="ts" datetime=...> WITHOUT data-epoch
+  // so timestamps_js does not overwrite the schedule-timezone wall-clock string
+  string.contains(html_ny, "<time class=\"ts\"") |> should.be_true
+  string.contains(html_ny, "data-epoch=") |> should.be_false
+  string.contains(html_ny, "2026-05-01 08:15 (America/New_York)")
+  |> should.be_true
+
+  // Error fallback when tz_local_parts fails: clean UTC without contradictory (<LocalTZ>)
+  let err_seam =
+    store.Store(..base_seam, tz_local_parts: fn(_, _) {
+      Error("timezone lookup failed")
+    })
+  let #(st_fallback, _, _) =
+    settings_schedules.update(
+      settings_schedules.initial(),
+      settings_schedules.Loaded(
+        Ok(#([sch_once], ["America/New_York", "UTC"], [])),
+      ),
+      None,
+      err_seam,
+      [b],
+      "America/New_York",
+      True,
+    )
+  let html_fb =
+    settings_schedules.view(st_fallback, [b], [], True) |> element.to_string
+  string.contains(html_fb, "Once at 2026-05-02 14:00 UTC") |> should.be_true
+  string.contains(html_fb, "UTC (America/New_York)") |> should.be_false
+  string.contains(html_fb, " · Next: 2026-05-03 13:30 UTC") |> should.be_true
+  string.contains(html_fb, " · Last: 2026-05-01 12:15 UTC") |> should.be_true
+}
+
+pub fn schedules_clarify_auto_disabled_vs_paused_and_recovery_guidance_test() {
+  let b = bot.Bot(..store_mock.fixture_bot(), id: "b1", name: "Ops")
+
+  let sch_auto =
+    Schedule(
+      ..fixture_schedule("sch-auto", "Flaky job"),
+      enabled: False,
+      disabled_reason: Some("5 consecutive failures"),
+    )
+  let sch_paused =
+    Schedule(
+      ..fixture_schedule("sch-paused", "Manual pause"),
+      enabled: False,
+      disabled_reason: None,
+    )
+
+  let st_auto =
+    settings_schedules.State(
+      ..settings_schedules.initial(),
+      schedules: [sch_auto],
+      loaded: True,
+    )
+  let html_auto =
+    settings_schedules.view(st_auto, [b], [], True) |> element.to_string
+
+  // Auto-disabled renders .badge.err "Auto-disabled", NOT "Paused"
+  string.contains(html_auto, "<span class=\"badge err\">Auto-disabled</span>")
+  |> should.be_true
+  string.contains(html_auto, ">Paused<") |> should.be_false
+  // Actionable recovery guidance appended in the alert banner
+  string.contains(
+    html_auto,
+    "Auto-disabled: 5 consecutive failures. Fix the issue, then click Enable to resume.",
+  )
+  |> should.be_true
+
+  // Manually disabled schedule keeps "Paused" in a normal .badge
+  let st_paused =
+    settings_schedules.State(
+      ..settings_schedules.initial(),
+      schedules: [sch_paused],
+      loaded: True,
+    )
+  let html_paused =
+    settings_schedules.view(st_paused, [b], [], True) |> element.to_string
+  string.contains(html_paused, "<span class=\"badge\">Paused</span>")
+  |> should.be_true
+  string.contains(html_paused, "Auto-disabled") |> should.be_false
+}
+
+pub fn schedules_clarify_deleted_bot_card_badge_and_edit_validation_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  let b1 = bot.Bot(..store_mock.fixture_bot(), id: "b1", name: "Ops")
+  let b2 = bot.Bot(..store_mock.fixture_bot(), id: "b2", name: "Dev")
+
+  let sch_orphan =
+    Schedule(
+      ..fixture_schedule("sch-orphan", "Orphan job"),
+      bot_id: "bot-deleted-99",
+    )
+
+  // Card renders .badge.err "Missing bot (<id>)" instead of bare UUID
+  let st_list =
+    settings_schedules.State(
+      ..settings_schedules.initial(),
+      schedules: [sch_orphan],
+      loaded: True,
+    )
+  let html_card =
+    settings_schedules.view(st_list, [b1, b2], [], True) |> element.to_string
+  string.contains(
+    html_card,
+    "<span class=\"badge err\">Missing bot (bot-deleted-99)</span>",
+  )
+  |> should.be_true
+  string.contains(html_card, "<span class=\"badge\">bot-deleted-99</span>")
+  |> should.be_false
+
+  // Opening Edit form keeps the missing bot selected as a disabled placeholder
+  let #(st_edit, _, _) =
+    settings_schedules.update(
+      st_list,
+      settings_schedules.OpenEditForm(sch_orphan),
+      None,
+      seam,
+      [b1, b2],
+      "UTC",
+      True,
+    )
+  let assert Some(form_edit) = st_edit.form
+  form_edit.bot_id |> should.equal("bot-deleted-99")
+
+  let html_edit =
+    render_settings(
+      ui_settings.State(
+        ..ui_settings.init(),
+        tab: ui_settings.SchedulesTab,
+        schedules: st_edit,
+      ),
+      [b1, b2],
+    )
+  string.contains(
+    html_edit,
+    "Missing bot (bot-deleted-99) — select a replacement",
+  )
+  |> should.be_true
+  string.contains(html_edit, "disabled selected value=\"bot-deleted-99\"")
+  |> should.be_true
+  // First valid bot is NOT silently selected
+  string.contains(html_edit, "selected value=\"b1\"") |> should.be_false
+
+  // Submitting without choosing a replacement bot is refused with BotField error
+  let #(st_refused, eff_refused, _) =
+    settings_schedules.update(
+      st_edit,
+      settings_schedules.FormSubmitted,
+      None,
+      seam,
+      [b1, b2],
+      "UTC",
+      True,
+    )
+  eff_refused |> should.equal(effect.none())
+  let assert Some(form_refused) = st_refused.form
+  dict.get(form_refused.field_errors, settings_schedules.BotField)
+  |> should.equal(Ok("Selected bot no longer exists. Choose a replacement bot."))
+
+  // Picking a valid replacement bot clears the error and removes the placeholder
+  let #(st_fixed, _, _) =
+    settings_schedules.update(
+      st_refused,
+      settings_schedules.FormBotChanged("b2"),
+      None,
+      seam,
+      [b1, b2],
+      "UTC",
+      True,
+    )
+  let assert Some(form_fixed) = st_fixed.form
+  dict.has_key(form_fixed.field_errors, settings_schedules.BotField)
+  |> should.be_false
+  let html_fixed =
+    render_settings(
+      ui_settings.State(
+        ..ui_settings.init(),
+        tab: ui_settings.SchedulesTab,
+        schedules: st_fixed,
+      ),
+      [b1, b2],
+    )
+  string.contains(html_fixed, "Missing bot (bot-deleted-99)") |> should.be_false
+  string.contains(html_fixed, "selected value=\"b2\"") |> should.be_true
+}
+
+pub fn schedules_polish_heading_table_a11y_notices_and_css_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  let b = bot.Bot(..store_mock.fixture_bot(), id: "b1", name: "Ops")
+  let sch = fixture_schedule("sch1", "Nightly backup")
+
+  let runs = [
+    ScheduleRun(
+      id: "sr-ok",
+      schedule_id: "sch1",
+      thread_id: Some("t1"),
+      trigger: Scheduled,
+      status: Succeeded,
+      scheduled_at: 1000,
+      started_at: 1000,
+      finished_at: Some(1004),
+      error: None,
+    ),
+    ScheduleRun(
+      id: "sr-fail",
+      schedule_id: "sch1",
+      thread_id: None,
+      trigger: Scheduled,
+      status: Failed,
+      scheduled_at: 1100,
+      started_at: 1100,
+      finished_at: Some(1102),
+      error: Some("provider timeout"),
+    ),
+    ScheduleRun(
+      id: "sr-run",
+      schedule_id: "sch1",
+      thread_id: None,
+      trigger: Scheduled,
+      status: Running,
+      scheduled_at: 1200,
+      started_at: 1200,
+      finished_at: None,
+      error: None,
+    ),
+    ScheduleRun(
+      id: "sr-miss",
+      schedule_id: "sch1",
+      thread_id: None,
+      trigger: Scheduled,
+      status: Missed,
+      scheduled_at: 1300,
+      started_at: 1300,
+      finished_at: Some(1300),
+      error: None,
+    ),
+    ScheduleRun(
+      id: "sr-skip",
+      schedule_id: "sch1",
+      thread_id: None,
+      trigger: Scheduled,
+      status: Skipped,
+      scheduled_at: 1400,
+      started_at: 1400,
+      finished_at: Some(1400),
+      error: Some("already running"),
+    ),
+  ]
+
+  let st =
+    settings_schedules.State(
+      ..settings_schedules.initial(),
+      schedules: [sch],
+      loaded: True,
+      expanded_id: Some("sch1"),
+      runs: dict.from_list([#("sch1", runs)]),
+    )
+  let html_str = settings_schedules.view(st, [b], [], True) |> element.to_string
+
+  // F14: card title is <h3> so heading hierarchy is <h2> -> <h3> -> <h4>
+  string.contains(html_str, "<h3 class=\"provider-name\">Nightly backup</h3>")
+  |> should.be_true
+  string.contains(html_str, "<h4>Recent runs</h4>") |> should.be_true
+
+  // F18: runs table carries aria-label and scope="col" on all 5 headers
+  string.contains(
+    html_str,
+    "<table aria-label=\"Recent runs\" class=\"schedule-runs-table\">",
+  )
+  |> should.be_true
+  count_substring(html_str, "<th scope=\"col\">") |> should.equal(5)
+
+  // Semantic text-paired status badges in runs table
+  string.contains(html_str, "<span class=\"badge ok\">succeeded</span>")
+  |> should.be_true
+  string.contains(html_str, "<span class=\"badge err\">failed</span>")
+  |> should.be_true
+  string.contains(html_str, "<span class=\"badge warn\">running</span>")
+  |> should.be_true
+  string.contains(html_str, "<span class=\"badge warn\">missed</span>")
+  |> should.be_true
+  string.contains(html_str, "<span class=\"badge\">skipped</span>")
+  |> should.be_true
+
+  // F17: RunNowDone and Deleted notices include the schedule name (with clean fallback)
+  let st_trigger =
+    settings_schedules.State(
+      ..st,
+      pending_ops: dict.from_list([
+        #(settings_schedules.TriggeringSchedule("sch1"), 1),
+      ]),
+      pending_op_gen: 1,
+    )
+  let assert [first_run, ..] = runs
+  let #(st_ran, _, _) =
+    settings_schedules.update(
+      st_trigger,
+      settings_schedules.RunNowDone(1, "sch1", Ok(first_run)),
+      None,
+      seam,
+      [b],
+      "UTC",
+      True,
+    )
+  st_ran.status |> should.equal(Some("Triggered run for \"Nightly backup\"."))
+
+  let st_trigger_skip =
+    settings_schedules.State(
+      ..st,
+      pending_ops: dict.from_list([
+        #(settings_schedules.TriggeringSchedule("sch1"), 2),
+      ]),
+      pending_op_gen: 2,
+    )
+  let skip_run =
+    ScheduleRun(
+      id: "sr-skip-2",
+      schedule_id: "sch1",
+      thread_id: None,
+      trigger: Scheduled,
+      status: Skipped,
+      scheduled_at: 1500,
+      started_at: 1500,
+      finished_at: Some(1500),
+      error: Some("already running"),
+    )
+  let #(st_skipped, _, _) =
+    settings_schedules.update(
+      st_trigger_skip,
+      settings_schedules.RunNowDone(2, "sch1", Ok(skip_run)),
+      None,
+      seam,
+      [b],
+      "UTC",
+      True,
+    )
+  st_skipped.status
+  |> should.equal(Some("Skipped run for \"Nightly backup\": already running"))
+
+  let st_del =
+    settings_schedules.State(
+      ..st,
+      pending_ops: dict.from_list([
+        #(settings_schedules.DeletingSchedule("sch1"), 3),
+      ]),
+      pending_op_gen: 3,
+    )
+  let #(st_deleted, _, _) =
+    settings_schedules.update(
+      st_del,
+      settings_schedules.Deleted(3, "sch1", Ok(Nil)),
+      None,
+      seam,
+      [b],
+      "UTC",
+      True,
+    )
+  st_deleted.status
+  |> should.equal(Some("Deleted schedule \"Nightly backup\"."))
+
+  // Fallback when schedule id is not in state.schedules
+  let st_del_unknown =
+    settings_schedules.State(
+      ..settings_schedules.initial(),
+      pending_ops: dict.from_list([
+        #(settings_schedules.DeletingSchedule("sch-missing"), 4),
+      ]),
+      pending_op_gen: 4,
+    )
+  let #(st_deleted_fb, _, _) =
+    settings_schedules.update(
+      st_del_unknown,
+      settings_schedules.Deleted(4, "sch-missing", Ok(Nil)),
+      None,
+      seam,
+      [b],
+      "UTC",
+      True,
+    )
+  st_deleted_fb.status |> should.equal(Some("Deleted schedule."))
+
+  // CSS polish: h3.provider-name reset, hover-gated schedule hover rules,
+  // tabular-nums on runs table, and fine-pointer 24px target floor
+  let doc = page.html()
+  string.contains(doc, "#app .schedule-row h3.provider-name {")
+  |> should.be_true
+  string.contains(
+    doc,
+    "@media (hover: hover) {\n  #app #add-schedule.settings-add-btn:hover:not(:disabled)",
+  )
+  |> should.be_true
+  string.contains(
+    doc,
+    "border-collapse: collapse; font-variant-numeric: tabular-nums;",
+  )
+  |> should.be_true
+  string.contains(doc, "#app .schedule-history-toggle {\n    min-height: 24px;")
   |> should.be_true
 }
