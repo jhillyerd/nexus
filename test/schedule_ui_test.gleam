@@ -1,5 +1,6 @@
 import gleam/dict
 import gleam/erlang/process
+import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
@@ -9,8 +10,9 @@ import lustre/element
 import nexus/auth
 import nexus/bot
 import nexus/schedule.{
-  type Schedule, Cron, Failed, PerRun, Schedule, ScheduleRun, Scheduled,
+  type Schedule, Cron, Failed, Once, PerRun, Schedule, ScheduleRun, Scheduled,
 }
+import nexus/store
 import nexus/thread
 import nexus/ui
 import nexus/ui/page
@@ -897,4 +899,270 @@ pub fn schedules_distill_card_controls_footer_aria_and_confirm_delete_test() {
   string.contains(doc, ".skill-file-item, .schedule-row") |> should.be_true
   string.contains(doc, "#app .schedule-footer {") |> should.be_true
   string.contains(doc, "#app .schedule-history-toggle {") |> should.be_true
+}
+
+pub fn schedules_clarify_configured_timezone_stamps_and_fallback_test() {
+  let mock = store_mock.start()
+  let base_seam = store_mock.seam(mock)
+  let b = bot.Bot(..store_mock.fixture_bot(), id: "b1", name: "Ops")
+
+  // 2026-05-02 14:00:00 UTC -> 2026-05-02 10:00 in America/New_York (EDT, UTC-4)
+  let once_epoch = schedule.utc_to_epoch(2026, 5, 2, 14, 0)
+  // 2026-05-03 13:30:00 UTC -> 2026-05-03 09:30 in America/New_York
+  let next_epoch = schedule.utc_to_epoch(2026, 5, 3, 13, 30)
+  // 2026-05-01 12:15:00 UTC -> 2026-05-01 08:15 in America/New_York
+  let last_epoch = schedule.utc_to_epoch(2026, 5, 1, 12, 15)
+
+  let ny_seam =
+    store.Store(..base_seam, tz_local_parts: fn(epoch_s, tz) {
+      case tz {
+        "America/New_York" -> Ok(schedule.epoch_to_utc(epoch_s - 4 * 3600))
+        _ -> Ok(schedule.epoch_to_utc(epoch_s))
+      }
+    })
+
+  let sch_once =
+    Schedule(
+      ..fixture_schedule("sch-once", "Release cut"),
+      trigger: Once(once_epoch),
+      timezone: "America/New_York",
+      next_run_at: Some(next_epoch),
+      last_run_at: Some(last_epoch),
+    )
+
+  let #(st_loaded, _, _) =
+    settings_schedules.update(
+      settings_schedules.initial(),
+      settings_schedules.Loaded(
+        Ok(#([sch_once], ["America/New_York", "UTC"], [])),
+      ),
+      None,
+      ny_seam,
+      [b],
+      "America/New_York",
+      True,
+    )
+
+  // Expand history and load a run to verify <time class="ts"> in Started column
+  let run =
+    ScheduleRun(
+      id: "sr-ny",
+      schedule_id: "sch-once",
+      thread_id: None,
+      trigger: Scheduled,
+      status: Failed,
+      scheduled_at: last_epoch,
+      started_at: last_epoch,
+      finished_at: Some(last_epoch + 12),
+      error: None,
+    )
+  let st_expanded =
+    settings_schedules.State(..st_loaded, expanded_id: Some("sch-once"))
+  let #(st_with_runs, _, _) =
+    settings_schedules.update(
+      st_expanded,
+      settings_schedules.RunsLoaded("sch-once", Ok([run])),
+      None,
+      ny_seam,
+      [b],
+      "America/New_York",
+      True,
+    )
+
+  let html_ny =
+    settings_schedules.view(st_with_runs, [b], [], True) |> element.to_string
+
+  // Configured timezone stamps — never contradictory "UTC (America/New_York)"
+  string.contains(html_ny, "Once at 2026-05-02 10:00 (America/New_York)")
+  |> should.be_true
+  string.contains(html_ny, " · Next: 2026-05-03 09:30") |> should.be_true
+  string.contains(html_ny, " · Last: 2026-05-01 08:15") |> should.be_true
+  string.contains(html_ny, "UTC (America/New_York)") |> should.be_false
+  string.contains(html_ny, "class=\"provider-sub mono-meta\"") |> should.be_true
+
+  // Run history Started cell uses <time class="ts" ... data-epoch=...> inside .mono-meta
+  string.contains(html_ny, "<time class=\"ts\"") |> should.be_true
+  string.contains(html_ny, "data-epoch=\"" <> int.to_string(last_epoch) <> "\"")
+  |> should.be_true
+  string.contains(html_ny, "2026-05-01 08:15 (America/New_York)")
+  |> should.be_true
+
+  // Error fallback when tz_local_parts fails: clean UTC without contradictory (<LocalTZ>)
+  let err_seam =
+    store.Store(..base_seam, tz_local_parts: fn(_, _) {
+      Error("timezone lookup failed")
+    })
+  let #(st_fallback, _, _) =
+    settings_schedules.update(
+      settings_schedules.initial(),
+      settings_schedules.Loaded(
+        Ok(#([sch_once], ["America/New_York", "UTC"], [])),
+      ),
+      None,
+      err_seam,
+      [b],
+      "America/New_York",
+      True,
+    )
+  let html_fb =
+    settings_schedules.view(st_fallback, [b], [], True) |> element.to_string
+  string.contains(html_fb, "Once at 2026-05-02 14:00 UTC") |> should.be_true
+  string.contains(html_fb, "UTC (America/New_York)") |> should.be_false
+  string.contains(html_fb, " · Next: 2026-05-03 13:30 UTC") |> should.be_true
+  string.contains(html_fb, " · Last: 2026-05-01 12:15 UTC") |> should.be_true
+}
+
+pub fn schedules_clarify_auto_disabled_vs_paused_and_recovery_guidance_test() {
+  let b = bot.Bot(..store_mock.fixture_bot(), id: "b1", name: "Ops")
+
+  let sch_auto =
+    Schedule(
+      ..fixture_schedule("sch-auto", "Flaky job"),
+      enabled: False,
+      disabled_reason: Some("5 consecutive failures"),
+    )
+  let sch_paused =
+    Schedule(
+      ..fixture_schedule("sch-paused", "Manual pause"),
+      enabled: False,
+      disabled_reason: None,
+    )
+
+  let st_auto =
+    settings_schedules.State(
+      ..settings_schedules.initial(),
+      schedules: [sch_auto],
+      loaded: True,
+    )
+  let html_auto =
+    settings_schedules.view(st_auto, [b], [], True) |> element.to_string
+
+  // Auto-disabled renders .badge.err "Auto-disabled", NOT "Paused"
+  string.contains(html_auto, "<span class=\"badge err\">Auto-disabled</span>")
+  |> should.be_true
+  string.contains(html_auto, ">Paused<") |> should.be_false
+  // Actionable recovery guidance appended in the alert banner
+  string.contains(
+    html_auto,
+    "Auto-disabled: 5 consecutive failures. Fix the issue, then click Enable to resume.",
+  )
+  |> should.be_true
+
+  // Manually disabled schedule keeps "Paused" in a normal .badge
+  let st_paused =
+    settings_schedules.State(
+      ..settings_schedules.initial(),
+      schedules: [sch_paused],
+      loaded: True,
+    )
+  let html_paused =
+    settings_schedules.view(st_paused, [b], [], True) |> element.to_string
+  string.contains(html_paused, "<span class=\"badge\">Paused</span>")
+  |> should.be_true
+  string.contains(html_paused, "Auto-disabled") |> should.be_false
+}
+
+pub fn schedules_clarify_deleted_bot_card_badge_and_edit_validation_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  let b1 = bot.Bot(..store_mock.fixture_bot(), id: "b1", name: "Ops")
+  let b2 = bot.Bot(..store_mock.fixture_bot(), id: "b2", name: "Dev")
+
+  let sch_orphan =
+    Schedule(
+      ..fixture_schedule("sch-orphan", "Orphan job"),
+      bot_id: "bot-deleted-99",
+    )
+
+  // Card renders .badge.err "Missing bot (<id>)" instead of bare UUID
+  let st_list =
+    settings_schedules.State(
+      ..settings_schedules.initial(),
+      schedules: [sch_orphan],
+      loaded: True,
+    )
+  let html_card =
+    settings_schedules.view(st_list, [b1, b2], [], True) |> element.to_string
+  string.contains(
+    html_card,
+    "<span class=\"badge err\">Missing bot (bot-deleted-99)</span>",
+  )
+  |> should.be_true
+  string.contains(html_card, "<span class=\"badge\">bot-deleted-99</span>")
+  |> should.be_false
+
+  // Opening Edit form keeps the missing bot selected as a disabled placeholder
+  let #(st_edit, _, _) =
+    settings_schedules.update(
+      st_list,
+      settings_schedules.OpenEditForm(sch_orphan),
+      None,
+      seam,
+      [b1, b2],
+      "UTC",
+      True,
+    )
+  let assert Some(form_edit) = st_edit.form
+  form_edit.bot_id |> should.equal("bot-deleted-99")
+
+  let html_edit =
+    render_settings(
+      ui_settings.State(
+        ..ui_settings.init(),
+        tab: ui_settings.SchedulesTab,
+        schedules: st_edit,
+      ),
+      [b1, b2],
+    )
+  string.contains(
+    html_edit,
+    "Missing bot (bot-deleted-99) — select a replacement",
+  )
+  |> should.be_true
+  string.contains(html_edit, "disabled selected value=\"bot-deleted-99\"")
+  |> should.be_true
+  // First valid bot is NOT silently selected
+  string.contains(html_edit, "selected value=\"b1\"") |> should.be_false
+
+  // Submitting without choosing a replacement bot is refused with BotField error
+  let #(st_refused, eff_refused, _) =
+    settings_schedules.update(
+      st_edit,
+      settings_schedules.FormSubmitted,
+      None,
+      seam,
+      [b1, b2],
+      "UTC",
+      True,
+    )
+  eff_refused |> should.equal(effect.none())
+  let assert Some(form_refused) = st_refused.form
+  dict.get(form_refused.field_errors, settings_schedules.BotField)
+  |> should.equal(Ok("Selected bot no longer exists. Choose a replacement bot."))
+
+  // Picking a valid replacement bot clears the error and removes the placeholder
+  let #(st_fixed, _, _) =
+    settings_schedules.update(
+      st_refused,
+      settings_schedules.FormBotChanged("b2"),
+      None,
+      seam,
+      [b1, b2],
+      "UTC",
+      True,
+    )
+  let assert Some(form_fixed) = st_fixed.form
+  dict.has_key(form_fixed.field_errors, settings_schedules.BotField)
+  |> should.be_false
+  let html_fixed =
+    render_settings(
+      ui_settings.State(
+        ..ui_settings.init(),
+        tab: ui_settings.SchedulesTab,
+        schedules: st_fixed,
+      ),
+      [b1, b2],
+    )
+  string.contains(html_fixed, "Missing bot (bot-deleted-99)") |> should.be_false
+  string.contains(html_fixed, "selected value=\"b2\"") |> should.be_true
 }

@@ -130,6 +130,7 @@ pub type State {
     poll_gen: Int,
     expanded_id: Option(String),
     runs: Dict(String, List(ScheduleRun)),
+    formatted_stamps: Dict(#(Int, String), String),
     form: Option(ScheduleForm),
     confirm_delete: Option(String),
     pending_ops: Dict(PendingOp, Int),
@@ -151,6 +152,7 @@ pub fn initial() -> State {
     poll_gen: 0,
     expanded_id: None,
     runs: dict.new(),
+    formatted_stamps: dict.new(),
     form: None,
     confirm_delete: None,
     pending_ops: dict.new(),
@@ -270,6 +272,13 @@ pub fn update(
           }
         None -> effect.none()
       }
+      let next_stamps =
+        build_formatted_stamps(
+          items,
+          state.runs,
+          state.formatted_stamps,
+          persistence,
+        )
       #(
         State(
           ..state,
@@ -284,6 +293,7 @@ pub fn update(
           },
           active_ids: active,
           poll_gen: next_poll_gen,
+          formatted_stamps: next_stamps,
         ),
         effect.batch([poll_eff, runs_eff]),
         None,
@@ -582,7 +592,7 @@ pub fn update(
       {
         True, _, _ | _, None, _ -> #(state, effect.none(), None)
         False, Some(form), maybe_reg ->
-          case validate_form_submission(form, persistence) {
+          case validate_form_submission(form, bots, persistence) {
             Error(field_errs) -> #(
               map_form(state, fn(f) {
                 ScheduleForm(..f, field_errors: field_errs, form_error: None)
@@ -893,11 +903,28 @@ pub fn update(
         )
       }
 
-    RunsLoaded(id, Ok(runs)) -> #(
-      State(..state, runs: dict.insert(state.runs, id, runs)),
-      effect.none(),
-      None,
-    )
+    RunsLoaded(id, Ok(runs)) -> {
+      let next_stamps = case list.find(state.schedules, fn(s) { s.id == id }) {
+        Ok(sch) ->
+          insert_run_stamps(
+            state.formatted_stamps,
+            state.formatted_stamps,
+            runs,
+            sch.timezone,
+            persistence,
+          )
+        Error(_) -> state.formatted_stamps
+      }
+      #(
+        State(
+          ..state,
+          runs: dict.insert(state.runs, id, runs),
+          formatted_stamps: next_stamps,
+        ),
+        effect.none(),
+        None,
+      )
+    }
 
     RunsLoaded(_id, Error(err)) -> #(
       State(..state, error: Some("could not load run history: " <> err)),
@@ -1146,18 +1173,28 @@ fn view_schedule_row(
   let is_triggering =
     dict.has_key(state.pending_ops, TriggeringSchedule(sch.id))
   let is_deleting = dict.has_key(state.pending_ops, DeletingSchedule(sch.id))
-  let bot_label = case list.find(bots, fn(b) { b.id == sch.bot_id }) {
-    Ok(b) -> b.name
-    Error(_) -> sch.bot_id
+  let #(bot_class, bot_label) = case
+    list.find(bots, fn(b) { b.id == sch.bot_id })
+  {
+    Ok(b) -> #("badge", b.name)
+    Error(_) -> #("badge err", "Missing bot (" <> sch.bot_id <> ")")
   }
   let trigger_summary = case sch.trigger {
     Cron(expr) -> expr <> " (" <> sch.timezone <> ")"
     Once(ts) ->
-      "Once at " <> format_utc_stamp(ts) <> " (" <> sch.timezone <> ")"
+      case dict.get(state.formatted_stamps, #(ts, sch.timezone)) {
+        Ok(local_str) -> "Once at " <> local_str <> " (" <> sch.timezone <> ")"
+        Error(_) -> "Once at " <> format_utc_stamp(ts)
+      }
   }
   let mode_label = case sch.thread_mode {
     PerRun -> "Per run"
     Persistent -> "Persistent"
+  }
+  let #(status_class, status_label) = case sch.enabled, sch.disabled_reason {
+    _, Some(_) -> #("badge err", "Auto-disabled")
+    True, None -> #("badge ok", "Enabled")
+    False, None -> #("badge", "Paused")
   }
   html.div(
     [
@@ -1168,7 +1205,7 @@ fn view_schedule_row(
       html.div([attr.class("provider-main")], [
         html.div([attr.class("provider-head")], [
           html.strong([attr.class("provider-name")], [html.text(sch.name)]),
-          html.span([attr.class("badge")], [html.text(bot_label)]),
+          html.span([attr.class(bot_class)], [html.text(bot_label)]),
           case sch.project_slug {
             Some(slug) -> {
               let proj_name = case
@@ -1182,31 +1219,36 @@ fn view_schedule_row(
             None -> element.none()
           },
           html.span([attr.class("badge")], [html.text(mode_label)]),
-          html.span(
-            [
-              attr.class(case sch.enabled {
-                True -> "badge ok"
-                False -> "badge"
-              }),
-            ],
-            [
-              html.text(case sch.enabled {
-                True -> "Enabled"
-                False -> "Paused"
-              }),
-            ],
-          ),
+          html.span([attr.class(status_class)], [html.text(status_label)]),
         ]),
         html.div([attr.class("provider-sub mono-meta")], [
           html.span([], [html.text(trigger_summary)]),
           case sch.next_run_at {
             Some(ts) ->
-              html.span([], [html.text(" · Next: " <> format_utc_stamp(ts))])
+              html.span([], [
+                html.text(
+                  " · Next: "
+                  <> lookup_schedule_stamp(
+                    state.formatted_stamps,
+                    ts,
+                    sch.timezone,
+                  ),
+                ),
+              ])
             None -> element.none()
           },
           case sch.last_run_at {
             Some(ts) ->
-              html.span([], [html.text(" · Last: " <> format_utc_stamp(ts))])
+              html.span([], [
+                html.text(
+                  " · Last: "
+                  <> lookup_schedule_stamp(
+                    state.formatted_stamps,
+                    ts,
+                    sch.timezone,
+                  ),
+                ),
+              ])
             None -> element.none()
           },
         ]),
@@ -1215,10 +1257,24 @@ fn view_schedule_row(
         ]),
       ]),
       case sch.disabled_reason {
-        Some(reason) ->
+        Some(reason) -> {
+          let sep = case
+            string.ends_with(reason, ".")
+            || string.ends_with(reason, "!")
+            || string.ends_with(reason, "?")
+          {
+            True -> " "
+            False -> ". "
+          }
           html.div([attr.class("note err"), attr.role("alert")], [
-            html.text("Auto-disabled: " <> reason),
+            html.text(
+              "Auto-disabled: "
+              <> reason
+              <> sep
+              <> "Fix the issue, then click Enable to resume.",
+            ),
           ])
+        }
         None -> element.none()
       },
       html.div([attr.class("row-controls")], [
@@ -1357,6 +1413,8 @@ fn view_schedule_row(
           True ->
             view_run_history(
               sch.id,
+              sch.timezone,
+              state.formatted_stamps,
               result.unwrap(dict.get(state.runs, sch.id), []),
             )
         },
@@ -1367,6 +1425,8 @@ fn view_schedule_row(
 
 fn view_run_history(
   schedule_id: String,
+  timezone: String,
+  formatted_stamps: Dict(#(Int, String), String),
   runs: List(ScheduleRun),
 ) -> Element(Msg) {
   html.div(
@@ -1396,6 +1456,13 @@ fn view_run_history(
                       int.to_string(int.max(0, fin - r.started_at)) <> "s"
                     None -> "running…"
                   }
+                  let started_label = case
+                    dict.get(formatted_stamps, #(r.started_at, timezone))
+                  {
+                    Ok(local_str) -> local_str <> " (" <> timezone <> ")"
+                    Error(_) -> format_utc_stamp(r.started_at)
+                  }
+                  let iso = timing.wall_to_rfc3339(r.started_at)
                   html.tr([], [
                     html.td([], [
                       html.span([attr.class("badge")], [
@@ -1409,7 +1476,18 @@ fn view_run_history(
                       }),
                     ]),
                     html.td([attr.class("mono-meta")], [
-                      html.text(format_utc_stamp(r.started_at)),
+                      html.time(
+                        [
+                          attr.class("ts"),
+                          attr.attribute("datetime", iso),
+                          attr.attribute(
+                            "data-epoch",
+                            int.to_string(r.started_at),
+                          ),
+                          attr.title(iso),
+                        ],
+                        [html.text(started_label)],
+                      ),
                     ]),
                     html.td([attr.class("mono-meta")], [html.text(dur)]),
                     html.td([], [
@@ -1495,12 +1573,36 @@ pub fn view_form_fields(
               on_value_change(FormBotChanged),
               ..invalid_field_attrs(option.is_some(bot_err), "schedule-bot-err")
             ],
-            list.map(bots, fn(b) {
-              html.option(
-                [attr.value(b.id), attr.selected(b.id == form.bot_id)],
-                b.name,
-              )
-            }),
+            {
+              let bot_missing =
+                form.bot_id != ""
+                && !list.any(bots, fn(b) { b.id == form.bot_id })
+              case bot_missing {
+                True -> [
+                  html.option(
+                    [
+                      attr.value(form.bot_id),
+                      attr.selected(True),
+                      attr.disabled(True),
+                    ],
+                    "Missing bot (" <> form.bot_id <> ") — select a replacement",
+                  ),
+                  ..list.map(bots, fn(b) {
+                    html.option(
+                      [attr.value(b.id), attr.selected(False)],
+                      b.name,
+                    )
+                  })
+                ]
+                False ->
+                  list.map(bots, fn(b) {
+                    html.option(
+                      [attr.value(b.id), attr.selected(b.id == form.bot_id)],
+                      b.name,
+                    )
+                  })
+              }
+            },
           ),
           field_error("schedule-bot-err", bot_err),
         ]),
@@ -1846,6 +1948,7 @@ fn compute_cron_preview(
 
 fn validate_form_submission(
   form: ScheduleForm,
+  bots: List(Bot),
   persistence: Store,
 ) -> Result(schedule.ScheduleParams, Dict(FormField, String)) {
   let errors = dict.new()
@@ -1861,7 +1964,18 @@ fn validate_form_submission(
       Error(Nil),
       dict.insert(errors, BotField, "Select a bot for this schedule."),
     )
-    bid -> #(Ok(bid), errors)
+    bid ->
+      case list.any(bots, fn(b) { b.id == bid }) {
+        True -> #(Ok(bid), errors)
+        False -> #(
+          Error(Nil),
+          dict.insert(
+            errors,
+            BotField,
+            "Selected bot no longer exists. Choose a replacement bot.",
+          ),
+        )
+      }
   }
   let #(prompt_res, errors) = case schedule.validate_prompt(form.prompt) {
     Ok(p) -> #(Ok(p), errors)
@@ -2082,6 +2196,78 @@ fn format_datetime_local(
   <> pad2(dt.hour)
   <> ":"
   <> pad2(dt.minute)
+}
+
+fn build_formatted_stamps(
+  items: List(Schedule),
+  runs: Dict(String, List(ScheduleRun)),
+  prev: Dict(#(Int, String), String),
+  persistence: Store,
+) -> Dict(#(Int, String), String) {
+  list.fold(items, dict.new(), fn(acc, sch) {
+    let acc = case sch.trigger {
+      Once(ts) -> insert_stamp(acc, prev, ts, sch.timezone, persistence)
+      Cron(_) -> acc
+    }
+    let acc = case sch.next_run_at {
+      Some(ts) -> insert_stamp(acc, prev, ts, sch.timezone, persistence)
+      None -> acc
+    }
+    let acc = case sch.last_run_at {
+      Some(ts) -> insert_stamp(acc, prev, ts, sch.timezone, persistence)
+      None -> acc
+    }
+    case dict.get(runs, sch.id) {
+      Ok(sch_runs) ->
+        insert_run_stamps(acc, prev, sch_runs, sch.timezone, persistence)
+      Error(_) -> acc
+    }
+  })
+}
+
+fn insert_run_stamps(
+  acc: Dict(#(Int, String), String),
+  prev: Dict(#(Int, String), String),
+  runs: List(ScheduleRun),
+  timezone: String,
+  persistence: Store,
+) -> Dict(#(Int, String), String) {
+  list.fold(runs, acc, fn(stamps, r) {
+    insert_stamp(stamps, prev, r.started_at, timezone, persistence)
+  })
+}
+
+fn insert_stamp(
+  acc: Dict(#(Int, String), String),
+  prev: Dict(#(Int, String), String),
+  epoch_s: Int,
+  timezone: String,
+  persistence: Store,
+) -> Dict(#(Int, String), String) {
+  let key = #(epoch_s, timezone)
+  case dict.has_key(acc, key) {
+    True -> acc
+    False ->
+      case dict.get(prev, key) {
+        Ok(cached) -> dict.insert(acc, key, cached)
+        Error(_) ->
+          case persistence.tz_local_parts(epoch_s, timezone) {
+            Ok(dt) -> dict.insert(acc, key, format_local_dt(dt))
+            Error(_) -> acc
+          }
+      }
+  }
+}
+
+fn lookup_schedule_stamp(
+  formatted_stamps: Dict(#(Int, String), String),
+  epoch_s: Int,
+  timezone: String,
+) -> String {
+  case dict.get(formatted_stamps, #(epoch_s, timezone)) {
+    Ok(local_str) -> local_str
+    Error(_) -> format_utc_stamp(epoch_s)
+  }
 }
 
 fn format_utc_stamp(epoch_s: Int) -> String {
