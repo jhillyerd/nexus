@@ -44,6 +44,7 @@ import nexus/ui
 import nexus/ui/page
 import nexus/ui/runtime as ui_runtime
 import nexus/ui/settings as ui_settings
+import nexus/ui/settings_schedules
 import nexus/workspace
 import store_mock
 
@@ -16831,4 +16832,136 @@ pub fn skills_page_js_guards_nested_file_editor_and_confirm_delete_test() {
   )
   should_contain(html, "#app .skill-file-pre:focus-visible")
   should_contain(html, "#app .skill-file-toggle {\n    min-height: 24px;")
+}
+
+/// Clicking "Open thread <id>" in Settings -> Schedules exits Settings into
+/// that thread AND refreshes the sidebar thread list, so a thread created by
+/// "Run now" while sitting in Settings appears in the sidebar immediately
+/// without a page refresh.
+pub fn schedule_open_thread_refreshes_sidebar_without_reload_test() {
+  let #(registry, providers, bots) =
+    start_offline_registries(fn(_) { Ok(Nil) }, fn(_endpoint) {
+      Error(openai.Transport("offline test"))
+    })
+  let assert Ok([first_prov, ..]) = provider_registry.list_providers(providers)
+  let assert Ok([first_bot, ..]) = bot_registry.list_bots(bots)
+
+  // Seed one initial thread before the UI connects.
+  let assert Ok(_existing) =
+    thread_registry.create(
+      registry,
+      thread_registry.NewThread(
+        provider_id: first_prov.id,
+        model: "smart",
+        system_prompt: None,
+        bot_id: first_bot.id,
+        toolset: None,
+        mcp_servers: [],
+        parent_thread_id: None,
+        project_slug: None,
+        project_brief: None,
+        schedule_id: None,
+        title: "Existing chat",
+        context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
+      ),
+    )
+
+  let #(runtime, client) = boot_create_runtime(registry, providers, bots)
+  let _ = collect_until_quiet(client, 10, 10, "")
+
+  // Navigate to Settings -> Schedules.
+  lustre.send(to: runtime, message: lustre.dispatch(ui.SettingsToggled))
+  lustre.send(
+    to: runtime,
+    message: lustre.dispatch(
+      ui.Settings(ui_settings.TabSelected(ui_settings.SchedulesTab)),
+    ),
+  )
+  let _ = collect_until_quiet(client, 10, 10, "")
+
+  // Simulate clicking "Run now": the schedule runner creates a new thread
+  // directly in the registry while the user sits on the Schedules tab.
+  let assert Ok(sched_summary) =
+    thread_registry.create(
+      registry,
+      thread_registry.NewThread(
+        provider_id: first_prov.id,
+        model: "smart",
+        system_prompt: None,
+        bot_id: first_bot.id,
+        toolset: None,
+        mcp_servers: [],
+        parent_thread_id: None,
+        project_slug: None,
+        project_brief: None,
+        schedule_id: Some("sch1"),
+        title: "Nightly backup — 2026-05-01 09:00",
+        context_window: None,
+        workspace_mode: bot.WorkspaceThread,
+        workspace_net: bot.NetNone,
+        workspace_domains: [],
+        skill_mode: bot.SkillsSelected,
+        skill_ids: [],
+      ),
+    )
+
+  // Click "Open thread <id>" in the schedule run history.
+  lustre.send(
+    to: runtime,
+    message: lustre.dispatch(
+      ui.Settings(
+        ui_settings.SchedulesMsg(settings_schedules.OpenThreadClicked(
+          sched_summary.id,
+        )),
+      ),
+    ),
+  )
+
+  let patches = collect_until_quiet(client, 15, 20, "")
+  should_contain(patches, "Nightly backup — 2026-05-01 09:00")
+  should_contain(patches, "Existing chat")
+}
+
+/// Opening a scheduled thread from Settings bumps `threads_gen` so an older
+/// in-flight `ThreadsRefreshed` snapshot captured before the click cannot
+/// overwrite the selection or drop the newly opened thread.
+pub fn schedule_open_thread_bumps_threads_gen_against_stale_refresh_test() {
+  let old = summary("s-old", False)
+  let sched =
+    thread.ThreadSummary(
+      ..summary("s4", False),
+      title: "Scheduled run",
+      schedule_id: Some("sch1"),
+    )
+  let in_settings =
+    new_model()
+    |> step(ui.ThreadsLoaded([old]))
+    |> step(ui.SettingsToggled)
+  let pre_gen = in_settings.threads_gen
+
+  let opened =
+    in_settings
+    |> step(
+      ui.Settings(
+        ui_settings.SchedulesMsg(settings_schedules.OpenThreadClicked("s4")),
+      ),
+    )
+  opened.view |> should.equal(ui.ChatView)
+  opened.selected |> should.equal(Some("s4"))
+  should.be_true(opened.threads_gen > pre_gen)
+
+  // Stale refresh predating the click is discarded (selection stays on s4).
+  let after_stale = step(opened, ui.ThreadsRefreshed(pre_gen, [old]))
+  after_stale.selected |> should.equal(Some("s4"))
+
+  // Fresh refresh carrying the current generation populates the sidebar with s4.
+  let after_fresh =
+    step(after_stale, ui.ThreadsRefreshed(opened.threads_gen, [sched, old]))
+  after_fresh.selected |> should.equal(Some("s4"))
+  list.any(after_fresh.threads, fn(t) { t.id == "s4" }) |> should.be_true
 }
