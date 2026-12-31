@@ -10,7 +10,8 @@ import lustre/element
 import nexus/auth
 import nexus/bot
 import nexus/schedule.{
-  type Schedule, Cron, Failed, Once, PerRun, Schedule, ScheduleRun, Scheduled,
+  type Schedule, Cron, Failed, Missed, Once, PerRun, Running, Schedule,
+  ScheduleRun, Scheduled, Skipped, Succeeded,
 }
 import nexus/store
 import nexus/thread
@@ -1165,4 +1166,219 @@ pub fn schedules_clarify_deleted_bot_card_badge_and_edit_validation_test() {
     )
   string.contains(html_fixed, "Missing bot (bot-deleted-99)") |> should.be_false
   string.contains(html_fixed, "selected value=\"b2\"") |> should.be_true
+}
+
+pub fn schedules_polish_heading_table_a11y_notices_and_css_test() {
+  let mock = store_mock.start()
+  let seam = store_mock.seam(mock)
+  let b = bot.Bot(..store_mock.fixture_bot(), id: "b1", name: "Ops")
+  let sch = fixture_schedule("sch1", "Nightly backup")
+
+  let runs = [
+    ScheduleRun(
+      id: "sr-ok",
+      schedule_id: "sch1",
+      thread_id: Some("t1"),
+      trigger: Scheduled,
+      status: Succeeded,
+      scheduled_at: 1000,
+      started_at: 1000,
+      finished_at: Some(1004),
+      error: None,
+    ),
+    ScheduleRun(
+      id: "sr-fail",
+      schedule_id: "sch1",
+      thread_id: None,
+      trigger: Scheduled,
+      status: Failed,
+      scheduled_at: 1100,
+      started_at: 1100,
+      finished_at: Some(1102),
+      error: Some("provider timeout"),
+    ),
+    ScheduleRun(
+      id: "sr-run",
+      schedule_id: "sch1",
+      thread_id: None,
+      trigger: Scheduled,
+      status: Running,
+      scheduled_at: 1200,
+      started_at: 1200,
+      finished_at: None,
+      error: None,
+    ),
+    ScheduleRun(
+      id: "sr-miss",
+      schedule_id: "sch1",
+      thread_id: None,
+      trigger: Scheduled,
+      status: Missed,
+      scheduled_at: 1300,
+      started_at: 1300,
+      finished_at: Some(1300),
+      error: None,
+    ),
+    ScheduleRun(
+      id: "sr-skip",
+      schedule_id: "sch1",
+      thread_id: None,
+      trigger: Scheduled,
+      status: Skipped,
+      scheduled_at: 1400,
+      started_at: 1400,
+      finished_at: Some(1400),
+      error: Some("already running"),
+    ),
+  ]
+
+  let st =
+    settings_schedules.State(
+      ..settings_schedules.initial(),
+      schedules: [sch],
+      loaded: True,
+      expanded_id: Some("sch1"),
+      runs: dict.from_list([#("sch1", runs)]),
+    )
+  let html_str = settings_schedules.view(st, [b], [], True) |> element.to_string
+
+  // F14: card title is <h3> so heading hierarchy is <h2> -> <h3> -> <h4>
+  string.contains(html_str, "<h3 class=\"provider-name\">Nightly backup</h3>")
+  |> should.be_true
+  string.contains(html_str, "<h4>Recent runs</h4>") |> should.be_true
+
+  // F18: runs table carries aria-label and scope="col" on all 5 headers
+  string.contains(
+    html_str,
+    "<table aria-label=\"Recent runs\" class=\"schedule-runs-table\">",
+  )
+  |> should.be_true
+  count_substring(html_str, "<th scope=\"col\">") |> should.equal(5)
+
+  // Semantic text-paired status badges in runs table
+  string.contains(html_str, "<span class=\"badge ok\">succeeded</span>")
+  |> should.be_true
+  string.contains(html_str, "<span class=\"badge err\">failed</span>")
+  |> should.be_true
+  string.contains(html_str, "<span class=\"badge warn\">running</span>")
+  |> should.be_true
+  string.contains(html_str, "<span class=\"badge warn\">missed</span>")
+  |> should.be_true
+  string.contains(html_str, "<span class=\"badge\">skipped</span>")
+  |> should.be_true
+
+  // F17: RunNowDone and Deleted notices include the schedule name (with clean fallback)
+  let st_trigger =
+    settings_schedules.State(
+      ..st,
+      pending_ops: dict.from_list([
+        #(settings_schedules.TriggeringSchedule("sch1"), 1),
+      ]),
+      pending_op_gen: 1,
+    )
+  let assert [first_run, ..] = runs
+  let #(st_ran, _, _) =
+    settings_schedules.update(
+      st_trigger,
+      settings_schedules.RunNowDone(1, "sch1", Ok(first_run)),
+      None,
+      seam,
+      [b],
+      "UTC",
+      True,
+    )
+  st_ran.status |> should.equal(Some("Triggered run for \"Nightly backup\"."))
+
+  let st_trigger_skip =
+    settings_schedules.State(
+      ..st,
+      pending_ops: dict.from_list([
+        #(settings_schedules.TriggeringSchedule("sch1"), 2),
+      ]),
+      pending_op_gen: 2,
+    )
+  let skip_run =
+    ScheduleRun(
+      id: "sr-skip-2",
+      schedule_id: "sch1",
+      thread_id: None,
+      trigger: Scheduled,
+      status: Skipped,
+      scheduled_at: 1500,
+      started_at: 1500,
+      finished_at: Some(1500),
+      error: Some("already running"),
+    )
+  let #(st_skipped, _, _) =
+    settings_schedules.update(
+      st_trigger_skip,
+      settings_schedules.RunNowDone(2, "sch1", Ok(skip_run)),
+      None,
+      seam,
+      [b],
+      "UTC",
+      True,
+    )
+  st_skipped.status
+  |> should.equal(Some("Skipped run for \"Nightly backup\": already running"))
+
+  let st_del =
+    settings_schedules.State(
+      ..st,
+      pending_ops: dict.from_list([
+        #(settings_schedules.DeletingSchedule("sch1"), 3),
+      ]),
+      pending_op_gen: 3,
+    )
+  let #(st_deleted, _, _) =
+    settings_schedules.update(
+      st_del,
+      settings_schedules.Deleted(3, "sch1", Ok(Nil)),
+      None,
+      seam,
+      [b],
+      "UTC",
+      True,
+    )
+  st_deleted.status
+  |> should.equal(Some("Deleted schedule \"Nightly backup\"."))
+
+  // Fallback when schedule id is not in state.schedules
+  let st_del_unknown =
+    settings_schedules.State(
+      ..settings_schedules.initial(),
+      pending_ops: dict.from_list([
+        #(settings_schedules.DeletingSchedule("sch-missing"), 4),
+      ]),
+      pending_op_gen: 4,
+    )
+  let #(st_deleted_fb, _, _) =
+    settings_schedules.update(
+      st_del_unknown,
+      settings_schedules.Deleted(4, "sch-missing", Ok(Nil)),
+      None,
+      seam,
+      [b],
+      "UTC",
+      True,
+    )
+  st_deleted_fb.status |> should.equal(Some("Deleted schedule."))
+
+  // CSS polish: h3.provider-name reset, hover-gated schedule hover rules,
+  // tabular-nums on runs table, and fine-pointer 24px target floor
+  let doc = page.html()
+  string.contains(doc, "#app .schedule-row h3.provider-name {")
+  |> should.be_true
+  string.contains(
+    doc,
+    "@media (hover: hover) {\n  #app #add-schedule.settings-add-btn:hover:not(:disabled)",
+  )
+  |> should.be_true
+  string.contains(
+    doc,
+    "border-collapse: collapse; font-variant-numeric: tabular-nums;",
+  )
+  |> should.be_true
+  string.contains(doc, "#app .schedule-history-toggle {\n    min-height: 24px;")
+  |> should.be_true
 }

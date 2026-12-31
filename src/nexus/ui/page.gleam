@@ -3105,9 +3105,8 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   background: var(--pico-primary-background);
   border-color: var(--pico-primary-border);
   color: var(--pico-primary-inverse); font-weight: 600; }
-#app #add-schedule.settings-add-btn:hover:not(:disabled) {
-  background: var(--pico-primary-hover-background);
-  border-color: var(--pico-primary-hover-border); }
+#app .schedule-row h3.provider-name { margin: 0; font-size: inherit; font-weight: 700;
+  line-height: inherit; color: inherit; }
 #app .schedule-row .project-badge { margin-left: 0; }
 #app .schedule-prompt { margin: 0; display: -webkit-box; -webkit-line-clamp: 2;
   -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
@@ -3122,10 +3121,15 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
   border-radius: var(--pico-border-radius);
   font-size: var(--nexus-text-label); font-weight: 500;
   color: var(--pico-muted-color); }
-#app .schedule-history-toggle:hover:not(:disabled) {
-  color: var(--pico-color);
-  border-color: color-mix(in srgb, currentColor 32%, transparent);
-  background: color-mix(in srgb, currentColor 6%, transparent); }
+@media (hover: hover) {
+  #app #add-schedule.settings-add-btn:hover:not(:disabled) {
+    background: var(--pico-primary-hover-background);
+    border-color: var(--pico-primary-hover-border); }
+  #app .schedule-history-toggle:hover:not(:disabled) {
+    color: var(--pico-color);
+    border-color: color-mix(in srgb, currentColor 32%, transparent);
+    background: color-mix(in srgb, currentColor 6%, transparent); }
+}
 #app .schedule-history-toggle[aria-expanded='true'] {
   color: var(--pico-primary);
   border-color: color-mix(in srgb, var(--pico-primary) 45%, transparent);
@@ -3137,7 +3141,7 @@ aside h2 { font-size: var(--nexus-text-sm); text-transform: uppercase; letter-sp
 #app .schedule-runs p { margin: 0; }
 #app .schedule-runs-wrap { overflow-x: auto; max-width: 100%; }
 #app .schedule-runs-table { width: 100%; margin: 0; font-size: var(--nexus-text-meta);
-  border-collapse: collapse; }
+  border-collapse: collapse; font-variant-numeric: tabular-nums; }
 #app .schedule-runs-table th, #app .schedule-runs-table td {
   padding: .3rem .45rem; text-align: left; vertical-align: middle;
   border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent);
@@ -3947,6 +3951,9 @@ details.chip-group[open] > .chip-row { margin-top: .35rem; }
     min-width: 24px;
   }
   #app .skill-file-toggle {
+    min-height: 24px;
+  }
+  #app .schedule-history-toggle {
     min-height: 24px;
   }
 }

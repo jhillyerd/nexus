@@ -23,8 +23,8 @@ import lustre/server_component
 import nexus/bot.{type Bot}
 import nexus/project.{type Project}
 import nexus/schedule.{
-  type Schedule, type ScheduleRun, Cron, Manual, Once, PerRun, Persistent,
-  Scheduled, Skipped,
+  type Schedule, type ScheduleRun, Cron, Failed, Manual, Missed, Once, PerRun,
+  Persistent, Running, Scheduled, Skipped, Succeeded,
 }
 import nexus/schedule_registry
 import nexus/store.{type Store}
@@ -790,10 +790,16 @@ pub fn update(
     RunNowDone(gen, id, Ok(run)) ->
       case matches_pending(state, TriggeringSchedule(id), gen) {
         True -> {
-          let msg = case run.status {
-            Skipped ->
+          let msg = case run.status, schedule_name_by_id(state.schedules, id) {
+            Skipped, Some(name) ->
+              "Skipped run for \""
+              <> name
+              <> "\": "
+              <> option.unwrap(run.error, "already running")
+            Skipped, None ->
               "Run skipped: " <> option.unwrap(run.error, "already running")
-            _ -> "Triggered schedule run."
+            _, Some(name) -> "Triggered run for \"" <> name <> "\"."
+            _, None -> "Triggered schedule run."
           }
           #(
             State(
@@ -868,18 +874,24 @@ pub fn update(
 
     Deleted(gen, id, Ok(Nil)) ->
       case matches_pending(state, DeletingSchedule(id), gen) {
-        True -> #(
-          State(
-            ..clear_pending(state, DeletingSchedule(id)),
-            status: Some("Deleted schedule."),
-            expanded_id: case state.expanded_id == Some(id) {
-              True -> None
-              False -> state.expanded_id
-            },
-          ),
-          load_effect(schedules_reg),
-          None,
-        )
+        True -> {
+          let status_msg = case schedule_name_by_id(state.schedules, id) {
+            Some(name) -> "Deleted schedule \"" <> name <> "\"."
+            None -> "Deleted schedule."
+          }
+          #(
+            State(
+              ..clear_pending(state, DeletingSchedule(id)),
+              status: Some(status_msg),
+              expanded_id: case state.expanded_id == Some(id) {
+                True -> None
+                False -> state.expanded_id
+              },
+            ),
+            load_effect(schedules_reg),
+            None,
+          )
+        }
         False -> #(state, load_effect(schedules_reg), None)
       }
 
@@ -1032,6 +1044,15 @@ fn load_runs_effect(
         dispatch(RunsLoaded(schedule_id, res))
       })
   }
+}
+
+fn schedule_name_by_id(
+  schedules: List(Schedule),
+  id: String,
+) -> Option(String) {
+  list.find(schedules, fn(s) { s.id == id })
+  |> result.map(fn(s) { s.name })
+  |> option.from_result
 }
 
 fn map_form(state: State, f: fn(ScheduleForm) -> ScheduleForm) -> State {
@@ -1204,7 +1225,7 @@ fn view_schedule_row(
     [
       html.div([attr.class("provider-main")], [
         html.div([attr.class("provider-head")], [
-          html.strong([attr.class("provider-name")], [html.text(sch.name)]),
+          html.h3([attr.class("provider-name")], [html.text(sch.name)]),
           html.span([attr.class(bot_class)], [html.text(bot_label)]),
           case sch.project_slug {
             Some(slug) -> {
@@ -1438,83 +1459,105 @@ fn view_run_history(
           html.p([attr.class("muted")], [html.text("No runs recorded yet.")])
         items ->
           html.div([attr.class("schedule-runs-wrap")], [
-            html.table([attr.class("schedule-runs-table")], [
-              html.thead([], [
-                html.tr([], [
-                  html.th([], [html.text("Status")]),
-                  html.th([], [html.text("Trigger")]),
-                  html.th([], [html.text("Started")]),
-                  html.th([], [html.text("Duration")]),
-                  html.th([], [html.text("Thread / Notes")]),
-                ]),
-              ]),
-              html.tbody(
-                [],
-                list.map(items, fn(r) {
-                  let dur = case r.finished_at {
-                    Some(fin) ->
-                      int.to_string(int.max(0, fin - r.started_at)) <> "s"
-                    None -> "running…"
-                  }
-                  let started_label = case
-                    dict.get(formatted_stamps, #(r.started_at, timezone))
-                  {
-                    Ok(local_str) -> local_str <> " (" <> timezone <> ")"
-                    Error(_) -> format_utc_stamp(r.started_at)
-                  }
-                  let iso = timing.wall_to_rfc3339(r.started_at)
+            html.table(
+              [
+                attr.class("schedule-runs-table"),
+                attr.aria("label", "Recent runs"),
+              ],
+              [
+                html.thead([], [
                   html.tr([], [
-                    html.td([], [
-                      html.span([attr.class("badge")], [
-                        html.text(schedule.run_status_to_string(r.status)),
+                    html.th([attr.attribute("scope", "col")], [
+                      html.text("Status"),
+                    ]),
+                    html.th([attr.attribute("scope", "col")], [
+                      html.text("Trigger"),
+                    ]),
+                    html.th([attr.attribute("scope", "col")], [
+                      html.text("Started"),
+                    ]),
+                    html.th([attr.attribute("scope", "col")], [
+                      html.text("Duration"),
+                    ]),
+                    html.th([attr.attribute("scope", "col")], [
+                      html.text("Thread / Notes"),
+                    ]),
+                  ]),
+                ]),
+                html.tbody(
+                  [],
+                  list.map(items, fn(r) {
+                    let dur = case r.finished_at {
+                      Some(fin) ->
+                        int.to_string(int.max(0, fin - r.started_at)) <> "s"
+                      None -> "running…"
+                    }
+                    let status_class = case r.status {
+                      Succeeded -> "badge ok"
+                      Failed -> "badge err"
+                      Running | Missed -> "badge warn"
+                      Skipped -> "badge"
+                    }
+                    let started_label = case
+                      dict.get(formatted_stamps, #(r.started_at, timezone))
+                    {
+                      Ok(local_str) -> local_str <> " (" <> timezone <> ")"
+                      Error(_) -> format_utc_stamp(r.started_at)
+                    }
+                    let iso = timing.wall_to_rfc3339(r.started_at)
+                    html.tr([], [
+                      html.td([], [
+                        html.span([attr.class(status_class)], [
+                          html.text(schedule.run_status_to_string(r.status)),
+                        ]),
                       ]),
-                    ]),
-                    html.td([], [
-                      html.text(case r.trigger {
-                        Scheduled -> "scheduled"
-                        Manual -> "manual"
-                      }),
-                    ]),
-                    html.td([attr.class("mono-meta")], [
-                      html.time(
-                        [
-                          attr.class("ts"),
-                          attr.attribute("datetime", iso),
-                          attr.attribute(
-                            "data-epoch",
-                            int.to_string(r.started_at),
-                          ),
-                          attr.title(iso),
-                        ],
-                        [html.text(started_label)],
-                      ),
-                    ]),
-                    html.td([attr.class("mono-meta")], [html.text(dur)]),
-                    html.td([], [
-                      case r.thread_id {
-                        Some(tid) ->
-                          html.button(
-                            [
-                              attr.type_("button"),
-                              attr.class("ctl mono-meta"),
-                              event.on_click(OpenThreadClicked(tid)),
-                            ],
-                            [html.text("Open thread " <> tid)],
-                          )
-                        None -> element.none()
-                      },
-                      case r.error {
-                        Some(err) ->
-                          html.span([attr.class("muted")], [
-                            html.text(" " <> err),
-                          ])
-                        None -> element.none()
-                      },
-                    ]),
-                  ])
-                }),
-              ),
-            ]),
+                      html.td([], [
+                        html.text(case r.trigger {
+                          Scheduled -> "scheduled"
+                          Manual -> "manual"
+                        }),
+                      ]),
+                      html.td([attr.class("mono-meta")], [
+                        html.time(
+                          [
+                            attr.class("ts"),
+                            attr.attribute("datetime", iso),
+                            attr.attribute(
+                              "data-epoch",
+                              int.to_string(r.started_at),
+                            ),
+                            attr.title(iso),
+                          ],
+                          [html.text(started_label)],
+                        ),
+                      ]),
+                      html.td([attr.class("mono-meta")], [html.text(dur)]),
+                      html.td([], [
+                        case r.thread_id {
+                          Some(tid) ->
+                            html.button(
+                              [
+                                attr.type_("button"),
+                                attr.class("ctl mono-meta"),
+                                event.on_click(OpenThreadClicked(tid)),
+                              ],
+                              [html.text("Open thread " <> tid)],
+                            )
+                          None -> element.none()
+                        },
+                        case r.error {
+                          Some(err) ->
+                            html.span([attr.class("muted")], [
+                              html.text(" " <> err),
+                            ])
+                          None -> element.none()
+                        },
+                      ]),
+                    ])
+                  }),
+                ),
+              ],
+            ),
           ])
       },
     ],
